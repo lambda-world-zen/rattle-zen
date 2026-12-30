@@ -21,8 +21,7 @@ restore rs acc = match rs with
 shiftSites : Relocs -> Nat -> Nat -> Nat -> Relocs -> Result Text Relocs
 shiftSites sites base size next acc = match sites with
   | REnd -> Ok acc
-  | RMore (Reloc offset kind symbol) rest ->
-    if offset < next then Err "overlapping or unordered relocations" else if offset < size then shiftSites rest base size (offset + 4) (RMore (Reloc (base + offset) kind symbol) acc) else Err "relocation past routine end"
+  | RMore (Reloc offset kind symbol) rest -> if offset < next then Err "overlapping or unordered relocations" else if offset < size then shiftSites rest base size (offset + 4) (RMore (Reloc (base + offset) kind symbol) acc) else Err "relocation past routine end"
 
 collect : List Named -> Stream -> Relocs -> Labels -> Map Text Nat -> Result Text Obj
 collect entries (Stream pos ws) rs labels seen = match entries with
