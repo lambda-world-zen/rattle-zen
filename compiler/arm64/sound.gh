@@ -1,0 +1,104 @@
+-- Checks flat steps by themselves: each slot is written once and before it is read, a routine sees no slot of
+-- another, calls bring exactly the slots asked for, closures fewer, and nothing jumps out of a Join.
+export (sound)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+
+-- The routines, this one's name, and every slot written so far in it on any path.
+data Watch = Watch (Map Nat Routine) Text
+
+length : List a -> Nat -> Nat
+length xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> length rest (n + 1)
+
+fault : Watch -> Text -> Result Text a
+fault (Watch _ name) why = Err (name ++ ": " ++ why)
+
+read : Watch -> Set Nat -> List Atom -> Result Text Unit
+read w seen xs = match xs with
+  | Nil -> Ok ()
+  | Cons (Slot s) rest -> if setHas seen s then read w seen rest else fault w ("slot " ++ showNat s ++ " is read before it is written")
+  | Cons _ rest -> read w seen rest
+
+write : Watch -> Set Nat -> Nat -> Result Text (Set Nat)
+write w seen s = if setHas seen s then fault w ("slot " ++ showNat s ++ " is written twice") else Ok (setPut seen s)
+
+writes : Watch -> Set Nat -> List (Option Nat) -> Result Text (Set Nat)
+writes w seen xs = match xs with
+  | Nil -> Ok seen
+  | Cons None rest -> writes w seen rest
+  | Cons (Some s) rest -> match write w seen s with
+    | Err e -> Err e
+    | Ok more -> writes w more rest
+
+slots : List Nat -> List (Option Nat)
+slots xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (Some x) (slots rest)
+
+-- How many slots a routine is given against how many it has.
+gives : Watch -> Nat -> Nat -> Bool -> Result Text Unit
+gives (Watch routines name) f n all = match mapGet routines f with
+  | None -> fault (Watch routines name) ("there is no routine " ++ showNat f)
+  | Some (Routine callee params _) -> (
+    let has = length params 0 in
+    if (if all then n == has else n < has) then Ok () else fault (Watch routines name) (callee ++ " has " ++ showNat has ++ " slots and is given " ++ showNat n))
+
+then2 : Result Text Unit -> Result Text Unit -> Result Text Unit
+then2 a b = match a with
+  | Err e -> Err e
+  | Ok _ -> b
+
+step : Watch -> Set Nat -> Step -> Result Text Unit
+step w seen s = match s with
+  | Same a -> read w seen (Cons a Nil)
+  | Make _ _ xs -> read w seen xs
+  | Native _ xs -> read w seen xs
+  | Call f xs -> then2 (gives w f (length xs 0) True) (read w seen xs)
+  | Close f xs -> then2 (gives w f (length xs 0) False) (read w seen xs)
+  | Enter a xs -> read w seen (Cons a xs)
+
+code : Watch -> Bool -> Set Nat -> Code -> Result Text Unit
+code w leaves seen c = match c with
+  | Give a -> read w seen (Cons a Nil)
+  | Do s made rest -> (match step w seen made with
+    | Err e -> Err e
+    | Ok _ -> match write w seen s with
+      | Err e -> Err e
+      | Ok more -> code w leaves more rest)
+  | Join s first rest -> (match code w False seen first with
+    | Err e -> Err e
+    | Ok _ -> match write w seen s with
+      | Err e -> Err e
+      | Ok more -> code w leaves more rest)
+  | Jump f xs -> if leaves then step w seen (Call f xs) else fault w "a jump leaves the first part of a join"
+  | Leap a xs -> if leaves then step w seen (Enter a xs) else fault w "a jump leaves the first part of a join"
+  | Choose a yes no -> then2 (read w seen (Cons a Nil)) (then2 (code w leaves seen yes) (code w leaves seen no))
+  | Switch a cs other -> then2 (read w seen (Cons a Nil)) (then2 (cases w leaves seen cs) (match other with
+    | None -> Ok ()
+    | Some rest -> code w leaves seen rest))
+
+cases : Watch -> Bool -> Set Nat -> List (Case Code) -> Result Text Unit
+cases w leaves seen cs = match cs with
+  | Nil -> Ok ()
+  | Cons (Case _ _ fields body) rest -> match writes w seen fields with
+    | Err e -> Err e
+    | Ok more -> match code w leaves more body with
+      | Err e -> Err e
+      | Ok _ -> cases w leaves seen rest
+
+each : Map Nat Routine -> Array Nat -> Nat -> Result Text Nat
+each routines keys i = match arrayAt keys i with
+  | None -> Ok i
+  | Some k -> match mapGet routines k with
+    | None -> each routines keys (i + 1)
+    | Some (Routine name params body) -> match writes (Watch routines name) setEmpty (slots params) with
+      | Err e -> Err e
+      | Ok seen -> match code (Watch routines name) True seen body with
+        | Err e -> Err e
+        | Ok _ -> each routines keys (i + 1)
+
+-- How many routines there are, or the first fault.
+sound : Routines -> Result Text Nat
+sound (Routines _ routines) = each routines (mapKeys routines) 0

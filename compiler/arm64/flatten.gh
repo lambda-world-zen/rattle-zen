@@ -1,0 +1,380 @@
+-- Linked, fused core to flat steps. The numbers of the linked functions stay; lambdas, and constructors and
+-- runtime operations given too few arguments, become routines after them.
+export (flatten)
+import syntax.token (At(..))
+import syntax.tree (List(..), Def(..), reversed)
+import types.unify (TypeTerm(..), Solution(..), walk)
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.check (CheckedUnit(..))
+import types.bodies (Program(..))
+import types.signed (Bodies(..), Checked(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..), andThen)
+import core.linked (Function(..))
+import core.fuse (Plan(..), Optimised(..))
+import core.tails (arities)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+
+-- A constructor's number in its type, and how many fields it has.
+data Built = Built Nat Nat
+
+data Facts = Facts Solution (Map Text Built) (Map Nat Nat) (Map Nat Text) Bool
+
+-- The program, the routine's name, what its globals call, what fusion settled.
+data Scene = Scene Facts Text (Map Nat Nat) Plan
+
+data Bound = Bound Nat Step | Joined Nat Code
+
+-- Next slot, next routine, steps so far with the last first, routines made, the wrappers among them by name.
+data Work = Work Nat Nat (List Bound) (Map Nat Routine) (Map Text Nat)
+
+data Got = Got Work Atom
+data Atoms = Atoms Work (List Atom)
+data Last = Last Work Step
+data Ended = Ended Work Code
+data Cases = Cases Work (List (Case Code)) (Option Code)
+
+data Callee = Known Nat | Builds Nat Text | Runtime Text | Value Core
+data Spread = Spread Core (List Core)
+
+length : List a -> Nat -> Nat
+length xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> length rest (n + 1)
+
+onto : List a -> List a -> List a
+onto back rest = match back with
+  | Nil -> rest
+  | Cons x more -> onto more (Cons x rest)
+
+-- ---------------------------------------------------------------- what the program declares
+
+variants : List Variant -> Nat -> Map Text Built -> Map Text Built
+variants vs tag out = match vs with
+  | Nil -> out
+  | Cons (Variant name fields) rest -> variants rest (tag + 1) (mapPut out name (Built tag (length fields 0)))
+
+families : Map Text Family -> Array Text -> Nat -> Map Text Built -> Map Text Built
+families table keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet table key with
+    | None -> families table keys (i + 1) out
+    | Some (Family _ vs) -> families table keys (i + 1) (variants vs 0 out)
+
+names : List Function -> Nat -> Map Nat Text -> Map Nat Text
+names fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name _ _ _) rest -> names rest (i + 1) (mapPut out i name)
+
+-- ---------------------------------------------------------------- steps written down
+
+fresh : Work -> Option Nat -> Got
+fresh (Work slot n steps made wraps) target = match target with
+  | Some s -> Got (Work slot n steps made wraps) (Slot s)
+  | None -> Got (Work (slot + 1) n steps made wraps) (Slot slot)
+
+add : Work -> Bound -> Work
+add (Work slot n steps made wraps) b = Work slot n (Cons b steps) made wraps
+
+slotOf : Atom -> Nat
+slotOf a = match a with
+  | Slot s -> s
+  | _ -> 0
+
+-- A step's answer in the slot asked for, or a new one. A plain atom needs no step unless a slot was asked for.
+put : Work -> Option Nat -> Step -> Got
+put w target step = match step with
+  | Same a -> (match target with
+    | None -> Got w a
+    | Some s -> Got (add w (Bound s step)) (Slot s))
+  | _ -> match fresh w target with
+    | Got v a -> Got (add v (Bound (slotOf a) step)) a
+
+join : Work -> Option Nat -> Code -> Got
+join w target code = match fresh w target with
+  | Got v a -> Got (add v (Joined (slotOf a) code)) a
+
+wrap : List Bound -> Code -> Code
+wrap steps code = match steps with
+  | Nil -> code
+  | Cons (Bound s step) rest -> wrap rest (Do s step code)
+  | Cons (Joined s first) rest -> wrap rest (Join s first code)
+
+-- ---------------------------------------------------------------- calls
+
+spread : Core -> List Core -> Spread
+spread (Core i at t node) args = match node with
+  | NApp h xs -> spread h (onto (reversed xs) args)
+  | _ -> Spread (Core i at t node) args
+
+arrows : Solution -> TypeTerm -> Nat -> Nat
+arrows s t n = match walk s t with
+  | Apply f b -> match walk s f with
+    | Apply g _ -> match walk s g with
+      | Apply h _ -> match walk s h with
+        | Con "->" -> arrows s b (n + 1)
+        | _ -> n
+      | _ -> n
+    | _ -> n
+  | _ -> n
+
+-- These answer with whatever the program chose, which may itself be a function.
+operands : Solution -> Text -> TypeTerm -> Nat
+operands s name t = match name with
+  | "await" | "print" | "fork" | "withFiles" | "withProcess" -> 1
+  | "withConfig" | "withNetwork" -> 2
+  | _ -> arrows s t 0
+
+typeName : Solution -> TypeTerm -> Text
+typeName s t = match walk s t with
+  | Con name -> name
+  | Apply f _ -> typeName s f
+  | _ -> "Unit"
+
+input : Solution -> TypeTerm -> Text
+input s t = match walk s t with
+  | Apply f _ -> match walk s f with
+    | Apply _ a -> typeName s a
+    | _ -> "Unit"
+  | _ -> "Unit"
+
+data Called = Called Callee Nat
+
+calleeOf : Scene -> Core -> Result Text Called
+calleeOf (Scene (Facts s builds known texts fused) here found (Plan oks errs calls pass)) (Core i at t node) = match node with
+  | NCon name -> match mapGet builds name with
+    | None -> Err ("no constructor " ++ name)
+    | Some (Built tag n) -> Ok (Called (Builds tag name) n)
+  | NGlobal name -> (
+    if setHas oks i then Ok (Called (Builds 1 "Ok") 1)
+    else if setHas errs i then Ok (Called (Builds 0 "Err") 1)
+    else match mapGet found i with
+      | Some f -> (match mapGet known f with
+        | None -> Err ("no function " ++ showNat f)
+        | Some n -> Ok (Called (Known f) n))
+      | None -> Ok (Called (Runtime (if name == "print" then "print " ++ input s t else name)) (operands s name t)))
+  | _ -> Ok (Called (Value (Core i at t node)) 0)
+
+-- Fused code gives run the Result itself.
+isRun : Scene -> Core -> Bool
+isRun (Scene (Facts _ _ _ texts fused) _ found _) (Core i _ _ node) = match node with
+  | NGlobal _ -> (if fused then (match mapGet found i with
+    | None -> False
+    | Some f -> match mapGet texts f with
+      | Some "run" -> True
+      | _ -> False) else False)
+  | _ -> False
+
+atoms : Scene -> Work -> List Core -> List Atom -> Result Text Atoms
+atoms scene w xs out = match xs with
+  | Nil -> Ok (Atoms w (reversed out))
+  | Cons x rest -> match value scene w None x with
+    | Err e -> Err e
+    | Ok (Got v a) -> atoms scene v rest (Cons a out)
+
+data Cut = Cut (List Atom) (List Atom)
+
+cut : List Atom -> Nat -> List Atom -> Cut
+cut xs n out = match xs with
+  | Nil -> Cut (reversed out) Nil
+  | Cons x rest -> if n == 0 then Cut (reversed out) xs else cut rest (n - 1) (Cons x out)
+
+full : Callee -> List Atom -> Step
+full callee xs = match callee with
+  | Known f -> Call f xs
+  | Builds tag name -> Make tag name xs
+  | Runtime name -> Native name xs
+  | Value _ -> Same Nothing
+
+numbered : Nat -> Nat -> List Nat -> List Nat
+numbered i n out = if i == n then reversed out else numbered (i + 1) n (Cons i out)
+
+slots : List Nat -> List Atom -> List Atom
+slots xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> slots rest (Cons (Slot x) out)
+
+-- Too few arguments: a closure. A constructor or a runtime operation gets a routine of its own once.
+partly : Work -> Callee -> Nat -> List Atom -> Last
+partly (Work slot n steps made wraps) callee needs xs = match callee with
+  | Known f -> Last (Work slot n steps made wraps) (Close f xs)
+  | _ -> let name = calleeName callee in match mapGet wraps name with
+    | Some f -> Last (Work slot n steps made wraps) (Close f xs)
+    | None -> (
+      let given = numbered 0 needs Nil in
+      let routine = Routine name given (Do needs (full callee (slots given Nil)) (Give (Slot needs))) in
+      Last (Work slot (n + 1) steps (mapPut made n routine) (mapPut wraps name n)) (Close n xs))
+
+calleeName : Callee -> Text
+calleeName callee = match callee with
+  | Builds _ name -> name
+  | Runtime name -> name
+  | _ -> "?"
+
+-- A call, up to its last step.
+call : Scene -> Work -> Core -> List Core -> Result Text Last
+call scene w h args =
+  (if isRun scene h then (match args with
+    | Cons x Nil -> andThen (value scene w None x) (\(Got v a) -> Ok (Last v (Same a)))
+    | Cons x rest -> andThen (value scene w None x) (\(Got v f) -> andThen (atoms scene v rest Nil) (\(Atoms u ys) -> Ok (Last u (Enter f ys))))
+    | Nil -> Err "run is left as a value in fused code")
+  else andThen (calleeOf scene h) (\(Called callee needs) -> applied scene w callee needs args))
+
+applied : Scene -> Work -> Callee -> Nat -> List Core -> Result Text Last
+applied scene w callee needs args = match callee with
+  | Value f -> andThen (value scene w None f) (\(Got v a) -> andThen (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter a xs))))
+  | _ -> (
+    if needs == 0 then (match args with
+      | Nil -> Ok (Last w (full callee Nil))
+      | _ -> match put w None (full callee Nil) with
+        | Got v f -> andThen (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
+    else andThen (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given v callee needs xs)))
+
+given : Work -> Callee -> Nat -> List Atom -> Last
+given w callee needs xs =
+  let n = length xs 0
+  (if n < needs then partly w callee needs xs
+  else if n == needs then Last w (full callee xs)
+  else match cut xs needs Nil with
+    | Cut now more -> match put w None (full callee now) with
+      | Got v f -> Last v (Enter f more))
+
+-- ---------------------------------------------------------------- lambdas
+
+data Merged = Merged (List Nat) Core
+
+-- \x -> \y -> b is one routine of two slots: nothing happens between them.
+merged : List Nat -> Core -> Merged
+merged params (Core i at t node) = match node with
+  | NLam slot _ b -> merged (Cons slot params) b
+  | _ -> Merged (reversed params) (Core i at t node)
+
+lambda : Scene -> Work -> Nat -> List Nat -> Core -> Result Text Last
+lambda (Scene p here found plan) w slot caps b = match merged (Cons slot Nil) b with
+  | Merged params inner -> andThen (tail (Scene p here found plan) True w inner) (\(Ended (Work next n steps made wraps) code) -> Ok (Last (Work next (n + 1) steps (mapPut made n (Routine (here ++ " \\" ++ showNat slot) (onto (reversed caps) params) code)) wraps) (Close n (slots caps Nil))))
+
+-- ---------------------------------------------------------------- expressions
+
+opName : Solution -> Text -> Core -> Text
+opName s op (Core _ _ t _) = match op with
+  | "==" | "<" -> op ++ " " ++ typeName s t
+  | _ -> op
+
+-- What an expression's last step is. Everything before it is already written.
+last : Scene -> Work -> Core -> Result Text Last
+last (Scene (Facts s builds known texts fused) here found plan) w (Core i at t node) =
+  let scene = Scene (Facts s builds known texts fused) here found plan
+  match node with
+    | NNat n -> Ok (Last w (Same (Number n)))
+    | NText x -> Ok (Last w (Same (Words x)))
+    | NBool b -> Ok (Last w (Same (Truth b)))
+    | NUnit -> Ok (Last w (Same Nothing))
+    | NLocal k -> Ok (Last w (Same (Slot k)))
+    | NLam slot caps b -> lambda scene w slot caps b
+    | NOp op a b -> andThen (value scene w None a) (\(Got v x) -> andThen (value scene v None b) (\(Got u y) -> Ok (Last u (Native (opName s op a) (Cons x (Cons y Nil))))))
+    | NCon "()" -> Ok (Last w (Same Nothing))
+    | NCon "True" -> Ok (Last w (Same (Truth True)))
+    | NCon "False" -> Ok (Last w (Same (Truth False)))
+    | _ -> match spread (Core i at t node) Nil with
+      | Spread h args -> call scene w h args
+
+value : Scene -> Work -> Option Nat -> Core -> Result Text Got
+value scene w target (Core i at t node) = match node with
+  | NLet slot a b -> andThen (value scene w (Some slot) a) (\(Got v _) -> value scene v target b)
+  | NSeq a b -> andThen (value scene w None a) (\(Got v _) -> value scene v target b)
+  | NIf c a b -> andThen (chosen scene False w c a b) (\(Ended v code) -> Ok (join v target code))
+  | NMatch x bs -> andThen (matched scene False w i x bs) (\(Ended v code) -> Ok (join v target code))
+  | _ -> andThen (last scene w (Core i at t node)) (\(Last v step) -> Ok (put v target step))
+
+-- Code of its own: steps before it stay where they were.
+tail : Scene -> Bool -> Work -> Core -> Result Text Ended
+tail scene leaves (Work slot n steps made wraps) core = match ending scene leaves (Work slot n Nil made wraps) core with
+  | Err e -> Err e
+  | Ok (Ended (Work slot2 n2 inner made2 wraps2) code) -> Ok (Ended (Work slot2 n2 steps made2 wraps2) (wrap inner code))
+
+-- leaves says whether this is the routine's last act, or only the first part of a Join.
+ending : Scene -> Bool -> Work -> Core -> Result Text Ended
+ending scene leaves w (Core i at t node) = match node with
+  | NLet slot a b -> andThen (value scene w (Some slot) a) (\(Got v _) -> ending scene leaves v b)
+  | NSeq a b -> andThen (value scene w None a) (\(Got v _) -> ending scene leaves v b)
+  | NIf c a b -> chosen scene leaves w c a b
+  | NMatch x bs -> matched scene leaves w i x bs
+  | _ -> andThen (last scene w (Core i at t node)) (\(Last v step) -> Ok (left leaves v step))
+
+left : Bool -> Work -> Step -> Ended
+left leaves w step = match (if leaves then step else Same Nothing) with
+  | Call f xs -> Ended w (Jump f xs)
+  | Enter f xs -> Ended w (Leap f xs)
+  | _ -> match put w None step with
+    | Got v a -> Ended v (Give a)
+
+chosen : Scene -> Bool -> Work -> Core -> Core -> Core -> Result Text Ended
+chosen scene leaves w c a b = andThen (value scene w None c) (\(Got v x) -> andThen (tail scene leaves v a) (\(Ended u yes) -> andThen (tail scene leaves u b) (\(Ended z no) -> Ok (Ended z (Choose x yes no)))))
+
+-- A constructor fusion passes through is the matched value itself.
+matched : Scene -> Bool -> Work -> Nat -> Core -> List (Branch Core) -> Result Text Ended
+matched (Scene p here found (Plan oks errs calls pass)) leaves w i x bs =
+  let scene = Scene p here found (Plan oks errs calls pass)
+  andThen (value scene w None x) (\(Got v a) -> andThen (cases scene leaves v a bs Nil) (\(Cases u cs other) -> Ok (Ended u (Switch a cs (match mapGet pass i with
+    | Some _ -> Some (Give a)
+    | None -> other)))))
+
+cases : Scene -> Bool -> Work -> Atom -> List (Branch Core) -> List (Case Code) -> Result Text Cases
+cases (Scene (Facts s builds known texts fused) here found plan) leaves w a bs out =
+  let scene = Scene (Facts s builds known texts fused) here found plan
+  match bs with
+    | Nil -> Ok (Cases w (reversed out) None)
+    | Cons (Branch shape b) rest -> match tail scene leaves w b with
+      | Err e -> Err e
+      | Ok (Ended v code) -> match shape with
+        | Whole None -> Ok (Cases v (reversed out) (Some code))
+        | Whole (Some k) -> Ok (Cases v (reversed out) (Some (Do k (Same a) code)))
+        | Fields name fields -> match mapGet builds name with
+          | None -> Err ("no constructor " ++ name)
+          | Some (Built tag _) -> cases scene leaves v a rest (Cons (Case tag name fields code) out)
+
+-- ---------------------------------------------------------------- the program
+
+one : Facts -> Nat -> Function -> Plan -> Work -> Result Text Work
+one p i (Function name _ (Body params slotted core) found) plan (Work _ n _ made wraps) = match tail (Scene p name found plan) True (Work (length slotted 0) n Nil made wraps) core with
+  | Err e -> Err (name ++ ": " ++ e)
+  | Ok (Ended (Work _ next _ more wraps2) code) -> Ok (Work 0 next Nil (mapPut more i (Routine name params code)) wraps2)
+
+plain : Facts -> List Function -> Nat -> Work -> Result Text Work
+plain p fs i w = match fs with
+  | Nil -> Ok w
+  | Cons f rest -> match one p i f (Plan setEmpty setEmpty setEmpty mapEmpty) w with
+    | Err e -> Err e
+    | Ok v -> plain p rest (i + 1) v
+
+-- Whether run is the library's: only then has fusion made its argument the Result.
+ownRun : List Checked -> Bool
+ownRun cs = match cs with
+  | Nil -> False
+  | Cons (Checked name (Def _ _ _ (At file _ _)) _ _ _) rest -> if name == "run" then file == 0 else ownRun rest
+
+fusedOnes : Facts -> Map Nat Optimised -> Array Nat -> Nat -> Work -> Result Text Work
+fusedOnes p kept keys k w = match arrayAt keys k with
+  | None -> Ok w
+  | Some i -> match mapGet kept i with
+    | None -> fusedOnes p kept keys (k + 1) w
+    | Some (Optimised (Function name ids b found) plan) -> (
+      if skips p name then fusedOnes p kept keys (k + 1) w
+      else match one p i (Function name ids b found) plan w with
+        | Err e -> Err e
+        | Ok v -> fusedOnes p kept keys (k + 1) v)
+
+skips : Facts -> Text -> Bool
+skips (Facts _ _ _ _ fused) name = if fused then name == "run" else False
+
+-- The copies of the program's functions, and the same fused or why they are not.
+flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+flatten (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
+  let builds = families table (mapKeys table) 0 mapEmpty
+  let known = arities fs 0 mapEmpty
+  let texts = names fs 0 mapEmpty
+  let start = Work 0 (length fs 0) Nil mapEmpty mapEmpty
+  match (match result with
+    | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
+    | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
+    | Err e -> Err e
+    | Ok (Work _ n _ made _) -> Ok (Routines n made)
