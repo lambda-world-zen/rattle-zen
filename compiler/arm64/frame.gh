@@ -1,10 +1,11 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers. FP always points at the previous FP and LR.
-export (Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, finish)
+export (Encoded(..), Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, finish)
 import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26)
 
 -- Keep instructions in reverse order until all branch targets are known.
+data Encoded = Encoded Words Relocs
 data Code = Empty | Ins Instruction Code | Link Text Code | Invalid Text
 data Frame = Frame Nat Nat Nat Nat
 
@@ -106,14 +107,14 @@ count code n = match code with
   | Link _ rest -> count rest (n + 4)
   | _ -> n
 
-pack : Code -> Nat -> Words -> Relocs -> Result Text (Pair Words Relocs)
+pack : Code -> Nat -> Words -> Relocs -> Result Text Encoded
 pack code pos ws rs = match code with
   | Invalid why -> Err why
-  | Empty -> Ok (Pair ws rs)
+  | Empty -> Ok (Encoded ws rs)
   | Ins inst rest -> match encode inst with
     | Err why -> Err why
     | Ok w -> pack rest (pos - 4) (Word w ws) rs
   | Link name rest -> pack (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
 
-finish : Code -> Result Text (Pair Words Relocs)
+finish : Code -> Result Text Encoded
 finish code = pack code (count code 0) WEnd REnd
