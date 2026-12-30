@@ -1,6 +1,6 @@
 -- Gaucho's lexer in Gaucho: text to tokens, with NEWLINE, INDENT and DEDENT outside brackets. It gives what
 -- lex_file in lang/fork/gaucho/src/syntax.rs gives: the same tokens at the same places, the same refusals.
-export (lexFile, unescaped, lineEnd, nextLine)
+export (lexFile, unescaped, lineEnd, nextLine, inOrder)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (Two(..), code, piece, isDigit, startsName, inName, chars, charEnd, whiteWidth)
 
