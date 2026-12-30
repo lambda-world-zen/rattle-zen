@@ -224,11 +224,16 @@ nthPlace ps i = match ps with
 -- A word the relocation may patch: BRANCH26 on b or bl, PAGE21 on adrp, PAGEOFF12 on add immediate or a load or
 -- store with an unsigned offset.
 fits : Nat -> Nat -> Bool
-fits t w =
-  if t == 2 then (if nibble w 28 == 9 then nibble w 24 == 4 else (if nibble w 28 == 1 then nibble w 24 == 4 else False))
-  else if t == 3 then (if nibble w 24 == 0 then (if nibble w 28 == 9 then True else (if nibble w 28 == 11 then True else (if nibble w 28 == 13 then True else nibble w 28 == 15))) else False)
-  else if t == 4 then (if nibble w 24 == 1 then True else nibble w 24 == 9)
-  else False
+fits t w = if t == 2 then fitsBranch w else (if t == 3 then fitsPage w else (if t == 4 then fitsOff w else False))
+
+fitsBranch : Nat -> Bool
+fitsBranch w = if nibble w 24 == 4 then (if nibble w 28 == 9 then True else nibble w 28 == 1) else False
+
+fitsPage : Nat -> Bool
+fitsPage w = if nibble w 24 == 0 then (if nibble w 28 == 9 then True else (if nibble w 28 == 11 then True else (if nibble w 28 == 13 then True else nibble w 28 == 15))) else False
+
+fitsOff : Nat -> Bool
+fitsOff w = if nibble w 24 == 1 then True else nibble w 24 == 9
 
 wordAt : Words -> Nat -> Nat
 wordAt ws i = match ws with
@@ -238,22 +243,21 @@ wordAt ws i = match ws with
 relocProblem : Words -> Relocs -> Text
 relocProblem ws rs = match rs with
   | REnd -> ""
-  | RMore (Reloc o t n) rest ->
-    if wordCount ws * 4 < o + 4 then "relocation at " ++ showNat o ++ " past the end of its section"
-    else if alignUp o 4 == o then
-      (if fits t (wordAt ws (divNat o 4)) then relocProblem ws rest
-       else "relocation type " ++ showNat t ++ " at " ++ showNat o ++ " does not fit the instruction there")
-    else "relocation at " ++ showNat o ++ " off a 4-byte boundary"
+  | RMore (Reloc o t n) rest -> if wordCount ws * 4 < o + 4 then "relocation at " ++ showNat o ++ " past the end of its section" else (if alignUp o 4 == o then relocFits ws rest o t else "relocation at " ++ showNat o ++ " off a 4-byte boundary")
+
+relocFits : Words -> Relocs -> Nat -> Nat -> Text
+relocFits ws rest o t = if fits t (wordAt ws (divNat o 4)) then relocProblem ws rest else "relocation type " ++ showNat t ++ " at " ++ showNat o ++ " does not fit the instruction there"
 
 problem : Sects -> Labels -> Nat -> Text
 problem ss ls i = match ss with
   | SEnd -> labelProblem ls (i - 1)
-  | SMore (Sect g n al fl ws rs) rest ->
-    let p = relocProblem ws rs
-    if textByteLength p == 0 then
-      (if textByteLength n < 17 then (if textByteLength g < 17 then problem rest ls (i + 1) else "segment name " ++ g ++ " longer than 16 bytes")
-       else "section name " ++ n ++ " longer than 16 bytes")
-    else g ++ "," ++ n ++ ": " ++ p
+  | SMore (Sect g n al fl ws rs) rest -> sectProblem g n rest ls i (relocProblem ws rs)
+
+sectProblem : Text -> Text -> Sects -> Labels -> Nat -> Text -> Text
+sectProblem g n rest ls i p = if textByteLength p == 0 then nameProblem g n rest ls i else g ++ "," ++ n ++ ": " ++ p
+
+nameProblem : Text -> Text -> Sects -> Labels -> Nat -> Text
+nameProblem g n rest ls i = if textByteLength n < 17 then (if textByteLength g < 17 then problem rest ls (i + 1) else "segment name " ++ g ++ " longer than 16 bytes") else "section name " ++ n ++ " longer than 16 bytes"
 
 labelProblem : Labels -> Nat -> Text
 labelProblem ls nsect = match ls with
@@ -264,23 +268,22 @@ labelProblem ls nsect = match ls with
 place : Sects -> Nat -> Nat -> Layout
 place ss addr off = match ss with
   | SEnd -> Layout PEnd addr off
-  | SMore (Sect g n al fl ws rs) rest ->
-    let a = alignUp addr (pow2 al)
-    let o = alignUp off (pow2 al)
-    let size = 4 * wordCount ws
-    match place rest (a + size) (o + size) with
-      | Layout ps ea eo -> Layout (PMore (Place a o 0) ps) ea eo
+  | SMore (Sect g n al fl ws rs) rest -> placeOne rest (alignUp addr (pow2 al)) (alignUp off (pow2 al)) (4 * wordCount ws)
+
+placeOne : Sects -> Nat -> Nat -> Nat -> Layout
+placeOne rest a o size = match place rest (a + size) (o + size) with
+  | Layout ps ea eo -> Layout (PMore (Place a o 0) ps) ea eo
 
 relocPlace : Sects -> Places -> Nat -> Layout
 relocPlace ss ps off = match ss with
   | SEnd -> Layout PEnd 0 off
   | SMore (Sect g n al fl ws rs) rest -> match ps with
     | PEnd -> Layout PEnd 0 off
-    | PMore (Place a o r) prest ->
-      let at = alignUp off 4
-      let here = if relocCount rs == 0 then 0 else at
-      match relocPlace rest prest (at + 8 * relocCount rs) with
-        | Layout qs z eo -> Layout (PMore (Place a o here) qs) z eo
+    | PMore (Place a o r) prest -> relocPlaceOne rest prest a o (alignUp off 4) (relocCount rs)
+
+relocPlaceOne : Sects -> Places -> Nat -> Nat -> Nat -> Nat -> Layout
+relocPlaceOne rest prest a o at k = match relocPlace rest prest (at + 8 * k) with
+  | Layout qs z eo -> Layout (PMore (Place a o (if k == 0 then 0 else at)) qs) z eo
 
 firstOffset : Places -> Nat -> Nat
 firstOffset ps none = match ps with
@@ -294,8 +297,7 @@ sectHeaders ss ps acc = match ss with
   | SEnd -> acc
   | SMore (Sect g n al fl ws rs) rest -> match ps with
     | PEnd -> acc
-    | PMore (Place a o r) prest ->
-      sectHeaders rest prest (acc ++ field16 n ++ field16 g ++ le a 8 ++ le (4 * wordCount ws) 8 ++ le o 4 ++ le al 4 ++ le r 4 ++ le (relocCount rs) 4 ++ le fl 4 ++ zeros 12)
+    | PMore (Place a o r) prest -> sectHeaders rest prest (acc ++ field16 n ++ field16 g ++ le a 8 ++ le (4 * wordCount ws) 8 ++ le o 4 ++ le al 4 ++ le r 4 ++ le (relocCount rs) 4 ++ le fl 4 ++ zeros 12)
 
 wordsHex : Words -> Text -> Text
 wordsHex ws acc = match ws with
@@ -318,29 +320,30 @@ reversed rs acc = match rs with
 relocEntries : Relocs -> Names -> Text -> Text
 relocEntries rs order acc = match rs with
   | REnd -> acc
-  | RMore (Reloc o t n) rest ->
-    let pcrel = if t == 4 then 0 else 1
-    let info = indexOf n order 0 + pcrel * 16777216 + 2 * 33554432 + 134217728 + t * 268435456
-    relocEntries rest order (acc ++ le o 4 ++ le info 4)
+  | RMore (Reloc o t n) rest -> relocEntries rest order (acc ++ le o 4 ++ le (relocInfo order n t) 4)
+
+relocInfo : Names -> Text -> Nat -> Nat
+relocInfo order n t = indexOf n order 0 + (if t == 4 then 0 else 1) * 16777216 + 2 * 33554432 + 134217728 + t * 268435456
 
 relocations : Out -> Sects -> Places -> Names -> Out
 relocations out ss ps order = match ss with
   | SEnd -> out
   | SMore (Sect g n al fl ws rs) rest -> match ps with
     | PEnd -> out
-    | PMore (Place a o r) prest ->
-      relocations (if r == 0 then out else put (padTo out r) (relocEntries (reversed rs REnd) order "")) rest prest order
+    | PMore (Place a o r) prest -> relocations (if r == 0 then out else put (padTo out r) (relocEntries (reversed rs REnd) order "")) rest prest order
 
 symbols : Names -> Labels -> Places -> Nat -> Text -> Text
 symbols order ls ps strx acc = match order with
   | NEnd -> acc
-  | NMore n rest ->
-    let next = strx + textByteLength n + 1
-    match findLabel n ls with
-      | Label m s o g ->
-        if s == 0 then symbols rest ls ps next (acc ++ le strx 4 ++ "01" ++ "00" ++ "0000" ++ le 0 8)
-        else match nthPlace ps s with
-          | Place a fo r -> symbols rest ls ps next (acc ++ le strx 4 ++ (if g then "0f" else "0e") ++ le s 1 ++ "0000" ++ le (a + o) 8)
+  | NMore n rest -> symbolOne rest ls ps strx acc n
+
+symbolOne : Names -> Labels -> Places -> Nat -> Text -> Text -> Text
+symbolOne rest ls ps strx acc n = match findLabel n ls with
+  | Label m s o g -> symbols rest ls ps (strx + textByteLength n + 1) (acc ++ le strx 4 ++ (if s == 0 then "01" ++ "00" ++ "0000" ++ le 0 8 else defined g s (nthPlace ps s) o))
+
+defined : Bool -> Nat -> Place -> Nat -> Text
+defined g s pl o = match pl with
+  | Place a fo r -> (if g then "0f" else "0e") ++ le s 1 ++ "0000" ++ le (a + o) 8
 
 strings : Names -> Text -> Nat -> Out
 strings order acc n = match order with
@@ -350,9 +353,10 @@ strings order acc n = match order with
 -- The object, or the first reason it cannot be one.
 write : Obj -> Written
 write obj = match obj with
-  | Obj ss ls ->
-    let why = problem ss ls 1
-    if textByteLength why == 0 then Done (build ss ls) else Refused why
+  | Obj ss ls -> writeWhy ss ls (problem ss ls 1)
+
+writeWhy : Sects -> Labels -> Text -> Written
+writeWhy ss ls why = if textByteLength why == 0 then Done (build ss ls) else Refused why
 
 build : Sects -> Labels -> Text
 build ss ls =
@@ -364,25 +368,46 @@ build ss ls =
   let nsyms = count order
   let segSize = 72 + 80 * nsect
   let sizeofcmds = segSize + 24 + 24 + 80
-  match place ss 0 (32 + sizeofcmds) with
-    | Layout ps vmsize endOff ->
-      let segOff = firstOffset ps endOff
-      match relocPlace ss ps endOff with
-        | Layout qs z relEnd ->
-          let symoff = alignUp relEnd 8
-          match strings order "00" 1 with
-            | Out strHex strLen ->
-              let strSize = alignUp strLen 8
-              let stroff = symoff + 16 * nsyms
-              let nlocal = count locals
-              let nglobal = count globals
-              let header = le 4277009103 4 ++ le 16777228 4 ++ le 0 4 ++ le 1 4 ++ le 4 4 ++ le sizeofcmds 4 ++ le 8192 4 ++ le 0 4
-              let segment = le 25 4 ++ le segSize 4 ++ zeros 16 ++ le 0 8 ++ le vmsize 8 ++ le segOff 8 ++ le (endOff - segOff) 8 ++ le 7 4 ++ le 7 4 ++ le nsect 4 ++ le 0 4
-              let version = le 50 4 ++ le 24 4 ++ le 1 4 ++ le 720896 4 ++ le 0 4 ++ le 0 4
-              let symtab = le 2 4 ++ le 24 4 ++ le symoff 4 ++ le nsyms 4 ++ le stroff 4 ++ le strSize 4
-              let dysymtab = le 11 4 ++ le 80 4 ++ le 0 4 ++ le nlocal 4 ++ le nlocal 4 ++ le nglobal 4 ++ le (nlocal + nglobal) 4 ++ le (count undef) 4 ++ zeros 48
-              let start = Out "" 0
-              let head = put start (header ++ segment ++ sectHeaders ss qs "" ++ version ++ symtab ++ dysymtab)
-              let body = relocations (contents head ss qs) ss qs order
-              match put (padTo body symoff) (symbols order ls qs 1 "") with
-                | Out t n -> t ++ strHex ++ zeros (strSize - strLen)
+  let lay = place ss 0 (32 + sizeofcmds)
+  let ps = lPlaces lay
+  let vmsize = lAddr lay
+  let endOff = lOff lay
+  let segOff = firstOffset ps endOff
+  let qs = lPlaces (relocPlace ss ps endOff)
+  let relEnd = lOff (relocPlace ss ps endOff)
+  let symoff = alignUp relEnd 8
+  let strs = strings order "00" 1
+  let strHex = outText strs
+  let strLen = outLen strs
+  let strSize = alignUp strLen 8
+  let stroff = symoff + 16 * nsyms
+  let nlocal = count locals
+  let nglobal = count globals
+  let header = le 4277009103 4 ++ le 16777228 4 ++ le 0 4 ++ le 1 4 ++ le 4 4 ++ le sizeofcmds 4 ++ le 8192 4 ++ le 0 4
+  let segment = le 25 4 ++ le segSize 4 ++ zeros 16 ++ le 0 8 ++ le vmsize 8 ++ le segOff 8 ++ le (endOff - segOff) 8 ++ le 7 4 ++ le 7 4 ++ le nsect 4 ++ le 0 4
+  let version = le 50 4 ++ le 24 4 ++ le 1 4 ++ le 720896 4 ++ le 0 4 ++ le 0 4
+  let symtab = le 2 4 ++ le 24 4 ++ le symoff 4 ++ le nsyms 4 ++ le stroff 4 ++ le strSize 4
+  let dysymtab = le 11 4 ++ le 80 4 ++ le 0 4 ++ le nlocal 4 ++ le nlocal 4 ++ le nglobal 4 ++ le (nlocal + nglobal) 4 ++ le (count undef) 4 ++ zeros 48
+  let head = put (Out "" 0) (header ++ segment ++ sectHeaders ss qs "" ++ version ++ symtab ++ dysymtab)
+  let body = relocations (contents head ss qs) ss qs order
+  outText (put (padTo body symoff) (symbols order ls qs 1 "")) ++ strHex ++ zeros (strSize - strLen)
+
+lPlaces : Layout -> Places
+lPlaces l = match l with
+  | Layout ps a o -> ps
+
+lAddr : Layout -> Nat
+lAddr l = match l with
+  | Layout ps a o -> a
+
+lOff : Layout -> Nat
+lOff l = match l with
+  | Layout ps a o -> o
+
+outText : Out -> Text
+outText x = match x with
+  | Out t n -> t
+
+outLen : Out -> Nat
+outLen x = match x with
+  | Out t n -> n
