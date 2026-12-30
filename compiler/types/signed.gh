@@ -1,0 +1,60 @@
+export (Checked(..), Bodies(..), checkSigned, checkMain)
+import syntax.tree (List(..), reversed, Def(..))
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution(..), TypeTerm(..), resolve)
+import types.schemes (Poly(..))
+import types.globals (Globals(..))
+import types.instances (Implementation(..), Dictionary(..), Instances(..), dictionaryKey)
+import types.typed (Inferred(..), Work(..), Pending(..), Typed(..))
+import types.infer (Context(..))
+import types.definition (checkDefinition)
+
+-- Node numbers are local to a body. Keep the corresponding evidence and
+-- type arguments with that tree, but thread one substitution through all bodies.
+data Checked = Checked Text Def Poly Typed Pending
+data Bodies = Bodies Solution (List Checked)
+
+checkOne : Context -> Instances -> Bodies -> Text -> Def -> Poly -> Result Refusal Bodies
+checkOne ctx dicts (Bodies s acc) label d poly = match checkDefinition ctx dicts s label d poly with
+  | Err e -> Err e
+  | Ok (Inferred (Work next _ pending) body) -> Ok (Bodies next (Cons (Checked label d poly body pending) acc))
+
+members : Context -> Instances -> Text -> List Implementation -> Bodies -> Result Refusal Bodies
+members ctx dicts key Nil state = Ok state
+members ctx dicts key (Cons (Implementation (Def name ps x at) poly) rest) state = match checkOne ctx dicts state (key ++ "." ++ name) (Def name ps x at) poly with
+  | Err e -> Err e
+  | Ok next -> members ctx dicts key rest next
+
+dictionaries : Context -> Instances -> List Dictionary -> Bodies -> Result Refusal Bodies
+dictionaries ctx dicts Nil (Bodies s acc) = Ok (Bodies s (reversed acc))
+dictionaries ctx dicts (Cons (Dictionary _ cls h _ _ ms _) rest) state = match members ctx dicts (dictionaryKey cls h) ms state with
+  | Err e -> Err e
+  | Ok next -> dictionaries ctx dicts rest next
+
+ordinary : Context -> Instances -> Set Text -> Map Text Poly -> List Def -> Bodies -> Result Refusal Bodies
+ordinary ctx (Instances ks n index ordered) unsigned polys Nil state = dictionaries ctx (Instances ks n index ordered) ordered state
+ordinary ctx dicts unsigned polys (Cons (Def name ps x at) rest) state =
+  if setHas unsigned name then ordinary ctx dicts unsigned polys rest state else match mapGet polys name with
+    | None -> Err (Refusal at (name ++ " needs a signature"))
+    | Some poly -> match checkOne ctx dicts state name (Def name ps x at) poly with
+      | Err e -> Err e
+      | Ok next -> ordinary ctx dicts unsigned polys rest next
+
+checkSigned : Context -> Instances -> Set Text -> Solution -> Result Refusal Bodies
+checkSigned (Context table (Globals classes defs polys) a b library) dicts unsigned s =
+  ordinary (Context table (Globals classes defs polys) a b library) dicts unsigned polys defs (Bodies s Nil)
+
+-- The seed checks recursive growth before checking the entry point.
+entry : List Def -> Map Text Poly -> Solution -> Result Refusal Unit
+entry Nil polys s = Err (Refusal (At 0 0 0) "a program needs main : Unit ->{Console} Unit")
+entry (Cons (Def "main" _ _ at) _) polys s =
+  let bad = Err (Refusal at "main : Unit ->{Console} Unit or main : Unit -> Unit")
+  match mapGet polys "main" with
+    | Some (Poly Nil _ t _) -> match resolve s t with
+      | Apply (Apply (Apply (Con "->") _) (Con "Unit")) (Con "Unit") -> Ok ()
+      | _ -> bad
+    | _ -> bad
+entry (Cons _ rest) polys s = entry rest polys s
+
+checkMain : Globals -> Solution -> Result Refusal Unit
+checkMain (Globals _ defs polys) s = entry defs polys s
