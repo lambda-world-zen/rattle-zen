@@ -23,7 +23,7 @@ bindArgs label s original (Cons (Pat at form) rest) (Bound scope current row) = 
       if setHas names name then Err (Refusal at ("parameter " ++ name ++ " is named twice")) else bindArgs label s original rest (Bound (bindLocal scope name arg) result effect)
   | _ -> Err (Refusal at (label ++ " takes more parameters than its type " ++ showType s original ++ " allows"))
 
-parameterName : PatForm -> Text
+parameterName : PatForm Pat -> Text
 parameterName (PVar name) = name
 parameterName _ = "_"
 
