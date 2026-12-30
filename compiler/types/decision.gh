@@ -1,0 +1,87 @@
+export (Action(..), Emitted(..), decisionTree)
+import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.patterns (Index(..), Entry(..))
+import types.matrix (Case(..), Test(..), Node(..), Decision(..), MatchError(..), compile)
+import types.resolve (Binder(..), Plan(..))
+import types.rows (Rows(..))
+import types.branches (Fields(..), pathName, roots, fieldsOf, bindArm, literalBranch, constructorBranch)
+
+data Action = Action (Option Expr) Expr
+data Emitted = Emitted Expr Nat
+data Tree = Tree At Index (Map Nat Binder) (Array Action) (Array Node)
+data Subject = Subject Text Text (Map Text Text)
+
+indexed : List a -> Array a -> Array a
+indexed Nil a = a
+indexed (Cons x xs) a = indexed xs (arrayPush a x)
+
+decisionTree : Index -> Rows -> List Text -> List Action -> At -> Nat -> Result Refusal Emitted
+decisionTree index (Rows (Plan _ names _ conflict) rows) args actions at fresh = match conflict with
+  | Some e -> Err e
+  | None -> match index with
+    | Index table _ _ -> match compile table rows with
+      | Err Mixed -> Err (Refusal at "one column mixes constructors and literals")
+      | Err _ -> Err (Refusal at "invalid resolved pattern")
+      | Ok (Decision nodes root) -> emit (Tree at index names (indexed actions arrayEmpty) (indexed nodes arrayEmpty)) root (roots args 0 mapEmpty) fresh
+
+emit : Tree -> Nat -> Map Text Text -> Nat -> Result Refusal Emitted
+emit tree id paths fresh = match tree with
+  | Tree at _ names actions nodes -> match arrayAt nodes id with
+    | None -> Err (Refusal at "invalid resolved pattern")
+    | Some Fail -> Err (Refusal at "internal: a case reached no arm after the coverage check")
+    | Some (ArmAt row binds _ next) -> match arrayAt actions row with
+      | None -> Err (Refusal at "invalid resolved pattern")
+      | Some (Action guard body) -> match bindArm at names paths binds body with
+        | Err e -> Err e
+        | Ok yes -> match guard with
+          | None -> Ok (Emitted yes fresh)
+          | Some (Expr w form) -> match bindArm at names paths binds (Expr w form) with
+            | Err e -> Err e
+            | Ok cond -> match emit tree next paths fresh with
+              | Err e -> Err e
+              | Ok (Emitted rest end) -> Ok (Emitted (Expr w (EIf cond yes rest)) end)
+    | Some (Switch path cases fallback) -> match mapGet paths (pathName path "") with
+      | None -> Err (Refusal at "invalid resolved pattern")
+      | Some name -> match cases with
+        | Cons (Case (TestLit _) _) _ -> match fallback with
+          | None -> Err (Refusal at "missing default branch")
+          | Some child -> match emit tree child paths fresh with
+            | Err e -> Err e
+            | Ok out -> literals tree name paths (reversed cases) out
+        | _ -> constructors tree (Subject name (pathName path "") paths) cases fallback "" Nil fresh
+
+-- Literal tests are folded from the last arm to the first, after the default.
+literals : Tree -> Text -> Map Text Text -> List Case -> Emitted -> Result Refusal Emitted
+literals _ _ _ Nil out = Ok out
+literals tree name paths (Cons (Case test child) rest) (Emitted no fresh) = match tree with
+  | Tree at _ _ _ _ -> match test with
+    | TestCon _ -> Err (Refusal at "invalid resolved pattern")
+    | TestLit value -> match emit tree child paths fresh with
+      | Err e -> Err e
+      | Ok (Emitted yes end) -> literals tree name paths rest (Emitted (literalBranch at name value yes no) end)
+
+finish : At -> Text -> Text -> List (Arm Expr) -> Nat -> Result Refusal Emitted
+finish at name ty arms fresh = match constructorBranch at name ty (reversed arms) with
+  | Err e -> Err e
+  | Ok out -> Ok (Emitted out fresh)
+
+-- Only the fresh counter escapes a child. Sibling arms see the parent paths.
+constructors : Tree -> Subject -> List Case -> Option Nat -> Text -> List (Arm Expr) -> Nat -> Result Refusal Emitted
+constructors tree subject cases fallback ty arms fresh = match tree with
+  | Tree at (Index _ names entries) _ _ _ -> match subject with
+    | Subject name key paths -> match cases with
+      | Nil -> match fallback with
+        | None -> finish at name ty arms fresh
+        | Some child -> match emit tree child paths fresh with
+          | Err e -> Err e
+          | Ok (Emitted body end) -> finish at name ty (Cons (Arm (Pat at (PVar "_")) None body) arms) end
+      | Cons (Case (TestLit _) _) _ -> Err (Refusal at "invalid resolved pattern")
+      | Cons (Case (TestCon id) child) rest -> match mapGet names id with
+        | None -> Err (Refusal at "invalid resolved pattern")
+        | Some c -> match mapGet entries c with
+          | None -> Err (Refusal at "invalid resolved pattern")
+          | Some (Entry _ family width) -> match fieldsOf at key width 0 (Fields Nil paths fresh) with
+            | Fields fields scope next -> match emit tree child scope next with
+              | Err e -> Err e
+              | Ok (Emitted body end) -> constructors tree subject rest fallback family (Cons (Arm (Pat at (PCon c fields)) None body) arms) end
