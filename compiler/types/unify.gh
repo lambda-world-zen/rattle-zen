@@ -1,0 +1,105 @@
+-- Function types are applications of (->) to a row, an input and an output.
+-- Using that representation throughout lets a higher-kinded variable unify
+-- with a partially applied arrow in exactly the same way as with Result e.
+export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, resolve, solve)
+import syntax.tree (List(..))
+
+data TypeTerm = Meta Nat | Rigid Nat Text | Con Text | Apply TypeTerm TypeTerm
+data Solution = Solution Nat (Map Nat TypeTerm)
+data Fresh = Fresh Solution TypeTerm
+data Equation = Equal TypeTerm TypeTerm
+
+emptySolution : Solution
+emptySolution = Solution 0 mapEmpty
+
+newMeta : Solution -> Fresh
+newMeta (Solution n sub) = Fresh (Solution (n + 1) sub) (Meta n)
+
+functionType : TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm
+functionType a b row = Apply (Apply (Apply (Con "->") row) a) b
+
+walk : Solution -> TypeTerm -> TypeTerm
+walk state t = match t with
+  | Meta n -> match state with
+    | Solution _ sub -> match mapGet sub n with
+      | None -> t
+      | Some found -> walk state found
+  | _ -> t
+
+resolve : Solution -> TypeTerm -> TypeTerm
+resolve state t = match walk state t with
+  | Apply f a -> Apply (resolve state f) (resolve state a)
+  | other -> other
+
+occurs : Solution -> Nat -> TypeTerm -> Bool
+occurs state n t = match walk state t with
+  | Meta m -> m == n
+  | Apply f a -> if occurs state n f then True else occurs state n a
+  | _ -> False
+
+tracked : Text -> Bool
+tracked label = match label with
+  | "Console" -> True
+  | "Files" -> True
+  | "Grant" -> True
+  | "Process" -> True
+  | _ -> False
+
+rowEnd : Solution -> TypeTerm -> TypeTerm
+rowEnd state row = match walk state row with
+  | Apply _ rest -> rowEnd state rest
+  | other -> other
+
+sharedTail : Solution -> TypeTerm -> TypeTerm -> Bool
+sharedTail state a b = match rowEnd state a with
+  | Meta n -> match rowEnd state b with
+    | Meta m -> n == m
+    | _ -> False
+  | _ -> False
+
+exchange : Solution -> Text -> Text -> TypeTerm -> TypeTerm -> Bool
+exchange state x y a b =
+  if x == y then False
+  else if tracked x then (if tracked y then (if sharedTail state a b then False else True) else False)
+  else False
+
+solve : Solution -> TypeTerm -> TypeTerm -> Option Solution
+solve state a b = loop state (Cons (Equal a b) Nil)
+
+loop : Solution -> List Equation -> Option Solution
+loop state todo = match todo with
+  | Nil -> Some state
+  | Cons (Equal a b) rest -> equate state (walk state a) (walk state b) rest
+
+linkMeta : Solution -> Nat -> TypeTerm -> List Equation -> Option Solution
+linkMeta state n t rest = if occurs state n t then None else match state with
+  | Solution count sub -> loop (Solution count (mapPut sub n t)) rest
+
+equate : Solution -> TypeTerm -> TypeTerm -> List Equation -> Option Solution
+equate state a b rest = match b with
+  | Meta n -> match a with
+    | Meta m -> if n == m then loop state rest else linkMeta state n a rest
+    | _ -> linkMeta state n a rest
+  | _ -> match a with
+    | Meta m -> linkMeta state m b rest
+    | Con x -> match b with
+      | Con y -> if x == y then loop state rest else None
+      | _ -> None
+    | Rigid x _ -> match b with
+      | Rigid y _ -> if x == y then loop state rest else None
+      | _ -> None
+    | Apply f u -> match b with
+      | Apply g v -> applied state (walk state f) u (walk state g) v rest
+      | _ -> None
+
+-- Distinct tracked abilities can be exchanged over a fresh shared rest.
+-- With an already shared open tail this would construct an infinite row.
+applied : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> List Equation -> Option Solution
+applied state f u g v rest =
+  let normal = Cons (Equal u v) (Cons (Equal f g) rest)
+  match f with
+    | Con x -> match g with
+      | Con y -> if exchange state x y u v then (match newMeta state with
+        | Fresh next tail -> loop next (Cons (Equal v (Apply f tail)) (Cons (Equal u (Apply g tail)) rest))) else loop state normal
+      | _ -> loop state normal
+    | _ -> loop state normal
