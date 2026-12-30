@@ -1,0 +1,66 @@
+-- Flat slots may be sparse, especially in a lifted lambda. Assign incoming
+-- arguments in ABI order, then one home per distinct binder in this routine.
+-- The flat checker establishes that every read has a dominating definition.
+export (Homes(..), homes, countArgs)
+import syntax.tree (List(..))
+import arm64.steps (Routine(..), Code(..), Step(..), Case(..))
+import arm64.frame (Frame, frame)
+
+data Homes = Homes Frame Nat (Map Nat Nat)
+data Scan = Scan (Map Nat Nat) Nat
+
+countArgs : List a -> Nat
+countArgs xs = countFrom xs 0
+
+countFrom : List a -> Nat -> Nat
+countFrom xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> countFrom rest (n + 1)
+
+reserve : Nat -> Scan -> Scan
+reserve n (Scan table peak) = Scan table (if peak < n then n else peak)
+
+place : Nat -> Scan -> Scan
+place s (Scan table peak) = match mapGet table s with
+  | Some _ -> Scan table peak
+  | None -> Scan (mapPut table s (mapLength table)) peak
+
+params : List Nat -> Scan -> Scan
+params xs acc = match xs with
+  | Nil -> acc
+  | Cons s rest -> params rest (place s acc)
+
+fields : List (Option Nat) -> Scan -> Scan
+fields xs acc = match xs with
+  | Nil -> acc
+  | Cons None rest -> fields rest acc
+  | Cons (Some s) rest -> fields rest (place s acc)
+
+calls : Step -> Scan -> Scan
+calls step acc = match step with
+  | Call _ xs -> reserve (countArgs xs) acc
+  | Native _ xs -> reserve (countArgs xs) acc
+  | _ -> acc
+
+scan : Code -> Scan -> Scan
+scan code acc = match code with
+  | Give _ -> acc
+  | Jump _ xs -> reserve (countArgs xs) acc
+  | Leap _ _ -> acc
+  | Do s step next -> scan next (place s (calls step acc))
+  | Join s first next -> scan next (place s (scan first acc))
+  | Choose _ yes no -> scan no (scan yes acc)
+  | Switch _ arms other -> branches arms other acc
+
+branches : List (Case Code) -> Option Code -> Scan -> Scan
+branches arms other acc = match arms with
+  | Cons (Case _ _ xs body) rest -> branches rest other (scan body (fields xs acc))
+  | Nil -> match other with
+    | None -> acc
+    | Some body -> scan body acc
+
+homes : Routine -> Result Text Homes
+homes (Routine _ args body) = match scan body (params args (Scan mapEmpty 0)) with
+  | Scan table peak -> match frame (mapLength table) peak with
+    | Err why -> Err why
+    | Ok f -> Ok (Homes f (countArgs args) table)

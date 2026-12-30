@@ -1,0 +1,26 @@
+-- What the back end reads: a program as numbered routines of flat steps. Every argument is a slot or a constant,
+-- each slot is written once, and what is evaluated first is written first. No lambda is left inside another
+-- routine: a closure is a routine's number and the first of its slots, already filled.
+export (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import syntax.tree (List(..))
+
+data Atom = Slot Nat | Number Nat | Truth Bool | Nothing | Words Text
+
+-- Native names an operation of the runtime, with the type it works on where that decides it: == Nat, print Text.
+-- Call gives a routine all its slots, Close the first few. Enter gives a closure more, in order: it may ask for
+-- fewer and answer with a function that takes the rest, or still wait.
+data Step = Same Atom | Make Nat Text (List Atom) | Native Text (List Atom) | Call Nat (List Atom) | Close Nat (List Atom) | Enter Atom (List Atom)
+
+-- Join runs the first code, whose Give fills the slot, then the second. Jump and Leap are Call and Enter as the
+-- last act of a routine: its frame is gone before they start. They never stand in the first code of a Join.
+data Code = Give Atom | Do Nat Step Code | Join Nat Code Code | Jump Nat (List Atom) | Leap Atom (List Atom) | Choose Atom Code Code | Switch Atom (List (Case Code)) (Option Code)
+
+-- A constructor's number and name, the slot of each field that is used, and the code. It takes the code as a
+-- parameter because the seed builds no two types that contain each other.
+data Case c = Case Nat Text (List (Option Nat)) c
+
+-- Its name, the slots it is given, what it does.
+data Routine = Routine Text (List Nat) Code
+
+-- Routine 0 is main. The number is one past the highest.
+data Routines = Routines Nat (Map Nat Routine)
