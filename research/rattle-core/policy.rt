@@ -1,0 +1,62 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+// Port of the pure decisions in grant.rs and doors.rs. Paths arrive already
+// canonical from the host, which retains filesystem and socket authority.
+// include grant read
+fn covers(parent: &str, child: &str) -> bool {
+    parent == "/" || parent == child ||
+        (child.starts_with(parent) && child.as_bytes()[parent.len()] == b'/')
+}
+// include grant
+fn separate(a: &str, b: &str) -> bool {
+    !covers(a, b) && !covers(b, a)
+}
+fn folder(p: &str) -> bool {
+    p.starts_with('/') && p.split('/').filter(|s| !s.is_empty()).count() >= 3
+}
+fn grant(work: &str, scratch: &str, config: &str) -> bool {
+    folder(work) && folder(scratch) && config.starts_with('/') &&
+        separate(work, scratch) && separate(work, config) && separate(config, scratch)
+}
+// include read
+fn extra_read(own: bool, path: &str, work: &str, scratch: &str, config: &str) -> bool {
+    own && path.starts_with('/') && !covers(path, work) &&
+        !covers(path, scratch) && !covers(path, config)
+}
+// include all
+fn answer(kind: &str, arg: &str) -> String {
+// include read
+    let work = "/srv/team/one";
+// include grant read
+    let scratch = "/tmp/zen/one";
+    let config = "/home/worker/.codex";
+// include all
+    match kind {
+// include cli
+        "cli" => (arg == "claude" || arg == "codex").to_string(),
+// include grant
+        "grant" => grant(arg, scratch, config).to_string(),
+// include read
+        "read" => extra_read(true, arg, work, scratch, config).to_string(),
+// include project
+        "project" => arg.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect(),
+// include socket
+        "socket" => match arg.parse::<u16>() {
+            Ok(port) => format!("/run/zen-door-{}", port),
+            Err(_) => String::from("invalid"),
+        },
+// include all
+        _ => String::from("invalid"),
+    }
+}
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let n = args[2].parse::<usize>().unwrap();
+    let mut total = 0usize;
+    for i in 0..n {
+        let value = answer(&args[1], &args[3+i%(args.len()-3)]);
+        if i < args.len()-3 { println!("{}", value); }
+        total += value.len();
+    }
+    println!("{}", total);
+}

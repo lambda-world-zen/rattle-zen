@@ -1,0 +1,6 @@
+#!/bin/bash
+# Always request a native link, even for a one-line edit.
+set -euo pipefail
+dir=$(cd "$(dirname "$0")" && pwd -P)
+export ZEN_SCRATCH=${RATTLE_CACHE:-"$dir/cache"}
+exec python3 "$dir/mac-cache.py" "${RATTLE_KIT:-$dir/rattle-aarch64-macos}" "$@"

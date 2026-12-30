@@ -1,0 +1,37 @@
+--- compiler/cli/rattle/src/build/executable.rt
++++ compiler/cli/rattle/src/build/executable.rt
+@@ -57,6 +57,10 @@
+         arguments: &Arguments<'_>,
+         pool: &Pool,
+     ) -> Result<(), String> {
++        // Patching writes an x86-64 Linux file, so other targets link it whole, as a fresh build does.
++        if arguments.apple.is_some() || arguments.is_arm64 || arguments.target_os == driver::TargetOs::Windows {
++            return self.link_whole(objects, arguments, pool);
++        }
+         self.check_needs_no_image(&objects)?;
+ 
+         let mut program = match self.take_patchable() {
+@@ -74,6 +78,23 @@
+         Ok(())
+     }
+ 
++    /// Links copies of the objects, which share their definitions, with the target's own linker.
++    #[never_panics]
++    #[unconfined]
++    fn link_whole(
++        &mut self,
++        objects: Vec<Arc<Object>>,
++        arguments: &Arguments<'_>,
++        pool: &Pool,
++    ) -> Result<(), String> {
++        let mut inputs = Vec::new();
++        for it in &objects {
++            inputs.push(cli::stored::Input::Loaded(Object::from_batches(it.batches().to_vec(), it.imports().to_vec())));
++        }
++        self.clean_up()?;
++        target_steps::link_inputs(arguments, inputs, &[], pool)
++    }
++
+     #[never_panics]
+     #[unconfined]
+     pub fn clean_up(&self) -> Result<(), String> {
