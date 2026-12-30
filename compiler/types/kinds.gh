@@ -54,8 +54,8 @@ bindKind state n k = if occurs state n k then None else Some (assign state n k)
 -- A failed second equation discards the first equation's substitution too.
 solveKind : Kinds -> K -> K -> Option Kinds
 solveKind state left right =
-  let a = walkKind state left in
-  let b = walkKind state right in
+  let a = walkKind state left
+  let b = walkKind state right
   match b with
     | Unknown n -> match a with
       | Unknown m -> if n == m then Some state else bindKind state n a
@@ -97,7 +97,7 @@ showArgument (Ty at form) = match form with
 
 kindOf : Kinds -> Scope -> Ty -> Result Refusal Inferred
 kindOf state (Scope names locals) (Ty at form) =
-  let scope = Scope names locals in
+  let scope = Scope names locals
   match form with
     | TCon name -> match mapGet names name with
       | None -> Err (Refusal at ("unknown type " ++ name))
