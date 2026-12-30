@@ -16,9 +16,9 @@ filesOf : List SourceFile -> Sources -> Sources
 filesOf files (Sources std infer names) = match files with
   | Nil -> Sources std infer names
   | Cons (SourceFile path _ library) rest -> (
-    let i = arrayLength names
-    let n = bytesLength (textBytes path)
-    let gh = if n < 3 then False else piece (textBytes path) (n - 3) n == ".gh"
+    let i = arrayLength names in
+    let n = bytesLength (textBytes path) in
+    let gh = if n < 3 then False else piece (textBytes path) (n - 3) n == ".gh" in
     filesOf rest (Sources (if library then setPut std i else std) (if gh then setPut infer i else infer) (arrayPush names path)))
 
 reason : Array Text -> Refusal -> Text
