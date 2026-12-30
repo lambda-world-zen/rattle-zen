@@ -108,7 +108,7 @@ kindOf state (Scope names locals) (Ty at form) =
         | Inferred updated _ k -> Ok (Inferred updated (Scope names (mapPut locals name k)) k)
     | TApp f a -> match kindOf state scope f with
       | Err e -> Err e
-      | Ok (Inferred s env fk) -> match kindOf s env a with
+      | Ok (Inferred s localScope fk) -> match kindOf s localScope a with
         | Err e -> Err e
         | Ok (Inferred t ctx ak) -> match freshKind t ctx with
           | Inferred next _ k -> match requireKind next (Arrow ak k) fk at (showTy f) with
@@ -116,11 +116,11 @@ kindOf state (Scope names locals) (Ty at form) =
             | Ok solved -> Ok (Inferred solved ctx k)
     | TFun a b _ -> match valueKind state scope at a with
       | Err e -> Err e
-      | Ok (Inferred s env _) -> valueKind s env at b
+      | Ok (Inferred s localScope _) -> valueKind s localScope at b
 
 valueKind : Kinds -> Scope -> At -> Ty -> Result Refusal Inferred
 valueKind state scope at ty = match kindOf state scope ty with
   | Err e -> Err e
-  | Ok (Inferred s env k) -> match requireKind s Star k at (showTy ty) with
+  | Ok (Inferred s localScope k) -> match requireKind s Star k at (showTy ty) with
     | Err e -> Err e
-    | Ok solved -> Ok (Inferred solved env Star)
+    | Ok solved -> Ok (Inferred solved localScope Star)
