@@ -12,8 +12,8 @@ import syntax.rename (rename, ctorKey)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
 
 data Module = Module Nat Text Bool Header (List Decl)
-data Index = Index Text (Set Text) Nat Bool
-data Context = Context Text Text (Set Text) Nat
+data Index = Index Text (Map Text Nat) Nat Bool
+data Context = Context Text Text (Set Nat) Nat
 data Local = Local Module (Map Text Text)
 
 -- A main signature alone introduces a block. Synthetic tokens point at its first line.
@@ -45,7 +45,7 @@ closeBlock at ts prev = match ts with
   | Next t rest -> closeBlock at rest (Next t prev)
 
 parseFiles : List SourceFile -> Result Refusal (List Decl)
-parseFiles files = readAll files files (Index "" setEmpty 0 False) Nil
+parseFiles files = readAll files files (Index "" mapEmpty 0 False) Nil
 
 readAll : List SourceFile -> List SourceFile -> Index -> List Module -> Result Refusal (List Decl)
 readAll files remaining index done = match index with
@@ -61,7 +61,7 @@ readAll files remaining index done = match index with
             | Err e -> Err e
             | Ok ds -> (
               let dir = if standIn path then root else folder path in
-              let next = Index dir (if lib then paths else setPut paths path) (i + 1) (if active then True else 0 < lines) in
+              let next = Index dir (if lib then paths else remember paths path i) (i + 1) (if active then True else 0 < lines) in
               readAll files rest next (Cons (Module i path lib h ds) done)))
 
 flatten : List Module -> List Decl -> List Decl
@@ -74,17 +74,24 @@ prepend ds out = match ds with
   | Nil -> out
   | Cons d rest -> prepend rest (Cons d out)
 
-dependencies : List SourceFile -> Text -> Set Text -> Nat -> List Module -> Result Refusal (List Decl)
+-- A caller supplying buffers directly may repeat a path. Imports refer to its first file.
+remember : Map Text Nat -> Text -> Nat -> Map Text Nat
+remember paths path index = match mapGet paths path with
+  | None -> mapPut paths path index
+  | Some earlier -> paths
+
+dependencies : List SourceFile -> Text -> Map Text Nat -> Nat -> List Module -> Result Refusal (List Decl)
 dependencies files root paths count modules = match required root paths modules Nil setEmpty with
   | Err e -> Err e
   | Ok used -> locals (Context root (prefix files) used count) modules (Members mapEmpty) Nil Nil
 
-required : Text -> Set Text -> List Module -> List Import -> Set Text -> Result Refusal (Set Text)
+required : Text -> Map Text Nat -> List Module -> List Import -> Set Nat -> Result Refusal (Set Nat)
 required root paths modules imports used = match imports with
   | Cons (Import at n xs) rest -> (
     let path = pathOf root n in
-    if setHas paths path then required root paths modules rest (setPut used path)
-    else Err (Refusal at ("no module " ++ n ++ ": there is no readable file " ++ path)))
+    match mapGet paths path with
+      | Some index -> required root paths modules rest (setPut used index)
+      | None -> Err (Refusal at ("no module " ++ n ++ ": there is no readable file " ++ path)))
   | Nil -> match modules with
     | Nil -> Ok used
     | Cons (Module i path lib (Header ex ims lines start) ds) rest -> required root paths rest ims used
@@ -94,7 +101,7 @@ locals ctx modules ms opened done = match ctx with
   | Context root pre used count -> match modules with
     | Nil -> resolve ctx ms opened (reversed done) mapEmpty Nil
     | Cons (Module i path lib h ds) rest -> (
-      let imported = setHas used path in
+      let imported = setHas used i in
       let expose = if imported then False else standIn path == False in
       let own = Own mapEmpty ms opened in
       match (if lib then own else addOwn (declared ds) (if imported then Some i else None) pre expose own) with
@@ -111,14 +118,9 @@ resolve ctx ms opened todo scopes out = match ctx with
         | Ok ns -> match checkExports ms ns (match ex with | None -> Nil | Some xs -> xs) with
           | Err e -> Err e
           | Ok u -> (
-            let visible = if setHas used path then hide pre count opened ns else ns in
-            let next = if setHas used path then putFirst scopes path (Scope ex ns) else scopes in
+            let visible = if setHas used i then hide pre count opened ns else ns in
+            let next = if setHas used i then mapPut scopes path (Scope ex ns) else scopes in
             resolve ctx ms opened rest next (prepend (rename visible ds) out)))
-
-putFirst : Map Text Scope -> Text -> Scope -> Map Text Scope
-putFirst scopes path scope = match mapGet scopes path with
-  | None -> mapPut scopes path scope
-  | Some old -> scopes
 
 hide : Text -> Nat -> List Text -> Map Text Text -> Map Text Text
 hide pre count names ns = match names with
