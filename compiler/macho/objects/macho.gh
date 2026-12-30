@@ -49,15 +49,29 @@ natOr r = match r with
   | Ok n -> n
   | Err e -> 0
 
+-- The frozen seed cannot lower maps in a program that calls type class methods.
+-- Use concrete U64 primitives so the ARM64 label map can share this writer.
 u64Of : Nat -> Result NumberError U64
-u64Of k = fromNat k
+u64Of k = u64FromNat k
 
 -- Bits s to s+3 of x.
 nibble : Nat -> Nat -> Nat
-nibble x s = natOr (bind (u64Of x) (\v -> bind (shiftRight v s) (\y -> bind (u64Of 15) (\m -> toNat (bitAnd y m)))))
+nibble x s = match u64Of x with
+  | Err _ -> 0
+  | Ok v -> match u64ShiftRight v s with
+    | Err _ -> 0
+    | Ok y -> match u64Of 15 with
+      | Err _ -> 0
+      | Ok m -> natOr (u64ToNat (u64BitAnd y m))
 
 divNat : Nat -> Nat -> Nat
-divNat n d = natOr (bind (u64Of n) (\v -> bind (u64Of d) (\e -> bind (divide v e) (\q -> toNat q))))
+divNat n d = match u64Of n with
+  | Err _ -> 0
+  | Ok v -> match u64Of d with
+    | Err _ -> 0
+    | Ok e -> match u64Divide v e with
+      | Err _ -> 0
+      | Ok q -> natOr (u64ToNat q)
 
 alignUp : Nat -> Nat -> Nat
 alignUp n a = a * divNat (n + a - 1) a
