@@ -1,0 +1,257 @@
+-- The checked program's invariants, read again after a pass has run, as Checker::verify and verify_node of the
+-- frozen 838259b check.rs: every name a local in scope or a known global, every constrained global carrying
+-- exactly its dictionaries (instances that exist, given slots the signature has), every constructor known, every
+-- flat match covering its type with the right fields, print only at an application head and Console only where the
+-- signature gives it. A failure is the compiler's own mistake, refused at the node's place with the pass's name.
+-- Every node of a resolved body carries a type, so the seed's 'a node has no type' cannot arise here.
+export (Facts(..), factsOf, proofsOf, verifyBody, verifyUnit)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..))
+import types.schemes (Poly(..))
+import types.classes (ClassTable(..), ClassInfo(..), Member(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.instances (Instances(..), Dictionary(..))
+import types.evidence (Evidence(..), Wanted(..))
+import types.typed (Pending(..))
+import types.signed (Bodies(..), Checked(..))
+import types.bodies (Program(..))
+import types.globals (Globals(..))
+import types.check (CheckedUnit(..))
+import types.primitives (libraryPrimitive)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
+import core.bindings (resolveBody)
+
+-- Signatures by name, methods with their class, classes, constructors with their type, types, how many instances.
+data Facts = Facts (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (Map Text Text) (Map Text Family) Nat
+
+-- The facts, the pass, the body's label, whether its signature gives Console, how many dictionaries it is
+-- given, class choices by node, its slots.
+data Ctx = Ctx Facts Text Text Bool Nat (Map Nat (List Evidence)) (List Slot)
+
+-- What a match has met so far: constructors seen, their type, whether an arm takes everything.
+data Arms = Arms (List Text) (Option Text) Bool
+
+signatures : List Checked -> Map Text Poly -> Map Text Poly
+signatures cs out = match cs with
+  | Nil -> out
+  | Cons (Checked name _ poly _ _) rest -> signatures rest (mapPut out name poly)
+
+counted : List a -> Nat -> Nat
+counted xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> counted rest (n + 1)
+
+factsOf : CheckedUnit -> Facts
+factsOf (CheckedUnit (DataTable _ _ _ families ctors) (Instances _ _ _ ordered) polys (Program (Globals (ClassTable _ _ _ classes methods) _ _) (Bodies _ checked))) =
+  Facts (signatures checked polys) methods classes ctors families (counted ordered 0)
+
+-- Class choices by node, in the order the checker lists them.
+proofsOf : List Wanted -> Map Nat (List Evidence) -> Map Nat (List Evidence)
+proofsOf wanted out = match wanted with
+  | Nil -> out
+  | Cons (Wanted node _ choice) rest -> match choice with
+    | None -> proofsOf rest out
+    | Some e -> match mapGet out node with
+      | None -> proofsOf rest (mapPut out node (Cons e Nil))
+      | Some es -> proofsOf rest (mapPut out node (appended es e))
+
+appended : List a -> a -> List a
+appended xs x = match xs with
+  | Nil -> Cons x Nil
+  | Cons y rest -> Cons y (appended rest x)
+
+bad : Ctx -> At -> Text -> Result Refusal Unit
+bad (Ctx _ pass label _ _ _ _) at what = Err (Refusal at ("compiler check after " ++ pass ++ " failed in " ++ label ++ ": " ++ what))
+
+nth : List a -> Nat -> Option a
+nth xs i = match xs with
+  | Nil -> None
+  | Cons x rest -> if i == 0 then Some x else nth rest (i - 1)
+
+slotName : List Slot -> Nat -> Text
+slotName slots s = match nth slots s with
+  | None -> "slot " ++ showNat s
+  | Some (Slot name _ _ _) -> name
+
+choicesAt : Ctx -> Nat -> List Evidence
+choicesAt (Ctx _ _ _ _ _ proofs _) i = match mapGet proofs i with
+  | None -> Nil
+  | Some es -> es
+
+evidenceOk : Ctx -> At -> List Evidence -> Result Refusal Unit
+evidenceOk (Ctx (Facts s m c k f instances) pass label console given proofs slots) at es =
+  let cx = Ctx (Facts s m c k f instances) pass label console given proofs slots
+  match es with
+    | Nil -> Ok ()
+    | Cons (Instance i) rest -> if i < instances then evidenceOk cx at rest else bad cx at ("dictionary " ++ showNat i ++ " does not exist")
+    | Cons (Given argument _) rest -> (
+      if argument < given then evidenceOk cx at rest
+      else bad cx at ("dictionary argument " ++ showNat argument ++ " is not in the signature, which has " ++ showNat given))
+
+builtin : Text -> Bool
+builtin n = match n with
+  | "showNat" | "withNetwork" | "withConfig" | "status" | "setting" | "fork" | "await" -> True
+  | "withFiles" | "withProcess" | "listFolder" | "writeFile" | "readFile" | "runProgram" -> True
+  | _ -> match libraryPrimitive n with
+    | Some _ -> True
+    | None -> False
+
+givenOf : Poly -> Nat
+givenOf (Poly _ given _ _) = counted given 0
+
+memberGiven : List Member -> Text -> Nat
+memberGiven ms n = match ms with
+  | Nil -> 0
+  | Cons (Member m poly) rest -> if m == n then givenOf poly else memberGiven rest n
+
+-- How many dictionaries the global n takes, or why it cannot be used here.
+needs : Ctx -> At -> Bool -> Text -> Result Refusal Nat
+needs (Ctx (Facts sigs methods classes k f i) pass label console given proofs slots) at head n =
+  let cx = Ctx (Facts sigs methods classes k f i) pass label console given proofs slots
+  match mapGet sigs n with
+    | Some (Poly a gs t wants) -> (
+      if wants then (if console then Ok (counted gs 0) else match bad cx at (n ++ " needs the Console ability, which the signature does not give") with
+        | Err r -> Err r
+        | Ok _ -> Ok 0)
+      else Ok (counted gs 0))
+    | None -> match mapGet methods n with
+      | Some cls -> (match mapGet classes cls with
+        | None -> Ok 0
+        | Some (ClassInfo _ _ ms) -> Ok (memberGiven ms n))
+      | None -> (
+        if builtin n then Ok 0
+        else if n == "print" then (
+          if head then (if console then Ok 0 else failed cx at "print runs where the signature gives no Console")
+          else failed cx at "print is not applied")
+        else failed cx at ("unresolved name " ++ n))
+
+failed : Ctx -> At -> Text -> Result Refusal Nat
+failed cx at what = match bad cx at what with
+  | Err r -> Err r
+  | Ok _ -> Ok 0
+
+global : Ctx -> At -> Bool -> Text -> List Evidence -> Result Refusal Unit
+global cx at head n es = match needs cx at head n with
+  | Err r -> Err r
+  | Ok k -> let has = counted es 0 in (
+    if has == k then Ok ()
+    else bad cx at (n ++ " needs " ++ showNat k ++ " dictionaries and carries " ++ showNat has))
+
+node : Ctx -> Set Nat -> Bool -> Core -> Result Refusal Unit
+node cx scope head (Core i at t n) =
+  let es = choicesAt cx i
+  match evidenceOk cx at es with
+    | Err r -> Err r
+    | Ok _ -> match n with
+      | NLocal s -> (match cx with
+        | Ctx _ _ _ _ _ _ slots -> (
+          if setHas scope s then (match es with
+            | Nil -> Ok ()
+            | Cons _ _ -> bad cx at ("local " ++ slotName slots s ++ " carries dictionaries"))
+          else global cx at head (slotName slots s) es))
+      | NGlobal name -> global cx at head name es
+      | NCon name -> (match cx with
+        | Ctx (Facts _ _ _ ctors _ _) _ _ _ _ _ _ -> match mapGet ctors name with
+          | None -> bad cx at ("unknown constructor " ++ name)
+          | Some _ -> Ok ())
+      | NApp f xs -> (match node cx scope True f with
+        | Err r -> Err r
+        | Ok _ -> every cx scope xs)
+      | NLam s _ b -> node cx (setPut scope s) False b
+      | NLet s a b -> (match node cx scope False a with
+        | Err r -> Err r
+        | Ok _ -> node cx (setPut scope s) False b)
+      | NSeq a b -> every cx scope (Cons a (Cons b Nil))
+      | NOp _ a b -> every cx scope (Cons a (Cons b Nil))
+      | NIf c a b -> every cx scope (Cons c (Cons a (Cons b Nil)))
+      | NMatch x bs -> (match node cx scope False x with
+        | Err r -> Err r
+        | Ok _ -> arms cx at scope bs (Arms Nil None False))
+      | _ -> Ok ()
+
+every : Ctx -> Set Nat -> List Core -> Result Refusal Unit
+every cx scope xs = match xs with
+  | Nil -> Ok ()
+  | Cons x rest -> match node cx scope False x with
+    | Err r -> Err r
+    | Ok _ -> every cx scope rest
+
+seenHas : List Text -> Text -> Bool
+seenHas xs k = match xs with
+  | Nil -> False
+  | Cons x rest -> if x == k then True else seenHas rest k
+
+within : Set Nat -> List (Option Nat) -> Set Nat
+within scope fs = match fs with
+  | Nil -> scope
+  | Cons None rest -> within scope rest
+  | Cons (Some s) rest -> within (setPut scope s) rest
+
+variants : Ctx -> Text -> List Variant
+variants (Ctx (Facts _ _ _ _ families _) _ _ _ _ _ _) d = match mapGet families d with
+  | None -> Nil
+  | Some (Family _ vs) -> vs
+
+arity : List Variant -> Text -> Nat
+arity vs k = match vs with
+  | Nil -> 0
+  | Cons (Variant v ts) rest -> if v == k then counted ts 0 else arity rest k
+
+missing : List Variant -> List Text -> Option Text
+missing vs seen = match vs with
+  | Nil -> None
+  | Cons (Variant v _) rest -> if seenHas seen v then missing rest seen else Some v
+
+arms : Ctx -> At -> Set Nat -> List (Branch Core) -> Arms -> Result Refusal Unit
+arms cx at scope bs (Arms seen owner total) = match bs with
+  | Nil -> (
+    if total then Ok ()
+    else match owner with
+      | None -> bad cx at "a match has no arm"
+      | Some d -> match missing (variants cx d) seen with
+        | None -> Ok ()
+        | Some v -> bad cx at ("the match misses " ++ v))
+  | Cons (Branch shape body) rest -> (
+    if total then bad cx at "an arm after a catch-all can never run"
+    else match shape with
+      | Whole slot -> (match node cx (within scope (Cons slot Nil)) False body with
+        | Err r -> Err r
+        | Ok _ -> arms cx at scope rest (Arms seen owner True))
+      | Fields k fs -> match cx with
+        | Ctx (Facts _ _ _ ctors _ _) _ _ _ _ _ _ -> match mapGet ctors k with
+          | None -> bad cx at ("unknown constructor " ++ k)
+          | Some d -> (match owner with
+            | Some other -> if other == d then field cx at scope k d fs body rest seen else bad cx at (k ++ " is not a constructor of " ++ other)
+            | None -> field cx at scope k d fs body rest seen))
+
+field : Ctx -> At -> Set Nat -> Text -> Text -> List (Option Nat) -> Core -> List (Branch Core) -> List Text -> Result Refusal Unit
+field cx at scope k d fs body rest seen = (
+  if seenHas seen k then bad cx at (k ++ " is matched twice")
+  else let want = arity (variants cx d) k in let has = counted fs 0 in (
+    if has == want then (match node cx (within scope fs) False body with
+      | Err r -> Err r
+      | Ok _ -> arms cx at scope rest (Arms (Cons k seen) (Some d) False))
+    else bad cx at (k ++ " takes " ++ showNat want ++ " fields, the arm binds " ++ showNat has)))
+
+params : List Nat -> Set Nat -> Set Nat
+params ps out = match ps with
+  | Nil -> out
+  | Cons p rest -> params rest (setPut out p)
+
+-- One body: its label, its scheme, the class choices by node.
+verifyBody : Facts -> Text -> Text -> Poly -> Map Nat (List Evidence) -> Body -> Result Refusal Unit
+verifyBody facts pass label (Poly _ given _ console) proofs (Body ps slots core) =
+  node (Ctx facts pass label console (counted given 0) proofs slots) (params ps setEmpty) False core
+
+-- Every checked body, definitions and instance members alike, as written.
+verifyUnit : Text -> CheckedUnit -> Result Refusal Unit
+verifyUnit pass (CheckedUnit d i p (Program g (Bodies s checked))) = everyBody (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) pass checked
+
+everyBody : Facts -> Text -> List Checked -> Result Refusal Unit
+everyBody facts pass cs = match cs with
+  | Nil -> Ok ()
+  | Cons (Checked name d poly tree (Pending a b c wanted e f)) rest -> match resolveBody (Checked name d poly tree (Pending a b c wanted e f)) with
+    | Err why -> Err (Refusal (At 0 0 0) ("compiler check after " ++ pass ++ " failed in " ++ name ++ ": " ++ why))
+    | Ok body -> match verifyBody facts pass name poly (proofsOf wanted mapEmpty) body with
+      | Err r -> Err r
+      | Ok _ -> everyBody facts pass rest

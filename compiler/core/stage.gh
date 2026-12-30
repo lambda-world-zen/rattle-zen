@@ -1,5 +1,7 @@
 -- From the program's own files to linked, fused core, in memory: which library files go before them, the checker,
--- the linker and the fusion of Effects. main.gh lends it files; a back end takes Ready.
+-- the linker, one copy of a generic function for each set of types it is used at, and the fusion of Effects. The
+-- body of every function is checked again after the checker and after the fusion. main.gh lends it files; a back
+-- end takes Ready.
 export (Ready(..), Failure(..), libraryOf, compile)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.tree (List(..), Def(..))
@@ -13,11 +15,14 @@ import types.bodies (Program(..))
 import types.globals (Globals(..))
 import core.linked (Function(..), link)
 import core.fuse (Optimised, factsOf, optimise)
+import core.versions (Versions(..), concrete)
+import core.verify (verifyUnit)
+import core.again (verifyFused)
 import core.written (topNames, shown)
 
--- How many definitions are the program's own, what the checker settled, what main reaches, and the same fused or
--- the reason it is not.
-data Ready = Ready Nat CheckedUnit (List Function) (Result Text (Map Nat Optimised))
+-- How many definitions are the program's own, what the checker settled, what main reaches as written (the proofs
+-- read this), the same with a copy of each generic function per set of types, and that fused or why it is not.
+data Ready = Ready Nat CheckedUnit (List Function) (List Function) (Result Text (Map Nat Optimised))
 
 -- A mistake at its place, or one of the whole program.
 data Failure = Mistake Refusal | Unlinked Text
@@ -83,9 +88,20 @@ compile files = match kinds files 0 (Kinds setEmpty setEmpty) with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
       | Err r -> Err (mistake files r)
-      | Ok unit -> match link unit with
-        | Err why -> Err (Unlinked (shown files why))
-        | Ok fs -> Ok (Ready (definitions std unit) unit fs (optimise (factsOf unit) fs))
+      | Ok unit -> match verifyUnit "type checking" unit with
+        | Err r -> Err (mistake files r)
+        | Ok _ -> match link unit with
+          | Err why -> Err (Unlinked (shown files why))
+          | Ok fs -> match concrete (factsOf unit) fs with
+            | Err why -> Err (Unlinked (shown files why))
+            | Ok (Versions facts copies) -> let fused = optimise facts copies in match verified unit fused with
+              | Err r -> Err (mistake files r)
+              | Ok _ -> Ok (Ready (definitions std unit) unit fs copies fused)
+
+verified : CheckedUnit -> Result Text (Map Nat Optimised) -> Result Refusal Unit
+verified unit fused = match fused with
+  | Err _ -> Ok ()
+  | Ok kept -> verifyFused "the fusion of Effects" unit kept
 
 mistake : List SourceFile -> Refusal -> Failure
 mistake files (Refusal at message) = Mistake (Refusal at (shown files message))

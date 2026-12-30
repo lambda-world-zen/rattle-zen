@@ -1,0 +1,238 @@
+-- Specialise only closed uses. The signature table grows with the graph.
+-- Node numbers are local to a Function, so a copy can keep its slots and call keys.
+export (Versions(..), concrete, nodeType, nodes)
+import syntax.tree (List(..), reversed)
+import syntax.chars (code)
+import types.unify (TypeTerm(..), Solution(..), functionType, resolve)
+import types.schemes (substitute)
+import core.tree (Core(..), Node(..), Branch(..), Body(..))
+import core.linked (Function(..))
+import core.fuse (Facts(..))
+
+data Versions = Versions Facts (List Function)
+
+-- Like node_view, forget arrow labels at uses only. An unconstrained
+-- unknown has no inhabitants in use and the seed represents it by Unit.
+nodeType : Solution -> TypeTerm -> TypeTerm
+nodeType s t = loose (resolve s t) 0
+
+loose : TypeTerm -> Nat -> TypeTerm
+loose t depth = if 64 < depth then Con "Unit" else match t with
+  | Meta _ -> Con "Unit"
+  | Apply (Apply (Apply (Con "->") _) a) b -> functionType (loose a (depth + 1)) (loose b (depth + 1)) (Con "pure")
+  | Apply a b -> Apply (loose a (depth + 1)) (loose b (depth + 1))
+  | _ -> t
+
+closed : TypeTerm -> Bool
+closed t = match t with
+  | Con _ -> True
+  | Apply a b -> if closed a then closed b else False
+  | _ -> False
+
+-- A prefix encoding for the closed subtrees bound to variables. Arrow
+-- labels in the scheme are retained by substitute but do not participate in matching.
+key : TypeTerm -> Text
+key t = match t with
+  | Con n -> showNat (textByteLength n) ++ ":" ++ n
+  | Apply a b -> "(" ++ key a ++ key b ++ ")"
+  | _ -> "?"
+
+data Binding = Binding (Map Nat TypeTerm) Text
+
+standsFor : TypeTerm -> TypeTerm -> Binding -> Option Binding
+standsFor scheme used (Binding sub tag) =
+  let binding = Binding sub tag
+  match scheme with
+    | Rigid i _ -> match mapGet sub i with
+      | Some old -> if key old == key used then Some binding else None
+      | None -> Some (Binding (mapPut sub i used) (tag ++ key used))
+    | Con n -> match used with
+      | Con m -> if n == m then Some binding else None
+      | _ -> None
+    | Apply (Apply (Apply (Con "->") _) a) b -> match used with
+      | Apply (Apply (Apply (Con "->") _) x) y -> both a b x y binding
+      | _ -> None
+    | Apply a b -> match used with
+      | Apply (Apply (Apply (Con "->") _) _) _ -> None
+      | Apply x y -> both a b x y binding
+      | _ -> None
+    | _ -> None
+
+both : TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> Binding -> Option Binding
+both a b x y binding = match standsFor a x binding with
+  | None -> None
+  | Some next -> standsFor b y next
+
+version : Solution -> Map Nat TypeTerm -> Core -> Core
+version s sub (Core i at t node) = Core i at (substitute sub (nodeType s t)) (match node with
+  | NApp f args -> NApp (version s sub f) (copies s sub args)
+  | NLam slot captures b -> NLam slot captures (version s sub b)
+  | NLet slot a b -> NLet slot (version s sub a) (version s sub b)
+  | NSeq a b -> NSeq (version s sub a) (version s sub b)
+  | NOp op a b -> NOp op (version s sub a) (version s sub b)
+  | NIf a b c -> NIf (version s sub a) (version s sub b) (version s sub c)
+  | NMatch x bs -> NMatch (version s sub x) (arms s sub bs)
+  | _ -> node)
+
+copies : Solution -> Map Nat TypeTerm -> List Core -> List Core
+copies s sub xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (version s sub x) (copies s sub rest)
+
+arms : Solution -> Map Nat TypeTerm -> List (Branch Core) -> List (Branch Core)
+arms s sub bs = match bs with
+  | Nil -> Nil
+  | Cons (Branch p x) rest -> Cons (Branch p (version s sub x)) (arms s sub rest)
+
+-- Preorder, independent of the numbers assigned by the checker.
+nodes : Core -> List Core -> List Core
+nodes (Core i at t n) rest = Cons (Core i at t n) (match n with
+  | NApp f xs -> nodes f (arguments xs rest)
+  | NLam _ _ b -> nodes b rest
+  | NLet _ a b -> nodes a (nodes b rest)
+  | NSeq a b -> nodes a (nodes b rest)
+  | NOp _ a b -> nodes a (nodes b rest)
+  | NIf a b c -> nodes a (nodes b (nodes c rest))
+  | NMatch x bs -> nodes x (branches bs rest)
+  | _ -> rest)
+
+arguments : List Core -> List Core -> List Core
+arguments xs rest = match xs with
+  | Nil -> rest
+  | Cons x more -> nodes x (arguments more rest)
+
+branches : List (Branch Core) -> List Core -> List Core
+branches bs rest = match bs with
+  | Nil -> rest
+  | Cons (Branch _ x) more -> nodes x (branches more rest)
+
+uses : List Core -> Map Nat Nat -> Map Nat TypeTerm -> Map Nat TypeTerm
+uses xs calls out = match xs with
+  | Nil -> out
+  | Cons (Core i _ t _) rest -> uses rest calls (match mapGet calls i with
+    | None -> out
+    | Some _ -> mapPut out i t)
+
+-- Keep originals immutable: a later copy must still see the generic
+-- targets even after the original has itself been reached and rewritten.
+data Source = Source Function (Option TypeTerm)
+data Table = Table Facts (Map Nat Source)
+data Made = Made Nat (Map Text Nat) (Map Nat (List Nat)) (Map Text TypeTerm)
+data Queue = Queue (Set Nat) (List Nat)
+data Work = Work Made Queue (Map Nat Function)
+data Step = Step Work (Map Nat Nat)
+
+generic : Facts -> Text -> List Nat -> Option TypeTerm
+generic (Facts s types lib) name ids = match ids with
+  | Cons _ _ -> None
+  | Nil -> if name == "main" then None else if (if name == "run" then setHas lib name else False) then None else if method (textBytes name) 0 then None else match mapGet types name with
+    | None -> None
+    | Some t -> let ty = resolve s t in if closed ty then None else Some ty
+
+method : Bytes -> Nat -> Bool
+method b i = if i == bytesLength b then False else match code b i with
+  | 46 -> True
+  | _ -> method b (i + 1)
+
+concrete : Facts -> List Function -> Result Text Versions
+concrete facts fs = prepare facts fs fs 0 mapEmpty False
+
+prepare : Facts -> List Function -> List Function -> Nat -> Map Nat Source -> Bool -> Result Text Versions
+prepare facts all fs n table any = match fs with
+  | Nil -> if any then visit (Table facts table) (Cons 0 Nil) (Work (Made n mapEmpty mapEmpty mapEmpty) (Queue (setPut setEmpty 0) Nil) mapEmpty) else Ok (Versions facts all)
+  | Cons (Function name ids body calls) rest -> let scheme = generic facts name ids in prepare facts all rest (n + 1) (mapPut table n (Source (Function name ids body calls) scheme)) (match scheme with | None -> any | Some _ -> True)
+
+reach : Nat -> Nat -> Work -> Map Nat Nat -> Step
+reach head target (Work made (Queue seen fresh) graph) calls =
+  let queue = if setHas seen target then Queue seen fresh else Queue (setPut seen target) (Cons target fresh)
+  Step (Work made queue graph) (mapPut calls head target)
+
+choose : Solution -> Nat -> Nat -> TypeTerm -> Source -> Work -> Map Nat Nat -> Result Text Step
+choose s head target t (Source f scheme) work calls = match scheme with
+  | None -> Ok (reach head target work calls)
+  | Some ty -> let used = nodeType s t in match (if closed used then standsFor ty used (Binding mapEmpty (showNat target ++ "/")) else None) with
+      | None -> Ok (reach head target work calls)
+      | Some binding -> make s head target f ty binding work calls
+
+make : Solution -> Nat -> Nat -> Function -> TypeTerm -> Binding -> Work -> Map Nat Nat -> Result Text Step
+make s head target (Function name _ (Body ps slots root) links) ty (Binding sub tag) (Work (Made n known groups types) queue graph) calls = match mapGet known tag with
+  | Some i -> Ok (reach head i (Work (Made n known groups types) queue graph) calls)
+  | None -> if 19999 < n then Err "generic functions used at more than 20000 sets of types" else (let label = name ++ "@" ++ showNat n ++ "@"
+    in let copy = Function label Nil (Body ps slots (version s sub root)) links
+    in let prior = (match mapGet groups target with | None -> Nil | Some xs -> xs)
+    in let made = Made (n + 1) (mapPut known tag n) (mapPut groups target (Cons n prior)) (mapPut types label (substitute sub ty))
+    in Ok (reach head n (Work made queue (mapPut graph n copy)) calls)
+    )
+
+scan : Table -> Array Nat -> Nat -> Map Nat Nat -> Map Nat TypeTerm -> Step -> Result Text Step
+scan (Table (Facts s types lib) src) keys i links ts (Step work calls) = match arrayAt keys i with
+  | None -> Ok (Step work calls)
+  | Some head -> match mapGet links head with
+    | None -> Err "missing call"
+    | Some target -> match mapGet src target with
+      | None -> Err "missing original"
+      | Some original -> match mapGet ts head with
+        | None -> Err "missing call type"
+        | Some t -> match choose s head target t original work calls with
+          | Err e -> Err e
+          | Ok next -> scan (Table (Facts s types lib) src) keys (i + 1) links ts next
+
+-- Use left-to-right numbering for both inputs and copies. Only global leaves
+-- are keys, so preorder and postorder give the same sequence of calls.
+callHeads : List Core -> Map Nat Nat -> Array Nat -> Array Nat
+callHeads xs links out = match xs with
+  | Nil -> out
+  | Cons (Core i _ _ _) rest -> callHeads rest links (match mapGet links i with | None -> out | Some _ -> arrayPush out i)
+
+visit : Table -> List Nat -> Work -> Result Text Versions
+visit (Table facts src) todo (Work made (Queue seen fresh) graph) =
+  let table = Table facts src
+  match todo with
+    | Nil -> match fresh with
+      | Cons x more -> visit table (reversed (Cons x more)) (Work made (Queue seen Nil) graph)
+      | Nil -> match made with
+        | Made _ _ groups types -> finish facts graph (order 0 (mapLength src) seen groups Nil) types
+    | Cons i rest -> match (match mapGet src i with | Some (Source f _) -> Some f | None -> mapGet graph i) with
+      | None -> Err "missing entry"
+      | Some (Function name ids (Body ps slots root) links) -> let tree = nodes root Nil in let ts = uses tree links mapEmpty in let keys = callHeads tree links arrayEmpty in match scan table keys 0 links ts (Step (Work made (Queue seen fresh) graph) mapEmpty) with
+          | Err e -> Err e
+          | Ok (Step (Work next queue updated) calls) -> visit table rest (Work next queue (mapPut updated i (Function name ids (Body ps slots root) calls)))
+
+prepend : List a -> List a -> List a
+prepend xs out = match xs with
+  | Nil -> out
+  | Cons x rest -> prepend rest (Cons x out)
+
+order : Nat -> Nat -> Set Nat -> Map Nat (List Nat) -> List Nat -> List Nat
+order i n seen groups out = if i == n then reversed out else let acc = if setHas seen i then Cons i out else out in order (i + 1) n seen groups (match mapGet groups i with | None -> acc | Some xs -> prepend (reversed xs) acc)
+
+places : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+places xs n out = match xs with
+  | Nil -> out
+  | Cons i rest -> places rest (n + 1) (mapPut out i n)
+
+redirect : Map Nat Nat -> Array Nat -> Nat -> Map Nat Nat -> Result Text (Map Nat Nat)
+redirect index keys i calls = match arrayAt keys i with
+  | None -> Ok calls
+  | Some h -> match mapGet calls h with
+    | None -> Err "missing edge"
+    | Some old -> match mapGet index old with
+      | None -> Err "unreachable target"
+      | Some new -> redirect index keys (i + 1) (mapPut calls h new)
+
+emit : Facts -> Map Nat Function -> List Nat -> Map Nat Nat -> List Function -> Result Text Versions
+emit facts graph xs index out = match xs with
+  | Nil -> Ok (Versions facts (reversed out))
+  | Cons i rest -> match mapGet graph i with
+    | None -> Err "missing version"
+    | Some (Function name ids body calls) -> match redirect index (mapKeys calls) 0 calls with
+      | Err e -> Err e
+      | Ok links -> emit facts graph rest index (Cons (Function name ids body links) out)
+
+extend : Map Text TypeTerm -> Array Text -> Nat -> Map Text TypeTerm -> Map Text TypeTerm
+extend extra keys i out = match arrayAt keys i with
+  | None -> out
+  | Some name -> extend extra keys (i + 1) (match mapGet extra name with | None -> out | Some t -> mapPut out name t)
+
+finish : Facts -> Map Nat Function -> List Nat -> Map Text TypeTerm -> Result Text Versions
+finish (Facts s types lib) graph xs extra = emit (Facts s (extend extra (mapKeys extra) 0 types) lib) graph xs (places xs 0 mapEmpty) Nil

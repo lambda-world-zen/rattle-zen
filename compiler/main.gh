@@ -2,6 +2,7 @@
 -- program, the library under library/, and one line in the file `job`:
 --   check PATH    is the program right
 --   core PATH     the same, and its linked, fused core in the output folder, file `core`
+--   export PATH   the same, and what the proof kernel reads of it, gaucho-core-v1, in the file `export`
 -- What it finds is printed. The output folder's file `verdict` says ok or refused, since a program has no exit code
 -- of its own yet.
 import syntax.token (At(..), Refusal(..))
@@ -12,6 +13,8 @@ import syntax.load (Load(..), Pending, load, supply)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import core.report (report)
 import core.print (showProgram)
+import core.export (fusedExport)
+import core.fuse (factsOf, optimiseBody)
 
 data Job = Job Text Text
 
@@ -67,12 +70,18 @@ refused : Files -> Text ->{Files, Console} Unit
 refused files said = done files "refused" said
 
 accepted : Files -> Job -> Ready ->{Files, Console} Unit
-accepted files (Job verb path) (Ready definitions unit functions fused) =
+accepted files (Job verb path) (Ready definitions unit linked functions fused) =
   let said = path ++ ": " ++ showNat definitions ++ " definitions checked, main among them"
-  (if verb == "core" then (match writeFile files "core" (showProgram unit functions fused) with
-    | Err e -> refused files "error: cannot write the core"
-    | Ok u -> done files "ok" said)
+  (if verb == "core" then written files "core" (showProgram unit functions fused) said
+  else if verb == "export" then (match fusedExport unit linked (optimiseBody (factsOf unit) linked) with
+    | Err why -> refused files ("error: " ++ why)
+    | Ok text -> written files "export" (text ++ "\n") said)
   else done files "ok" said)
+
+written : Files -> Text -> Text -> Text ->{Files, Console} Unit
+written files name text said = match writeFile files name text with
+  | Err e -> refused files ("error: cannot write the " ++ name)
+  | Ok u -> done files "ok" said
 
 judged : Files -> Job -> Text -> List SourceFile -> Load ->{Files, Console} Unit
 judged files job text library found = match found with
@@ -95,14 +104,14 @@ program files (Job verb path) = match read files path with
     | Ok library -> judged files (Job verb path) text library (gather files (load path text 0))
 
 known : Text -> Bool
-known verb = if verb == "check" then True else verb == "core"
+known verb = if verb == "check" then True else if verb == "core" then True else verb == "export"
 
 begin : Files ->{Files, Console} Unit
 begin files = match read files "job" with
   | None -> refused files "error: the source folder has no file called job"
   | Some line -> let b = textBytes line in match split b 0 (lineOf b 0) with
-    | None -> refused files "error: a job is check PATH or core PATH"
-    | Some (Job verb path) -> if known verb then program files (Job verb path) else refused files ("error: unknown job " ++ verb ++ ", it is check PATH or core PATH")
+    | None -> refused files "error: a job is check PATH, core PATH or export PATH"
+    | Some (Job verb path) -> if known verb then program files (Job verb path) else refused files ("error: unknown job " ++ verb ++ ", it is check PATH, core PATH or export PATH")
 
 main : Unit ->{Grant, Console} Unit
 main = match withFiles (\files -> begin files) with

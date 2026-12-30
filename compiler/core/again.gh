@@ -1,0 +1,40 @@
+-- The compiler's own check, core/verify.gh, on the program as fusion left it. A copy of a generic function answers
+-- to the signature and the class choices of the function it was copied from.
+export (verifyFused, origin)
+import syntax.token (Refusal(..), At(..))
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import types.check (CheckedUnit(..))
+import types.bodies (Program(..))
+import types.signed (Bodies(..), Checked(..))
+import types.typed (Pending(..))
+import core.linked (Function(..))
+import core.fuse (Optimised(..))
+import core.verify (Facts, factsOf, proofsOf, verifyBody)
+
+-- map@412@ is a copy of map.
+origin : Text -> Text
+origin name = upTo (textBytes name) 0 name
+
+upTo : Bytes -> Nat -> Text -> Text
+upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
+
+byName : List Checked -> Map Text Checked -> Map Text Checked
+byName cs out = match cs with
+  | Nil -> out
+  | Cons (Checked name d poly tree pending) rest -> byName rest (mapPut out name (Checked name d poly tree pending))
+
+verifyFused : Text -> CheckedUnit -> Map Nat Optimised -> Result Refusal Unit
+verifyFused pass (CheckedUnit d i p (Program g (Bodies s checked))) kept =
+  every pass (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) (byName checked mapEmpty) kept (mapKeys kept) 0
+
+every : Text -> Facts -> Map Text Checked -> Map Nat Optimised -> Array Nat -> Nat -> Result Refusal Unit
+every pass facts named kept keys k = match arrayAt keys k with
+  | None -> Ok ()
+  | Some i -> match mapGet kept i with
+    | None -> every pass facts named kept keys (k + 1)
+    | Some (Optimised (Function name _ body _) _) -> match mapGet named (origin name) with
+      | None -> Err (Refusal (At 0 0 0) ("compiler check after " ++ pass ++ " failed in " ++ name ++ ": it has no source"))
+      | Some (Checked label _ poly _ (Pending _ _ _ wanted _ _)) -> match verifyBody facts pass label poly (proofsOf wanted mapEmpty) body with
+        | Err r -> Err r
+        | Ok _ -> every pass facts named kept keys (k + 1)
