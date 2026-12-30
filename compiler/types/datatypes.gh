@@ -36,11 +36,16 @@ builtins names =
   let std = fallback (fallback (fallback (fallback fixed "Bytes" Star) "Array" unary) "Set" unary) "Map" (Arrow Star unary)
   fallback (fallback std "Network" Star) "Config" Star
 
+hostName : Text -> List Decl -> Map Text K -> Result Refusal (Map Text K)
+hostName name ds names = match ds with
+  | Nil -> Ok (mapPut names name Star)
+  | Cons (DData n _ _ at) rest -> if name == n then Err (Refusal at (name ++ " is lent by with" ++ name ++ " and by nothing else: a program cannot define it")) else hostName name rest names
+  | Cons _ rest -> hostName name rest names
+
 hostNames : List Decl -> Map Text K -> Result Refusal (Map Text K)
-hostNames ds names = match ds with
-  | Nil -> Ok (mapPut (mapPut names "Files" Star) "Process" Star)
-  | Cons (DData name _ _ at) rest -> if (if name == "Files" then True else name == "Process") then Err (Refusal at (name ++ " is lent by with" ++ name ++ " and by nothing else: a program cannot define it")) else hostNames rest names
-  | Cons _ rest -> hostNames rest names
+hostNames ds names = match hostName "Files" ds names with
+  | Err e -> Err e
+  | Ok next -> hostName "Process" ds next
 
 parameters : Text -> At -> List Text -> Params -> Result Refusal Params
 parameters name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with
@@ -76,6 +81,14 @@ fields (Scope names locals) vars at xs (Fields state used acc) = match xs with
         | Ok next -> match convert vars ty with
           | Converted _ t -> fields (Scope names locals) vars at rest (Fields next seen (Cons t acc))
 
+-- Within one family the seed replaces fields without moving the slot.
+putVariant : Map Text Text -> Text -> List TypeTerm -> List Variant -> List Variant
+putVariant owners c ts acc = match mapGet owners c with
+  | None -> Cons (Variant c ts) acc
+  | Some _ -> match acc with
+    | Nil -> Cons (Variant c ts) Nil
+    | Cons (Variant n xs) rest -> if n == c then Cons (Variant c ts) rest else Cons (Variant n xs) (putVariant owners c ts rest)
+
 variants : Text -> Map Text Text -> Scope -> Variables -> List Ctor -> Variants -> Result Refusal Variants
 variants name previous scope vars cs (Variants state used acc owners) = match cs with
   | Nil -> Ok (Variants state used (reversed acc) owners)
@@ -83,7 +96,7 @@ variants name previous scope vars cs (Variants state used acc owners) = match cs
     | Some _ -> Err (Refusal at ("constructor " ++ c ++ " is defined twice"))
     | None -> match fields scope vars at xs (Fields state used Nil) with
       | Err e -> Err e
-      | Ok (Fields s seen ts) -> variants name previous scope vars rest (Variants s seen (Cons (Variant c ts) acc) (mapPut owners c name))
+      | Ok (Fields s seen ts) -> variants name previous scope vars rest (Variants s seen (putVariant owners c ts acc) (mapPut owners c name))
 
 familyKind : Kinds -> List K -> K -> At -> Text -> K -> Result Refusal Kinds
 familyKind state ks acc at name own = match ks with
