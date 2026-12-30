@@ -1,0 +1,121 @@
+-- A tree as text, a declaration a line, as Program::show in lang/fork/gaucho/src/syntax.rs writes it.
+export (showDecl)
+import syntax.token (At(..))
+import syntax.chars (code, piece)
+import syntax.tree (List(..), Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+
+place : At -> Text
+place at = match at with
+  | At file 0 column -> "@end"
+  | At file line column -> "@" ++ showNat line ++ ":" ++ showNat column
+
+-- Each shown, with a space between.
+spaced : (a -> Text) -> List a -> Text
+spaced show xs = match xs with
+  | Nil -> ""
+  | Cons x rest -> spacedOn show rest (show x)
+
+spacedOn : (a -> Text) -> List a -> Text -> Text
+spacedOn show xs out = match xs with
+  | Nil -> out
+  | Cons x rest -> spacedOn show rest (out ++ " " ++ show x)
+
+several : (a -> Text) -> List a -> Text
+several show xs = "[" ++ spaced show xs ++ "]"
+
+quoted : Text -> Text
+quoted s =
+  let b = textBytes s
+  "\"" ++ escaped b (bytesLength b) 0 0 "" ++ "\""
+
+escaped : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+escaped b end from i out = (
+  if i == end then out ++ piece b from end
+  else match code b i with
+    | 92 -> escaped b end (i + 1) (i + 1) (out ++ piece b from i ++ "\\\\")
+    | 34 -> escaped b end (i + 1) (i + 1) (out ++ piece b from i ++ "\\\"")
+    | 10 -> escaped b end (i + 1) (i + 1) (out ++ piece b from i ++ "\\n")
+    | 9 -> escaped b end (i + 1) (i + 1) (out ++ piece b from i ++ "\\t")
+    | _ -> escaped b end from (i + 1) out)
+
+showKind : Kind -> Text
+showKind k = match k with
+  | KType -> "Type"
+  | KArrow a b -> "(-> " ++ showKind a ++ " " ++ showKind b ++ ")"
+
+showType : Ty -> Text
+showType (Ty at form) = "(" ++ typeForm form ++ place at ++ ")"
+
+typeForm : TyForm Ty -> Text
+typeForm form = match form with
+  | TCon n -> "con " ++ n
+  | TVar n -> "var " ++ n
+  | TApp a b -> "app " ++ showType a ++ " " ++ showType b
+  | TFun a b able -> "fun " ++ showType a ++ " " ++ showType b ++ " " ++ (match able with
+    | None -> "-"
+    | Some names -> names)
+
+showConstraint : Constraint -> Text
+showConstraint (Constraint name args at) = "(" ++ name ++ " " ++ spaced (\x -> showType x) args ++ place at ++ ")"
+
+showScheme : Scheme -> Text
+showScheme (Scheme given t) = "(scheme (" ++ spaced (\x -> showConstraint x) given ++ ") " ++ showType t ++ ")"
+
+showPat : Pat -> Text
+showPat (Pat at form) = "(" ++ patForm form ++ place at ++ ")"
+
+patForm : PatForm Pat -> Text
+patForm form = match form with
+  | PVar n -> "var " ++ n
+  | PWild -> "_"
+  | PNat n -> "lit " ++ showNat n
+  | PText s -> "lit " ++ quoted s
+  | PCon n ps -> "con " ++ n ++ " " ++ several (\x -> showPat x) ps
+  | PAs n p -> "as " ++ n ++ " " ++ showPat p
+  | POr ps -> "or " ++ several (\x -> showPat x) ps
+
+showExpr : Expr -> Text
+showExpr (Expr at form) = "(" ++ exprForm form ++ place at ++ ")"
+
+exprForm : Form Expr -> Text
+exprForm form = match form with
+  | ENat n -> "nat " ++ showNat n
+  | EText s -> "text " ++ quoted s
+  | EBool b -> if b then "bool true" else "bool false"
+  | EUnit -> "unit"
+  | EVar n -> "var " ++ n
+  | ECon n -> "con " ++ n
+  | EApp head args -> "app " ++ showExpr head ++ " " ++ several (\x -> showExpr x) args
+  | EOp op a b -> "op " ++ op ++ " " ++ showExpr a ++ " " ++ showExpr b
+  | ELam n body -> "lam " ++ n ++ " " ++ showExpr body
+  | EPLam ps body -> "plam " ++ several (\x -> showPat x) ps ++ " " ++ showExpr body
+  | ELet n value body -> "let " ++ n ++ " " ++ showExpr value ++ " " ++ showExpr body
+  | EPLet p value body -> "plet " ++ showPat p ++ " " ++ showExpr value ++ " " ++ showExpr body
+  | EIf c a b -> "if " ++ showExpr c ++ " " ++ showExpr a ++ " " ++ showExpr b
+  | EMatch value arms -> "match " ++ showExpr value ++ " " ++ several (\x -> showArm x) arms
+  | ESeq a b -> "seq " ++ showExpr a ++ " " ++ showExpr b
+
+showArm : Arm Expr -> Text
+showArm (Arm p guard body) = "(arm " ++ showPat p ++ " " ++ (match guard with
+  | None -> "-"
+  | Some g -> showExpr g) ++ " " ++ showExpr body ++ ")"
+
+showDef : Def -> Text
+showDef (Def name ps body at) = "(def " ++ name ++ " " ++ several (\x -> showPat x) ps ++ " " ++ showExpr body ++ place at ++ ")"
+
+showCtor : Ctor -> Text
+showCtor (Ctor name fields at) = "(ctor " ++ name ++ " " ++ several (\x -> showType x) fields ++ place at ++ ")"
+
+showMethod : Method -> Text
+showMethod (Method name t at) = "(method " ++ name ++ " " ++ showScheme t ++ place at ++ ")"
+
+showParam : Param -> Text
+showParam (Param name k) = "(" ++ name ++ " " ++ showKind k ++ ")"
+
+showDecl : Decl -> Text
+showDecl d = match d with
+  | DSig name t at -> "(sig " ++ name ++ " " ++ showScheme t ++ place at ++ ")"
+  | DData name params all at -> "(data " ++ name ++ " " ++ several (\x -> x) params ++ " " ++ several (\x -> showCtor x) all ++ place at ++ ")"
+  | DClass name params supers all at -> "(class " ++ name ++ " " ++ several (\x -> showParam x) params ++ " " ++ several (\x -> x) supers ++ " " ++ several (\x -> showMethod x) all ++ place at ++ ")"
+  | DInstance name args all at -> "(instance " ++ name ++ " " ++ several (\x -> showType x) args ++ " " ++ several (\x -> showDef x) all ++ place at ++ ")"
+  | DDef def -> showDef def

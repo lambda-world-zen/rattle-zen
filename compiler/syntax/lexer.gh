@@ -1,0 +1,184 @@
+-- Gaucho's lexer in Gaucho: text to tokens, with NEWLINE, INDENT and DEDENT outside brackets. It gives what
+-- lex_file in lang/fork/gaucho/src/syntax.rs gives: the same tokens at the same places, the same refusals.
+export (lexFile, unescaped)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.chars (Two(..), code, piece, isDigit, startsName, inName, chars, charEnd, whiteWidth)
+
+-- The indentations now open, the innermost first.
+data Levels = Outermost | Level Nat Levels
+
+data Layout = Layout Levels Tokens
+
+-- A line read to its end: the brackets still open, the column after its last character, the tokens so far.
+data Scanned = Scanned Nat Nat Tokens
+
+lexFile : Nat -> Text -> Result Refusal Tokens
+lexFile file source =
+  let b = textBytes source
+  lines file b (bytesLength b) 1 0 0 Outermost Done
+
+-- Lines end at \n, \r\n or a lone \r. b is the file, n its length, s the first byte of this line. Tokens are
+-- gathered last first.
+lines : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Levels -> Tokens -> Result Refusal Tokens
+lines file b n line s depth levels done = (
+  if s < n then row file b n line s (lineEnd b n s) depth levels done
+  else Ok (inOrder (Next (Placed (At file 0 0) End) Done) (closedAll file levels done)))
+
+lineEnd : Bytes -> Nat -> Nat -> Nat
+lineEnd b n i = (
+  if i < n then (if code b i == 10 then i else if code b i == 13 then i else lineEnd b n (i + 1))
+  else n)
+
+nextLine : Bytes -> Nat -> Nat
+nextLine b e = if code b e == 13 then (if code b (e + 1) == 10 then e + 2 else e + 1) else e + 1
+
+row : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Levels -> Tokens -> Result Refusal Tokens
+row file b n line s e depth levels done = (
+  if blank b e s then lines file b n (line + 1) (nextLine b e) depth levels done
+  else if depth == 0 then (match indented file line (spaces b s 0) levels done with
+    | Err r -> Err r
+    | Ok (Layout now more) -> body file b n line s e depth now more)
+  else body file b n line s e depth levels done)
+
+body : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Levels -> Tokens -> Result Refusal Tokens
+body file b n line s e depth levels done = match scan file b e line s 1 depth done with
+  | Err r -> Err r
+  | Ok (Scanned open column more) -> lines file b n (line + 1) (nextLine b e) open levels (ended file open line column more)
+
+ended : Nat -> Nat -> Nat -> Nat -> Tokens -> Tokens
+ended file depth line column done = if depth == 0 then Next (Placed (At file line column) Newline) done else done
+
+-- Only white space, or only a comment.
+blank : Bytes -> Nat -> Nat -> Bool
+blank b e i = (
+  if i < e then (if 0 < whiteWidth b i then blank b e (i + whiteWidth b i) else comment b i)
+  else True)
+
+-- A comment is -- not followed by >.
+comment : Bytes -> Nat -> Bool
+comment b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
+
+-- Layout.
+
+spaces : Bytes -> Nat -> Nat -> Nat
+spaces b i n = if code b i == 32 then spaces b (i + 1) (n + 1) else n
+
+innermost : Levels -> Nat
+innermost levels = match levels with
+  | Outermost -> 0
+  | Level n rest -> n
+
+indented : Nat -> Nat -> Nat -> Levels -> Tokens -> Result Refusal Layout
+indented file line width levels done = (
+  if innermost levels < width then Ok (Layout (Level width levels) (Next (Placed (At file line (width + 1)) Indent) done))
+  else dedented (At file line (width + 1)) width levels done)
+
+dedented : At -> Nat -> Levels -> Tokens -> Result Refusal Layout
+dedented at width levels done = match levels with
+  | Level n rest -> (
+    if width < n then dedented at width rest (Next (Placed at Dedent) done)
+    else level at (width == n) levels done)
+  | Outermost -> level at (width == 0) levels done
+
+level : At -> Bool -> Levels -> Tokens -> Result Refusal Layout
+level at same levels done = if same then Ok (Layout levels done) else Err (Refusal at "indentation does not match any outer line")
+
+closedAll : Nat -> Levels -> Tokens -> Tokens
+closedAll file levels done = match levels with
+  | Outermost -> done
+  | Level n rest -> closedAll file rest (Next (Placed (At file 0 0) Dedent) done)
+
+inOrder : Tokens -> Tokens -> Tokens
+inOrder out done = match done with
+  | Done -> out
+  | Next t rest -> inOrder (Next t out) rest
+
+-- One line. scan, word and symbol call each other in turn and run as one loop.
+
+scan : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
+scan file b e line i column depth done =
+  let c = code b i
+  (if i == e then Ok (Scanned depth column done)
+  else if c == 32 then scan file b e line (i + 1) (column + 1) depth done
+  else if c == 9 then scan file b e line (i + 1) (column + 1) depth done
+  else if comment b i then Ok (Scanned depth (chars b i e column) done)
+  else if isDigit c then digits file b e line i (digitsEnd b i) column depth done
+  else if startsName c then word file b e line (piece b i (nameEnd b i)) (nameEnd b i) column depth done
+  else if c == 34 then (match quoteEnd b e (i + 1) with
+    | None -> unexpected file b i line column
+    | Some j -> scan file b e line j (chars b i j column) depth (Next (Placed (At file line column) (Quoted (piece b i j))) done))
+  else symbol file b e line i (symbolWidth c (code b (i + 1))) column depth done)
+
+digits : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
+digits file b e line i j column depth done = scan file b e line j (column + (j - i)) depth (Next (Placed (At file line column) (Number (piece b i j))) done)
+
+word : Nat -> Bytes -> Nat -> Nat -> Text -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
+word file b e line name j column depth done = (
+  if name == "null" then Err (Refusal (At file line column) "null is reserved, choose a binding name")
+  else scan file b e line j (column + textByteLength name) depth (Next (Placed (At file line column) (named name)) done))
+
+symbol : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
+symbol file b e line i width column depth done = (
+  if width == 0 then unexpected file b i line column
+  else scan file b e line (i + width) (column + width) (nesting (code b i) depth) (Next (Placed (At file line column) (Symbol (piece b i (i + width)))) done))
+
+-- The brackets open after this character: ( and { open one, ) and } close one.
+nesting : Nat -> Nat -> Nat
+nesting c depth = match c with
+  | 40 | 123 -> depth + 1
+  | 41 | 125 -> if depth == 0 then 0 else depth - 1
+  | _ -> depth
+
+unexpected : Nat -> Bytes -> Nat -> Nat -> Nat -> Result Refusal Scanned
+unexpected file b i line column = Err (Refusal (At file line column) ("unexpected character " ++ shown (piece b i (charEnd b i))))
+
+-- A character in quotes, as the refusals have always shown it.
+shown : Text -> Text
+shown c = match c with
+  | "'" -> "\"'\""
+  | "\\" -> "'\\\\'"
+  | _ -> "'" ++ c ++ "'"
+
+digitsEnd : Bytes -> Nat -> Nat
+digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
+
+nameEnd : Bytes -> Nat -> Nat
+nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
+
+-- The byte after the closing quote on this line; a backslash keeps the character after it from closing.
+quoteEnd : Bytes -> Nat -> Nat -> Option Nat
+quoteEnd b e i = (
+  if i < e then (
+    if code b i == 34 then Some (i + 1)
+    else if code b i == 92 then quoteEnd b e (i + 2)
+    else quoteEnd b e (i + 1))
+  else None)
+
+named : Text -> Token
+named name = match name with
+  | "data" | "class" | "instance" | "extends" | "match" | "with" | "if" | "then" | "else" | "let" | "in" -> Keyword name
+  | _ -> Name name
+
+-- -> => ++ == take two characters; - + * < : = | \ ( ) , { } @ take one; anything else is no symbol.
+symbolWidth : Nat -> Nat -> Nat
+symbolWidth c d = match Two c d with
+  | Two 45 62 | Two 61 62 | Two 43 43 | Two 61 61 -> 2
+  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 123 | 125 | 64) _ -> 1
+  | _ -> 0
+
+-- What a quoted text stands for: \n is a new line, \t a tab, a backslash before anything else is dropped.
+unescaped : Text -> Text
+unescaped quoted =
+  let b = textBytes quoted
+  plain b (bytesLength b - 1) 1 1 ""
+
+plain : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+plain b e from i out = (
+  if i < e then (if code b i == 92 then escape b e i (out ++ piece b from i) else plain b e from (i + 1) out)
+  else out ++ piece b from e)
+
+escape : Bytes -> Nat -> Nat -> Text -> Text
+escape b e i out = match code b (i + 1) with
+  | 110 -> plain b e (i + 2) (i + 2) (out ++ "\n")
+  | 116 -> plain b e (i + 2) (i + 2) (out ++ "\t")
+  | _ -> plain b e (i + 1) (i + 2) out
