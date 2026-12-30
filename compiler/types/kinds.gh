@@ -1,0 +1,126 @@
+-- A kind variable belongs to one checker. Local names are scoped separately
+-- so two signatures can both use f without sharing its inferred kind.
+export (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, fromKind, kindOf, requireKind, showKind, showTy, solveKind, defaultKind, walkKind)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (Kind(..), Ty(..), TyForm(..))
+
+data K = Star | Arrow K K | Unknown Nat
+data Kinds = Kinds Nat (Map Nat K)
+data Scope = Scope (Map Text K) (Map Text K)
+data Inferred = Inferred Kinds Scope K
+
+emptyKinds : Kinds
+emptyKinds = Kinds 0 mapEmpty
+
+freshKind : Kinds -> Scope -> Inferred
+freshKind (Kinds next bindings) scope = Inferred (Kinds (next + 1) bindings) scope (Unknown next)
+
+fromKind : Kind -> K
+fromKind k = match k with
+  | KType -> Star
+  | KArrow a b -> Arrow (fromKind a) (fromKind b)
+
+walkKind : Kinds -> K -> K
+walkKind state k = match k with
+  | Unknown n -> match state with
+    | Kinds next bindings -> match mapGet bindings n with
+      | None -> k
+      | Some found -> walkKind state found
+  | _ -> k
+
+showKind : Kinds -> K -> Text
+showKind state k = match walkKind state k with
+  | Arrow a b ->
+    let left = showKind state a in
+    let arg = match walkKind state a with
+      | Arrow _ _ -> "(" ++ left ++ ")"
+      | _ -> left
+    in arg ++ " -> " ++ showKind state b
+  | _ -> "Type"
+
+occurs : Kinds -> Nat -> K -> Bool
+occurs state n k = match walkKind state k with
+  | Unknown v -> n == v
+  | Star -> False
+  | Arrow a b -> if occurs state n a then True else occurs state n b
+
+assign : Kinds -> Nat -> K -> Kinds
+assign (Kinds next bindings) n k = Kinds next (mapPut bindings n k)
+
+bindKind : Kinds -> Nat -> K -> Option Kinds
+bindKind state n k = if occurs state n k then None else Some (assign state n k)
+
+-- Solve the result before the argument, like the seed's stack of equations.
+-- A failed second equation discards the first equation's substitution too.
+solveKind : Kinds -> K -> K -> Option Kinds
+solveKind state left right =
+  let a = walkKind state left in
+  let b = walkKind state right in
+  match b with
+    | Unknown n -> match a with
+      | Unknown m -> if n == m then Some state else bindKind state n a
+      | _ -> bindKind state n a
+    | Star -> match a with
+      | Unknown m -> bindKind state m b
+      | Star -> Some state
+      | _ -> None
+    | Arrow x y -> match a with
+      | Unknown m -> bindKind state m b
+      | Arrow u v -> match solveKind state v y with
+        | None -> None
+        | Some updated -> solveKind updated u x
+      | _ -> None
+
+requireKind : Kinds -> K -> K -> At -> Text -> Result Refusal Kinds
+requireKind state expected actual at what = match solveKind state expected actual with
+  | Some updated -> Ok updated
+  | None -> Err (Refusal at (what ++ " has kind " ++ showKind state actual ++ " but is used as kind " ++ showKind state expected))
+
+defaultKind : Kinds -> K -> Kinds
+defaultKind state k = match walkKind state k with
+  | Unknown n -> assign state n Star
+  | Arrow a b -> defaultKind (defaultKind state a) b
+  | Star -> state
+
+showTy : Ty -> Text
+showTy (Ty at form) = match form with
+  | TCon n -> n
+  | TVar n -> n
+  | TFun a b _ -> showTy a ++ " -> " ++ showTy b
+  | TApp f a -> showTy f ++ " " ++ showArgument a
+
+showArgument : Ty -> Text
+showArgument (Ty at form) = match form with
+  | TCon n -> n
+  | TVar n -> n
+  | _ -> "(" ++ showTy (Ty at form) ++ ")"
+
+kindOf : Kinds -> Scope -> Ty -> Result Refusal Inferred
+kindOf state (Scope names locals) (Ty at form) =
+  let scope = Scope names locals in
+  match form with
+    | TCon name -> match mapGet names name with
+      | None -> Err (Refusal at ("unknown type " ++ name))
+      | Some k -> Ok (Inferred state scope k)
+    | TVar name -> match mapGet locals name with
+      | Some k -> Ok (Inferred state scope k)
+      | None -> match freshKind state scope with
+        | Inferred updated _ k -> Ok (Inferred updated (Scope names (mapPut locals name k)) k)
+    | TApp f a -> match kindOf state scope f with
+      | Err e -> Err e
+      | Ok (Inferred s env fk) -> match kindOf s env a with
+        | Err e -> Err e
+        | Ok (Inferred t ctx ak) -> match freshKind t ctx with
+          | Inferred next _ k -> match requireKind next (Arrow ak k) fk at (showTy f) with
+            | Err e -> Err e
+            | Ok solved -> Ok (Inferred solved ctx k)
+    | TFun a b _ -> match valueKind state scope at a with
+      | Err e -> Err e
+      | Ok (Inferred s env _) -> valueKind s env at b
+
+valueKind : Kinds -> Scope -> At -> Ty -> Result Refusal Inferred
+valueKind state scope at ty = match kindOf state scope ty with
+  | Err e -> Err e
+  | Ok (Inferred s env k) -> match requireKind s Star k at (showTy ty) with
+    | Err e -> Err e
+    | Ok solved -> Ok (Inferred solved env Star)
