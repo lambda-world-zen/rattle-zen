@@ -1,0 +1,104 @@
+-- Index written signatures, including the dictionary implicit in each method.
+-- Variable numbers are local to a signature, in first occurrence order.
+export (Signatures, signatures, query, exact, candidates)
+import syntax.tree (List(..), Decl(..), Method(..), Param(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
+import syntax.declarations (parseFile)
+import syntax.token (At(..), Refusal(..))
+import store.fits (fits, ground, abilityKey)
+import store.text (contains)
+
+data Key = Key (Map Text Nat) Text
+data Bucket = Bucket Ty (Set Text)
+data Signatures = Signatures (Map Text Bucket)
+
+atom : Text -> Text
+atom s = showNat (bytesLength (textBytes s)) ++ ":" ++ s
+
+tag : Text -> Key -> Key
+tag t (Key vars s) = Key vars (s ++ t)
+
+writeType : Ty -> Key -> Key
+writeType ty (Key vars s) = match ty with
+  | Ty _ (TVar n) -> match mapGet vars n with
+    | Some i -> Key vars (s ++ "v" ++ showNat i ++ ";")
+    | None -> let i = mapLength vars in Key (mapPut vars n i) (s ++ "v" ++ showNat i ++ ";")
+  | Ty _ (TCon name) -> Key vars (s ++ "c" ++ atom name)
+  | Ty _ (TApp f x) -> writeType x (writeType f (Key vars (s ++ "a")))
+  | Ty _ (TFun a b row) -> writeType b (writeType a (Key vars (s ++ "f" ++ atom (abilityKey row))))
+
+arguments : List Ty -> Key -> Key
+arguments xs k = match xs with
+  | Nil -> tag "." k
+  | Cons x rest -> arguments rest (writeType x k)
+
+constraints : List Constraint -> Key -> Key
+constraints cs k = match cs with
+  | Nil -> k
+  | Cons (Constraint name xs _) rest -> constraints rest (arguments xs (tag ("d" ++ atom name) k))
+
+key : Scheme -> Text
+key (Scheme cs ty) = match writeType ty (constraints cs (Key mapEmpty "")) with
+  | Key _ text -> text
+
+insert : Text -> Scheme -> Signatures -> Signatures
+insert name sig (Signatures table) =
+  let id = key sig
+  match mapGet table id with
+    | Some (Bucket ty names) -> Signatures (mapPut table id (Bucket ty (setPut names name)))
+    | None -> match sig with
+      | Scheme _ ty -> Signatures (mapPut table id (Bucket ty (setPut setEmpty name)))
+
+parameters : At -> List Param -> List Ty
+parameters at ps = match ps with
+  | Nil -> Nil
+  | Cons (Param n _) rest -> Cons (Ty at (TVar n)) (parameters at rest)
+
+members : Constraint -> List Method -> Signatures -> Signatures
+members owner ms index = match ms with
+  | Nil -> index
+  | Cons (Method n (Scheme cs ty) _) rest -> members owner rest (insert n (Scheme (Cons owner cs) ty) index)
+
+collect : List Decl -> Signatures -> Signatures
+collect ds index = match ds with
+  | Nil -> index
+  | Cons (DSig name sig _) rest -> collect rest (insert name sig index)
+  | Cons (DClass n ps _ ms at) rest -> collect rest (members (Constraint n (parameters at ps) at) ms index)
+  | Cons _ rest -> collect rest index
+
+signatures : List Decl -> Signatures
+signatures ds = collect ds (Signatures mapEmpty)
+
+query : Text -> Result Text Scheme
+query input = match parseFile 0 ("query : " ++ input ++ "\n") with
+  | Err (Refusal _ why) -> Err why
+  | Ok (Cons (DSig _ sig _) Nil) -> Ok sig
+  | Ok _ -> Err "expected one signature"
+
+exact : Signatures -> Text -> Result Text (Array Text)
+exact (Signatures table) input = match query input with
+  | Err why -> Err why
+  | Ok sig -> match mapGet table (key sig) with
+    | None -> Ok arrayEmpty
+    | Some (Bucket _ names) -> Ok (setKeys names)
+
+unionNames : Array Text -> Nat -> Set Text -> Set Text
+unionNames names i acc = match arrayAt names i with
+  | None -> acc
+  | Some n -> unionNames names (i + 1) (setPut acc n)
+
+matching : Map Text Bucket -> Array Text -> Nat -> Ty -> Set Text -> Array Text
+matching table keys i goal acc = match arrayAt keys i with
+  | None -> setKeys acc
+  | Some id -> match mapGet table id with
+    | None -> matching table keys (i + 1) goal acc
+    | Some (Bucket ty names) -> matching table keys (i + 1) goal (if fits ty goal then unionNames (setKeys names) 0 acc else acc)
+
+-- These are only candidates. A concrete lookup must check the goal even
+-- if the list is empty, then check each name at the requested type.
+candidates : Signatures -> Text -> Result Text (Array Text)
+candidates (Signatures table) input =
+  let bad = Err "expected one concrete type without constraints"
+  match query input with
+    | Err why -> Err why
+    | Ok (Scheme Nil ty) -> if ground ty then (if contains input "\n" then bad else if contains input "\r" then bad else Ok (matching table (mapKeys table) 0 ty setEmpty)) else bad
+    | Ok _ -> bad
