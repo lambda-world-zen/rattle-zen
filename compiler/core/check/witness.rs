@@ -103,7 +103,7 @@ fn said(files: &[(String, String, bool)]) -> (String, usize, usize) {
     }
     let mut text: String = out.values().cloned().collect();
     let links = match capture::check(&c.unit.src) {
-        Err(r) => format!("captures {}", refused(Some(r.at), &r.message)),
+        Err(r) => format!("captures {}", refused(Some(r.at), &syntax::modules::shown(files, &r.message))),
         Ok(()) => reached(&mut c),
     };
     text += &links;

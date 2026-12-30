@@ -42,7 +42,7 @@ start=$SECONDS
 for ((p = 0; p < parts; p++)); do limited 240 "$work/core" "$work/in/$p" "$work/gaucho/$p" > "$work/said.$p" & done; wait
 if ! diff -r "$work/rust" "$work/gaucho" > "$work/diff"; then
   echo "FAIL: $(diff -rq "$work/rust" "$work/gaucho" | wc -l) files differ after $((SECONDS - start)) s"; cat "$work"/said.*
-  cd "$work"; diff -rq rust gaucho | awk '{print $2}' | head -30 | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p; done; exit 1
+  cd "$work"; diff -rq rust gaucho | awk '{print $2}' | head -30 | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
 fi
 echo "every body, slot, entry and refusal the same; Gaucho $((SECONDS - start)) s in $parts parts"
 # A small part of the programs is enough to notice a wrong resolver.

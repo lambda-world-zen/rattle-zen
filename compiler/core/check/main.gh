@@ -15,6 +15,7 @@ import types.signed (Bodies(..), Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Body(..))
 import core.bindings (resolveBody)
 import core.linked (Function(..), link)
+import core.written (shown)
 import core.show (Pieces(..), added, joined, showBody, showSlots)
 
 data Word = Word Text Nat
@@ -43,8 +44,8 @@ kinds files i (Kinds std infer) = match files with
 endsGh : Bytes -> Bool
 endsGh b = if bytesLength b < 3 then False else piece b (bytesLength b - 3) (bytesLength b) == ".gh"
 
-refused : Refusal -> Text
-refused (Refusal (At file line col) message) = "refused " ++ showNat file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ " " ++ message ++ "\n"
+refused : List SourceFile -> Refusal -> Text
+refused files (Refusal (At file line col) message) = "refused " ++ showNat file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ " " ++ shown files message ++ "\n"
 
 bodies : List Checked -> Map Text Text -> Result Text (Map Text Text)
 bodies cs out = match cs with
@@ -65,12 +66,12 @@ result text =
   let files = sources (textBytes text) 0 Nil
   match kinds files 0 (Kinds setEmpty setEmpty) with
     | Kinds std infer -> match parseFiles files with
-      | Err r -> refused r
+      | Err r -> refused files r
       | Ok ds -> match checkTypes std infer ds with
-        | Err r -> refused r
+        | Err r -> refused files r
         | Ok (Program _ (Bodies _ checked)) -> match bodies checked mapEmpty with
           | Err why -> "unresolved " ++ why ++ "\n"
-          | Ok said -> inOrder said (mapKeys said) 0 Empty ++ linked (checkUnit std infer ds)
+          | Ok said -> inOrder said (mapKeys said) 0 Empty ++ linked files (checkUnit std infer ds)
 
 -- ---------------------------------------------------------------- what main reaches
 
@@ -118,9 +119,9 @@ rows ls fs i out = match fs with
   | Nil -> out
   | Cons (Function _ _ (Body _ _ core) found) rest -> let name = (match mapGet ls i with | None -> "?" | Some t -> t) in rows ls rest (i + 1) (mapPut out name (joined (calls ls found (Cons core Nil) Empty) "\n"))
 
-linked : Result Refusal CheckedUnit -> Text
-linked checked = match checked with
-  | Err r -> "captures " ++ refused r
+linked : List SourceFile -> Result Refusal CheckedUnit -> Text
+linked files checked = match checked with
+  | Err r -> "captures " ++ refused files r
   | Ok (CheckedUnit t (Instances k n byKey ordered) w p) -> match link (CheckedUnit t (Instances k n byKey ordered) w p) with
     | Err why -> "unlinked " ++ why ++ "\n"
     | Ok fs -> let said = rows (labels (heads ordered mapEmpty) fs 0 mapEmpty) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty

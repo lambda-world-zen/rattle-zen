@@ -1,0 +1,112 @@
+-- What a refusal says, in the words of the person's own files: names the checker made for imported files go back
+-- to the written ones, as module.name when two files declare it. As syntax.rs's top_names and modules::shown.
+export (topNames, shown)
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece, inName, isDigit)
+import syntax.spans (SourceFile(..))
+import syntax.lexer (lineEnd, nextLine)
+import syntax.header (header, Header(..))
+import syntax.load (folder)
+import syntax.names (prefix, standIn)
+
+nameEnd : Bytes -> Nat -> Nat
+nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
+
+blank : Bytes -> Nat -> Nat -> Nat
+blank b i e = if i == e then e else if code b i == 32 then blank b (i + 1) e else if code b i == 9 then blank b (i + 1) e else i
+
+starts : Bytes -> Nat -> Text -> Bool
+starts b i t = piece b i (i + textByteLength t) == t
+
+-- The name at i, if there is one.
+word : Bytes -> Nat -> Set Text -> Set Text
+word b i out = if nameEnd b i == i then out else setPut out (piece b i (nameEnd b i))
+
+-- What a source declares at the start of its lines: definitions, types with the constructors on their line,
+-- classes and their methods.
+topNames : Text -> Set Text
+topNames source = lines (textBytes source) 0 False setEmpty
+
+lines : Bytes -> Nat -> Bool -> Set Text -> Set Text
+lines b i inside out = if i < bytesLength b then line b i (lineEnd b (bytesLength b) i) inside out else out
+
+after : Bytes -> Nat -> Nat
+after b e = if e < bytesLength b then nextLine b e else e
+
+line : Bytes -> Nat -> Nat -> Bool -> Set Text -> Set Text
+line b i e inside out =
+  let w = blank b i e
+  (if w == e then lines b (after b e) inside out
+  else if starts b w "--" then lines b (after b e) inside out
+  else if i < w then lines b (after b e) inside (if inside then method b w e out else out)
+  else if starts b i "data " then lines b (after b e) False (constructors b (i + 5) e False (word b (blank b (i + 5) e) out))
+  else if starts b i "class " then lines b (after b e) True (word b (blank b (i + 6) e) out)
+  else if starts b i "instance " then lines b (after b e) False out
+  else if starts b i "import " then lines b (after b e) False out
+  else lines b (after b e) False (word b i out))
+
+method : Bytes -> Nat -> Nat -> Set Text -> Set Text
+method b w e out = if code b (blank b (nameEnd b w) e) == 58 then word b w out else out
+
+constructors : Bytes -> Nat -> Nat -> Bool -> Set Text -> Set Text
+constructors b i e found out = (
+  if i == e then out
+  else if code b i == (if found then 124 else 61) then constructors b (i + 1) e True (word b (blank b (i + 1) e) out)
+  else constructors b (i + 1) e found out)
+
+headed : List SourceFile -> Bool
+headed files = match files with
+  | Nil -> False
+  | Cons (SourceFile _ source lib) rest -> if lib then headed rest else match header 0 source with
+    | Err _ -> True
+    | Ok (Header _ _ count _) -> if 0 < count then True else headed rest
+
+-- The program's folder is where its last file lies.
+rootOf : List SourceFile -> Text -> Text
+rootOf files root = match files with
+  | Nil -> root
+  | Cons (SourceFile path _ _) rest -> rootOf rest (if standIn path then root else folder path)
+
+declaring : List SourceFile -> Text -> Nat -> Nat
+declaring files name n = match files with
+  | Nil -> n
+  | Cons (SourceFile _ source lib) rest -> declaring rest name (if lib then n else if setHas (topNames source) name then n + 1 else n)
+
+-- text/chars.gh as text.chars
+moduleOf : List SourceFile -> Nat -> Nat -> Text
+moduleOf files file root = match files with
+  | Nil -> ""
+  | Cons (SourceFile path _ _) rest -> if 0 < file then moduleOf rest (file - 1) root else dotted (textBytes path) root root ""
+
+dotted : Bytes -> Nat -> Nat -> Text -> Text
+dotted b start i out = (
+  if i == bytesLength b then out ++ piece b start i ++ "."
+  else if i + 3 == bytesLength b then (if starts b i ".gh" then out ++ piece b start i ++ "." else dotted b start (i + 1) out)
+  else if code b i == 47 then dotted b (i + 1) (i + 1) (out ++ piece b start i ++ ".")
+  else dotted b start (i + 1) out)
+
+digitsEnd : Bytes -> Nat -> Nat
+digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
+
+number : Bytes -> Nat -> Nat -> Nat -> Nat
+number b i e n = if i == e then n else number b (i + 1) e (n * 10 + (code b i - 48))
+
+shown : List SourceFile -> Text -> Text
+shown files message = if headed files then restore files (prefix files) (textByteLength (rootOf files "")) (textBytes message) 0 0 "" else message
+
+-- A made name is M or m, the prefix, the file's number, _ and the name.
+restore : List SourceFile -> Text -> Nat -> Bytes -> Nat -> Nat -> Text -> Text
+restore files pre root b start i out = (
+  if i == bytesLength b then out ++ piece b start i
+  else if (if code b i == 77 then True else code b i == 109) then (
+    if starts b (i + 1) pre then made files pre root b start i (i + 1 + textByteLength pre) out
+    else restore files pre root b start (i + 1) out)
+  else restore files pre root b start (i + 1) out)
+
+made : List SourceFile -> Text -> Nat -> Bytes -> Nat -> Nat -> Nat -> Text -> Text
+made files pre root b start i from out =
+  let to = digitsEnd b from
+  (if (if to == from then True else (code b to == 95) == False) then restore files pre root b start from out
+  else let name = piece b (to + 1) (nameEnd b (to + 1)) in (
+    let owner = if 1 < declaring files name 0 then moduleOf files (number b from to 0) root else "" in
+    restore files pre root b (to + 1) (to + 1) (out ++ piece b start i ++ owner)))
