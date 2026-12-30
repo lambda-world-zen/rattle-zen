@@ -6,6 +6,9 @@ export LC_ALL=C
   echo 'usage on Apple silicon: build.sh STAGE_ONE SOURCE NEW_EXECUTABLE' >&2; exit 2
 }
 dest=$3
+case "$dest" in
+  *.[aA][pP][pP]|*/) echo "choose a file name outside the .app bundle convention" >&2; exit 1 ;;
+esac
 [[ $dest == /* ]] || dest=$PWD/$dest
 [[ ! -e $dest && ! -L $dest ]] || { echo "output already exists" >&2; exit 1; }
 work=$(mktemp -d "$(dirname "$dest")/.gaucho.XXXXXX")
@@ -14,7 +17,8 @@ mkdir "$work/out"
 env -i "$1" "$2" "$work/out"
 [[ $(cat "$work/out/verdict") == ok ]]
 hex=$work/out/object.hex
-[[ -s $hex ]]
+[[ -s $hex ]] && [[ -f $hex ]] || { echo "compiler did not emit an object" >&2; exit 1; }
+if grep -q '[^0-9a-f]' "$hex"; then echo "invalid object encoding" >&2; exit 1; fi
 xxd -r -p "$hex" > "$work/program.o"
 [[ $(stat -f %z "$hex") == $((2 * $(stat -f %z "$work/program.o"))) ]]
 sdk=$(xcrun --sdk macosx --show-sdk-path)
