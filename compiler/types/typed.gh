@@ -1,0 +1,50 @@
+export (Test(..), Typed(..), Pending(..), Work(..), Inferred(..), begin, finish, recordUse, changeSolution, typeOf, placeOf)
+import syntax.tree (Form(..), List(..))
+import syntax.token (At(..))
+import types.unify (Solution(..), TypeTerm(..))
+import types.instantiate (Use(..))
+import types.schemes (Predicate(..))
+import types.storage (Loan(..), Kept(..))
+import types.abilities (Call(..))
+import types.evidence (Wanted(..))
+
+-- Allocate after checking children. Rechecking a closed local gives its
+-- copy fresh identities, even though its source locations are unchanged.
+data Typed = Typed Nat At TypeTerm (Form Typed)
+data Test = Test Nat Text
+data Pending = Pending (List Call) (List Loan) (List Kept) (List Wanted) (List Test) (Map Nat (Map Nat TypeTerm))
+data Work = Work Solution Nat Pending
+data Inferred = Inferred Work Typed
+
+begin : Solution -> Work
+begin state = Work state 0 (Pending Nil Nil Nil Nil Nil mapEmpty)
+
+typeOf : Typed -> TypeTerm
+typeOf (Typed _ _ t _) = t
+
+placeOf : Typed -> At
+placeOf (Typed _ at _ _) = at
+
+changeSolution : Work -> Solution -> Work
+changeSolution (Work _ n pending) state = Work state n pending
+
+finish : Work -> At -> TypeTerm -> Form Typed -> Inferred
+finish (Work state n pending) at t form = Inferred (Work state (n + 1) pending) (Typed n at t form)
+
+needs : Nat -> List Predicate -> List Wanted -> List Wanted
+needs n ps acc = match ps with
+  | Nil -> acc
+  | Cons p rest -> needs n rest (Cons (Wanted n p None) acc)
+
+keep : At -> Map Nat TypeTerm -> Array Nat -> Nat -> List Kept -> List Kept
+keep at bindings keys i acc = match arrayAt keys i with
+  | None -> acc
+  | Some key -> match mapGet bindings key with
+    | None -> keep at bindings keys (i + 1) acc
+    | Some t -> keep at bindings keys (i + 1) (Cons (Kept t at) acc)
+
+recordUse : Work -> At -> Form Typed -> Bool -> Use -> Inferred
+recordUse (Work _ n (Pending calls loans kept wanted tests specs)) at form named (Use state t ps bindings) =
+  let used = if named then mapPut specs n bindings else specs
+  let saved = keep at bindings (mapKeys bindings) 0 kept
+  finish (Work state n (Pending calls loans saved (needs n ps wanted) tests used)) at t form
