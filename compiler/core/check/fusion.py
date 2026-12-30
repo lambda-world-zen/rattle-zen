@@ -27,5 +27,7 @@ for r in sorted(p for p in rust.rglob("*") if p.is_file()):
                     n["compared"] += 1; n["changed by fusion"] += bool(re.search(r"@(ok|err|call):", l)); n["with jumps"] += "|" in l.rpartition(" jumps")[2]
                 l = tidy(l) if " = not: " not in l else l
             out.append(l)
+        # Each side numbers what main reaches in its own order.
+        out = [l for l in out if not l.startswith("fusion ")] + sorted(l for l in out if l.startswith("fusion "))
         f.write_text("\n".join(out))
 print("fusion:", dict(n), "whole programs:", dict(whole))
