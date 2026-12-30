@@ -1,4 +1,4 @@
-export (primitive, transfer, fetch)
+export (primitive, transfer, fetch, copyValue)
 import arm64.frame (Machine(..), Frame, literal, address, release, leave, invoke)
 import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
 
@@ -28,3 +28,6 @@ primitive name c = match name with
   | "== Nat" | "== Bool" -> compareWords 0 c
   | "< Nat" -> compareWords 3 c
   | _ -> Invalid ("unsupported primitive " ++ name)
+
+copyValue : Machine -> Machine
+copyValue c = Ins (Shifted Add (X 0) XZR (X 10) Lsl 0) c
