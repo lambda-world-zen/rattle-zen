@@ -1,0 +1,94 @@
+-- Every bundle of one folder through the parser, the checker and the name resolver written in Gaucho; what they
+-- say, to a file of the same name in another. A bundle is a program with all its files, the library first:
+-- "std PATH BYTES" or "own PATH BYTES" on a line, then those bytes and a line end. witness.rs writes the bundles
+-- and says the same lines with the frozen compiler.
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece)
+import syntax.spans (SourceFile(..))
+import syntax.program (parseFiles)
+import types.check (checkProgram)
+import types.bodies (Program(..))
+import types.signed (Bodies(..), Checked(..))
+import core.tree (Body(..))
+import core.bindings (resolveBody)
+import core.show (Pieces(..), added, joined, showBody, showSlots)
+
+data Word = Word Text Nat
+
+-- The word at i and where the next one starts; a path holds no space.
+word : Bytes -> Nat -> Nat -> Word
+word b start i = if (if code b i == 32 then True else code b i == 10) then Word (piece b start i) (i + 1) else word b start (i + 1)
+
+number : Bytes -> Nat -> Nat -> Nat
+number b i n = if code b i == 0 then n else number b (i + 1) (n * 10 + (code b i - 48))
+
+sources : Bytes -> Nat -> List SourceFile -> List SourceFile
+sources b i out = if i == bytesLength b then reversed out else match word b i i with
+  | Word kind j -> match word b j j with
+    | Word path k -> match word b k k with
+      | Word size m -> let end = m + number (textBytes size) 0 0 in sources b (end + 1) (Cons (SourceFile path (piece b m end) (kind == "std")) out)
+
+data Kinds = Kinds (Set Nat) (Set Nat)
+
+-- Which files are the library, and which may leave out signatures.
+kinds : List SourceFile -> Nat -> Kinds -> Kinds
+kinds files i (Kinds std infer) = match files with
+  | Nil -> Kinds std infer
+  | Cons (SourceFile path _ lib) rest -> kinds rest (i + 1) (Kinds (if lib then setPut std i else std) (if endsGh (textBytes path) then setPut infer i else infer))
+
+endsGh : Bytes -> Bool
+endsGh b = if bytesLength b < 3 then False else piece b (bytesLength b - 3) (bytesLength b) == ".gh"
+
+refused : Refusal -> Text
+refused (Refusal (At file line col) message) = "refused " ++ showNat file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ " " ++ message ++ "\n"
+
+bodies : List Checked -> Map Text Text -> Result Text (Map Text Text)
+bodies cs out = match cs with
+  | Nil -> Ok out
+  | Cons (Checked name d p b e) rest -> match resolveBody (Checked name d p b e) with
+    | Err why -> Err why
+    | Ok (Body params slots core) -> bodies rest (mapPut out name (joined (showSlots slots 0 (added "\n" (showBody (Body params slots core) Empty))) ""))
+
+inOrder : Map Text Text -> Array Text -> Nat -> Pieces -> Text
+inOrder said names i out = match arrayAt names i with
+  | None -> joined out ""
+  | Some name -> match mapGet said name with
+    | None -> inOrder said names (i + 1) out
+    | Some t -> inOrder said names (i + 1) (added (name ++ " = " ++ t) out)
+
+result : Text -> Text
+result text =
+  let files = sources (textBytes text) 0 Nil
+  match kinds files 0 (Kinds setEmpty setEmpty) with
+    | Kinds std infer -> match parseFiles files with
+      | Err r -> refused r
+      | Ok ds -> match checkProgram std infer ds with
+        | Err r -> refused r
+        | Ok (Program _ (Bodies _ checked)) -> match bodies checked mapEmpty with
+          | Err why -> "unresolved " ++ why ++ "\n"
+          | Ok said -> inOrder said (mapKeys said) 0 Empty
+
+told : Files -> Entries -> Nat -> Text ->{Files, Console} Nat
+told files rest done line =
+  print line
+  each files rest done
+
+each : Files -> Entries -> Nat ->{Files, Console} Nat
+each files entries done = match entries with
+  | NoEntries -> done
+  | Entry name kind rest -> match readFile files Source name 100000000 with
+    | Err e -> told files rest done (name ++ " could not be read")
+    | Ok source -> match writeFile files name (result source) with
+      | Err e -> told files rest done (name ++ " could not be written")
+      | Ok u -> each files rest (done + 1)
+
+every : Files ->{Files, Console} Nat
+every files = match listFolder files Source "" with
+  | Err e -> 0
+  | Ok entries -> each files entries 0
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> every files) with
+  | Err e -> print "no folders were lent"
+  | Ok n -> print (showNat n ++ " files")

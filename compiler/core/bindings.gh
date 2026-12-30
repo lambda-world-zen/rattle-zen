@@ -1,0 +1,150 @@
+-- Resolve every name of one checked body, as lang/fork/gaucho/src/bindings.rs does. Slots are numbered in the
+-- order their binders are met, so every slot from outside a lambda has a smaller number than the lambda's own.
+export (resolveBody)
+import syntax.token (At(..))
+import syntax.tree (List(..), reversed, Def(..), Pat(..), PatForm(..), Form(..), Arm(..))
+import types.unify (TypeTerm(..))
+import types.typed (Typed(..))
+import types.signed (Checked(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+
+-- An open lambda: its own slot, the outer slots found so far, and the same in reverse order of first use.
+data Frame = Frame Nat (Set Nat) (List Nat)
+
+-- Next slot, slots in reverse, open lambdas innermost first, nodes already met.
+data Walk = Walk Nat (List Slot) (List Frame) (Set Nat)
+data Place = Place Nat At TypeTerm
+data Step = Step Walk Core
+data Steps = Steps Walk (List Core)
+data Branches = Branches Walk (List (Branch Core))
+data Bound = Bound (Map Text Nat) Walk Nat
+data Opened = Opened (Map Text Nat) Walk (List (Option Nat))
+
+bind : Map Text Nat -> Text -> At -> Binder -> Option Nat -> Walk -> Bound
+bind scope name at binder node (Walk n slots frames seen) =
+  Bound (mapPut scope name n) (Walk (n + 1) (Cons (Slot name at binder node) slots) frames seen) n
+
+-- Every open lambda whose own slot came after this one captures it.
+capture : Nat -> List Frame -> List Frame -> List Frame
+capture slot todo met = match todo with
+  | Nil -> reversed met
+  | Cons (Frame start has order) rest -> (
+    if slot < start then capture slot rest (Cons (captured slot start has order) met)
+    else restored met todo)
+
+captured : Nat -> Nat -> Set Nat -> List Nat -> Frame
+captured slot start has order = if setHas has slot then Frame start has order else Frame start (setPut has slot) (Cons slot order)
+
+restored : List Frame -> List Frame -> List Frame
+restored met rest = match met with
+  | Nil -> rest
+  | Cons f more -> restored more (Cons f rest)
+
+use : Nat -> Walk -> Walk
+use slot (Walk n slots frames seen) = Walk n slots (capture slot frames Nil) seen
+
+done : Place -> Walk -> Node Core -> Result Text Step
+done (Place i at t) w node = Ok (Step w (Core i at t node))
+
+expr : Map Text Nat -> Typed -> Walk -> Result Text Step
+expr scope (Typed i at t form) (Walk n slots frames seen) = (
+  if setHas seen i then Err ("node " ++ showNat i ++ " is reached twice; its names could resolve differently")
+  else resolved scope (Place i at t) form (Walk n slots frames (setPut seen i)))
+
+resolved : Map Text Nat -> Place -> Form Typed -> Walk -> Result Text Step
+resolved scope p form w = match form with
+  | ENat n -> done p w (NNat n)
+  | EText s -> done p w (NText s)
+  | EBool b -> done p w (NBool b)
+  | EUnit -> done p w NUnit
+  | ECon name -> done p w (NCon name)
+  | EVar name -> match mapGet scope name with
+    | Some slot -> done p (use slot w) (NLocal slot)
+    | None -> done p w (NGlobal name)
+  | EApp h args -> andThen (expr scope h w) (\(Step v f) -> andThen (many scope args v Nil) (\(Steps u xs) -> done p u (NApp f xs)))
+  | ELam name b -> lambda scope p name b w
+  | ELet name a b -> andThen (expr scope a w) (\(Step v x) -> letBody scope p name x b v)
+  | ESeq a b -> andThen (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NSeq x y))
+  | EOp op a b -> andThen (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NOp op x y))
+  | EIf c a b -> andThen (expr scope c w) (\(Step v x) -> andThen (two scope a b v) (\(Pair u (Pair y z)) -> done p u (NIf x y z)))
+  | EMatch x arms -> andThen (expr scope x w) (\(Step v s) -> andThen (branches scope p arms v Nil) (\(Branches u bs) -> done p u (NMatch s bs)))
+  | EPLam _ _ -> Err "a lambda still holds a pattern"
+  | EPLet _ _ _ -> Err "a let still holds a pattern"
+
+data Pair a b = Pair a b
+
+two : Map Text Nat -> Typed -> Typed -> Walk -> Result Text (Pair Walk (Pair Core Core))
+two scope a b w = andThen (expr scope a w) (\(Step v x) -> andThen (expr scope b v) (\(Step u y) -> Ok (Pair u (Pair x y))))
+
+many : Map Text Nat -> List Typed -> Walk -> List Core -> Result Text Steps
+many scope xs w out = match xs with
+  | Nil -> Ok (Steps w (reversed out))
+  | Cons x rest -> match expr scope x w with
+    | Err e -> Err e
+    | Ok (Step v y) -> many scope rest v (Cons y out)
+
+lambda : Map Text Nat -> Place -> Text -> Typed -> Walk -> Result Text Step
+lambda scope (Place i at t) name b (Walk n slots frames seen) =
+  match bind scope name at OfLambda (Some i) (Walk n slots (Cons (Frame n setEmpty Nil) frames) seen) with
+    | Bound inner w slot -> match expr inner b w with
+      | Err e -> Err e
+      | Ok (Step (Walk next more open met) body) -> match open with
+        | Cons (Frame _ _ order) outer -> done (Place i at t) (Walk next more outer met) (NLam slot (reversed order) body)
+        | Nil -> Err "a lambda was closed twice"
+
+-- Not recursive: the value was resolved before its name exists.
+letBody : Map Text Nat -> Place -> Text -> Core -> Typed -> Walk -> Result Text Step
+letBody scope (Place i at t) name value b w = match bind scope name at OfLet (Some i) w with
+  | Bound inner v slot -> andThen (expr inner b v) (\(Step u body) -> done (Place i at t) u (NLet slot value body))
+
+branches : Map Text Nat -> Place -> List (Arm Typed) -> Walk -> List (Branch Core) -> Result Text Branches
+branches scope (Place i at t) arms w out = match arms with
+  | Nil -> Ok (Branches w (reversed out))
+  | Cons (Arm p guard b) rest -> match flat p guard with
+    | Err e -> Err e
+    | Ok fields -> match opened scope i fields w Nil with
+      | Opened inner v slots -> match expr inner b v with
+        | Err e -> Err e
+        | Ok (Step u body) -> branches scope (Place i at t) rest u (Cons (Branch (shape p slots) body) out)
+
+flat : Pat -> Option Typed -> Result Text (List Pat)
+flat p guard = match guard with
+  | Some _ -> Err "a match still holds a guard"
+  | None -> match p with
+    | Pat _ (PCon _ fields) -> Ok fields
+    | _ -> Ok (Cons p Nil)
+
+shape : Pat -> List (Option Nat) -> Shape
+shape p slots = match p with
+  | Pat _ (PCon name _) -> Fields name slots
+  | _ -> match slots with
+    | Cons slot _ -> Whole slot
+    | Nil -> Whole None
+
+opened : Map Text Nat -> Nat -> List Pat -> Walk -> List (Option Nat) -> Opened
+opened scope node fields w out = match fields with
+  | Nil -> Opened scope w (reversed out)
+  | Cons (Pat at form) rest -> match form with
+    | PVar "_" -> opened scope node rest w (Cons None out)
+    | PVar name -> match bind scope name at OfArm (Some node) w with
+      | Bound inner v slot -> opened inner node rest v (Cons (Some slot) out)
+    | _ -> opened scope node rest w (Cons None out)
+
+parameters : List Pat -> Map Text Nat -> Walk -> List Nat -> Result Text (Pair (Pair (Map Text Nat) Walk) (List Nat))
+parameters ps scope w out = match ps with
+  | Nil -> Ok (Pair (Pair scope w) (reversed out))
+  | Cons (Pat at form) rest -> match form with
+    | PVar name -> match bind scope name at OfParameter None w with
+      | Bound inner v slot -> parameters rest inner v (Cons slot out)
+    | PWild -> match bind scope "_" at OfParameter None w with
+      | Bound inner v slot -> parameters rest inner v (Cons slot out)
+    | _ -> Err "a parameter still holds a pattern"
+
+-- The refusal names the definition: a method as Class Head.member.
+resolveBody : Checked -> Result Text Body
+resolveBody (Checked label (Def _ ps _ _) _ body _) =
+  match parameters ps mapEmpty (Walk 0 Nil Nil setEmpty) Nil with
+    | Err e -> Err (label ++ ": " ++ e)
+    | Ok (Pair (Pair scope w) params) -> match expr scope body w with
+      | Err e -> Err (label ++ ": " ++ e)
+      | Ok (Step (Walk _ slots _ _) core) -> Ok (Body params (reversed slots) core)

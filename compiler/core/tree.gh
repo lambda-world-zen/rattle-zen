@@ -1,0 +1,30 @@
+-- A checked body with every name resolved, the form the later passes rewrite. A local is the number of the
+-- binder that introduces it, so shadowing needs no renaming; any other name stays global. The node numbers are
+-- the checker's own: its class choices and types are filed under them.
+export (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import types.unify (TypeTerm(..))
+
+data Core = Core Nat At TypeTerm (Node Core)
+
+-- A lambda holds its own slot and the outer slots it captures, in the order it first uses them.
+data Node c = NNat Nat | NText Text | NBool Bool | NUnit | NCon Text | NLocal Nat | NGlobal Text | NApp c (List c) | NLam Nat (List Nat) c | NLet Nat c c | NSeq c c | NIf c c c | NOp Text c c | NMatch c (List (Branch c))
+
+data Branch c = Branch Shape c
+
+-- A field written _ has no slot.
+data Shape = Whole (Option Nat) | Fields Text (List (Option Nat))
+
+data Binder = OfParameter | OfLambda | OfLet | OfArm
+
+-- The node is the lambda, let or match that binds it; a parameter has none.
+data Slot = Slot Text At Binder (Option Nat)
+
+-- Parameters, slots by number, the body.
+data Body = Body (List Nat) (List Slot) Core
+
+andThen : Result Text a -> (a -> Result Text b) -> Result Text b
+andThen r next = match r with
+  | Err e -> Err e
+  | Ok x -> next x
