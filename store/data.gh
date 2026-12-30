@@ -8,6 +8,7 @@ import std.digest (sha256)
 import store.text (joinedWith, lines)
 import syntax.chars (code, piece, inName)
 import syntax.declarations (parseFile)
+import types.datatypes (loadData)
 import syntax.token (Refusal(..))
 import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Ctor(..), Decl(..))
 
@@ -24,11 +25,15 @@ after read next = match read with
   | Err e -> Err e
   | Ok x -> next x
 
--- A source of data declarations only. Whether its fields name known types is the checker's to say.
+-- Reject mixed sources before checking fields, as the seed store does.
 typesOf : Text -> Result Text Types
 typesOf source = match parseFile 0 source with
   | Err (Refusal at why) -> Err why
-  | Ok decls -> collected decls mapEmpty Nil
+  | Ok decls -> match collected decls mapEmpty Nil with
+    | Err why -> Err why
+    | Ok table -> match loadData False decls with
+      | Err (Refusal _ why) -> Err why
+      | Ok _ -> Ok table
 
 collected : List Decl -> Map Text Shape -> List Text -> Result Text Types
 collected decls shapes names = match decls with

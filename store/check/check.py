@@ -156,13 +156,10 @@ def expected(c):
 
 with ThreadPoolExecutor(8) as pool: want = list(pool.map(expected, plan))
 said = subprocess.run([program, src, out], env={}, capture_output=True, text=True)
-same, differ, reasons, later = collections.Counter(), [], collections.Counter(), 0
-# Refusals of a badly declared type are the checker's, which the store does not do: counted, not compared.
-checker = ['is not used by any constructor', 'is not a parameter of this data type', 'is defined twice', 'unknown type', 'has kind', 'expects', 'type argument']
+same, differ, reasons = collections.Counter(), [], collections.Counter()
 for i, (c, w) in enumerate(zip(plan, want)):
     got = (out / str(i)).read_bytes().decode() if (out / str(i)).exists() else 'nothing'
     if got == w: same[c[0], w[:2] == 'ok'] += 1
-    elif c[0] in ('type', 'ctor', 'decode') and w.startswith('refused') and any(x in w for x in checker): later += 1
     else: differ.append((c, w, got))
 if len(sys.argv) > 4:
     print(len(differ), 'differ')
@@ -174,5 +171,5 @@ for f in puts:
 for k in sorted({k for k, _ in same}): print(f'{k}: {same[k, True]} answers and {same[k, False]} refusals the same')
 for c, w, g in differ: reasons[c[0], w[:90], g[:90]] += 1
 for k, v in reasons.most_common(25): print('DIFFERS', v, *map(repr, k))
-print(f'{len(plan)} cases, {len(differ)} differ, {later} badly declared types left to the checker')
+print(f'{len(plan)} cases, {len(differ)} differ')
 sys.exit(bool(differ))

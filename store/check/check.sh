@@ -13,7 +13,7 @@ witness() { # NAME: the seed's own sources behind their test driver
   cp "$from/$1/cli.rs" "$work/crate-$1/main.rs"; rustc --edition 2021 -O -A warnings "$work/crate-$1/main.rs" -o "$work/$1"
 }
 witness store & w1=$!; witness packages & w2=$!; wait $w1; wait $w2
-staged() { mkdir "$work/$1"; cp -R "$root/gaucho/compiler/syntax" "$root/gaucho/std" "$root/gaucho/store" "$work/$1/"; cp "$here/$2.gh" "$work/$1/main.gh"; }
+staged() { mkdir "$work/$1"; cp -R "$root/gaucho/compiler/syntax" "$root/gaucho/compiler/types" "$root/gaucho/std" "$root/gaucho/store" "$work/$1/"; cp "$here/$2.gh" "$work/$1/main.gh"; }
 build() { bash "$root/seed/build.sh" "$seed" "$work/$1/main.gh" "$work/$1/program" > "$work/$1/log" 2>&1 || { echo "FAIL $1 does not build"; head -c 2000 "$work/$1/log"; return 1; }; }
 compared() { # MAIN FOLDER [quiet]
   if [[ $1 = main ]]; then python3 -I "$here/check.py" "$work/store" "$work/$2/program" "$work/$2/run" ${3:-}
