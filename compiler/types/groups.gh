@@ -1,11 +1,40 @@
 -- Which definitions without a signature call each other, and which of them need Console: sccs and the Console
 -- rounds of infer_unsigned in the frozen check.rs (838259b). A graph gives, at each definition's place, the
--- places of the definitions it uses. Stack use does not grow with the graph.
-export (groups, consoleUsers)
+-- places of the definitions it uses. The visit is a loop, so a long chain of definitions takes no stack.
+export (groups, consoleUsers, listed)
 import syntax.tree (List(..), reversed)
 
--- A definition being visited, and the place of the next use to look at.
-data Frame = Frame Nat Nat
+-- An array is copied whole each time it is used again, so it becomes a list first, by halves, and is read there.
+listed : Array a -> List a
+listed xs = before xs Nil
+
+before : Array a -> List a -> List a
+before xs rest = let n = arrayLength xs in if n < 2 then firstOf (arrayAt xs 0) rest else halves (arraySlice xs 0 (half n 1)) (arraySlice xs (half n 1) n) rest
+
+firstOf : Option a -> List a -> List a
+firstOf x rest = match x with
+  | None -> rest
+  | Some v -> Cons v rest
+
+halves : Option (Array a) -> Option (Array a) -> List a -> List a
+halves a b rest = side a (side b rest)
+
+side : Option (Array a) -> List a -> List a
+side part rest = match part with
+  | None -> rest
+  | Some xs -> before xs rest
+
+-- The largest power of two below n.
+half : Nat -> Nat -> Nat
+half n k = if k * 2 < n then half n (k * 2) else k
+
+placed : List (Array Nat) -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+placed outs v table = match outs with
+  | Nil -> table
+  | Cons out rest -> placed rest (v + 1) (mapPut table v (listed out))
+
+-- A definition being visited, and its uses still to look at.
+data Frame = Frame Nat (List Nat)
 
 -- When each definition was first met, the earliest one it leads back to, and those not yet in a group, last first.
 data Walk = Walk (Map Nat Nat) (Map Nat Nat) (Set Nat) (List Nat) (List (Array Nat))
@@ -17,9 +46,9 @@ at table v = match mapGet table v with
   | None -> 0
   | Some n -> n
 
-uses : Array (Array Nat) -> Nat -> Array Nat
-uses graph v = match arrayAt graph v with
-  | None -> arrayEmpty
+uses : Map Nat (List Nat) -> Nat -> List Nat
+uses table v = match mapGet table v with
+  | None -> Nil
   | Some out -> out
 
 lower : Map Nat Nat -> Nat -> Nat -> Map Nat Nat
@@ -56,42 +85,32 @@ seen (Walk index _ _ _ _) v = match mapGet index v with
 again : Nat -> Nat -> Walk -> Walk
 again v w (Walk index low open stack out) = Walk index (if setHas open w then lower low v (at index w) else low) open stack out
 
-visit : Array (Array Nat) -> List Frame -> Walk -> Walk
+visit : Map Nat (List Nat) -> List Frame -> Walk -> Walk
 visit graph frames walk = match frames with
   | Nil -> walk
-  | Cons (Frame v i) rest -> match arrayAt (uses graph v) i with
-    | None -> visit graph rest (returned v rest (closed v walk))
-    | Some w -> if seen walk w then visit graph (Cons (Frame v (i + 1)) rest) (again v w walk) else visit graph (Cons (Frame w 0) (Cons (Frame v (i + 1)) rest)) (met w walk)
+  | Cons (Frame v Nil) rest -> visit graph rest (returned v rest (closed v walk))
+  | Cons (Frame v (Cons w more)) rest -> if seen walk w then visit graph (Cons (Frame v more) rest) (again v w walk) else visit graph (Cons (Frame w (uses graph w)) (Cons (Frame v more) rest)) (met w walk)
 
-from : Array (Array Nat) -> Nat -> Walk -> Walk
-from graph v walk = if v < arrayLength graph then from graph (v + 1) (if seen walk v then walk else visit graph (Cons (Frame v 0) Nil) (met v walk)) else walk
+each : Map Nat (List Nat) -> Nat -> Walk -> Walk
+each graph v walk = if v < mapLength graph then each graph (v + 1) (if seen walk v then walk else visit graph (Cons (Frame v (uses graph v)) Nil) (met v walk)) else walk
 
 -- Each group after the groups it uses, its members in order.
 groups : Array (Array Nat) -> List (Array Nat)
-groups graph = match from graph 0 (Walk mapEmpty mapEmpty setEmpty Nil Nil) with
+groups graph = match each (placed (listed graph) 0 mapEmpty) 0 (Walk mapEmpty mapEmpty setEmpty Nil Nil) with
   | Walk _ _ _ _ out -> reversed out
 
-user : Map Nat (List Nat) -> Nat -> Array Nat -> Nat -> Map Nat (List Nat)
-user table v out i = match arrayAt out i with
-  | None -> table
-  | Some w -> user (mapPut table w (Cons v (usersOf table w))) v out (i + 1)
+-- The graph turned round: at each definition, those that use it.
+usedBy : List (Array Nat) -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+usedBy outs v table = match outs with
+  | Nil -> table
+  | Cons out rest -> usedBy rest (v + 1) (user (listed out) v table)
 
-usersOf : Map Nat (List Nat) -> Nat -> List Nat
-usersOf table w = match mapGet table w with
-  | None -> Nil
-  | Some vs -> vs
+user : List Nat -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+user out v table = match out with
+  | Nil -> table
+  | Cons w rest -> user rest v (mapPut table w (Cons v (uses table w)))
 
-users : Array (Array Nat) -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
-users graph v table = match arrayAt graph v with
-  | None -> table
-  | Some out -> users graph (v + 1) (user table v out 0)
-
-listed : Array Nat -> Nat -> List Nat -> List Nat
-listed xs i out = match arrayAt xs i with
-  | None -> out
-  | Some x -> listed xs (i + 1) (Cons x out)
-
--- Definitions still to follow back to those that use them.
+-- Those that need Console, and those of them still to follow back to their users.
 data Todo = Todo (Set Nat) (List Nat)
 
 needing : List Nat -> Set Nat -> List Nat -> Todo
@@ -102,8 +121,8 @@ needing vs found todo = match vs with
 follow : Map Nat (List Nat) -> Todo -> Set Nat
 follow table (Todo found todo) = match todo with
   | Nil -> found
-  | Cons w rest -> follow table (needing (usersOf table w) found rest)
+  | Cons w rest -> follow table (needing (uses table w) found rest)
 
 -- Given the definitions that print or use a signature with Console, all that need it.
 consoleUsers : Array (Array Nat) -> Set Nat -> Set Nat
-consoleUsers graph prints = follow (users graph 0 mapEmpty) (Todo prints (listed (setKeys prints) 0 Nil))
+consoleUsers graph prints = follow (usedBy (listed graph) 0 mapEmpty) (Todo prints (listed (setKeys prints)))
