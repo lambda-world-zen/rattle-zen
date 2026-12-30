@@ -1,23 +1,27 @@
 -- An Io value is a lazy description. The scheduler reads a tag followed by
 -- one word per operand in source order. Only ioRun enters the scheduler.
-export (ioTag, callback)
+export (IoShape(..), ioShape, callback)
 import arm64.frame (Encoded, frame, enter, leave, finish)
 import arm64.closure (applyOne)
 
-ioTag : Text -> Option Nat
-ioTag name = match name with
-  | "ioPure" -> Some 0
-  | "ioBind" -> Some 1
-  | "ioBoth" -> Some 2
-  | "ioRace" -> Some 3
-  | "ioTimeout" -> Some 4
-  | "ioSleep" -> Some 5
-  | "ioGuarantee" -> Some 6
-  | "ioNever" -> Some 7
-  | "ioStart" -> Some 8
-  | "ioJoin" -> Some 9
-  | "ioCancel" -> Some 10
-  | "ioPrint" -> Some 11
+-- Check the payload size before any scheduler can read the descriptor.
+data IoShape = Descriptor Nat Nat | RunIo
+
+ioShape : Text -> Option IoShape
+ioShape name = match name with
+  | "ioPure" -> Some (Descriptor 0 1)
+  | "ioBind" -> Some (Descriptor 1 2)
+  | "ioBoth" -> Some (Descriptor 2 3)
+  | "ioRace" -> Some (Descriptor 3 2)
+  | "ioTimeout" -> Some (Descriptor 4 2)
+  | "ioSleep" -> Some (Descriptor 5 1)
+  | "ioGuarantee" -> Some (Descriptor 6 2)
+  | "ioNever" -> Some (Descriptor 7 0)
+  | "ioStart" -> Some (Descriptor 8 1)
+  | "ioJoin" -> Some (Descriptor 9 1)
+  | "ioCancel" -> Some (Descriptor 10 1)
+  | "ioPrint" -> Some (Descriptor 11 1)
+  | "ioRun" -> Some RunIo
   | _ -> None
 
 -- gh_apply(closure, value) returns the continuation result in x0.

@@ -23,7 +23,6 @@ compareWords cond c =
 
 primitive : Text -> Machine -> Machine
 primitive name c = match name with
-  | "ioRun" -> invoke "_gh_io_run" c
   | "+" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
   | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
   | "*" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
