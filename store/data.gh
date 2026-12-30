@@ -3,7 +3,7 @@
 -- constructors does. The object's SHA-256 is the type's identity.
 --
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
-export (Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder, after)
+export (header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder, after)
 import std.digest (sha256)
 import store.text (joinedWith, lines)
 import syntax.chars (code, piece, inName)
