@@ -22,13 +22,15 @@ extra n limit = if n < limit then 0 else n - limit
 
 frame : Nat -> Nat -> Result Text Frame
 frame slots outgoing =
-  if slots < 511 then if outgoing < 511 then
+  if slots < 511 then if outgoing < 511 then sized slots outgoing else Err "too many outgoing arguments" else Err "too many local slots"
+
+sized : Nat -> Nat -> Result Text Frame
+sized slots outgoing =
     let saved = if slots < 10 then slots else 10
     let base = rounded (extra outgoing 8)
     let area = base + rounded (extra slots 10)
     let size = area + rounded saved
     if size < 4096 then Ok (Frame slots outgoing base size) else Err "frame exceeds immediate range"
-  else Err "too many outgoing arguments" else Err "too many local slots"
 
 copyReg : Reg -> Reg -> Code -> Code
 copyReg dst src code = Ins (Shifted Add dst XZR src Lsl 0) code
@@ -52,7 +54,10 @@ preserve : Transfer -> Nat -> Nat -> Code -> Code
 preserve op n size code = if n == 0 then code else preserve op (n - 1) size (access op (X (18 + n)) SP (size - n * 8) code)
 
 incoming : Frame -> Nat -> Code -> Code
-incoming f n code = if n == 0 then code else
+incoming f n code = if n == 0 then code else receive f n code
+
+receive : Frame -> Nat -> Code -> Code
+receive f n code =
   let i = n - 1
   let next = if i < 8 then writeSlot f i (X i) code else writeSlot f i (X 9) (access Load (X 9) (X 29) (16 + (i - 8) * 8) code)
   incoming f i next
