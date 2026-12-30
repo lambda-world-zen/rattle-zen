@@ -42,12 +42,12 @@ supply request answer = match request with
 
 enter : Text -> Text -> Text -> State -> List Frame -> Load
 enter name path source state stack = match state with
-  | State root next files done seen ->
-    let file = SourceFile path source False
-    let read = Cons file files
+  | State root next files done seen -> (
+    let file = SourceFile path source False in
+    let read = Cons file files in
     match header next source with
       | Err r -> Stopped r (reversed read)
-      | Ok (Header exports imports lines offset) -> advance (State root (next + 1) read done (mapPut seen path True)) (Cons (Frame name file imports) stack)
+      | Ok (Header exports imports lines offset) -> advance (State root (next + 1) read done (mapPut seen path True)) (Cons (Frame name file imports) stack))
 
 advance : State -> List Frame -> Load
 advance state stack = match state with
@@ -56,13 +56,13 @@ advance state stack = match state with
     | Cons (Frame name file imports) rest -> match imports with
       | Nil -> match file with
         | SourceFile path text lib -> advance (State root next files (Cons file done) (mapPut seen path False)) rest
-      | Cons (Import at target names) more ->
-        let wanted = pathOf root target
-        let later = Cons (Frame name file more) rest
+      | Cons (Import at target names) more -> (
+        let wanted = pathOf root target in
+        let later = Cons (Frame name file more) rest in
         match mapGet seen wanted with
           | None -> Need wanted (Pending at target wanted state later)
           | Some False -> advance state later
-          | Some True -> Stopped (Refusal at ("files import each other in a circle: " ++ circle stack wanted target target)) (reversed files)
+          | Some True -> Stopped (Refusal at ("files import each other in a circle: " ++ circle stack wanted target target)) (reversed files))
 
 circle : List Frame -> Text -> Text -> Text -> Text
 circle stack wanted target suffix = match stack with
