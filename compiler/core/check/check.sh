@@ -48,11 +48,10 @@ if ! diff -r "$work/rust" "$work/gaucho" > "$work/diff"; then
   cd "$work"; diff -rq rust gaucho | awk '{print $2}' | head -30 | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
 fi
 echo "every body, slot, entry and refusal the same; Gaucho $((SECONDS - start)) s in $parts parts"
-# A small part of the programs is enough to notice a wrong resolver.
-mkdir "$work/some" "$work/some.rust"; for f in lang~std~typeclass~examples~generic.rz lang~examples~concurrent.gh $(ls -S "$work/in/0" | tail -6); do cp "$work"/in/*/$f "$work/some/"; cp "$work"/rust/*/$f "$work/some.rust/"; done
 for w in "${wrongs[@]}"; do
-  limited 60 "$work/$w/core" "$work/some" "$work/$w/out" > /dev/null || true
-  if diff -rq "$work/some.rust" "$work/$w/out" > /dev/null; then echo "FAIL $w was not noticed"; bad=1; else echo "wrong copy noticed: $w"; fi
+  for ((p = 0; p < parts; p++)); do mkdir "$work/$w/out/$p"; limited 60 "$work/$w/core" "$work/in/$p" "$work/$w/out/$p" > /dev/null & done; wait || true
+  n=$({ diff -rq "$work/rust" "$work/$w/out" || true; } | wc -l | tr -d ' ')
+  if [[ $n -gt 1 ]]; then echo "wrong copy noticed: $w, $n files differ"; else echo "FAIL $w was not noticed"; bad=1; fi
 done
 [[ $bad == 0 ]] && echo "all as expected in $SECONDS s"
 exit $bad
