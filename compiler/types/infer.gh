@@ -1,15 +1,15 @@
 export (Context(..), Scope(..), emptyScope, bindLocal, infer)
-import syntax.tree (List(..), reversed, Expr(..), Form(..))
+import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..))
 import syntax.token (At(..), Refusal(..))
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType)
 import types.diagnostics (unify)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
 import types.names (Reference(..), lookupGlobal)
 import types.globals (Globals(..))
-import types.datatypes (DataTable(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.schemes (Poly(..))
 import types.grants (Builtin(..))
-import types.constructors (constructorType)
+import types.constructors (Constructor(..), Applied(..), findConstructor, applyConstructor, constructorType)
 import types.locals (closedLambda)
 import types.abilities (Call(..))
 import types.applications (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
@@ -79,6 +79,10 @@ infer ctx scope row work (Expr at form) = match form with
       | Err e -> Err e
       | Ok (Inferred done y) -> operation done at op x y
   | EApp h args -> if isPrint scope h then printing ctx scope row work at h args else application ctx scope row work at h args
+  | EMatch scrut arms -> match infer ctx scope row work scrut with
+    | Err e -> Err e
+    | Ok (Inferred next x) -> match newMeta (stateOf next) with
+      | Fresh s result -> inferArms ctx scope row (changeSolution next s) at x result (Coverage False "" setEmpty) arms Nil
   | _ -> Err (Refusal at "expected a normalized expression")
 
 expect : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm -> Text -> Result Refusal Inferred
@@ -143,3 +147,58 @@ arguments ctx scope row work at head t args acc = match args with
     | Ok (Inferred next x) -> match applyArgument (stateOf next) row t (typeOf x) (placeOf x) with
       | Err e -> Err e
       | Ok (Application s result call) -> arguments ctx scope row (addCall next s call) at head result rest (Cons x acc)
+
+-- Matrix normalization has already removed guards and nested patterns.
+data Coverage = Coverage Bool Text (Set Text)
+data Branch = Branch Scope Solution Coverage
+
+fieldCount : List a -> Nat
+fieldCount Nil = 0
+fieldCount (Cons _ rest) = 1 + fieldCount rest
+
+fieldScope : Scope -> List Pat -> List TypeTerm -> Result Refusal Scope
+fieldScope scope (Cons (Pat at pat) rest) (Cons t ts) = match pat with
+  | PWild | PVar "_" -> fieldScope scope rest ts
+  | PVar name -> fieldScope (bindLocal scope name t) rest ts
+  | _ -> Err (Refusal at "expected a flat field")
+fieldScope scope _ _ = Ok scope
+
+patternScope : DataTable -> Scope -> Solution -> TypeTerm -> Coverage -> Pat -> Result Refusal Branch
+patternScope table scope s t (Coverage total owner seen) (Pat at pat) =
+  let dead = Refusal at "this arm can never be reached"
+  let all = Coverage True owner seen
+  match pat with
+    | PWild | PVar "_" -> if total then Err dead else Ok (Branch scope s all)
+    | PVar name -> if total then Err dead else Ok (Branch (bindLocal scope name t) s all)
+    | PCon name fields -> match findConstructor table name with
+      | None -> Err (Refusal at ("unknown constructor " ++ name))
+      | Some (Constructor family params types) -> if total then Err dead else if setHas seen name then Err dead else if fieldCount fields == fieldCount types then checkFields scope s t seen name fields at family params types else Err (Refusal at (name ++ " has " ++ showNat (fieldCount types) ++ " field(s), the pattern names " ++ showNat (fieldCount fields)))
+    | _ -> Err (Refusal at "expected a flat pattern")
+
+omitted : Set Text -> List Variant -> Text -> Text
+omitted seen Nil acc = acc
+omitted seen (Cons (Variant name _) rest) acc = if setHas seen name then omitted seen rest acc else omitted seen rest (if acc == "" then name else acc ++ ", " ++ name)
+
+missingCases : DataTable -> Coverage -> Text
+missingCases (DataTable _ _ _ families _) (Coverage total owner seen) = if total then "" else match mapGet families owner with
+  | None -> ""
+  | Some (Family _ variants) -> omitted seen variants ""
+
+inferArms : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> Coverage -> List (Arm Expr) -> List (Arm Typed) -> Result Refusal Inferred
+inferArms ctx scope row work at x result covered arms acc = match ctx with
+  | Context table _ _ _ _ -> match arms with
+    | Nil -> let missing = missingCases table covered in if missing == "" then Ok (finish work at result (EMatch x (reversed acc))) else Err (Refusal at ("this match does not cover " ++ missing ++ ": every case is handled, there is no default value"))
+    | Cons (Arm pat None body) rest -> match patternScope table scope (stateOf work) (typeOf x) covered pat with
+      | Err e -> Err e
+      | Ok (Branch inner s more) -> match expect ctx inner row (changeSolution work s) body result "every arm has one type: " with
+        | Err e -> Err e
+        | Ok (Inferred next b) -> inferArms ctx scope row next at x result more rest (Cons (Arm pat None b) acc)
+    | _ -> Err (Refusal at "expected an unguarded arm")
+
+checkFields : Scope -> Solution -> TypeTerm -> Set Text -> Text -> List Pat -> At -> Text -> List TypeTerm -> List TypeTerm -> Result Refusal Branch
+checkFields scope s t seen name fields at family params types = match applyConstructor s (Constructor family params types) with
+  | Applied next whole args _ -> match unify next whole t at "pattern: " with
+    | Err e -> Err e
+    | Ok done -> match fieldScope scope fields args with
+      | Err e -> Err e
+      | Ok inner -> Ok (Branch inner done (Coverage False family (setPut seen name)))
