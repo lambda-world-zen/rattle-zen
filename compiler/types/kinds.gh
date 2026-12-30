@@ -30,13 +30,13 @@ walkKind state k = match k with
 
 showKind : Kinds -> K -> Text
 showKind state k = match walkKind state k with
-  | Arrow a b ->
-    let left = showKind state a in
-    let arg = match walkKind state a with
-      | Arrow _ _ -> "(" ++ left ++ ")"
-      | _ -> left
-    in arg ++ " -> " ++ showKind state b
+  | Arrow a b -> kindArgument state a ++ " -> " ++ showKind state b
   | _ -> "Type"
+
+kindArgument : Kinds -> K -> Text
+kindArgument state k = match walkKind state k with
+  | Arrow _ _ -> "(" ++ showKind state k ++ ")"
+  | _ -> showKind state k
 
 occurs : Kinds -> Nat -> K -> Bool
 occurs state n k = match walkKind state k with
