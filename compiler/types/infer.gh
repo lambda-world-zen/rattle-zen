@@ -101,9 +101,9 @@ letBody ctx (Scope mono copies names) row work at name value v body =
     | Ok (Inferred done b) -> Ok (finish done at (typeOf b) (ELet name v b))
 
 addTest : Work -> Typed -> Option Text -> Work
-addTest (Work s n (Pending calls loans kept wants tests specs)) (Typed id _ _ _) reason = match reason with
+addTest (Work s n (Pending calls loans kept wants tests specs)) (Typed _ at t _) reason = match reason with
   | None -> Work s n (Pending calls loans kept wants tests specs)
-  | Some msg -> Work s n (Pending calls loans kept wants (Cons (Test id msg) tests) specs)
+  | Some msg -> Work s n (Pending calls loans kept wants (Cons (Test at t msg) tests) specs)
 
 operation : Work -> At -> Text -> Typed -> Typed -> Result Refusal Inferred
 operation work at op x y = match operatorType (stateOf work) op (typeOf x) (placeOf x) (typeOf y) (placeOf y) with

@@ -11,7 +11,7 @@ import types.evidence (Wanted(..))
 -- Allocate after checking children. Rechecking a closed local gives its
 -- copy fresh identities, even though its source locations are unchanged.
 data Typed = Typed Nat At TypeTerm (Form Typed)
-data Test = Test Nat Text
+data Test = Test At TypeTerm Text
 data Pending = Pending (List Call) (List Loan) (List Kept) (List Wanted) (List Test) (Map Nat (Map Nat TypeTerm))
 data Work = Work Solution Nat Pending
 data Inferred = Inferred Work Typed
