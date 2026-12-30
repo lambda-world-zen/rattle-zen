@@ -1,0 +1,49 @@
+-- A closure is a pointer to its unary entry point followed by captured words.
+-- Partial applications are immutable. A full application unpacks the prefix
+-- into the same places as a direct call to the lifted routine.
+export (entryName, routineName, allocate, field, applyOne, wrapper)
+import arm64.frame (Code(..), Frame, frame, address, literal, invoke, enter, leave, release, argument, readSlot)
+import arm64.words (Reg(..), Instruction(..), Mode(..), Offset(..), Size(..), Transfer(..))
+
+routineName : Nat -> Text
+routineName i = "_gh" ++ showNat i
+
+entryName : Nat -> Nat -> Text
+entryName i prefix = routineName i ++ "_apply" ++ showNat prefix
+
+field : Nat -> Reg -> Code -> Code
+field i src c = Ins (Memory Store Full src (X 0) Plain (Plus (8 * i))) c
+
+allocate : Nat -> Code -> Code
+allocate n c = invoke "_abort" (Ins (Cbnz (X 0) (Plus 8)) (invoke "_malloc" (literal (X 0) (8 * n) c)))
+
+
+applyOne : Bool -> Frame -> Code -> Code
+applyOne tail f c =
+  let ready = Ins (Memory Load Full (X 10) (X 0) Plain (Plus 0)) c
+  if tail then Ins (Br (X 10)) (release f ready) else Ins (Blr (X 10)) ready
+
+unpack : Frame -> Bool -> Nat -> Code -> Code
+unpack f full n c = if n == 0 then c else another f full n c
+
+another : Frame -> Bool -> Nat -> Code -> Code
+another f full n c =
+  let loaded = Ins (Memory Load Full (X 9) (X 19) Plain (Plus (8 * n))) c
+  let next = if full then argument f (n - 1) (X 9) loaded else field n (X 9) loaded
+  unpack f full (n - 1) next
+
+extend : Frame -> Nat -> Nat -> Code
+extend f i n =
+  let start = allocate (n + 2) (enter f 2)
+  let header = field 0 (X 9) (address (X 9) (entryName i (n + 1)) start)
+  leave f (field (n + 1) (X 20) (unpack f False n header))
+
+complete : Frame -> Nat -> Nat -> Code
+complete f i n =
+  let ready = argument f n (X 20) (unpack f True n (enter f 2))
+  if n < 8 then Ins (Br (X 10)) (release f (address (X 10) (routineName i) ready)) else leave f (invoke (routineName i) ready)
+
+wrapper : Nat -> Nat -> Nat -> Code
+wrapper i arity n = if n < arity then (match frame 2 arity with
+  | Err why -> Invalid why
+  | Ok f -> if n + 1 == arity then complete f i n else extend f i n) else Invalid "closure already full"

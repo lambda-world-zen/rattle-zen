@@ -1,12 +1,12 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers. FP always points at the previous FP and LR.
-export (Encoded(..), Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, finish)
+export (Encoded(..), Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
 import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
-import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26)
+import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
 -- Keep instructions in reverse order until all branch targets are known.
 data Encoded = Encoded Words Relocs
-data Code = Empty | Ins Instruction Code | Link Text Code | Invalid Text
+data Code = Empty | Ins Instruction Code | Link Text Code | Address Reg Text Code | Mark Nat Code | Go Nat Code | IfZero Reg Nat Code | Invalid Text
 data Frame = Frame Nat Nat Nat Nat
 
 emit : Instruction -> Code -> Code
@@ -75,14 +75,17 @@ prologue f arity slots size =
     if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 10 then slots else 10) size stack)
 
 leave : Frame -> Code -> Code
-leave f code = match f with
+leave f code = Ins (Ret (X 30)) (release f code)
+
+release : Frame -> Code -> Code
+release f code = match f with
   | Frame slots _ _ size -> epilogue slots size code
 
 epilogue : Nat -> Nat -> Code -> Code
 epilogue slots size code =
     let restored = preserve Load (if slots < 10 then slots else 10) size code
     let stack = Ins (Immediate Add SP SP size 0) restored
-    Ins (Ret (X 30)) (Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack)
+    Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack
 
 asWord : Nat -> Result NumberError U64
 asWord n = fromNat n
@@ -101,20 +104,47 @@ piece dst n shift code high =
 literal : Reg -> Nat -> Code -> Code
 literal dst n code = pieces dst n 0 code
 
-count : Code -> Nat -> Nat
-count code n = match code with
-  | Ins _ rest -> count rest (n + 4)
-  | Link _ rest -> count rest (n + 4)
-  | _ -> n
+address : Reg -> Text -> Code -> Code
+address dst name code = Address dst name code
 
-pack : Code -> Nat -> Words -> Relocs -> Result Text Encoded
-pack code pos ws rs = match code with
+-- Distances from the end are known on the first walk, including forward labels.
+layout : Code -> Code -> Nat -> Map Nat Nat -> Result Text Encoded
+layout whole code n labels = match code with
+  | Invalid why -> Err why
+  | Empty -> pack (Layout n labels) whole n WEnd REnd
+  | Mark k rest -> match mapGet labels k with
+    | Some _ -> Err "duplicate branch label"
+    | None -> layout whole rest n (mapPut labels k n)
+  | Address _ _ rest -> layout whole rest (n + 8) labels
+  | Ins _ rest -> layout whole rest (n + 4) labels
+  | Link _ rest -> layout whole rest (n + 4) labels
+  | Go _ rest -> layout whole rest (n + 4) labels
+  | IfZero _ _ rest -> layout whole rest (n + 4) labels
+
+data Layout = Layout Nat (Map Nat Nat)
+
+distance : Nat -> Nat -> Offset
+distance pc target = if pc < target then Plus (target - pc) else Minus (pc - target)
+
+resolve : Layout -> Nat -> Nat -> Option Reg -> Code -> Code
+resolve (Layout size labels) pos k test rest = match mapGet labels k with
+  | None -> Invalid "unknown branch label"
+  | Some back -> match test with
+    | None -> Ins (Branch (distance (pos - 4) (size - back))) rest
+    | Some r -> Ins (Cbz r (distance (pos - 4) (size - back))) rest
+
+pack : Layout -> Code -> Nat -> Words -> Relocs -> Result Text Encoded
+pack plan code pos ws rs = match code with
   | Invalid why -> Err why
   | Empty -> Ok (Encoded ws rs)
   | Ins inst rest -> match encode inst with
     | Err why -> Err why
-    | Ok w -> pack rest (pos - 4) (Word w ws) rs
-  | Link name rest -> pack (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
+    | Ok w -> pack plan rest (pos - 4) (Word w ws) rs
+  | Link name rest -> pack plan (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
+  | Address r name rest -> pack plan (Ins (Immediate Add r r 0 0) (Ins (Adrp r (Plus 0)) rest)) pos ws (RMore (Reloc (pos - 8) page21 name) (RMore (Reloc (pos - 4) pageoff12 name) rs))
+  | Mark _ rest -> pack plan rest pos ws rs
+  | Go k rest -> pack plan (resolve plan pos k None rest) pos ws rs
+  | IfZero r k rest -> pack plan (resolve plan pos k (Some r) rest) pos ws rs
 
 finish : Code -> Result Text Encoded
-finish code = pack code (count code 0) WEnd REnd
+finish code = layout code code 0 mapEmpty
