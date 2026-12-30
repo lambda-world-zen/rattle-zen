@@ -37,7 +37,7 @@ wrong inner-name-lost bindings 'match expr inner b v with' 'match expr scope b v
 wrong superclass-skipped linked 'classes methods) next super rest$' 'classes methods) id super rest' & jobs+=($!)
 wrong choices-reversed linked 'mapPut out node (Cons e es)' 'mapPut out node es' & jobs+=($!)
 wrong recover-as-bind fuse 'let tag = if recovering then "Err" else "Ok"' 'let tag = "Ok"' & jobs+=($!)
-wrong raise-goes-on fuse 'body else skipped env w (Place i at t) m$' 'body else bound env w (Place i at t) slot x body' & jobs+=($!)
+wrong raise-goes-on fuse 'body else skipped scene w (Place i at t) m$' 'body else bound scene w (Place i at t) slot x body' & jobs+=($!)
 wrong jump-under-lambda tails '| NSeq _ b -> last' '| NLam _ _ b -> last known found (Cons b rest) out | NSeq _ b -> last' & jobs+=($!)
 bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
 echo "built in $SECONDS s"

@@ -26,7 +26,7 @@ data Facts = Facts Solution (Map Text TypeTerm) (Set Text)
 -- What a function is to fusion. Makes gives an Effect, Takes is given one, Both does both.
 data Role = Runs | Pures | Raises | Binds | Recovers | Maps | Makes | Takes | Both
 
-data Env = Env Solution (Map Nat Role) (Map Nat Nat)
+data Scene = Scene Solution (Map Nat Role) (Map Nat Nat)
 
 -- Next node, next slot, slots added last first, the plan.
 data Work = Work Nat Nat (List Slot) Plan
@@ -106,16 +106,16 @@ rolesOf facts fs i out = match fs with
     | None -> out
     | Some r -> mapPut out i r)
 
-called : Env -> Core -> Option Role
-called (Env _ roles found) (Core i _ _ node) = match node with
+called : Scene -> Core -> Option Role
+called (Scene _ roles found) (Core i _ _ node) = match node with
   | NGlobal _ -> match mapGet found i with
     | None -> None
     | Some f -> mapGet roles f
   | _ -> None
 
 -- run, or a function that runs the Effect it is given.
-observes : Env -> Core -> Bool
-observes env h = match called env h with
+observes : Scene -> Core -> Bool
+observes scene h = match called scene h with
   | Some Runs | Some Takes | Some Both -> True
   | _ -> False
 
@@ -135,23 +135,23 @@ passes i tag (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan 
 
 -- ---------------------------------------------------------------- code that does not make the answer
 
-plain : Env -> Work -> Core -> Result Text Out
-plain env w (Core i at t node) = match node with
-  | NApp h args -> application env w (Place i at t) h args
-  | NLam slot caps b -> andThen (plain env w b) (\(Out v x) -> Ok (Out v (Core i at t (NLam slot caps x))))
-  | NLet slot a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
-  | NSeq a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
-  | NOp op a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
-  | NIf c a b -> andThen (plain env w c) (\(Out v x) -> andThen (plain env v a) (\(Out u y) -> andThen (plain env u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
-  | NMatch x bs -> andThen (plain env w x) (\(Out v s) -> andThen (branches env v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+plain : Scene -> Work -> Core -> Result Text Out
+plain scene w (Core i at t node) = match node with
+  | NApp h args -> application scene w (Place i at t) h args
+  | NLam slot caps b -> andThen (plain scene w b) (\(Out v x) -> Ok (Out v (Core i at t (NLam slot caps x))))
+  | NLet slot a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NSeq a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NOp op a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
+  | NIf c a b -> andThen (plain scene w c) (\(Out v x) -> andThen (plain scene v a) (\(Out u y) -> andThen (plain scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NMatch x bs -> andThen (plain scene w x) (\(Out v s) -> andThen (branches scene v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
   | _ -> Ok (Out w (Core i at t node))
 
-application : Env -> Work -> Place -> Core -> List Core -> Result Text Out
-application env w (Place i at t) h args =
-  if observes env h then (match args with
-    | Cons x Nil -> andThen (made env w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
+application : Scene -> Work -> Place -> Core -> List Core -> Result Text Out
+application scene w (Place i at t) h args =
+  if observes scene h then (match args with
+    | Cons x Nil -> andThen (made scene w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
     | _ -> Err (nameOf h ++ " called with " ++ showNat (count args 0) ++ " arguments"))
-  else andThen (plain env w h) (\(Out v f) -> andThen (many env v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs)))))
+  else andThen (plain scene w h) (\(Out v f) -> andThen (many scene v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs)))))
 
 nameOf : Core -> Text
 nameOf (Core _ _ _ node) = match node with
@@ -163,54 +163,54 @@ count xs n = match xs with
   | Nil -> n
   | Cons _ rest -> count rest (n + 1)
 
-many : Env -> Work -> List Core -> List Core -> Result Text Outs
-many env w xs out = match xs with
+many : Scene -> Work -> List Core -> List Core -> Result Text Outs
+many scene w xs out = match xs with
   | Nil -> Ok (Outs w (reversed out))
-  | Cons x rest -> match plain env w x with
+  | Cons x rest -> match plain scene w x with
     | Err e -> Err e
-    | Ok (Out v y) -> many env v rest (Cons y out)
+    | Ok (Out v y) -> many scene v rest (Cons y out)
 
-branches : Env -> Work -> List (Branch Core) -> Bool -> List (Branch Core) -> Result Text Arms
-branches env w bs making out = match bs with
+branches : Scene -> Work -> List (Branch Core) -> Bool -> List (Branch Core) -> Result Text Arms
+branches scene w bs making out = match bs with
   | Nil -> Ok (Arms w (reversed out))
-  | Cons (Branch s b) rest -> match (if making then made env w b else plain env w b) with
+  | Cons (Branch s b) rest -> match (if making then made scene w b else plain scene w b) with
     | Err e -> Err e
-    | Ok (Out v x) -> branches env v rest making (Cons (Branch s x) out)
+    | Ok (Out v x) -> branches scene v rest making (Cons (Branch s x) out)
 
 -- ---------------------------------------------------------------- code whose answer is the Effect being run
 
-made : Env -> Work -> Core -> Result Text Out
-made env w (Core i at t node) = match node with
-  | NIf c a b -> andThen (plain env w c) (\(Out v x) -> andThen (made env v a) (\(Out u y) -> andThen (made env u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
-  | NSeq a b -> andThen (plain env w a) (\(Out v x) -> andThen (made env v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
-  | NLet slot a b -> andThen (plain env w a) (\(Out v x) -> andThen (made env v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
-  | NMatch x bs -> andThen (plain env w x) (\(Out v s) -> andThen (branches env v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
-  | NApp (Core hi ha ht hn) args -> effect env w (Place i at t) (called env (Core hi ha ht hn)) (Core hi ha ht hn) hi args
-  | NGlobal _ -> match env with
-    | Env _ _ found -> match mapGet found i with
+made : Scene -> Work -> Core -> Result Text Out
+made scene w (Core i at t node) = match node with
+  | NIf c a b -> andThen (plain scene w c) (\(Out v x) -> andThen (made scene v a) (\(Out u y) -> andThen (made scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NSeq a b -> andThen (plain scene w a) (\(Out v x) -> andThen (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NLet slot a b -> andThen (plain scene w a) (\(Out v x) -> andThen (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NMatch x bs -> andThen (plain scene w x) (\(Out v s) -> andThen (branches scene v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NApp (Core hi ha ht hn) args -> effect scene w (Place i at t) (called scene (Core hi ha ht hn)) (Core hi ha ht hn) hi args
+  | NGlobal _ -> match scene with
+    | Scene _ _ found -> match mapGet found i with
       | None -> Ok (Out w (Core i at t node))
       | Some _ -> Ok (Out (markCall i w) (Core i at t node))
-  | _ -> plain env w (Core i at t node)
+  | _ -> plain scene w (Core i at t node)
 
-effect : Env -> Work -> Place -> Option Role -> Core -> Nat -> List Core -> Result Text Out
-effect env w (Place i at t) role h hi args = match role with
+effect : Scene -> Work -> Place -> Option Role -> Core -> Nat -> List Core -> Result Text Out
+effect scene w (Place i at t) role h hi args = match role with
   | Some Pures -> match args with
-    | Cons _ Nil -> application env (markOk hi w) (Place i at t) h args
-    | _ -> application env (markCall hi w) (Place i at t) h args
+    | Cons _ Nil -> application scene (markOk hi w) (Place i at t) h args
+    | _ -> application scene (markCall hi w) (Place i at t) h args
   | Some Raises -> match args with
-    | Cons _ Nil -> application env (markErr hi w) (Place i at t) h args
-    | _ -> application env (markCall hi w) (Place i at t) h args
+    | Cons _ Nil -> application scene (markErr hi w) (Place i at t) h args
+    | _ -> application scene (markCall hi w) (Place i at t) h args
   | Some Binds -> match args with
-    | Cons m (Cons k Nil) -> chained env w (Place i at t) False h m k
-    | _ -> application env (markCall hi w) (Place i at t) h args
+    | Cons m (Cons k Nil) -> chained scene w (Place i at t) False h m k
+    | _ -> application scene (markCall hi w) (Place i at t) h args
   | Some Recovers -> match args with
-    | Cons m (Cons k Nil) -> chained env w (Place i at t) True h m k
-    | _ -> application env (markCall hi w) (Place i at t) h args
-  | _ -> application env (markCall hi w) (Place i at t) h args
+    | Cons m (Cons k Nil) -> chained scene w (Place i at t) True h m k
+    | _ -> application scene (markCall hi w) (Place i at t) h args
+  | _ -> application scene (markCall hi w) (Place i at t) h args
 
 -- A named function k as \x -> k x, so the rewrites below meet a lambda.
-eta : Env -> Work -> Core -> Out
-eta (Env s _ _) (Work n slot slots plan) (Core i at t node) =
+eta : Scene -> Work -> Core -> Out
+eta (Scene s _ _) (Work n slot slots plan) (Core i at t node) =
   let input = match arrow s t with
     | Arrow a _ -> a
     | NoArrow -> Con "Unit"
@@ -229,20 +229,20 @@ named (Core _ _ _ node) = match node with
   | _ -> False
 
 -- bind m k, or recover m k.
-chained : Env -> Work -> Place -> Bool -> Core -> Core -> Core -> Result Text Out
-chained env w (Place i at t) recovering h m k =
-  if named k then (match eta env w k with
-    | Out v l -> chained env v (Place i at t) recovering h m l)
+chained : Scene -> Work -> Place -> Bool -> Core -> Core -> Core -> Result Text Out
+chained scene w (Place i at t) recovering h m k =
+  if named k then (match eta scene w k with
+    | Out v l -> chained scene v (Place i at t) recovering h m l)
   else match k with
-    | Core ki ka kt (NLam slot caps body) -> next env w (Place i at t) recovering h m (Core ki ka kt (NLam slot caps body)) slot caps body (inputOf env m)
-    | _ -> application env w (Place i at t) h (Cons m (Cons k Nil))
+    | Core ki ka kt (NLam slot caps body) -> next scene w (Place i at t) recovering h m (Core ki ka kt (NLam slot caps body)) slot caps body (inputOf scene m)
+    | _ -> application scene w (Place i at t) h (Cons m (Cons k Nil))
 
 -- What the first argument is.
 data Input = Pure Core | Raised Core | Mapped Core Core | Other
 
-inputOf : Env -> Core -> Input
-inputOf env (Core _ _ _ node) = match node with
-  | NApp p args -> match called env p with
+inputOf : Scene -> Core -> Input
+inputOf scene (Core _ _ _ node) = match node with
+  | NApp p args -> match called scene p with
     | Some Pures -> match args with
       | Cons x Nil -> Pure x
       | _ -> Other
@@ -255,48 +255,48 @@ inputOf env (Core _ _ _ node) = match node with
     | _ -> Other
   | _ -> Other
 
-next : Env -> Work -> Place -> Bool -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Input -> Result Text Out
-next env w (Place i at t) recovering h m k slot caps body input = match input with
-  | Pure x -> if recovering then skipped env w (Place i at t) m else bound env w (Place i at t) slot x body
-  | Raised x -> if recovering then bound env w (Place i at t) slot x body else skipped env w (Place i at t) m
-  | Mapped g x -> if recovering then handled env w (Place i at t) recovering slot m body else mapped env w (Place i at t) h m k slot caps body g x
-  | Other -> handled env w (Place i at t) recovering slot m body
+next : Scene -> Work -> Place -> Bool -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Input -> Result Text Out
+next scene w (Place i at t) recovering h m k slot caps body input = match input with
+  | Pure x -> if recovering then skipped scene w (Place i at t) m else bound scene w (Place i at t) slot x body
+  | Raised x -> if recovering then bound scene w (Place i at t) slot x body else skipped scene w (Place i at t) m
+  | Mapped g x -> if recovering then handled scene w (Place i at t) recovering slot m body else mapped scene w (Place i at t) h m k slot caps body g x
+  | Other -> handled scene w (Place i at t) recovering slot m body
 
 -- recover (pure x) k is pure x; bind (raise e) k is raise e.
-skipped : Env -> Work -> Place -> Core -> Result Text Out
-skipped env w (Place i at t) (Core _ _ _ node) = made env w (Core i at t node)
+skipped : Scene -> Work -> Place -> Core -> Result Text Out
+skipped scene w (Place i at t) (Core _ _ _ node) = made scene w (Core i at t node)
 
-bound : Env -> Work -> Place -> Nat -> Core -> Core -> Result Text Out
-bound env w (Place i at t) slot value body = andThen (plain env w value) (\(Out v x) -> andThen (made env v body) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+bound : Scene -> Work -> Place -> Nat -> Core -> Core -> Result Text Out
+bound scene w (Place i at t) slot value body = andThen (plain scene w value) (\(Out v x) -> andThen (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
 
 -- Only one constructor goes on to the continuation; the other passes through.
-handled : Env -> Work -> Place -> Bool -> Nat -> Core -> Core -> Result Text Out
-handled env w (Place i at t) recovering slot m body =
+handled : Scene -> Work -> Place -> Bool -> Nat -> Core -> Core -> Result Text Out
+handled scene w (Place i at t) recovering slot m body =
   let tag = if recovering then "Err" else "Ok"
   let other = if recovering then "Ok" else "Err"
-  andThen (made env (passes i other w) m) (\(Out v x) -> andThen (made env v body) (\(Out u y) -> Ok (Out u (Core i at t (NMatch x (Cons (Branch (Fields tag (Cons (Some slot) Nil)) y) Nil))))))
+  andThen (made scene (passes i other w) m) (\(Out v x) -> andThen (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NMatch x (Cons (Branch (Fields tag (Cons (Some slot) Nil)) y) Nil))))))
 
 -- bind (map g x) k: g first when x is pure, else x runs, then g, then k, as before.
-mapped : Env -> Work -> Place -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Core -> Core -> Result Text Out
-mapped env w (Place i at t) h m k slot caps body g x =
-  if named g then (match eta env w g with
-    | Out v l -> mapped env v (Place i at t) h m k slot caps body l x)
+mapped : Scene -> Work -> Place -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Core -> Core -> Result Text Out
+mapped scene w (Place i at t) h m k slot caps body g x =
+  if named g then (match eta scene w g with
+    | Out v l -> mapped scene v (Place i at t) h m k slot caps body l x)
   else match g with
-    | Core gi ga gt (NLam param held inner) -> match inputOf env x with
-      | Pure value -> andThen (plain env w value) (\(Out v y) -> andThen (plain env v inner) (\(Out u z) -> andThen (made env u body) (\(Out q r) -> Ok (Out q (Core i at t (NLet slot (nested m param y z) r))))))
+    | Core gi ga gt (NLam param held inner) -> match inputOf scene x with
+      | Pure value -> andThen (plain scene w value) (\(Out v y) -> andThen (plain scene v inner) (\(Out u z) -> andThen (made scene u body) (\(Out q r) -> Ok (Out q (Core i at t (NLet slot (nested m param y z) r))))))
       | _ -> match w with
         | Work n s slots plan ->
           let joined = Core n at t (NLet slot inner body)
           let caught = heldBy param caps held
-          let step = Core (n + 1) at (function env gt t) (NLam param caught joined)
-          chained env (Work (n + 2) s slots plan) (Place i at t) False h x step
-    | _ -> application env w (Place i at t) h (Cons m (Cons k Nil))
+          let step = Core (n + 1) at (function scene gt t) (NLam param caught joined)
+          chained scene (Work (n + 2) s slots plan) (Place i at t) False h x step
+    | _ -> application scene w (Place i at t) h (Cons m (Cons k Nil))
 
 nested : Core -> Nat -> Core -> Core -> Core
 nested (Core mi ma _ _) param value (Core zi za zt zn) = Core mi ma zt (NLet param value (Core zi za zt zn))
 
-function : Env -> TypeTerm -> TypeTerm -> TypeTerm
-function (Env s _ _) g answer = match arrow s g with
+function : Scene -> TypeTerm -> TypeTerm -> TypeTerm
+function (Scene s _ _) g answer = match arrow s g with
   | Arrow a _ -> Apply (Apply (Apply (Con "->") (Con "pure")) a) answer
   | NoArrow -> g
 
@@ -351,11 +351,11 @@ uses slot todo n = match todo with
     | _ -> uses slot (children node rest) n
 
 -- A function given an Effect may only run it, once, before anything else: then running it early changes nothing.
-strict : Env -> Text -> Body -> Result Text Unit
-strict env name (Body params _ (Core i at t node)) = match params with
+strict : Scene -> Text -> Body -> Result Text Unit
+strict scene name (Body params _ (Core i at t node)) = match params with
   | Cons slot Nil -> match node with
     | NMatch (Core _ _ _ (NApp h args)) _ -> (
-      let runs = match called env h with
+      let runs = match called scene h with
         | Some Runs -> True
         | _ -> False
       let given = match args with
@@ -372,24 +372,24 @@ once name = name ++ " uses its Effect other than by running it once"
 emptyPlan : Unit -> Plan
 emptyPlan u = Plan setEmpty setEmpty setEmpty mapEmpty
 
-rewritten : Env -> Function -> Bool -> Result Text Optimised
-rewritten env (Function name ids (Body params slots core) found) making =
+rewritten : Scene -> Function -> Bool -> Result Text Optimised
+rewritten scene (Function name ids (Body params slots core) found) making =
   let start = Work (highest (Cons core Nil) 0 + 1) (count slots 0) (reversed slots) (emptyPlan ())
-  andThen (if making then made env start core else plain env start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
+  andThen (if making then made scene start core else plain scene start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
 
 fuseOne : Facts -> Map Nat Role -> Function -> Result Text Optimised
 fuseOne (Facts s types prelude) roles (Function name ids (Body params slots core) found) =
-  let env = Env s roles found
+  let scene = Scene s roles found
   let f = Function name ids (Body params slots core) found
   if method (textBytes name) 0 then Ok (Optimised f (emptyPlan ()))
   else match ids with
     | Cons _ _ -> Err (name ++ " needs class dictionaries at run time")
     | Nil -> match roleOf (Facts s types prelude) name with
       | Some Runs -> Ok (Optimised f (emptyPlan ()))
-      | Some Makes -> rewritten env f True
-      | Some Takes -> andThen (strict env name (Body params slots core)) (\_ -> rewritten env f False)
-      | Some Both -> andThen (strict env name (Body params slots core)) (\_ -> rewritten env f True)
-      | _ -> rewritten env f False
+      | Some Makes -> rewritten scene f True
+      | Some Takes -> andThen (strict scene name (Body params slots core)) (\_ -> rewritten scene f False)
+      | Some Both -> andThen (strict scene name (Body params slots core)) (\_ -> rewritten scene f True)
+      | _ -> rewritten scene f False
 
 each : Facts -> Map Nat Role -> List Function -> List (Result Text Optimised) -> List (Result Text Optimised)
 each facts roles fs out = match fs with
@@ -406,33 +406,33 @@ optimiseBody facts fs = each facts (rolesOf facts fs 0 mapEmpty) fs Nil
 -- Effect answers with a Result, so every mention of one must be a call in the plan.
 data Asked = Asked (List Nat)
 
-asks : Env -> Plan -> List Core -> List Nat -> Result Text Asked
-asks (Env s roles found) (Plan oks errs calls pass) todo out =
-  let env = Env s roles found
+asks : Scene -> Plan -> List Core -> List Nat -> Result Text Asked
+asks (Scene s roles found) (Plan oks errs calls pass) todo out =
+  let scene = Scene s roles found
   let plan = Plan oks errs calls pass
   match todo with
     | Nil -> Ok (Asked out)
     | Cons (Core i at t node) rest -> match node with
       | NGlobal name -> match mapGet found i with
-        | None -> (if setHas calls i then Err (stored name) else asks env plan rest out)
+        | None -> (if setHas calls i then Err (stored name) else asks scene plan rest out)
         | Some f -> match mapGet roles f with
-          | None -> (if setHas calls i then Err (stored name) else asks env plan rest (Cons f out))
-          | Some Pures -> if setHas oks i then asks env plan rest out else Err (stored name)
-          | Some Raises -> if setHas errs i then asks env plan rest out else Err (stored name)
-          | Some Makes -> if setHas calls i then asks env plan rest (Cons f out) else Err (stored name)
+          | None -> (if setHas calls i then Err (stored name) else asks scene plan rest (Cons f out))
+          | Some Pures -> if setHas oks i then asks scene plan rest out else Err (stored name)
+          | Some Raises -> if setHas errs i then asks scene plan rest out else Err (stored name)
+          | Some Makes -> if setHas calls i then asks scene plan rest (Cons f out) else Err (stored name)
           | _ -> Err (stored name)
       | NApp (Core hi _ _ hn) args -> (
-        if (match called env (Core hi at t hn) with
+        if (match called scene (Core hi at t hn) with
           | Some Both -> setHas calls hi == False
           | _ -> False) then Err (stored (nameOf (Core hi at t hn)))
-        else if observes env (Core hi at t hn) then asks env plan (together args rest) (match mapGet found hi with
+        else if observes scene (Core hi at t hn) then asks scene plan (together args rest) (match mapGet found hi with
           | None -> out
           | Some f -> Cons f out)
         else if (if setHas calls hi then local hn else False) then Err (stored "a function value")
-        else asks env plan (children node rest) out)
+        else asks scene plan (children node rest) out)
       | NCon "Suspend" -> Err (stored "Suspend")
-      | NMatch _ bs -> if suspended bs then Err (stored "Suspend") else asks env plan (children node rest) out
-      | _ -> asks env plan (children node rest) out
+      | NMatch _ bs -> if suspended bs then Err (stored "Suspend") else asks scene plan (children node rest) out
+      | _ -> asks scene plan (children node rest) out
 
 local : Node Core -> Bool
 local node = match node with
@@ -454,21 +454,21 @@ table xs i out = match xs with
   | Cons x rest -> table rest (i + 1) (mapPut out i x)
 
 -- Only what main still reaches has to fuse. run is left as a mark: its argument is already the Result.
-reach : Env -> Map Nat (Result Text Optimised) -> List Nat -> Map Nat Optimised -> Result Text (Map Nat Optimised)
-reach (Env s roles none) all todo out = match todo with
+reach : Scene -> Map Nat (Result Text Optimised) -> List Nat -> Map Nat Optimised -> Result Text (Map Nat Optimised)
+reach (Scene s roles none) all todo out = match todo with
   | Nil -> Ok out
   | Cons i rest -> match mapGet out i with
-    | Some _ -> reach (Env s roles none) all rest out
+    | Some _ -> reach (Scene s roles none) all rest out
     | None -> match mapGet all i with
       | None -> Err ("missing function " ++ showNat i)
       | Some (Err why) -> Err why
       | Some (Ok (Optimised (Function name ids (Body params slots core) found) plan)) ->
         let f = Optimised (Function name ids (Body params slots core) found) plan
         match mapGet roles i with
-          | Some Runs -> reach (Env s roles none) all rest (mapPut out i f)
-          | _ -> match asks (Env s roles found) plan (Cons core Nil) Nil with
+          | Some Runs -> reach (Scene s roles none) all rest (mapPut out i f)
+          | _ -> match asks (Scene s roles found) plan (Cons core Nil) Nil with
             | Err why -> Err why
-            | Ok (Asked more) -> reach (Env s roles none) all (both more rest) (mapPut out i f)
+            | Ok (Asked more) -> reach (Scene s roles none) all (both more rest) (mapPut out i f)
 
 both : List Nat -> List Nat -> List Nat
 both xs rest = match xs with
@@ -481,4 +481,4 @@ optimise : Facts -> List Function -> Result Text (Map Nat Optimised)
 optimise (Facts s types prelude) fs =
   let facts = Facts s types prelude
   let roles = rolesOf facts fs 0 mapEmpty
-  reach (Env s roles mapEmpty) (table (each facts roles fs Nil) 0 mapEmpty) (Cons 0 Nil) mapEmpty
+  reach (Scene s roles mapEmpty) (table (each facts roles fs Nil) 0 mapEmpty) (Cons 0 Nil) mapEmpty
