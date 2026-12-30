@@ -66,29 +66,31 @@ slot : List Member -> Text -> Nat -> Option Nat
 slot Nil name i = None
 slot (Cons (Member n _) rest) name i = if name == n then Some i else slot rest name (i + 1)
 
+proofsAt : Map Nat (List (Option Evidence)) -> Nat -> List (Option Evidence)
+proofsAt saved node = match mapGet saved node with
+  | None -> Nil
+  | Some xs -> reversed xs
+
 target : Index -> Text -> Array Text -> Map Nat (List (Option Evidence)) -> Nat -> Result Text Entry
 target index name args saved node = match index with
-  | Index _ _ ds classes owners -> (let proofs = match mapGet saved node with
-    | None -> Nil
-    | Some xs -> reversed xs
-    in match mapGet owners name with
-      | None -> match arguments index args proofs arrayEmpty with
-        | Err e -> Err e
-        | Ok tuple -> Ok (Entry name (Definition name) tuple)
-      | Some cls -> match proofs with
-        | Nil -> Err ("missing dictionary for " ++ name)
-        | Cons e rest -> match choice index args e with
-          | None -> Err "missing method instance"
-          | Some key -> match mapGet ds key with
-            | None -> Err ("unknown instance " ++ key)
-            | Some (Dictionary _ owner _ _ _ _ _) -> if owner == cls then match mapGet classes cls with
-              | None -> Err "missing class"
-              | Some (ClassInfo _ _ members) -> match slot members name 0 with
-                | None -> Err "member not in class"
-                | Some i -> match arguments index args rest arrayEmpty with
-                  | Err why -> Err why
-                  | Ok tuple -> Ok (Entry (key ++ "." ++ name) (MethodOf key i) tuple)
-              else Err ("wrong class for " ++ name))
+  | Index _ _ ds classes owners -> let proofs = proofsAt saved node in match mapGet owners name with
+    | None -> match arguments index args proofs arrayEmpty with
+      | Err e -> Err e
+      | Ok tuple -> Ok (Entry name (Definition name) tuple)
+    | Some cls -> match proofs with
+      | Nil -> Err ("missing dictionary for " ++ name)
+      | Cons e rest -> match choice index args e with
+        | None -> Err "missing method instance"
+        | Some key -> match mapGet ds key with
+          | None -> Err ("unknown instance " ++ key)
+          | Some (Dictionary _ owner _ _ _ _ _) -> if owner == cls then match mapGet classes cls with
+            | None -> Err "missing class"
+            | Some (ClassInfo _ _ members) -> match slot members name 0 with
+              | None -> Err "member not in class"
+              | Some i -> match arguments index args rest arrayEmpty with
+                | Err why -> Err why
+                | Ok tuple -> Ok (Entry (key ++ "." ++ name) (MethodOf key i) tuple)
+            else Err ("wrong class for " ++ name)
 
 entryKey : Text -> Array Text -> Nat -> Text
 entryKey name args i = match arrayAt args i with
