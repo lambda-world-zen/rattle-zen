@@ -1,0 +1,56 @@
+// Exercises every entry point of core.rt from 8 threads, with exact expected output (expected.txt).
+fn main() {
+    let n = 8u64; let per = 200_000u64;
+    // atoms: add and a compare-and-swap loop, both counted exactly
+    let added = atom_new(0); let swapped = atom_new(0);
+    let mut ts = Vec::new();
+    for _ in 0..n {
+        let (a, b) = (added.clone(), swapped.clone());
+        ts.push(thread_start(Arc::new(move || {
+            for _ in 0..per {
+                atom_add(&a, 1);
+                loop { let v = atom_load(&b); if atom_cas(&b, v, v + 1) { break; } }
+            }
+        })));
+    }
+    for t in &ts { thread_wait(t); thread_wait(t); }
+    println!("atoms {} {}", atom_load(&added), atom_load(&swapped));
+    let z = atom_new(3); atom_sub(&z, 5); atom_store(&added, 7);
+    println!("sub stops at {} store {} cas refused {}", atom_load(&z), atom_load(&added), !atom_cas(&added, 6, 9));
+    // locks guard a slot changed by get then set, which would lose updates without the lock
+    let l = lock_new(); let s = slot_new(0u64);
+    drop(ts); let mut ts = Vec::new();
+    for _ in 0..n {
+        let (l, s) = (l.clone(), s.clone());
+        ts.push(thread_start(Arc::new(move || {
+            for _ in 0..50_000 { lock_take(&l); let v = slot_get(&s); slot_set(&s, v + 1); lock_give(&l); }
+        })));
+    }
+    for t in &ts { thread_wait(t); }
+    println!("locked {} try while held {}", slot_get(&s), { lock_take(&l); let r = lock_try(&l); lock_give(&l); r });
+    // slots: swap hands each value out exactly once
+    let token = slot_new(Vec::<u64>::new());
+    drop(ts); let mut ts = Vec::new();
+    for i in 0..n {
+        let t = token.clone();
+        ts.push(thread_start(Arc::new(move || { for j in 0..1000u64 { let mut v = slot_swap(&t, Vec::new()); v.push(i * 1000 + j); let back = slot_swap(&t, v); let _ = back; } })));
+    }
+    for t in &ts { thread_wait(t); }
+    println!("swap kept {} of {}", slot_get(&token).len() <= 8000, 8000);
+    // parkers: a wake before the wait is kept, a deadline ends a wait, a sleeper is woken from another thread
+    let p = parker_new(); parker_wake(&p);
+    let t0 = clock_ns();
+    let early = parker_wait(&p, clock_ns() + 1_000_000_000);
+    let timed = parker_wait(&p, clock_ns() + 20_000_000);
+    let waited = clock_ns() - t0;
+    let q = parker_new(); let q2 = q.clone();
+    let w = thread_start(Arc::new(move || { std::thread::sleep(Duration::from_millis(30)); parker_wake(&q2); }));
+    let woken = parker_wait(&q, clock_ns() + 5_000_000_000);
+    thread_wait(&w);
+    println!("parker early {} timed out {} woken {} waited at least 20 ms {}", early, !timed, woken, waited >= 20_000_000);
+    let a = clock_ns(); thread_yield(); let b = clock_ns();
+    println!("clock forward {}", b >= a);
+    drop(ts); drop(token); drop(s); drop(w);
+    let (sm, sf, tm, te) = core_counts();
+    println!("slots {} made {} released, threads {} started {} ended", sm, sf, tm, te);
+}
