@@ -87,13 +87,14 @@ epilogue slots size code =
     let stack = Ins (Immediate Add SP SP size 0) restored
     Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack
 
-asWord : Nat -> Result NumberError U64
-asWord n = fromNat n
-
 pieces : Reg -> Nat -> Nat -> Code -> Code
-pieces dst n shift code = match bind (asWord n) (\v -> bind (asWord 65536) (\d -> bind (divide v d) (\q -> toNat q))) with
+pieces dst n shift code = match u64FromNat n with
   | Err _ -> Invalid "literal conversion"
-  | Ok high -> piece dst n shift code high
+  | Ok value -> match u64ShiftRight value 16 with
+    | Err _ -> Invalid "literal shift"
+    | Ok q -> match u64ToNat q with
+      | Err _ -> Invalid "literal conversion"
+      | Ok high -> piece dst n shift code high
 
 piece : Reg -> Nat -> Nat -> Code -> Nat -> Code
 piece dst n shift code high =
