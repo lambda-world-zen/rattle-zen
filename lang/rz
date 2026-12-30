@@ -12,9 +12,19 @@ import tempfile
 import sys
 
 sys.dont_write_bytecode = True
-from compiler import nonull
+from compiler import nonull, nounsafe
 
 here = Path(__file__).resolve().parent
+
+def uncomment(line):
+    # Use the same literal boundaries as the safety check, preserving quoted --.
+    start = 0
+    for literal in nounsafe.TEXT.finditer(line):
+        comment = line.find('--', start, literal.start())
+        if comment >= 0:
+            return line[:comment]
+        start = literal.end()
+    return line[:start] + line[start:].split('--', 1)[0]
 
 def lower(path):
     lines = path.read_text(encoding='utf8').splitlines()
@@ -44,12 +54,15 @@ def lower(path):
                 fail('addition requires two Nat values')
             return 'Nat', f'({left} + {right})'
         fail('expected printable Text, Nat, binding or addition')
+    for number, line in enumerate(lines, 1):
+        nounsafe.refuse(line, fail)
+        lines[number - 1] = uncomment(line).rstrip()
     number = 1
     if not lines or lines[0] not in ('main : Unit ->{Console} Unit', 'main : Unit -> Unit'):
         fail('expected main : Unit ->{Console} Unit or main : Unit -> Unit')
     out = ['#![dialect(Rust)]', '#![targets("x86_64-linux")]', 'fn main() {']
     for number, line in enumerate(lines[1:], 2):
-        if not line.strip() or line.lstrip().startswith('--'):
+        if not line.strip():
             continue
         statement = re.fullmatch(r'(?:let ([a-z][a-zA-Z0-9_]*) *= *|print +)(.+)', line.strip())
         if not statement:
@@ -81,6 +94,7 @@ cli.add_argument('source', type=Path, nargs='?', default=here/'examples/hello.rz
 cli.add_argument('-o', type=Path, default=Path('app'))
 args = cli.parse_args()
 code = lower(args.source)
+nounsafe.emitted(code)
 if args.action == 'emit':
     print(code, end='')
     raise SystemExit
