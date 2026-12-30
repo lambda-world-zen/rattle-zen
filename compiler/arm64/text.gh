@@ -3,7 +3,7 @@
 -- once. The routines take and give words as every Gaucho routine does and stand on malloc, memcpy, memcmp, write
 -- and abort of libSystem. Nothing is given back: memory is T657's. The numbers of slots given to frame are the
 -- saved registers used, X19 first.
-export (textRoutine, literalName, literalRoutine, textRoutines)
+export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
@@ -181,10 +181,15 @@ named name c rest = match rest with
 
 -- Every routine here, the entry point and the end of a line.
 textRoutines : Unit -> Result Text (List Named)
-textRoutines u =
+textRoutines u = runtimeFor 0
+
+runtimeFor : Nat -> Result Text (List Named)
+runtimeFor width =
   let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
   let r2 = named "_gtext_join" (framed 4 (\f -> join f)) r1
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3
   let r5 = named "_gtext_say_nat" (framed 1 (\f -> saidNat f)) r4
-  named "_main" (framed 0 (\f -> begun f)) r5
+  match frame 0 width with
+    | Err e -> Err e
+    | Ok f -> named "_main" (begun f) r5

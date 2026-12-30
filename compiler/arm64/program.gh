@@ -2,19 +2,19 @@
 -- Keep the original numbers both in direct branches and in partial applications.
 export (emitProgram, executable)
 import syntax.tree (List(..))
-import arm64.text (literalName, literalRoutine, textRoutines)
+import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (finish)
 import arm64.slots (countArgs)
-import arm64.closure (entryName, routineName, wrapper)
-import arm64.lower (lower)
+import arm64.closure (entryName, routineName, wrapperFor)
+import arm64.lower (lowerFor)
 import macho.pack (Named(..))
 
-prefixes : Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
-prefixes i arity left acc = if left == 0 then Ok acc else match finish (wrapper i arity (left - 1)) with
+prefixes : Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
+prefixes width i arity left acc = if left == 0 then Ok acc else match finish (wrapperFor width i arity (left - 1)) with
   | Err e -> Err e
-  | Ok code -> prefixes i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
+  | Ok code -> prefixes width i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
 
 atoms : List Atom -> Map Text Text -> Map Text Text
 atoms xs out = match xs with
@@ -57,30 +57,41 @@ placed texts names i out = match arrayAt names i with
     | None -> out
     | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
 
-routines : Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
-routines table keys left (Got acc texts) = if left == 0 then Ok (placed texts (mapKeys texts) 0 acc) else match arrayAt keys (left - 1) with
+routines : Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
+routines width table keys left (Got acc texts) = if left == 0 then Ok (placed texts (mapKeys texts) 0 acc) else match arrayAt keys (left - 1) with
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
-    | Some (Routine name params body) -> match lower (Routine name params body) with
+    | Some (Routine name params body) -> match lowerFor width (Routine name params body) with
       | Err e -> Err (name ++ ": " ++ e)
-      | Ok code -> match prefixes i (countArgs params) (countArgs params) acc with
+      | Ok code -> match prefixes width i (countArgs params) (countArgs params) acc with
         | Err e -> Err (name ++ ": " ++ e)
-        | Ok rest -> routines table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
+        | Ok rest -> routines width table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
 
 -- The linker driver supplies the process entry and runtime routines.
 emitProgram : Routines -> Result Text (List Named)
-emitProgram program = assemble program Nil
+emitProgram program = assemble 0 program Nil
 
 executable : Routines -> Result Text (List Named)
-executable program = match textRoutines () with
-  | Err e -> Err e
-  | Ok runtime -> assemble program runtime
+executable (Routines n table) =
+  let width = widest table (mapKeys table) 0 0
+  match runtimeFor width with
+    | Err e -> Err e
+    | Ok runtime -> assemble width (Routines n table) runtime
 
-assemble : Routines -> List Named -> Result Text (List Named)
-assemble (Routines n table) runtime = match mapGet table 0 with
+-- Even a unary caller may tail-call a routine with stack arguments.
+-- Reserve the same incoming argument area along every internal call path.
+widest : Map Nat Routine -> Array Nat -> Nat -> Nat -> Nat
+widest table keys i width = match arrayAt keys i with
+  | None -> width
+  | Some key -> match mapGet table key with
+    | None -> width
+    | Some (Routine _ params _) -> widest table keys (i + 1) (if width < countArgs params then countArgs params else width)
+
+assemble : Nat -> Routines -> List Named -> Result Text (List Named)
+assemble width (Routines n table) runtime = match mapGet table 0 with
   | None -> Err "missing main"
   | Some (Routine _ Nil _) -> match sound (Routines n table) with
     | Err e -> Err e
-    | Ok size -> routines table (mapKeys table) size (Got runtime mapEmpty)
+    | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)
   | Some _ -> Err "main takes arguments"

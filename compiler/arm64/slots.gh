@@ -1,7 +1,7 @@
 -- Flat slots may be sparse, especially in a lifted lambda. Assign incoming
 -- arguments in ABI order, then one home per distinct binder in this routine.
 -- The flat checker establishes that every read has a dominating definition.
-export (Homes(..), homes, countArgs)
+export (Homes(..), homes, homesFor, countArgs)
 import syntax.tree (List(..))
 import arm64.steps (Routine(..), Code(..), Step(..), Case(..))
 import arm64.frame (Frame, frame)
@@ -60,7 +60,10 @@ branches arms other acc = match arms with
     | Some body -> scan body acc
 
 homes : Routine -> Result Text Homes
-homes (Routine _ args body) = match scan body (params args (Scan mapEmpty 0)) with
+homes routine = homesFor 0 routine
+
+homesFor : Nat -> Routine -> Result Text Homes
+homesFor width (Routine _ args body) = match scan body (params args (Scan mapEmpty width)) with
   | Scan table peak -> match frame (mapLength table) peak with
     | Err why -> Err why
     | Ok f -> Ok (Homes f (countArgs args) table)

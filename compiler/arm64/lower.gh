@@ -1,7 +1,7 @@
-export (lower)
+export (lower, lowerFor)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
-import arm64.slots (Homes(..), homes, countArgs)
+import arm64.slots (Homes(..), homesFor, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
 import arm64.words (Reg(..))
 import arm64.ops (primitive, transfer, fetch, copyValue)
@@ -74,9 +74,12 @@ compile (Homes f n t) dest body (Built k c) =
     | Switch a arms other -> selectArm h dest arms other (Built k (load h a (X 10) c))
 
 lower : Routine -> Result Text Encoded
-lower (Routine name params body) = match homes (Routine name params body) with
+lower routine = lowerFor 0 routine
+
+lowerFor : Nat -> Routine -> Result Text Encoded
+lowerFor width (Routine name params body) = match homesFor width (Routine name params body) with
   | Err why -> Err why
-  | Ok (Homes f n t) -> match compile (Homes f n t) None body (Built 0 (enter f n)) with
+  | Ok (Homes f n t) -> match compile (Homes f (if n < width then width else n) t) None body (Built 0 (enter f n)) with
     | Built _ c -> finish c
 
 -- X10 stays live across the failed tests only. No call precedes extraction.
