@@ -15,7 +15,7 @@ mkdir "$work/library"
 cp "$lang/std/typeclass/prelude.rz" "$work/library/prelude.gh"; cp "$lang/std/typeclass/concurrent.rz" "$work/library/concurrent.gh"
 cp "$lang/std/host/host.gh" "$lang/std/integers/integers.gh" "$lang/std/text/text.gh" "$work/library/"
 # The seed reads these with a second, smaller language of its own, or offers fills for a hole; stage one has one language.
-apart="hello.gh subset-signed.gh subset-null.gh subset-null-unsigned.gh refusals/hole.gh"
+apart="hello.gh subset-null.gh subset-null-unsigned.gh refusals/hole.gh"
 one() { # FOLDER PROGRAM: both commands on one program of a folder, and whether they say the same
   local d; d=$(mktemp -d "$work/one.XXXXXX"); mkdir "$d/out"; cp -R "$1" "$d/in"; cp -R "$work/library" "$d/in/library"
   printf 'core %s\n' "$2" > "$d/in/job"
