@@ -3,6 +3,7 @@
 export (emitProgram, executable)
 import syntax.tree (List(..))
 import arm64.text (literalName, literalRoutine, runtimeFor)
+import arm64.io (callback)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (finish)
@@ -77,7 +78,9 @@ executable (Routines n table) =
   let width = widest table (mapKeys table) 0 0
   match runtimeFor width with
     | Err e -> Err e
-    | Ok runtime -> assemble width (Routines n table) runtime
+    | Ok runtime -> match callback width with
+      | Err e -> Err e
+      | Ok bridge -> assemble width (Routines n table) (Cons (Named "_gh_apply" bridge) runtime)
 
 -- Even a unary caller may tail-call a routine with stack arguments.
 -- Reserve the same incoming argument area along every internal call path.

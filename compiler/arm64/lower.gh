@@ -6,6 +6,7 @@ import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writ
 import arm64.words (Reg(..))
 import arm64.ops (primitive, transfer, fetch, copyValue)
 import arm64.text (literalName)
+import arm64.io (ioTag)
 import arm64.closure (entryName, routineName, allocate, field, applyOne)
 
 data Built = Built Nat Machine
@@ -49,7 +50,9 @@ perform : Homes -> Step -> Machine -> Machine
 perform h step c = match step with
   | Same a -> load h a (X 0) c
   | Call i xs -> invoke (routineName i) (args h xs 0 c)
-  | Native name xs -> primitive name (args h xs 0 c)
+  | Native name xs -> match ioTag name with
+    | Some tag -> perform h (Make tag name xs) c
+    | None -> primitive name (args h xs 0 c)
   | Close i xs -> fill h xs 1 (field 0 (X 9) (address (X 9) (entryName i (countArgs xs)) (allocate (1 + countArgs xs) c)))
   | Make tag _ xs -> fill h xs 1 (field 0 (X 9) (literal (X 9) tag (allocate (1 + countArgs xs) c)))
   | Enter a xs -> applyArgs h False xs (load h a (X 0) c)

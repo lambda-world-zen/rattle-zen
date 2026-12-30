@@ -1,0 +1,28 @@
+-- An Io value is a lazy description. The scheduler reads a tag followed by
+-- one word per operand in source order. Only ioRun enters the scheduler.
+export (ioTag, callback)
+import arm64.frame (Encoded, frame, enter, leave, finish)
+import arm64.closure (applyOne)
+
+ioTag : Text -> Option Nat
+ioTag name = match name with
+  | "ioPure" -> Some 0
+  | "ioBind" -> Some 1
+  | "ioBoth" -> Some 2
+  | "ioRace" -> Some 3
+  | "ioTimeout" -> Some 4
+  | "ioSleep" -> Some 5
+  | "ioGuarantee" -> Some 6
+  | "ioNever" -> Some 7
+  | "ioStart" -> Some 8
+  | "ioJoin" -> Some 9
+  | "ioCancel" -> Some 10
+  | "ioPrint" -> Some 11
+  | _ -> None
+
+-- gh_apply(closure, value) returns the continuation result in x0.
+-- Reserve the program's full argument area for tail calls from the closure.
+callback : Nat -> Result Text Encoded
+callback width = match frame 0 width with
+  | Err e -> Err e
+  | Ok f -> finish (leave f (applyOne False f (enter f 0)))
