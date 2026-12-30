@@ -1,0 +1,103 @@
+export (Rows(..), rowsOf)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.matrix (Row(..))
+import types.patterns (Index(..))
+import types.resolve (Binder(..), Plan(..), emptyPlan, resolveFields, ResolvedList(..))
+import types.witness (checkCoverage)
+
+data Rows = Rows Plan (List Row)
+
+-- The first alternative determines what is in scope after a match.
+bindings : Pat -> List Binder -> List Binder
+bindings (Pat at form) acc = match form with
+  | PVar "_" -> acc
+  | PVar n -> Cons (Binder n at) acc
+  | PAs n inner -> Cons (Binder n at) (bindings inner acc)
+  | PCon _ fields -> fieldBindings fields acc
+  | POr (Cons first _) -> bindings first acc
+  | _ -> acc
+
+fieldBindings : List Pat -> List Binder -> List Binder
+fieldBindings ps acc = match ps with
+  | Nil -> acc
+  | Cons p rest -> bindings p (fieldBindings rest acc)
+
+unique : List Binder -> Set Text -> Result Refusal (Set Text)
+unique names seen = match names with
+  | Nil -> Ok seen
+  | Cons (Binder n at) rest -> if setHas seen n then Err (Refusal at (n ++ " is named twice in one pattern")) else unique rest (setPut seen n)
+
+-- The first branch has already passed uniqueness. Consume each name once.
+same : List Binder -> Set Text -> Bool
+same names left = match names with
+  | Nil -> setLength left == 0
+  | Cons (Binder n _) rest -> if setHas left n then same rest (setCut left n) else False
+
+alternatives : List Pat -> Set Text -> Result Refusal Unit
+alternatives ps names = match ps with
+  | Nil -> Ok ()
+  | Cons (Pat at form) rest -> if same (bindings (Pat at form) Nil) names then alternatives rest names else Err (Refusal at "both sides of | must name the same values")
+
+nested : Pat -> Result Refusal Unit
+nested (Pat at form) = match form with
+  | PAs _ inner -> nested inner
+  | PCon _ fields -> children fields
+  | POr (Cons first rest) -> match unique (bindings first Nil) setEmpty with
+    | Err e -> Err e
+    | Ok names -> match alternatives rest names with
+      | Err e -> Err e
+      | Ok _ -> children (Cons first rest)
+  | _ -> Ok ()
+
+children : List Pat -> Result Refusal Unit
+children ps = match ps with
+  | Nil -> Ok ()
+  | Cons p rest -> match nested p with
+    | Err e -> Err e
+    | Ok _ -> children rest
+
+checkNames : List Pat -> Set Text -> Result Refusal Unit
+checkNames ps seen = match ps with
+  | Nil -> Ok ()
+  | Cons p rest -> match unique (bindings p Nil) seen with
+    | Err e -> Err e
+    | Ok next -> match nested p with
+      | Err e -> Err e
+      | Ok _ -> checkNames rest next
+
+validate : List (List Pat) -> Result Refusal Unit
+validate source = match source with
+  | Nil -> Ok ()
+  | Cons ps rest -> match checkNames ps setEmpty with
+    | Err e -> Err e
+    | Ok _ -> validate rest
+
+collect : Index -> List (List Pat) -> List Bool -> Plan -> List Row -> Result Refusal Rows
+collect index source guards plan acc = match source with
+  | Nil -> Ok (Rows plan (reversed acc))
+  | Cons ps rest -> match resolveFields index plan "" True ps 0 Nil with
+    | Err e -> Err e
+    | Ok (ResolvedList qs next) -> match guards with
+      | Nil -> collect index rest Nil next (Cons (Row qs False) acc)
+      | Cons g gs -> collect index rest gs next (Cons (Row qs g) acc)
+
+columns : List Pat -> Nat -> Nat
+columns ps n = match ps with
+  | Nil -> n
+  | Cons _ rest -> columns rest (n + 1)
+
+rowWidth : List (List Pat) -> Nat
+rowWidth source = match source with
+  | Nil -> 1
+  | Cons ps _ -> columns ps 0
+
+rowsOf : Index -> List (List Pat) -> List Bool -> At -> Text -> Option Text -> Result Refusal Rows
+rowsOf index source guards at what call = match validate source with
+  | Err e -> Err e
+  | Ok _ -> match collect index source guards emptyPlan Nil with
+    | Err e -> Err e
+    | Ok (Rows plan rows) -> match index with
+      | Index table names _ -> match checkCoverage table names rows (rowWidth source) source at what call with
+        | Err e -> Err e
+        | Ok _ -> Ok (Rows plan rows)
