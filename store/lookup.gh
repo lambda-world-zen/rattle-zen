@@ -1,0 +1,70 @@
+export (Lookup, checked, findExact, concrete)
+import syntax.tree (List(..), Decl(..), reversed)
+import syntax.spans (SourceFile(..))
+import syntax.program (parseFiles)
+import syntax.token (At(..), Refusal(..))
+import types.check (checkTypes)
+import types.capture (checkCaptures)
+import store.signatures (Signatures, signatures, exact, candidates)
+import store.text (contains)
+import syntax.chars (piece)
+
+data Lookup = Lookup Signatures (List SourceFile) Text
+data Sources = Sources (Set Nat) (Set Nat) (Array Text)
+
+filesOf : List SourceFile -> Sources -> Sources
+filesOf files (Sources std infer names) = match files with
+  | Nil -> Sources std infer names
+  | Cons (SourceFile path _ library) rest ->
+    let i = arrayLength names
+    let n = bytesLength (textBytes path)
+    let gh = if n < 3 then False else piece (textBytes path) (n - 3) n == ".gh"
+    filesOf rest (Sources (if library then setPut std i else std) (if gh then setPut infer i else infer) (arrayPush names path))
+
+reason : Array Text -> Refusal -> Text
+reason paths (Refusal (At file line col) why) = match arrayAt paths file with
+  | None -> "program: " ++ why
+  | Some name -> name ++ ":" ++ (if line == 0 then "end" else showNat line ++ ":" ++ showNat col) ++ ": " ++ why
+
+validate : List SourceFile -> Result Text (List Decl)
+validate files = match filesOf files (Sources setEmpty setEmpty arrayEmpty) with
+  | Sources std infer paths -> match parseFiles files with
+    | Err e -> Err (reason paths e)
+    | Ok ds -> match checkTypes std infer ds with
+      | Err e -> Err (reason paths e)
+      | Ok _ -> match checkCaptures ds with
+        | Err (Refusal _ why) -> Err why
+        | Ok _ -> Ok ds
+
+fresh : List SourceFile -> Text -> Text
+fresh files name = match files with
+  | Nil -> name
+  | Cons (SourceFile _ text _) rest -> if contains text name then fresh files (name ++ "x") else fresh rest name
+
+checked : List SourceFile -> Result Text Lookup
+checked files = match validate files with
+  | Err why -> Err why
+  | Ok ds -> Ok (Lookup (signatures ds) (reversed files) (fresh files "lookupProbe"))
+
+findExact : Lookup -> Text -> Result Text (Array Text)
+findExact (Lookup index _ _) input = exact index input
+
+probe : Lookup -> Text -> Text -> Result Text (List Decl)
+probe (Lookup _ files name) ty body =
+  let source = name ++ " : " ++ ty ++ "\n" ++ name ++ body ++ "\n"
+  validate (reversed (Cons (SourceFile "lookup.gh" source False) files))
+
+recheck : Lookup -> Text -> Array Text -> Nat -> Array Text -> Array Text
+recheck table input names i hits = match arrayAt names i with
+  | None -> hits
+  | Some n -> match probe table input (" = " ++ n) with
+    | Err _ -> recheck table input names (i + 1) hits
+    | Ok _ -> recheck table input names (i + 1) (arrayPush hits n)
+
+concrete : Lookup -> Text -> Result Text (Array Text)
+concrete table input = match table with
+  | Lookup index _ _ -> match candidates index input with
+    | Err why -> Err why
+    | Ok names -> match probe table ("(" ++ input ++ ") -> (" ++ input ++ ")") " x = x" with
+      | Err why -> Err why
+      | Ok _ -> Ok (recheck table input names 0 arrayEmpty)

@@ -5,7 +5,7 @@ import syntax.tree (List(..), Decl(..), Method(..), Param(..), Ty(..), TyForm(..
 import syntax.declarations (parseFile)
 import syntax.token (At(..), Refusal(..))
 import store.fits (fits, ground, abilityKey)
-import store.text (contains)
+import syntax.chars (code)
 
 data Key = Key (Map Text Nat) Text
 data Bucket = Bucket Ty (Set Text)
@@ -93,6 +93,9 @@ matching table keys i goal acc = match arrayAt keys i with
     | None -> matching table keys (i + 1) goal acc
     | Some (Bucket ty names) -> matching table keys (i + 1) goal (if fits ty goal then unionNames (setKeys names) 0 acc else acc)
 
+multiline : Bytes -> Nat -> Bool
+multiline b i = if i < bytesLength b then (if code b i == 10 then True else if code b i == 13 then True else multiline b (i + 1)) else False
+
 -- These are only candidates. A concrete lookup must check the goal even
 -- if the list is empty, then check each name at the requested type.
 candidates : Signatures -> Text -> Result Text (Array Text)
@@ -100,5 +103,5 @@ candidates (Signatures table) input =
   let bad = Err "expected one concrete type without constraints"
   match query input with
     | Err why -> Err why
-    | Ok (Scheme Nil ty) -> if ground ty then (if contains input "\n" then bad else if contains input "\r" then bad else Ok (matching table (mapKeys table) 0 ty setEmpty)) else bad
+    | Ok (Scheme Nil ty) -> if ground ty then (if multiline (textBytes input) 0 then bad else Ok (matching table (mapKeys table) 0 ty setEmpty)) else bad
     | Ok _ -> bad
