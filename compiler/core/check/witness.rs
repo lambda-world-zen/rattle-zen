@@ -1,12 +1,17 @@
 // witness LIBRARY_DIR BUNDLES_DIR SAID_DIR PARTS FILE...
 // Each file with the library and the modules it needs, through the frozen compiler. An accepted program is written
 // to BUNDLES_DIR/PART/NAME for main.gh to read, and its bodies, resolved by the frozen bindings.rs, to
-// SAID_DIR/PART/NAME: a line for each body, by name, then its slots. Refused programs are counted and left out.
+// SAID_DIR/PART/NAME: a line for each body, by name, then its slots; then what main reaches, by the frozen
+// linked.rs, or the capture pass's refusal. A program the checker refuses is kept with its refusal instead; a file
+// whose modules cannot be read is counted and left out.
 #![allow(dead_code)]
 mod bindings;
+mod capture;
 mod check;
+mod linked;
 mod syntax;
-use bindings::Binder;
+use bindings::{Binder, Ref};
+use check::{Checker, FlatPat, Loc, Refused, Target, C};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -29,9 +34,55 @@ fn sources(lib: &str, path: &str) -> Option<Vec<(String, String, bool)>> {
     Some(files)
 }
 
-fn said(files: &[(String, String, bool)]) -> Option<(String, usize)> {
-    let mut c = check::check_sources(files).ok()?;
-    c.unit.decls.shrink_to_fit();
+fn refused(at: Option<syntax::At>, message: &str) -> String {
+    let (f, l, c) = at.map_or((0, 0, 0), |a| (a.file as usize, a.line as usize, a.col as usize));
+    format!("refused {f}:{l}:{c} {message}\n")
+}
+
+/// The variables of a body in the order they are written.
+fn vars(c: &Checker, e: usize, out: &mut Vec<usize>) {
+    match &c.unit.core[e].0 {
+        C::Var(_) => out.push(e),
+        C::App(f, xs) => { vars(c, *f, out); xs.iter().for_each(|x| vars(c, *x, out)); }
+        C::Lam(_, b) => vars(c, *b, out),
+        C::Let(_, a, b) | C::Seq(a, b) | C::Op(_, a, b) => { vars(c, *a, out); vars(c, *b, out); }
+        C::If(a, b, d) => { vars(c, *a, out); vars(c, *b, out); vars(c, *d, out); }
+        C::Match(x, arms) => { vars(c, *x, out); arms.iter().for_each(|(_, b): &(FlatPat, usize)| vars(c, *b, out)); }
+        _ => {}
+    }
+}
+
+fn reached(c: &mut Checker) -> String {
+    let graph = match linked::link(c) { Ok(g) => g, Err(e) => return format!("unlinked {e}\n") };
+    let head = |id| { let (class, ty) = c.instance_head(id); format!("{class} {ty}") };
+    let label = |f: &linked::Function| {
+        let mut t = match &f.target {
+            Target::Def(n) => n.clone(),
+            Target::Method { instance, member } => format!("{}.{}", head(*instance), c.member(*instance, *member).name),
+        };
+        f.dictionaries.iter().for_each(|&d| write!(t, " [{}]", head(d)).unwrap());
+        t
+    };
+    let mut rows = BTreeMap::new();
+    for f in &graph {
+        let (mut nodes, mut row) = (Vec::new(), String::new());
+        vars(c, f.root, &mut nodes);
+        for n in nodes {
+            if let (Some(i), Ref::Global(name)) = (f.functions.get(&n), &f.body.refs[&n]) {
+                write!(row, " {name}->{};", label(&graph[*i])).unwrap();
+            }
+        }
+        assert!(rows.insert(label(f), row).is_none());
+    }
+    rows.iter().fold(String::from("main reaches:\n"), |t, (k, v)| format!("{t}{k} = {v}\n"))
+}
+
+/// What to say, and how many bodies and reached entries it holds.
+fn said(files: &[(String, String, bool)]) -> (String, usize, usize) {
+    let mut c = match check::check_sources(files) {
+        Ok(c) => c,
+        Err((Refused { loc, message }, _)) => return (refused(match loc { Loc::At(a) => Some(a), Loc::Program => None }, &message), 0, 0),
+    };
     let bodies = bindings::resolve_unit(&c.unit).unwrap_or_else(|e| panic!("{e}"));
     let mut roots = Vec::new();
     for d in &c.unit.decls {
@@ -50,29 +101,35 @@ fn said(files: &[(String, String, bool)]) -> Option<(String, usize)> {
         }
         assert!(out.insert(name.clone(), t).is_none(), "{name} twice");
     }
-    Some((out.values().cloned().collect(), out.len()))
+    let mut text: String = out.values().cloned().collect();
+    let links = match capture::check(&c.unit.src) {
+        Err(r) => format!("captures {}", refused(Some(r.at), &r.message)),
+        Ok(()) => reached(&mut c),
+    };
+    text += &links;
+    (text, out.len(), links.lines().count() - 1)
 }
 
 fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parts: usize = args[3].parse().unwrap();
-    let (mut kept, mut left, mut bodies) = (0, 0, 0);
+    let (mut kept, mut left, mut bodies, mut entries, mut no, mut leaks) = (0, 0, 0, 0, 0, 0);
     for path in &args[4..] {
-        let Some((files, (text, n))) = sources(&args[0], path).and_then(|f| said(&f).map(|s| (f, s))) else {
-            left += 1;
-            continue;
-        };
+        let Some(files) = sources(&args[0], path) else { left += 1; continue };
+        let (text, n, m) = said(&files);
         let mut bundle = String::new();
         for (name, text, std) in &files {
             write!(bundle, "{} {name} {}\n{text}\n", if *std { "std" } else { "own" }, text.len()).unwrap();
         }
         let name = path.replace('/', "~");
+        if text.starts_with("refused") { no += 1 } else if text.contains("\ncaptures refused") { leaks += 1 }
         std::fs::write(format!("{}/{}/{name}", args[1], kept % parts), bundle).unwrap();
         std::fs::write(format!("{}/{}/{name}", args[2], kept % parts), text).unwrap();
         kept += 1;
         bodies += n;
+        entries += m;
     }
-    println!("{kept} accepted programs, {bodies} bodies; {left} files the frozen compiler refuses left out");
+    println!("{} accepted programs, {bodies} bodies, {entries} entries reached from main; {leaks} of them refused for a capture; {no} programs refused by the checker; {left} files left out", kept - no);
 }
 
 fn main() {

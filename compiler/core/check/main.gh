@@ -1,17 +1,20 @@
 -- Every bundle of one folder through the parser, the checker and the name resolver written in Gaucho; what they
 -- say, to a file of the same name in another. A bundle is a program with all its files, the library first:
 -- "std PATH BYTES" or "own PATH BYTES" on a line, then those bytes and a line end. witness.rs writes the bundles
--- and says the same lines with the frozen compiler. Captures are judged by a pass of their own, on neither side here.
+-- and says the same lines with the frozen compiler. Captures are judged by a pass of
+-- their own, so a program they refuse still has its bodies compared. Then what main reaches, and what each calls.
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece)
 import syntax.spans (SourceFile(..))
 import syntax.program (parseFiles)
-import types.check (checkTypes)
+import types.check (checkUnit, checkTypes, CheckedUnit(..))
+import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
-import core.tree (Body(..))
+import core.tree (Core(..), Node(..), Branch(..), Body(..))
 import core.bindings (resolveBody)
+import core.linked (Function(..), link)
 import core.show (Pieces(..), added, joined, showBody, showSlots)
 
 data Word = Word Text Nat
@@ -67,7 +70,60 @@ result text =
         | Err r -> refused r
         | Ok (Program _ (Bodies _ checked)) -> match bodies checked mapEmpty with
           | Err why -> "unresolved " ++ why ++ "\n"
-          | Ok said -> inOrder said (mapKeys said) 0 Empty
+          | Ok said -> inOrder said (mapKeys said) 0 Empty ++ linked (checkUnit std infer ds)
+
+-- ---------------------------------------------------------------- what main reaches
+
+heads : List Dictionary -> Map Nat Text -> Map Nat Text
+heads ds out = match ds with
+  | Nil -> out
+  | Cons (Dictionary id c h _ _ _ _) rest -> heads rest (mapPut out id (dictionaryKey c h))
+
+given : Map Nat Text -> List Nat -> Text -> Text
+given hs ids out = match ids with
+  | Nil -> out
+  | Cons id rest -> given hs rest (out ++ " [" ++ (match mapGet hs id with | None -> "?" | Some t -> t) ++ "]")
+
+labels : Map Nat Text -> List Function -> Nat -> Map Nat Text -> Map Nat Text
+labels hs fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name ids _ _) rest -> labels hs rest (i + 1) (mapPut out i (given hs ids name))
+
+calls : Map Nat Text -> Map Nat Nat -> List Core -> Pieces -> Pieces
+calls ls found todo out = match todo with
+  | Nil -> out
+  | Cons (Core i _ _ node) rest -> match node with
+    | NGlobal name -> match mapGet found i with
+      | None -> calls ls found rest out
+      | Some f -> calls ls found rest (added (" " ++ name ++ "->" ++ (match mapGet ls f with | None -> "?" | Some t -> t) ++ ";") out)
+    | NApp f xs -> calls ls found rest (many ls found xs (calls ls found (Cons f Nil) out))
+    | NLam _ _ b -> calls ls found (Cons b rest) out
+    | NLet _ a b -> calls ls found (Cons a (Cons b rest)) out
+    | NSeq a b -> calls ls found (Cons a (Cons b rest)) out
+    | NOp _ a b -> calls ls found (Cons a (Cons b rest)) out
+    | NIf c a b -> calls ls found (Cons c (Cons a (Cons b rest))) out
+    | NMatch x bs -> calls ls found rest (results ls found bs (calls ls found (Cons x Nil) out))
+    | _ -> calls ls found rest out
+
+many : Map Nat Text -> Map Nat Nat -> List Core -> Pieces -> Pieces
+many ls found xs out = calls ls found xs out
+
+results : Map Nat Text -> Map Nat Nat -> List (Branch Core) -> Pieces -> Pieces
+results ls found bs out = match bs with
+  | Nil -> out
+  | Cons (Branch _ b) rest -> results ls found rest (calls ls found (Cons b Nil) out)
+
+rows : Map Nat Text -> List Function -> Nat -> Map Text Text -> Map Text Text
+rows ls fs i out = match fs with
+  | Nil -> out
+  | Cons (Function _ _ (Body _ _ core) found) rest -> let name = (match mapGet ls i with | None -> "?" | Some t -> t) in rows ls rest (i + 1) (mapPut out name (joined (calls ls found (Cons core Nil) Empty) "\n"))
+
+linked : Result Refusal CheckedUnit -> Text
+linked checked = match checked with
+  | Err r -> "captures " ++ refused r
+  | Ok (CheckedUnit t (Instances k n byKey ordered) w p) -> match link (CheckedUnit t (Instances k n byKey ordered) w p) with
+    | Err why -> "unlinked " ++ why ++ "\n"
+    | Ok fs -> let said = rows (labels (heads ordered mapEmpty) fs 0 mapEmpty) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty
 
 told : Files -> Entries -> Nat -> Text ->{Files, Console} Nat
 told files rest done line =
