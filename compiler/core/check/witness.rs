@@ -113,10 +113,12 @@ fn said(files: &[(String, String, bool)]) -> (String, usize, usize) {
 fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parts: usize = args[3].parse().unwrap();
-    let (mut kept, mut left, mut bodies, mut entries, mut no, mut leaks) = (0, 0, 0, 0, 0, 0);
+    let (mut kept, mut left, mut bodies, mut entries, mut no, mut leaks, mut holes) = (0, 0, 0, 0, 0, 0, 0);
     for path in &args[4..] {
         let Some(files) = sources(&args[0], path) else { left += 1; continue };
         let (text, n, m) = said(&files);
+        // Holes and their suggestions belong to the editor's port.
+        if text.contains("a program with a hole is not built") { holes += 1; continue }
         let mut bundle = String::new();
         for (name, text, std) in &files {
             write!(bundle, "{} {name} {}\n{text}\n", if *std { "std" } else { "own" }, text.len()).unwrap();
@@ -129,7 +131,7 @@ fn run() {
         bodies += n;
         entries += m;
     }
-    println!("{} accepted programs, {bodies} bodies, {entries} entries reached from main; {leaks} of them refused for a capture; {no} programs refused by the checker; {left} files left out", kept - no);
+    println!("{} accepted programs, {bodies} bodies, {entries} entries reached from main; {leaks} of them refused for a capture; {no} programs refused by the checker; left out: {holes} with holes, {left} whose modules cannot be read", kept - no);
 }
 
 fn main() {
