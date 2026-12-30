@@ -24,8 +24,8 @@ allOnes n out = if n == 0 then out else allOnes (n - 1) (bytesConcat out (byteOf
 spaceAt : Bytes -> Nat -> Nat
 spaceAt b i = if i < bytesLength b then (if code b i == 32 then i else spaceAt b (i + 1)) else i
 
-instance : Map Text Bytes -> Text -> Writing -> Result Text Writing
-instance ids key w =
+used : Map Text Bytes -> Text -> Writing -> Result Text Writing
+used ids key w =
   let b = textBytes key
   let cut = spaceAt b 0
   let cls = piece b 0 cut
@@ -38,7 +38,7 @@ instance ids key w =
 instances : Map Text Bytes -> Array Text -> Nat -> Writing -> Result Text Writing
 instances ids keys pos w = match arrayAt keys pos with
   | None -> Ok w
-  | Some key -> after (instance ids key w) (\next -> instances ids keys (pos + 1) next)
+  | Some key -> after (used ids key w) (\next -> instances ids keys (pos + 1) next)
 
 signature : Map Text Bytes -> Ty -> Vars -> Result Text Vars
 signature ids (Ty _ form) (Vars w vars) = match form with
