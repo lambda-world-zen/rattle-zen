@@ -1,13 +1,13 @@
 -- Every bundle of one folder through the parser, the checker and the name resolver written in Gaucho; what they
 -- say, to a file of the same name in another. A bundle is a program with all its files, the library first:
 -- "std PATH BYTES" or "own PATH BYTES" on a line, then those bytes and a line end. witness.rs writes the bundles
--- and says the same lines with the frozen compiler.
+-- and says the same lines with the frozen compiler. Captures are judged by a pass of their own, on neither side here.
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece)
 import syntax.spans (SourceFile(..))
 import syntax.program (parseFiles)
-import types.check (checkProgram)
+import types.check (checkTypes)
 import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
 import core.tree (Body(..))
@@ -63,7 +63,7 @@ result text =
   match kinds files 0 (Kinds setEmpty setEmpty) with
     | Kinds std infer -> match parseFiles files with
       | Err r -> refused r
-      | Ok ds -> match checkProgram std infer ds with
+      | Ok ds -> match checkTypes std infer ds with
         | Err r -> refused r
         | Ok (Program _ (Bodies _ checked)) -> match bodies checked mapEmpty with
           | Err why -> "unresolved " ++ why ++ "\n"

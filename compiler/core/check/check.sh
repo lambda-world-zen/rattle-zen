@@ -17,8 +17,21 @@ cp "$seed"/std/typeclass/{prelude,concurrent}.rz "$seed/std/host/host.gh" "$seed
 rustc --edition 2021 -O -A warnings "$work/rs/witness.rs" -o "$work/witness" & rust=$!
 cp -R "$root"/gaucho/compiler/{syntax,types,core} "$work/src/"; rm -rf "$work/src/core/check"; cp "$here/main.gh" "$work/src/"
 build() { bash "$root/seed/build.sh" "$release" "$1/main.gh" "$2" > "$2.log" 2>&1 || { echo "FAIL $2 does not build"; tail -40 "$2.log"; return 1; }; }
-build "$work/src" "$work/core" || { wait; exit 1; }
-wait $rust
+# Every build at once: the resolver and its three wrong copies.
+wrong() { # NAME FROM TO
+  local d=$work/$1; mkdir -p "$d/out"; cp -R "$work/src" "$d/"
+  sed -i '' "s/$2/$3/" "$d/src/core/bindings.gh"
+  if cmp -s "$work/src/core/bindings.gh" "$d/src/core/bindings.gh"; then echo "FAIL $1: nothing was changed"; return 1; fi
+  build "$d/src" "$d/core"
+}
+wrongs=(capture-everything captures-reversed inner-name-lost)
+jobs=($rust)
+build "$work/src" "$work/core" & jobs+=($!)
+wrong capture-everything 'if slot < start then' 'if slot < start + 1 then' & jobs+=($!)
+wrong captures-reversed '(NLam slot (reversed order) body)' '(NLam slot order body)' & jobs+=($!)
+wrong inner-name-lost 'match expr inner b v with' 'match expr scope b v with' & jobs+=($!)
+bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
+echo "built in $SECONDS s"
 cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz' \) | sort)
 "$work/witness" "$work/lib" "$work/in" "$work/rust" $parts $list
 limited() { env -i /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
@@ -30,19 +43,9 @@ fi
 echo "every body and slot the same; Gaucho $((SECONDS - start)) s in $parts parts"
 # A small part of the programs is enough to notice a wrong resolver.
 mkdir "$work/some" "$work/some.rust"; for f in $(ls -S "$work/in/0" | tail -8); do cp "$work/in/0/$f" "$work/some/"; cp "$work/rust/0/$f" "$work/some.rust/"; done
-wrong() { # NAME FROM TO
-  local d=$work/$1; mkdir -p "$d/out"; cp -R "$work/src" "$d/"
-  sed -i '' "s/$2/$3/" "$d/src/core/bindings.gh"
-  if cmp -s "$work/src/core/bindings.gh" "$d/src/core/bindings.gh"; then echo "FAIL $1: nothing was changed"; return 1; fi
-  build "$d/src" "$d/core" || return 1
-  limited 60 "$d/core" "$work/some" "$d/out" > /dev/null || true
-  if diff -rq "$work/some.rust" "$d/out" > /dev/null; then echo "FAIL $1 was not noticed"; return 1; fi
-  echo "wrong resolver noticed: $1"
-}
-bad=0 jobs=()
-wrong capture-everything 'if slot < start then' 'if slot < start + 1 then' & jobs+=($!)
-wrong captures-reversed '(NLam slot (reversed order) body)' '(NLam slot order body)' & jobs+=($!)
-wrong inner-name-lost 'match expr inner b v with' 'match expr scope b v with' & jobs+=($!)
-for j in "${jobs[@]}"; do wait "$j" || bad=1; done
-[[ $bad == 0 ]] && echo 'all as expected'
+for w in "${wrongs[@]}"; do
+  limited 60 "$work/$w/core" "$work/some" "$work/$w/out" > /dev/null || true
+  if diff -rq "$work/some.rust" "$work/$w/out" > /dev/null; then echo "FAIL $w was not noticed"; bad=1; else echo "wrong resolver noticed: $w"; fi
+done
+[[ $bad == 0 ]] && echo "all as expected in $SECONDS s"
 exit $bad
