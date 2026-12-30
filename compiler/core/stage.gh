@@ -1,0 +1,94 @@
+-- From the program's own files to linked, fused core, in memory: which library files go before them, the checker,
+-- the linker and the fusion of Effects. main.gh lends it files; a back end takes Ready.
+export (Ready(..), Failure(..), libraryOf, compile)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.tree (List(..), Def(..))
+import syntax.chars (piece)
+import syntax.spans (SourceFile(..))
+import syntax.header (header, body)
+import syntax.lexer (lexFile)
+import syntax.program (parseFiles)
+import types.check (CheckedUnit(..), checkUnit)
+import types.bodies (Program(..))
+import types.globals (Globals(..))
+import core.linked (Function(..), link)
+import core.fuse (Optimised, factsOf, optimise)
+import core.written (topNames, shown)
+
+-- How many definitions are the program's own, what the checker settled, what main reaches, and the same fused or
+-- the reason it is not.
+data Ready = Ready Nat CheckedUnit (List Function) (Result Text (Map Nat Optimised))
+
+-- A mistake at its place, or one of the whole program.
+data Failure = Mistake Refusal | Unlinked Text
+
+asks : Tokens -> Bool
+asks ts = match ts with
+  | Done -> False
+  | Next (Placed _ (Name "withFiles")) _ -> True
+  | Next (Placed _ (Name "withProcess")) _ -> True
+  | Next _ rest -> asks rest
+
+-- Whether a file asks for the machine. The words count only as names, not in a comment or a text.
+wantsHost : Text -> Bool
+wantsHost source = match header 0 source with
+  | Err _ -> False
+  | Ok h -> match lexFile 0 (body h source) with
+    | Err _ -> False
+    | Ok ts -> asks ts
+
+anyHost : List SourceFile -> Bool
+anyHost files = match files with
+  | Nil -> False
+  | Cons (SourceFile _ source _) rest -> if wantsHost source then True else anyHost rest
+
+meets : Set Text -> Array Text -> Nat -> Bool
+meets ours names i = match arrayAt names i with
+  | None -> False
+  | Some n -> if setHas ours n then True else meets ours names (i + 1)
+
+unlessOwn : Set Text -> SourceFile -> List SourceFile -> List SourceFile
+unlessOwn ours (SourceFile path source lib) rest = if meets ours (setKeys (topNames source)) 0 then rest else Cons (SourceFile path source lib) rest
+
+-- The library files a program is checked with, in their order. The machine only for a program that asks for it;
+-- numbers and text only for one that declares none of their names itself. At is the program's first file.
+libraryOf : List SourceFile -> Text -> List SourceFile -> List SourceFile
+libraryOf offered text own = match offered with
+  | Cons prelude (Cons concurrent (Cons host (Cons integers (Cons texts Nil)))) -> (
+    let ours = topNames text in
+    let last = unlessOwn ours integers (unlessOwn ours texts Nil) in
+    Cons prelude (Cons concurrent (if anyHost own then Cons host last else last)))
+  | other -> other
+
+data Kinds = Kinds (Set Nat) (Set Nat)
+
+endsGh : Bytes -> Bool
+endsGh b = if bytesLength b < 3 then False else piece b (bytesLength b - 3) (bytesLength b) == ".gh"
+
+-- Which files are the library, and which may leave out signatures.
+kinds : List SourceFile -> Nat -> Kinds -> Kinds
+kinds files i (Kinds std infer) = match files with
+  | Nil -> Kinds std infer
+  | Cons (SourceFile path _ lib) rest -> kinds rest (i + 1) (Kinds (if lib then setPut std i else std) (if endsGh (textBytes path) then setPut infer i else infer))
+
+-- The program's own definitions; the methods of its instances are not counted, as the seed does not.
+own : Set Nat -> List Def -> Nat -> Nat
+own std ds n = match ds with
+  | Nil -> n
+  | Cons (Def _ _ _ (At file _ _)) rest -> own std rest (if setHas std file then n else n + 1)
+
+compile : List SourceFile -> Result Failure Ready
+compile files = match kinds files 0 (Kinds setEmpty setEmpty) with
+  | Kinds std infer -> match parseFiles files with
+    | Err r -> Err (mistake files r)
+    | Ok ds -> match checkUnit std infer ds with
+      | Err r -> Err (mistake files r)
+      | Ok unit -> match link unit with
+        | Err why -> Err (Unlinked (shown files why))
+        | Ok fs -> Ok (Ready (definitions std unit) unit fs (optimise (factsOf unit) fs))
+
+mistake : List SourceFile -> Refusal -> Failure
+mistake files (Refusal at message) = Mistake (Refusal at (shown files message))
+
+definitions : Set Nat -> CheckedUnit -> Nat
+definitions std (CheckedUnit _ _ _ (Program (Globals _ defs _) _)) = own std defs 0

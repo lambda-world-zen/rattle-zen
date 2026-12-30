@@ -1,0 +1,110 @@
+-- Stage one: Gaucho's compiler written in Gaucho, built by the frozen seed. The source folder it is lent holds the
+-- program, the library under library/, and one line in the file `job`:
+--   check PATH    is the program right
+--   core PATH     the same, and its linked, fused core in the output folder, file `core`
+-- What it finds is printed. The output folder's file `verdict` says ok or refused, since a program has no exit code
+-- of its own yet.
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece)
+import syntax.spans (SourceFile(..))
+import syntax.load (Load(..), Pending, load, supply)
+import core.stage (Ready(..), Failure(..), libraryOf, compile)
+import core.report (report)
+import core.print (showProgram)
+
+data Job = Job Text Text
+
+most : Nat
+most = 100000000
+
+read : Files -> Text ->{Files} Option Text
+read files path = match readFile files Source path most with
+  | Err e -> None
+  | Ok text -> Some text
+
+-- The files the program imports, asked for one by one.
+gather : Files -> Load ->{Files} Load
+gather files step = match step with
+  | Need path pending -> gather files (supply pending (read files path))
+  | other -> other
+
+offered : Files -> List Text -> List SourceFile ->{Files} Result Text (List SourceFile)
+offered files names out = match names with
+  | Nil -> Ok (reversed out)
+  | Cons name rest -> let path = "library/" ++ name ++ ".gh" in match read files path with
+    | None -> Err ("cannot read the library file " ++ path)
+    | Some text -> offered files rest (Cons (SourceFile path text True) out)
+
+append : List SourceFile -> List SourceFile -> List SourceFile
+append xs ys = match reversed xs with
+  | back -> onto back ys
+
+onto : List SourceFile -> List SourceFile -> List SourceFile
+onto back ys = match back with
+  | Nil -> ys
+  | Cons x rest -> onto rest (Cons x ys)
+
+count : List SourceFile -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> count rest (n + 1)
+
+lineOf : Bytes -> Nat -> Nat
+lineOf b i = if code b i == 10 then i else if i < bytesLength b then lineOf b (i + 1) else i
+
+split : Bytes -> Nat -> Nat -> Option Job
+split b i end = if i == end then None else if code b i == 32 then Some (Job (piece b 0 i) (piece b (i + 1) end)) else split b (i + 1) end
+
+done : Files -> Text -> Text ->{Files, Console} Unit
+done files verdict said =
+  print said
+  match writeFile files "verdict" (verdict ++ "\n") with
+    | Err e -> print "error: cannot write the verdict"
+    | Ok u -> ()
+
+refused : Files -> Text ->{Files, Console} Unit
+refused files said = done files "refused" said
+
+accepted : Files -> Job -> Ready ->{Files, Console} Unit
+accepted files (Job verb path) (Ready definitions unit functions fused) =
+  let said = path ++ ": " ++ showNat definitions ++ " definitions checked, main among them"
+  (if verb == "core" then (match writeFile files "core" (showProgram unit functions fused) with
+    | Err e -> refused files "error: cannot write the core"
+    | Ok u -> done files "ok" said)
+  else done files "ok" said)
+
+judged : Files -> Job -> Text -> List SourceFile -> Load ->{Files, Console} Unit
+judged files job text library found = match found with
+  | Need path pending -> refused files ("error: cannot read " ++ path)
+  | Stopped (Refusal (At file line col) message) own -> (
+    let before = libraryOf library text own in
+    refused files (report (append before own) (Refusal (At (file + count before 0) line col) message)))
+  | Loaded own -> (
+    let all = append (libraryOf library text own) own in
+    match compile all with
+      | Err (Mistake r) -> refused files (report all r)
+      | Err (Unlinked why) -> refused files ("error: " ++ why)
+      | Ok ready -> accepted files job ready)
+
+program : Files -> Job ->{Files, Console} Unit
+program files (Job verb path) = match read files path with
+  | None -> refused files ("error: cannot read " ++ path)
+  | Some text -> match offered files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+    | Err why -> refused files ("error: " ++ why)
+    | Ok library -> judged files (Job verb path) text library (gather files (load path text 0))
+
+known : Text -> Bool
+known verb = if verb == "check" then True else verb == "core"
+
+begin : Files ->{Files, Console} Unit
+begin files = match read files "job" with
+  | None -> refused files "error: the source folder has no file called job"
+  | Some line -> let b = textBytes line in match split b 0 (lineOf b 0) with
+    | None -> refused files "error: a job is check PATH or core PATH"
+    | Some (Job verb path) -> if known verb then program files (Job verb path) else refused files ("error: unknown job " ++ verb ++ ", it is check PATH or core PATH")
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> begin files) with
+  | Err e -> print "error: start it with --files SOURCE OUTPUT"
+  | Ok u -> ()

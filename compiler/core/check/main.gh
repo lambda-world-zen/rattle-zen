@@ -9,7 +9,7 @@ import syntax.chars (code, piece)
 import syntax.spans (SourceFile(..))
 import syntax.program (parseFiles)
 import types.check (checkUnit, checkTypes, CheckedUnit(..))
-import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.instances (Instances(..))
 import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Body(..))
@@ -18,6 +18,7 @@ import core.linked (Function(..), link)
 import core.fuse (Plan(..), Optimised(..), factsOf, optimiseBody, optimise)
 import core.tails (Jump(..), jumps, arities)
 import core.written (shown)
+import core.print (labels, marked)
 import core.show (Pieces(..), added, joined, showBody, showSlots)
 
 data Word = Word Text Nat
@@ -77,21 +78,6 @@ result text =
 
 -- ---------------------------------------------------------------- what main reaches
 
-heads : List Dictionary -> Map Nat Text -> Map Nat Text
-heads ds out = match ds with
-  | Nil -> out
-  | Cons (Dictionary id c h _ _ _ _) rest -> heads rest (mapPut out id (dictionaryKey c h))
-
-given : Map Nat Text -> List Nat -> Text -> Text
-given hs ids out = match ids with
-  | Nil -> out
-  | Cons id rest -> given hs rest (out ++ " [" ++ (match mapGet hs id with | None -> "?" | Some t -> t) ++ "]")
-
-labels : Map Nat Text -> List Function -> Nat -> Map Nat Text -> Map Nat Text
-labels hs fs i out = match fs with
-  | Nil -> out
-  | Cons (Function name ids _ _) rest -> labels hs rest (i + 1) (mapPut out i (given hs ids name))
-
 calls : Map Nat Text -> Map Nat Nat -> List Core -> Pieces -> Pieces
 calls ls found todo out = match todo with
   | Nil -> out
@@ -126,34 +112,9 @@ linked files checked = match checked with
   | Err r -> "captures " ++ refused files r
   | Ok (CheckedUnit t (Instances k n byKey ordered) w p) -> match link (CheckedUnit t (Instances k n byKey ordered) w p) with
     | Err why -> "unlinked " ++ why ++ "\n"
-    | Ok fs -> let said = rows (labels (heads ordered mapEmpty) fs 0 mapEmpty) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty ++ fused (CheckedUnit t (Instances k n byKey ordered) w p) fs (labels (heads ordered mapEmpty) fs 0 mapEmpty)
+    | Ok fs -> let said = rows (labels (CheckedUnit t (Instances k n byKey ordered) w p) fs) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty ++ fused (CheckedUnit t (Instances k n byKey ordered) w p) fs (labels (CheckedUnit t (Instances k n byKey ordered) w p) fs)
 
 -- ---------------------------------------------------------------- each body once its Effects are fused
-
--- The heads the plan names are marked ok:, err: and call:, then the constructors that pass through are counted.
-marked : Plan -> Core -> Core
-marked (Plan oks errs calls pass) (Core i at t node) =
-  let plan = Plan oks errs calls pass
-  Core i at t (match node with
-    | NGlobal name -> NGlobal (if setHas oks i then "ok:" ++ name else if setHas errs i then "err:" ++ name else if setHas calls i then "call:" ++ name else name)
-    | NApp f xs -> NApp (marked plan f) (markedAll plan xs)
-    | NLam s caps b -> NLam s caps (marked plan b)
-    | NLet s a b -> NLet s (marked plan a) (marked plan b)
-    | NSeq a b -> NSeq (marked plan a) (marked plan b)
-    | NOp op a b -> NOp op (marked plan a) (marked plan b)
-    | NIf c a b -> NIf (marked plan c) (marked plan a) (marked plan b)
-    | NMatch x bs -> NMatch (marked plan x) (markedArms plan bs)
-    | other -> other)
-
-markedAll : Plan -> List Core -> List Core
-markedAll plan xs = match xs with
-  | Nil -> Nil
-  | Cons x rest -> Cons (marked plan x) (markedAll plan rest)
-
-markedArms : Plan -> List (Branch Core) -> List (Branch Core)
-markedArms plan bs = match bs with
-  | Nil -> Nil
-  | Cons (Branch s b) rest -> Cons (Branch s (marked plan b)) (markedArms plan rest)
 
 passing : Map Nat Text -> Array Nat -> Nat -> Text -> Nat -> Nat
 passing pass keys i tag n = match arrayAt keys i with

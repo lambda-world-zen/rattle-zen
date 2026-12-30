@@ -1,0 +1,52 @@
+-- A refusal as the seed's command prints it: the words, the place, and the line with the place marked.
+export (report)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..))
+import syntax.chars (piece, chars)
+import syntax.lexer (lineEnd)
+import syntax.spans (SourceFile(..), Place(..), place, atByte)
+
+fileAt : List SourceFile -> Nat -> Option SourceFile
+fileAt files i = match files with
+  | Nil -> None
+  | Cons f rest -> if i == 0 then Some f else fileAt rest (i - 1)
+
+times : Nat -> Text -> Text -> Text
+times n t out = if n == 0 then out else times (n - 1) t (out ++ t)
+
+-- The first byte of the line that is `left` lines before the end of this walk.
+lineStart : Bytes -> Nat -> Nat
+lineStart b i = if i == 0 then 0 else if (match bytesAt b (i - 1) with
+  | None -> False
+  | Some u -> match u8ToNat u with
+    | Ok 10 -> True
+    | Ok 13 -> True
+    | _ -> False) then i else lineStart b (i - 1)
+
+drawn : SourceFile -> Nat -> Nat -> Text -> Text
+drawn (SourceFile path source _) from size message = match atByte 0 source from with
+  | At _ line col -> (
+    let b = textBytes source in
+    let start = lineStart b from in
+    let number = showNat line in
+    let edge = times (textByteLength number) " " "" in
+    let wide = chars b from (from + size) 0 in
+    "error: " ++ message ++ "\n" ++ edge ++ "--> " ++ path ++ ":" ++ number ++ ":" ++ showNat col ++ "\n"
+      ++ edge ++ " |\n" ++ number ++ " | " ++ piece b start (lineEnd b (bytesLength b) from) ++ "\n"
+      ++ edge ++ " | " ++ times (col - 1) " " "" ++ times (if wide == 0 then 1 else wide) "^" "" ++ "\n\nfound 1 error")
+
+plain : Text -> Text
+plain message = "error: " ++ message
+
+report : List SourceFile -> Refusal -> Text
+report files (Refusal (At file line col) message) =
+  let at = At file line col
+  match place (if (if file == 0 then line == 0 else False) then None else Some at) files with
+    | Program -> plain message
+    | FileEnd f _ from -> onFile files f from 0 message
+    | ByteRange f _ from size -> onFile files f from size message
+
+onFile : List SourceFile -> Nat -> Nat -> Nat -> Text -> Text
+onFile files f from size message = match fileAt files f with
+  | None -> plain message
+  | Some file -> drawn file from size message

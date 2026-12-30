@@ -1,0 +1,91 @@
+-- A linked program as text: what each function is called with its instances, and the marks fusion leaves on a body.
+export (labels, label, marked, showProgram)
+import syntax.tree (List(..))
+import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.check (CheckedUnit(..))
+import core.tree (Core(..), Node(..), Branch(..), Body(..))
+import core.linked (Function(..))
+import core.fuse (Plan(..), Optimised(..))
+import core.tails (Jump(..), jumps, arities)
+import core.show (Pieces(..), added, joined, showBody, showSlots)
+
+heads : List Dictionary -> Map Nat Text -> Map Nat Text
+heads ds out = match ds with
+  | Nil -> out
+  | Cons (Dictionary id c h _ _ _ _) rest -> heads rest (mapPut out id (dictionaryKey c h))
+
+given : Map Nat Text -> List Nat -> Text -> Text
+given hs ids out = match ids with
+  | Nil -> out
+  | Cons id rest -> given hs rest (out ++ " [" ++ label hs id ++ "]")
+
+named : Map Nat Text -> List Function -> Nat -> Map Nat Text -> Map Nat Text
+named hs fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name ids _ _) rest -> named hs rest (i + 1) (mapPut out i (given hs ids name))
+
+-- Each function by its number: its name, then the instances it is used with.
+labels : CheckedUnit -> List Function -> Map Nat Text
+labels (CheckedUnit _ (Instances _ _ _ ordered) _ _) fs = named (heads ordered mapEmpty) fs 0 mapEmpty
+
+label : Map Nat Text -> Nat -> Text
+label ls i = match mapGet ls i with
+  | None -> "?"
+  | Some t -> t
+
+-- The heads the plan names are marked: ok a pure that is now Ok, err a raise that is now Err, call a call whose
+-- answer is already the Result.
+marked : Plan -> Core -> Core
+marked (Plan oks errs calls pass) (Core i at t node) =
+  let plan = Plan oks errs calls pass
+  Core i at t (match node with
+    | NGlobal name -> NGlobal (if setHas oks i then "ok:" ++ name else if setHas errs i then "err:" ++ name else if setHas calls i then "call:" ++ name else name)
+    | NApp f xs -> NApp (marked plan f) (markedAll plan xs)
+    | NLam s caps b -> NLam s caps (marked plan b)
+    | NLet s a b -> NLet s (marked plan a) (marked plan b)
+    | NSeq a b -> NSeq (marked plan a) (marked plan b)
+    | NOp op a b -> NOp op (marked plan a) (marked plan b)
+    | NIf c a b -> NIf (marked plan c) (marked plan a) (marked plan b)
+    | NMatch x bs -> NMatch (marked plan x) (markedArms plan bs)
+    | other -> other)
+
+markedAll : Plan -> List Core -> List Core
+markedAll plan xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (marked plan x) (markedAll plan rest)
+
+markedArms : Plan -> List (Branch Core) -> List (Branch Core)
+markedArms plan bs = match bs with
+  | Nil -> Nil
+  | Cons (Branch s b) rest -> Cons (Branch s (marked plan b)) (markedArms plan rest)
+
+jumping : Map Nat Text -> List Jump -> Text -> Text
+jumping ls js out = match js with
+  | Nil -> out
+  | Cons (Jump _ f _) rest -> jumping ls rest (out ++ "  jumps to " ++ label ls f ++ "\n")
+
+function : Map Nat Text -> Map Nat Nat -> Nat -> Function -> Core -> Pieces -> Pieces
+function ls known i (Function name ids (Body params slots core) found) seen out =
+  let body = showBody (Body params slots seen) (added (label ls i ++ " =\n  ") out)
+  added (jumping ls (jumps known (Function name ids (Body params slots core) found)) "") (showSlots slots 0 (added "\n" body))
+
+plain : Map Nat Text -> Map Nat Nat -> List Function -> Nat -> Pieces -> Pieces
+plain ls known fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name ids (Body params slots core) found) rest -> plain ls known rest (i + 1) (function ls known i (Function name ids (Body params slots core) found) core out)
+
+fused : Map Nat Text -> Map Nat Nat -> Map Nat Optimised -> Array Nat -> Nat -> Pieces -> Pieces
+fused ls known kept keys k out = match arrayAt keys k with
+  | None -> out
+  | Some i -> match mapGet kept i with
+    | None -> fused ls known kept keys (k + 1) out
+    | Some (Optimised (Function name ids (Body params slots core) found) plan) -> fused ls known kept keys (k + 1) (function ls known i (Function name ids (Body params slots core) found) (marked plan core) out)
+
+-- Every function main needs, fused, or as linked with the reason it was not fused.
+showProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Text
+showProgram unit fs result =
+  let ls = labels unit fs
+  let known = arities fs 0 mapEmpty
+  match result with
+    | Ok kept -> joined (fused ls known kept (mapKeys kept) 0 Empty) ""
+    | Err why -> joined (plain ls known fs 0 (added ("-- Effects kept as values: " ++ why ++ "\n") Empty)) ""
