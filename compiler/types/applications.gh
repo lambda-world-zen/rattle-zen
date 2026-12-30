@@ -1,0 +1,46 @@
+export (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType)
+import types.abilities (Call(..))
+import types.diagnostics (unify)
+
+data Application = Application Solution TypeTerm Call
+
+applyArgument : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> At -> Result Refusal Application
+applyArgument state outer head arg at = match newMeta state with
+  | Fresh first result -> match newMeta first with
+    | Fresh next row -> match unify next head (functionType arg result row) at "argument: " with
+      | Err e -> Err e
+      | Ok done -> Ok (Application done result (Call row outer at))
+
+-- Check the unshadowed builtin before inferring its argument.
+checkPrint : Bool -> Nat -> At -> Result Refusal Unit
+checkPrint allowed count at =
+  match allowed with
+    | True -> if count == 1 then Ok () else Err (Refusal at "print takes one value")
+    | False -> Err (Refusal at "print needs the Console ability: write ->{Console} in the signature")
+
+printType : Solution -> TypeTerm -> TypeTerm -> At -> Application
+printType state outer arg at = match newMeta state with
+  | Fresh next tail -> let row = Apply (Con "Console") tail in Application next (functionType arg (Con "Unit") row) (Call row outer at)
+
+-- Equality also adds a delayed obligation on the left operand.
+data Operation = Operation Solution TypeTerm (Option Text)
+
+operatorType : Solution -> Text -> TypeTerm -> At -> TypeTerm -> At -> Result Refusal Operation
+operatorType state op left lat right rat =
+  match op with
+    | "==" -> match unify state left right rat "==: " with
+      | Err e -> Err e
+      | Ok done -> Ok (Operation done (Con "Bool") (Some "== compares"))
+    | _ -> fixedOperator state op left lat right rat
+
+fixedOperator : Solution -> Text -> TypeTerm -> At -> TypeTerm -> At -> Result Refusal Operation
+fixedOperator state op left lat right rat =
+  let input = if op == "++" then Con "Text" else Con "Nat"
+  let context = op ++ ": "
+  match unify state input left lat context with
+    | Err e -> Err e
+    | Ok next -> match unify next input right rat context with
+      | Err e -> Err e
+      | Ok done -> Ok (Operation done (if op == "<" then Con "Bool" else input) None)
