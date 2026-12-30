@@ -1,0 +1,147 @@
+-- Random maps and arrays, long ones too: every tree stays balanced, counted and in order, an older version keeps
+-- what it had, and positions agree with counting.
+import std.order (Ordered(..))
+import std.tree (Tree(..), size, item)
+import std.array (Array(..), arrayEmpty, arrayLength, arrayAt, arrayPush, arraySet, arraySlice)
+import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys)
+import std.set (Set(..), setEmpty, setPut, setKeys, setUnion, setBoth, setMinus, setHas, arrayDistinct)
+
+data Sound = Unsound | Sound Nat Nat
+
+also : Bool -> Bool -> Bool
+also a b = if a then b else False
+
+-- Height and size counted afresh, and compared with what each node says.
+sound : Tree a -> Sound
+sound t = match t with
+  | Leaf -> Sound 0 0
+  | Node h n l x r -> match sound l with
+    | Unsound -> Unsound
+    | Sound a i -> match sound r with
+      | Unsound -> Unsound
+      | Sound b j -> (
+        let tall = (if a < b then b else a) + 1 in
+        if also (also (a < b + 2) (b < a + 2)) (also (h == tall) (n == i + j + 1)) then Sound tall (i + j + 1) else Unsound)
+
+isSound : Tree a -> Bool
+isSound t = match sound t with
+  | Unsound -> False
+  | Sound h n -> True
+
+arraySound : Array a -> Bool
+arraySound xs = match xs with
+  | Array t -> isSound t
+
+mapSound : Map Nat Nat -> Bool
+mapSound m = match m with
+  | Map t -> also (isSound t) (rising (mapKeys m) 1)
+
+rising : Array Nat -> Nat -> Bool
+rising ks i = match arrayAt ks i with
+  | None -> True
+  | Some k -> match arrayAt ks (i - 1) with
+    | None -> False
+    | Some j -> if j < k then rising ks (i + 1) else False
+
+residue : Nat -> Nat -> Nat
+residue n d = if n < d then n else let r = residue n (d + d) in if r < d then r else r - d
+
+next : Nat -> Nat
+next x = residue (x * 48271) 2147483647
+
+-- Puts and cuts, checked after each.
+churn : Nat -> Nat -> Map Nat Nat -> Bool
+churn x left m = (
+  if left == 0 then True
+  else (
+    let k = residue x 300 in
+    let y = next x in
+    let new = (if residue y 5 < 2 then mapCut m k else mapPut m k y) in
+    if mapSound new then churn (next y) (left - 1) new else False))
+
+-- 0, 1, 2 and so on, pushed one by one.
+counting : Nat -> Nat -> Array Nat -> Array Nat
+counting i n xs = if i < n then counting (i + 1) n (arrayPush xs i) else xs
+
+runs : Array Nat -> Nat -> Nat -> Bool
+runs xs from i = match arrayAt xs i with
+  | None -> True
+  | Some x -> if x == from + i then runs xs from (i + 1) else False
+
+slices : Array Nat -> Nat -> Nat -> Bool
+slices xs x left = (
+  if left == 0 then True
+  else (
+    let a = residue x 1200 in
+    let b = residue (next x) 1200 in
+    let good = (match arraySlice xs a b with
+      | None -> if b < a then True else 1000 < b
+      | Some ys -> also (also (arraySound ys) (arrayLength ys == b - a)) (runs ys a 0)) in
+    if good then slices xs (next (next x)) (left - 1) else False))
+
+replacing : Array Nat -> Bool
+replacing xs = match arraySet xs 500 7 with
+  | None -> False
+  | Some ys -> match arrayAt ys 500 with
+    | Some 7 -> match arrayAt xs 500 with
+      | Some 500 -> match arraySet xs 1000 7 with
+        | None -> arraySound ys
+        | Some zs -> False
+      | _ -> False
+    | _ -> False
+
+some : Nat -> Nat -> Set Nat -> Set Nat
+some x left s = if left == 0 then s else some (next x) (left - 1) (setPut s (residue x 200))
+
+-- Union, also and minus of two sets agree with asking each for every key.
+agree : Set Nat -> Set Nat -> Set Nat -> Set Nat -> Set Nat -> Nat -> Bool
+agree a b u i m k = (
+  if k == 200 then True
+  else (
+    let x = setHas a k in
+    let y = setHas b k in
+    if also (also (same (setHas u k) (if x then True else y)) (same (setHas i k) (also x y))) (same (setHas m k) (if y then False else x)) then agree a b u i m (k + 1) else False))
+
+same : Bool -> Bool -> Bool
+same a b = if a then b else if b then False else True
+
+setSound : Set Nat -> Bool
+setSound s = also (arraySound (setKeys s)) (rising (setKeys s) 1)
+
+algebra : Nat -> Nat -> Bool
+algebra x left = (
+  if left == 0 then True
+  else (
+    let a = some x (residue x 90) setEmpty in
+    let b = some (next x + 1) (residue (next x) 90) setEmpty in
+    let u = setUnion a b in
+    let i = setBoth a b in
+    let m = setMinus a b in
+    if also (also (setSound u) (also (setSound i) (setSound m))) (agree a b u i m 0) then algebra (next (next x)) (left - 1) else False))
+
+texts : Map Text Nat
+texts = mapPut (mapPut (mapPut mapEmpty "b" 1) "é" 2) "a" 3
+
+shown : Array Text -> Nat -> Text
+shown xs i = match arrayAt xs i with
+  | None -> ""
+  | Some x -> x ++ " " ++ shown xs (i + 1)
+
+firsts : Array Nat -> Nat -> Text
+firsts xs i = match arrayAt xs i with
+  | None -> ""
+  | Some x -> showNat x ++ " " ++ firsts xs (i + 1)
+
+verdict : Text -> Bool -> Text
+verdict name good = name ++ (if good then ": sound" else ": WRONG")
+
+main : Unit ->{Console} Unit
+main =
+  let long = counting 0 1000 arrayEmpty
+  print (verdict "20000 puts and cuts" (churn 1 20000 mapEmpty))
+  print (verdict "1000 pushes" (also (arraySound long) (runs long 0 0)))
+  print (verdict "300 slices" (slices long 7 300))
+  print (verdict "a replaced item" (replacing long))
+  print (verdict "500 pairs of sets" (algebra 11 500))
+  print ("text keys: " ++ shown (mapKeys texts) 0)
+  print ("distinct: " ++ firsts (arrayDistinct (arrayPush (arrayPush (arrayPush (arrayPush arrayEmpty 5) 1) 5) 3)) 0)

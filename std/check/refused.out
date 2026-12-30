@@ -1,0 +1,17 @@
+ambiguous: line 4: ambiguous: which Applicative is meant here? Give the value a type, such as (x : Option Nat), or use it where the type is known
+bare-constructor-as-value: line 2: Option has kind Type -> Type but is used as kind Type
+duplicate-instance: line 2: instance Functor Option is defined twice; one instance per class and type keeps every call meaning one thing
+error-type-fixed-by-instance: line 6: instance MonadError Option: expected Unit, found Text
+functor-nat: line 2: Nat has kind Type but is used as kind Type -> Type
+functor-result-unapplied: line 3: Pair has kind Type -> Type -> Type but is used as kind Type -> Type
+higher-kind-misuse: line 2: f has kind Type -> Type but is used as kind Type
+map-keeps-old-type: line 4: Functor Box.map: expected b, found a
+missing-constraint: line 3: no instance Monad f: add Monad f to the signature
+missing-instance: line 5: no instance Functor Box
+missing-method: line 10: instance Monad Box is missing bind
+missing-superclass: line 3: instance Applicative Box needs an instance Functor Box first
+no-null-default: line 3: this match does not cover None: every case is handled, there is no default value
+no-null-name: line 3: null is reserved, choose a binding name
+not-a-constructor: line 4: argument: expected a value inside a type constructor (such as Option Nat), found Nat
+print-without-console: line 3: print needs the Console ability: write ->{Console} in the signature
+type-applied-too-often: line 2: Option Nat has kind Type but is used as kind Type -> Type

@@ -1,0 +1,88 @@
+-- A folder of objects, each named by the SHA-256 of its bytes. Every read is checked against the name, and the
+-- start of a name stands for an object only when no other object starts so.
+--
+-- Until the runtime reads bytes, an object that is not UTF-8 is refused rather than guessed at.
+export (Object(..), Trouble(..), resolve, readObject, getObject, putObject, objectId, matching, troubled)
+import std.digest (sha256, isHex)
+import store.text (starts)
+import syntax.tree (List(..))
+
+data Object = Object Text Bytes
+
+data Trouble = BadPrefix | Several Text | NoObject Text | NotPlain Text | Corrupt Text | Different Text | Failed Text
+
+troubled : Trouble -> Text
+troubled t = match t with
+  | BadPrefix -> "invalid prefix: 1 to 64 lower-case hexadecimal digits"
+  | Several p -> "ambiguous prefix #" ++ p ++ ": more than one object starts with it"
+  | NoObject p -> "missing object #" ++ p
+  | NotPlain id -> "invalid object file #" ++ id
+  | Corrupt id -> "corrupt object #" ++ id ++ ": its bytes do not hash to its name"
+  | Different id -> "different bytes already stored under #" ++ id
+  | Failed why -> why
+
+-- The most bytes one object may have.
+most : Nat
+most = 67108864
+
+inside : Text -> Text -> Text
+inside folder id = if folder == "" then id else folder ++ "/" ++ id
+
+objectId : Bytes -> Text
+objectId bytes = sha256 bytes
+
+-- Every object name in the folder that starts so, damaged objects too, so they stop a guess.
+matching : Files -> Place -> Text -> Text ->{Files} Result Trouble (List Text)
+matching files place folder prefix = match listFolder files place folder with
+  | Err Missing -> Ok Nil
+  | Err e -> Err (Failed ("cannot list " ++ folder))
+  | Ok entries -> Ok (named entries prefix)
+
+named : Entries -> Text -> List Text
+named entries prefix = match entries with
+  | NoEntries -> Nil
+  | Entry name kind rest -> if isName name prefix then Cons name (named rest prefix) else named rest prefix
+
+isName : Text -> Text -> Bool
+isName name prefix = if textByteLength name == 64 then (if isHex name then starts name prefix else False) else False
+
+resolve : Files -> Place -> Text -> Text ->{Files} Result Trouble Text
+resolve files place folder prefix = (
+  if isPrefix prefix then (match matching files place folder prefix with
+    | Err t -> Err t
+    | Ok Nil -> Err (NoObject prefix)
+    | Ok (Cons id Nil) -> Ok id
+    | Ok ids -> Err (Several prefix))
+  else Err BadPrefix)
+
+isPrefix : Text -> Bool
+isPrefix p = if textByteLength p == 0 then False else if 64 < textByteLength p then False else isHex p
+
+readObject : Files -> Place -> Text -> Text ->{Files} Result Trouble Bytes
+readObject files place folder id = match readFile files place (inside folder id) most with
+  | Err Missing -> Err (NoObject id)
+  | Err (IsLink | NotAFile) -> Err (NotPlain id)
+  | Err NotText -> Err (Failed ("object #" ++ id ++ " holds bytes that are not text"))
+  | Err TooLarge -> Err (Failed ("object #" ++ id ++ " is too large"))
+  | Err e -> Err (Failed ("cannot read object #" ++ id))
+  | Ok text -> let bytes = textBytes text in if objectId bytes == id then Ok bytes else Err (Corrupt id)
+
+getObject : Files -> Place -> Text -> Text ->{Files} Result Trouble Object
+getObject files place folder prefix = match resolve files place folder prefix with
+  | Err t -> Err t
+  | Ok id -> match readObject files place folder id with
+    | Err t -> Err t
+    | Ok bytes -> Ok (Object id bytes)
+
+-- Store bytes in the output folder and give their name. An object already there is checked, never replaced.
+putObject : Files -> Text -> Bytes ->{Files} Result Trouble Text
+putObject files folder bytes =
+  let id = objectId bytes
+  match readObject files Output folder id with
+    | Ok old -> Ok id
+    | Err (NoObject missing) -> match textFromBytes bytes with
+      | Err e -> Err (Failed ("object #" ++ id ++ " holds bytes that are not text"))
+      | Ok text -> match writeFile files (inside folder id) text with
+        | Err e -> Err (Failed ("cannot write object #" ++ id))
+        | Ok u -> Ok id
+    | Err t -> Err t

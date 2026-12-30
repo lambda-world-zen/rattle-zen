@@ -1,0 +1,164 @@
+-- What a call from another machine may read. The rules are those proved on a model in deploy/rattle/grant-proof: a
+-- handle covers only an object that the caller and this receiver both allow, for the smaller size and the earlier
+-- deadline, for one call, until it is taken back, and all its reads together never pass its size.
+--
+-- The table is a value: each step takes it and gives the next one, so the receiver that holds it steps under one
+-- lock. now is the receiver's clock in milliseconds. Peers and calls are names the connection gave, never ones a
+-- program claims.
+export (Grants, Refused(..), Wanted(..), Handle(..), Answer(..), noGrants, allow, revoke, admit, issue, readGrant, close, openCalls, liveHandles)
+import std.digest (sha256)
+
+data Refused = Busy | Again | Closed | NotAllowed | BadGrant | Expired | NoHandle | TooLong | OverLimit | OutOfRange
+
+-- What a caller asks for: an object, the most bytes of it, for how long, and more.
+data Wanted = Enough | Wants Text Nat Nat Wanted
+
+-- What a program is given: its number, the object, the object's size, the most bytes, and the first moment it no
+-- longer holds.
+data Handle = NoMore | Handle Nat Text Nat Nat Nat Handle
+
+data Answer a = Answer Grants (Result Refused a)
+
+data Rule = Rule Bytes Nat Nat
+
+-- Object, most bytes, deadline.
+data Asked = AskedAll | Asked Text Nat Nat Asked
+
+data Call = Admitted Asked | Issued
+
+-- Peer and call, object, its bytes, bytes left, deadline.
+data Live = Live Text Text Bytes Nat Nat
+
+-- The latest time seen, the next handle, the limits on open calls and on one read, then rules, calls and handles.
+data Grants = Grants Nat Nat Nat Nat (Map Text Rule) (Map Text Call) (Map Nat Live)
+
+noGrants : Nat -> Nat -> Grants
+noGrants calls chunk = Grants 0 1 calls chunk mapEmpty mapEmpty mapEmpty
+
+pair : Text -> Text -> Text
+pair a b = a ++ " " ++ b
+
+smaller : Nat -> Nat -> Nat
+smaller a b = if a < b then a else b
+
+-- A sum that stops at the largest number.
+upTo : Nat -> Nat -> Nat
+upTo a b = if 18446744073709551615 - a < b then 18446744073709551615 else a + b
+
+-- A clock that steps back revives nothing.
+at : Grants -> Nat -> Grants
+at g now = match g with
+  | Grants seen next calls chunk rules open live -> Grants (if seen < now then now else seen) next calls chunk rules open live
+
+-- Let a peer read these bytes, at most so many in one call, for so long from when its program starts. An earlier
+-- rule for the object is replaced, and what was given under it is taken back.
+allow : Grants -> Nat -> Text -> Bytes -> Nat -> Nat -> Grants
+allow g now peer bytes most ms = let object = sha256 bytes in match revoke g now peer object with
+  | Grants seen next calls chunk rules open live -> Grants seen next calls chunk (mapPut rules (pair peer object) (Rule bytes most ms)) open live
+
+revoke : Grants -> Nat -> Text -> Text -> Grants
+revoke g now peer object = match at g now with
+  | Grants seen next calls chunk rules open live -> Grants seen next calls chunk (mapCut rules (pair peer object)) open (without live (mapKeys live) 0 (Given peer object))
+
+-- Which handles go: those on an object given to a peer, or those of one call.
+data Going = Given Text Text | Of Text
+
+without : Map Nat Live -> Array Nat -> Nat -> Going -> Map Nat Live
+without live ids i going = match arrayAt ids i with
+  | None -> live
+  | Some id -> without (match mapGet live id with
+    | None -> live
+    | Some handle -> if goes handle going then mapCut live id else live) ids (i + 1) going
+
+goes : Live -> Going -> Bool
+goes handle going = match handle with
+  | Live key peer bytes left until -> match going with
+    | Of call -> key == call
+    | Given who object -> peer == pair who object
+
+-- Record what the caller grants. All of it must be allowed, or the call is refused whole. remaining is the call's
+-- own time, which runs from here.
+admit : Grants -> Nat -> Text -> Text -> Nat -> Wanted -> Answer Unit
+admit g now peer call remaining wanted = let current = at g now in match current with
+  | Grants seen next calls chunk rules open live -> match mapGet open (pair peer call) with
+    | Some known -> Answer current (Err Again)
+    | None -> (
+      if mapLength open < calls then (match asking wanted rules peer seen remaining AskedAll with
+        | Err why -> Answer current (Err why)
+        | Ok asked -> Answer (Grants seen next calls chunk rules (mapPut open (pair peer call) (Admitted asked)) live) (Ok ()))
+      else Answer current (Err Busy))
+
+asking : Wanted -> Map Text Rule -> Text -> Nat -> Nat -> Asked -> Result Refused Asked
+asking wanted rules peer now remaining out = match wanted with
+  | Enough -> Ok (inOrder out AskedAll)
+  | Wants object most ms rest -> (
+    if most == 0 then Err BadGrant
+    else if named object out then Err BadGrant
+    else match mapGet rules (pair peer object) with
+      | None -> Err NotAllowed
+      | Some rule -> asking rest rules peer now remaining (Asked object most (upTo now (smaller ms remaining)) out))
+
+named : Text -> Asked -> Bool
+named object asked = match asked with
+  | AskedAll -> False
+  | Asked other most until rest -> if other == object then True else named object rest
+
+inOrder : Asked -> Asked -> Asked
+inOrder asked out = match asked with
+  | AskedAll -> out
+  | Asked object most until rest -> inOrder rest (Asked object most until out)
+
+-- Hand out the handles, once, by the rules as they are now. If any grant no longer holds the call is refused and
+-- closed. The policy's own time starts here.
+issue : Grants -> Nat -> Text -> Text -> Answer Handle
+issue g now peer call = let current = at g now in match current with
+  | Grants seen next calls chunk rules open live -> match mapGet open (pair peer call) with
+    | None -> Answer current (Err Closed)
+    | Some Issued -> Answer current (Err Again)
+    | Some (Admitted asked) -> given (Grants seen next calls chunk rules (mapPut open (pair peer call) Issued) live) peer call asked NoMore
+
+given : Grants -> Text -> Text -> Asked -> Handle -> Answer Handle
+given g peer call asked out = match asked with
+  | AskedAll -> Answer g (Ok (listed out NoMore))
+  | Asked object most until rest -> match g with
+    | Grants now next calls chunk rules open live -> match mapGet rules (pair peer object) with
+      | None -> Answer (close g now peer call) (Err NotAllowed)
+      | Some (Rule bytes limit ms) -> (
+        let size = smaller most limit in
+        let end = smaller until (upTo now ms) in
+        if now < end then given (Grants now (next + 1) calls chunk rules open (mapPut live next (Live (pair peer call) (pair peer object) bytes size end))) peer call rest (Handle next object (bytesLength bytes) size end out)
+        else Answer (close g now peer call) (Err Expired))
+
+listed : Handle -> Handle -> Handle
+listed handles out = match handles with
+  | NoMore -> out
+  | Handle id object size most until rest -> listed rest (Handle id object size most until out)
+
+-- Exactly this many bytes from this place, or a refusal that costs nothing.
+readGrant : Grants -> Nat -> Text -> Text -> Nat -> Nat -> Nat -> Answer Bytes
+readGrant g now peer call id offset length = let current = at g now in match current with
+  | Grants seen next calls chunk rules open live -> match mapGet live id with
+    | None -> Answer current (Err NoHandle)
+    | Some (Live key object bytes left until) -> (
+      if key == pair peer call then (
+        if seen < until then (
+          if chunk < length then Answer current (Err TooLong)
+          else if left < length then Answer current (Err OverLimit)
+          else match bytesSlice bytes offset (upTo offset length) with
+            | None -> Answer current (Err OutOfRange)
+            | Some found -> Answer (Grants seen next calls chunk rules open (mapPut live id (Live key object bytes (left - length) until))) (Ok found))
+        else Answer current (Err Expired))
+      else Answer current (Err NoHandle))
+
+-- The call is over and its handles are taken back.
+close : Grants -> Nat -> Text -> Text -> Grants
+close g now peer call = match at g now with
+  | Grants seen next calls chunk rules open live -> Grants seen next calls chunk rules (mapCut open (pair peer call)) (without live (mapKeys live) 0 (Of (pair peer call)))
+
+openCalls : Grants -> Nat
+openCalls g = match g with
+  | Grants seen next calls chunk rules open live -> mapLength open
+
+liveHandles : Grants -> Nat
+liveHandles g = match g with
+  | Grants seen next calls chunk rules open live -> mapLength live

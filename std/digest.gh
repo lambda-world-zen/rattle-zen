@@ -1,0 +1,172 @@
+-- SHA-256, which names every definition and object, and SHA-1, which Git names its objects by (FIPS 180-4).
+-- Both answer in lower-case hexadecimal.
+export (sha256, sha1, isHex)
+
+-- A table of 32-bit words, written as hexadecimal.
+table : Text -> Array U32
+table digits = entries (textBytes digits) 0 arrayEmpty
+
+entries : Bytes -> Nat -> Array U32 -> Array U32
+entries b i out = if i < bytesLength b then entries b (i + 8) (arrayPush out (word (number b i (i + 8) 0))) else out
+
+number : Bytes -> Nat -> Nat -> Nat -> Nat
+number b i end n = if i < end then number b (i + 1) end (n * 16 + digit (byte b i)) else n
+
+digit : Nat -> Nat
+digit c = if c < 58 then c - 48 else c - 87
+
+byte : Bytes -> Nat -> Nat
+byte b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+-- Every number given here is below 2^32.
+word : Nat -> U32
+word n = match u32FromNat n with
+  | Ok w -> w
+  | Err e -> word 0
+
+at : Array U32 -> Nat -> U32
+at ws i = match arrayAt ws i with
+  | Some w -> w
+  | None -> word 0
+
+left : Nat -> U32 -> U32
+left n w = match u32ShiftLeft w n with
+  | Ok v -> v
+  | Err e -> w
+
+right : Nat -> U32 -> U32
+right n w = match u32ShiftRight w n with
+  | Ok v -> v
+  | Err e -> w
+
+turned : Nat -> U32 -> U32
+turned n w = u32BitOr (right n w) (left (32 - n) w)
+
+plus : U32 -> U32 -> U32
+plus a b = u32WrappingAdd a b
+
+xor3 : U32 -> U32 -> U32 -> U32
+xor3 a b c = u32BitXor (u32BitXor a b) c
+
+choice : U32 -> U32 -> U32 -> U32
+choice x y z = u32BitXor z (u32BitAnd x (u32BitXor y z))
+
+majority : U32 -> U32 -> U32 -> U32
+majority x y z = u32BitOr (u32BitAnd x y) (u32BitAnd z (u32BitOr x y))
+
+-- The message as it is hashed: its bytes, then 128, zeros, and its length in bits in the last eight bytes.
+padded : Bytes -> Nat -> Nat -> Nat
+padded b end i = (
+  if i < bytesLength b then byte b i
+  else if i == bytesLength b then 128
+  else if i + 8 < end then 0
+  else lengthByte (bytesLength b * 8) (end - 1 - i))
+
+lengthByte : Nat -> Nat -> Nat
+lengthByte bits place = match u64FromNat bits with
+  | Err e -> 0
+  | Ok n -> match u64ShiftRight n (place * 8) with
+    | Err e -> 0
+    | Ok high -> match u64ToNat high with
+      | Err e -> 0
+      | Ok whole -> match u64ShiftRight n (place * 8 + 8) with
+        | Err e -> whole
+        | Ok above -> match u64ToNat above with
+          | Err e -> 0
+          | Ok over -> whole - over * 256
+
+endOf : Nat -> Nat -> Nat
+endOf length end = if end < length + 9 then endOf length (end + 64) else end
+
+wordAt : Bytes -> Nat -> Nat -> U32
+wordAt b end i = word (((padded b end i * 256 + padded b end (i + 1)) * 256 + padded b end (i + 2)) * 256 + padded b end (i + 3))
+
+sixteen : Bytes -> Nat -> Nat -> Nat -> Array U32 -> Array U32
+sixteen b end from i ws = if i < 16 then sixteen b end from (i + 1) (arrayPush ws (wordAt b end (from + i * 4))) else ws
+
+written : Array U32 -> Text
+written ws = hexWords ws 0 ""
+
+hexWords : Array U32 -> Nat -> Text -> Text
+hexWords ws i out = match arrayAt ws i with
+  | None -> out
+  | Some w -> hexWords ws (i + 1) (hexDigits w 28 out)
+
+hexDigits : U32 -> Nat -> Text -> Text
+hexDigits w from out = (
+  let next = out ++ hexDigit (u32BitAnd (right from w) (word 15)) in
+  if from == 0 then next else hexDigits w (from - 4) next)
+
+hexDigit : U32 -> Text
+hexDigit w = match u32ToNat w with
+  | Err e -> ""
+  | Ok n -> match textSlice "0123456789abcdef" n (n + 1) with
+    | Some d -> d
+    | None -> ""
+
+-- Whether a text is lower-case hexadecimal throughout.
+isHex : Text -> Bool
+isHex t = hexFrom (textBytes t) 0
+
+hexFrom : Bytes -> Nat -> Bool
+hexFrom b i = if i < bytesLength b then (if isDigit (byte b i) then hexFrom b (i + 1) else False) else True
+
+isDigit : Nat -> Bool
+isDigit c = if c < 48 then False else if c < 58 then True else if c < 97 then False else c < 103
+
+sha256 : Bytes -> Text
+sha256 b = blocks256 b (endOf (bytesLength b) 64) 0 roundWords (table "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19")
+
+roundWords : Array U32
+roundWords = table "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+
+blocks256 : Bytes -> Nat -> Nat -> Array U32 -> Array U32 -> Text
+blocks256 b end from ks h = (
+  if from < end then blocks256 b end (from + 64) ks (rounds256 (more256 (sixteen b end from 0 arrayEmpty) 16) ks h 0 (at h 0) (at h 1) (at h 2) (at h 3) (at h 4) (at h 5) (at h 6) (at h 7))
+  else written h)
+
+more256 : Array U32 -> Nat -> Array U32
+more256 ws i = if i < 64 then more256 (arrayPush ws (next256 ws i)) (i + 1) else ws
+
+next256 : Array U32 -> Nat -> U32
+next256 ws i =
+  let x = at ws (i - 15)
+  let y = at ws (i - 2)
+  plus (plus (at ws (i - 16)) (xor3 (turned 7 x) (turned 18 x) (right 3 x))) (plus (at ws (i - 7)) (xor3 (turned 17 y) (turned 19 y) (right 10 y)))
+
+rounds256 : Array U32 -> Array U32 -> Array U32 -> Nat -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> Array U32
+rounds256 ws ks was i a b c d e f g h = (
+  if i < 64 then (
+    let one = plus (plus h (xor3 (turned 6 e) (turned 11 e) (turned 25 e))) (plus (choice e f g) (plus (at ks i) (at ws i))) in
+    let two = plus (xor3 (turned 2 a) (turned 13 a) (turned 22 a)) (majority a b c) in
+    rounds256 ws ks was (i + 1) (plus one two) a b c (plus d one) e f g)
+  else arrayPush (arrayPush (arrayPush (arrayPush (firstFour was a b c d) (plus (at was 4) e)) (plus (at was 5) f)) (plus (at was 6) g)) (plus (at was 7) h))
+
+firstFour : Array U32 -> U32 -> U32 -> U32 -> U32 -> Array U32
+firstFour was a b c d = arrayPush (arrayPush (arrayPush (arrayPush arrayEmpty (plus (at was 0) a)) (plus (at was 1) b)) (plus (at was 2) c)) (plus (at was 3) d)
+
+sha1 : Bytes -> Text
+sha1 b = blocks1 b (endOf (bytesLength b) 64) 0 (table "67452301efcdab8998badcfe10325476c3d2e1f0")
+
+blocks1 : Bytes -> Nat -> Nat -> Array U32 -> Text
+blocks1 b end from h = (
+  if from < end then blocks1 b end (from + 64) (rounds1 (more1 (sixteen b end from 0 arrayEmpty) 16) h 0 (at h 0) (at h 1) (at h 2) (at h 3) (at h 4))
+  else written h)
+
+more1 : Array U32 -> Nat -> Array U32
+more1 ws i = if i < 80 then more1 (arrayPush ws (turned 31 (u32BitXor (xor3 (at ws (i - 3)) (at ws (i - 8)) (at ws (i - 14))) (at ws (i - 16))))) (i + 1) else ws
+
+rounds1 : Array U32 -> Array U32 -> Nat -> U32 -> U32 -> U32 -> U32 -> U32 -> Array U32
+rounds1 ws was i a b c d e = (
+  if i < 80 then rounds1 ws was (i + 1) (plus (plus (turned 27 a) (mixed i b c d)) (plus (plus e (added i)) (at ws i))) a (turned 2 b) c d
+  else arrayPush (firstFour was a b c d) (plus (at was 4) e))
+
+mixed : Nat -> U32 -> U32 -> U32 -> U32
+mixed i b c d = if i < 20 then choice b c d else if i < 40 then xor3 b c d else if i < 60 then majority b c d else xor3 b c d
+
+added : Nat -> U32
+added i = word (if i < 20 then 1518500249 else if i < 40 then 1859775393 else if i < 60 then 2400959708 else 3395469782)

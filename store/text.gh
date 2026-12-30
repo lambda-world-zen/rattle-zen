@@ -1,0 +1,93 @@
+-- Reading plain text files: lines, words, what stands before and after a mark. White space is Unicode's.
+export (Halves(..), lines, words, trim, trimEnd, starts, dropped, halves, contains, among, joinedWith)
+import syntax.chars (code, piece, whiteWidth)
+import syntax.tree (List(..), reversed)
+
+-- The text before a mark and after it.
+data Halves = Halves Text Text
+
+-- Lines end at a line feed, and a carriage return before it goes too. A last line feed starts no new line.
+lines : Text -> List Text
+lines t = linesFrom (textBytes t) 0 0 Nil
+
+linesFrom : Bytes -> Nat -> Nat -> List Text -> List Text
+linesFrom b start i out = (
+  if i < bytesLength b then (if code b i == 10 then linesFrom b (i + 1) (i + 1) (Cons (piece b start (lineStop b start i)) out) else linesFrom b start (i + 1) out)
+  else if start < i then reversed (Cons (piece b start i) out)
+  else reversed out)
+
+lineStop : Bytes -> Nat -> Nat -> Nat
+lineStop b start i = if start < i then (if code b (i - 1) == 13 then i - 1 else i) else i
+
+-- The words between white space.
+words : Text -> List Text
+words t = wordsFrom (textBytes t) 0 0 Nil
+
+wordsFrom : Bytes -> Nat -> Nat -> List Text -> List Text
+wordsFrom b start i out = (
+  if i < bytesLength b then (
+    let wide = whiteWidth b i in
+    if wide == 0 then wordsFrom b start (i + 1) out
+    else wordsFrom b (i + wide) (i + wide) (wordTo b start i out))
+  else reversed (wordTo b start i out))
+
+wordTo : Bytes -> Nat -> Nat -> List Text -> List Text
+wordTo b start i out = if start < i then Cons (piece b start i) out else out
+
+trim : Text -> Text
+trim t = let b = textBytes t in trimFrom b (skipWhite b 0)
+
+trimFrom : Bytes -> Nat -> Text
+trimFrom b start = piece b start (lastInk b start start)
+
+trimEnd : Text -> Text
+trimEnd t = trimFrom (textBytes t) 0
+
+skipWhite : Bytes -> Nat -> Nat
+skipWhite b i = let wide = whiteWidth b i in if wide == 0 then i else skipWhite b (i + wide)
+
+-- The end of the last character that is not white space.
+lastInk : Bytes -> Nat -> Nat -> Nat
+lastInk b i last = (
+  if i < bytesLength b then (
+    let wide = whiteWidth b i in
+    if wide == 0 then lastInk b (i + 1) (i + 1) else lastInk b (i + wide) last)
+  else last)
+
+starts : Text -> Text -> Bool
+starts t start = standsAt (textBytes t) 0 (textBytes start) 0
+
+standsAt : Bytes -> Nat -> Bytes -> Nat -> Bool
+standsAt b i mark j = (
+  if j < bytesLength mark then (if i < bytesLength b then (if code b i == code mark j then standsAt b (i + 1) mark (j + 1) else False) else False)
+  else True)
+
+-- The text after a start it must have.
+dropped : Text -> Text -> Option Text
+dropped t start = if starts t start then Some (piece (textBytes t) (textByteLength start) (textByteLength t)) else None
+
+-- Taken apart at the first place the mark stands.
+halves : Text -> Text -> Option Halves
+halves t mark = halvesFrom (textBytes t) 0 (textBytes mark)
+
+halvesFrom : Bytes -> Nat -> Bytes -> Option Halves
+halvesFrom b i mark = (
+  if standsAt b i mark 0 then Some (Halves (piece b 0 i) (piece b (i + bytesLength mark) (bytesLength b)))
+  else if i < bytesLength b then halvesFrom b (i + 1) mark
+  else None)
+
+contains : Text -> Text -> Bool
+contains t mark = match halves t mark with
+  | None -> False
+  | Some h -> True
+
+among : Text -> List Text -> Bool
+among t ts = match ts with
+  | Nil -> False
+  | Cons x rest -> if x == t then True else among t rest
+
+joinedWith : Text -> List Text -> Text
+joinedWith between ts = match ts with
+  | Nil -> ""
+  | Cons t Nil -> t
+  | Cons t rest -> t ++ between ++ joinedWith between rest

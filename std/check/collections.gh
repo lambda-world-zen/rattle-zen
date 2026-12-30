@@ -1,0 +1,63 @@
+import std.order (Ordered)
+import std.array (Array(..), arrayAt)
+import std.map (Map(..), mapEmpty, mapGet, mapPut, mapCut, mapKeys)
+import std.set (Set(..), setEmpty, setPut, setKeys, setUnion, setBoth, setMinus)
+
+sep : Nat -> Text
+sep i = match i with
+  | 0 -> ""
+  | _ -> ","
+
+valueText : Option Nat -> Text
+valueText v = match v with
+  | Some n -> showNat n
+  | None -> "?"
+
+mapFrom : Map Nat Nat -> Array Nat -> Nat -> Text
+mapFrom m ks i = match arrayAt ks i with
+  | None -> ""
+  | Some k -> sep i ++ showNat k ++ ":" ++ valueText (mapGet m k) ++ mapFrom m ks (i + 1)
+
+showMap : Map Nat Nat -> Text
+showMap m = "[" ++ mapFrom m (mapKeys m) 0 ++ "]"
+
+setFrom : Array Nat -> Nat -> Text
+setFrom ks i = match arrayAt ks i with
+  | None -> ""
+  | Some k -> sep i ++ showNat k ++ setFrom ks (i + 1)
+
+showSet : Set Nat -> Text
+showSet s = "[" ++ setFrom (setKeys s) 0 ++ "]"
+
+-- Remainder by doubling the divisor then reducing as the calls return.
+-- All inputs are below 2^62 and each divisor is positive.
+residue : Nat -> Nat -> Nat
+residue n d = if n < d then n else let r = residue n (d + d) in if r < d then r else r - d
+
+highBits : Nat -> Nat -> Nat
+highBits n d = if n < d then 0 else let q = highBits n (d + d) in let twice = q + q in if n < (twice + 1) * d then twice else twice + 1
+
+nextState : Nat -> Nat
+nextState x = residue (x * 1103515245 + 12345) 2147483648
+
+runKey : Nat -> Nat
+runKey x = residue (highBits x 65536) 5000
+
+digestStep : Nat -> Nat -> Nat -> Nat
+digestStep d k v = residue (d * 31 + k * 1000 + v) 1000000007
+
+digestKeys : Map Nat Nat -> Array Nat -> Nat -> Nat -> Text
+digestKeys m ks i d = match arrayAt ks i with
+  | None -> showNat i ++ " " ++ showNat d
+  | Some k -> match mapGet m k with
+    | None -> "missing key"
+    | Some v -> digestKeys m ks (i + 1) (digestStep d k v)
+
+mapRun : Nat -> Nat -> Map Nat Nat -> Text
+mapRun x steps m = if steps < 1 then digestKeys m (mapKeys m) 0 0 else let y = nextState x in let k = runKey y in let updated = if residue y 24 < 8 then mapCut m k else mapPut m k (residue y 1000) in mapRun y (steps - 1) updated
+
+collections0 : Unit ->{Console} Unit
+collections0 u = let v0 = print ("map = " ++ showMap mapEmpty) in let v1 = print ("map put:5:1 = " ++ showMap (mapPut mapEmpty 5 1)) in let v2 = print ("map put:5:1 put:3:2 put:9:3 = " ++ showMap (mapPut (mapPut (mapPut mapEmpty 5 1) 3 2) 9 3)) in let v3 = print ("map put:5:1 put:5:2 = " ++ showMap (mapPut (mapPut mapEmpty 5 1) 5 2)) in let v4 = print ("map put:5:1 cut:5 = " ++ showMap (mapCut (mapPut mapEmpty 5 1) 5)) in let v5 = print ("map cut:5 = " ++ showMap (mapCut mapEmpty 5)) in let v6 = print ("map put:2:0 put:1:0 cut:2 put:2:7 = " ++ showMap (mapPut (mapCut (mapPut (mapPut mapEmpty 2 0) 1 0) 2) 2 7)) in let v7 = print ("map put:1:1 put:2:4 put:3:9 put:4:16 put:5:25 put:6:36 put:7:49 put:8:64 put:9:81 put:10:100 put:11:121 put:12:144 put:13:169 put:14:196 put:15:225 = " ++ showMap (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut mapEmpty 1 1) 2 4) 3 9) 4 16) 5 25) 6 36) 7 49) 8 64) 9 81) 10 100) 11 121) 12 144) 13 169) 14 196) 15 225)) in let v8 = print ("map put:15:15 put:14:14 put:13:13 put:12:12 put:11:11 put:10:10 put:9:9 put:8:8 put:7:7 put:6:6 put:5:5 put:4:4 put:3:3 put:2:2 put:1:1 = " ++ showMap (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut mapEmpty 15 15) 14 14) 13 13) 12 12) 11 11) 10 10) 9 9) 8 8) 7 7) 6 6) 5 5) 4 4) 3 3) 2 2) 1 1)) in let v9 = print ("map put:8:8 put:4:4 put:12:12 put:2:2 put:6:6 put:10:10 put:14:14 put:1:1 put:3:3 put:5:5 put:7:7 cut:8 cut:4 cut:12 = " ++ showMap (mapCut (mapCut (mapCut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut (mapPut mapEmpty 8 8) 4 4) 12 12) 2 2) 6 6) 10 10) 14 14) 1 1) 3 3) 5 5) 7 7) 8) 4) 12)) in let v10 = print ("set union [] [] = " ++ showSet (setUnion setEmpty setEmpty)) in let v11 = print ("set union [1] [] = " ++ showSet (setUnion (setPut setEmpty 1) setEmpty)) in let v12 = print ("set union [] [1] = " ++ showSet (setUnion setEmpty (setPut setEmpty 1))) in let v13 = print ("set union [3,1,2] [4,3,2] = " ++ showSet (setUnion (setPut (setPut (setPut setEmpty 3) 1) 2) (setPut (setPut (setPut setEmpty 4) 3) 2))) in let v14 = print ("set union [5,1] [2,9] = " ++ showSet (setUnion (setPut (setPut setEmpty 5) 1) (setPut (setPut setEmpty 2) 9))) in let v15 = print ("set union [1,2] [2,1] = " ++ showSet (setUnion (setPut (setPut setEmpty 1) 2) (setPut (setPut setEmpty 2) 1))) in let v16 = print ("set both [] [] = " ++ showSet (setBoth setEmpty setEmpty)) in let v17 = print ("set both [1] [] = " ++ showSet (setBoth (setPut setEmpty 1) setEmpty)) in let v18 = print ("set both [] [1] = " ++ showSet (setBoth setEmpty (setPut setEmpty 1))) in let v19 = print ("set both [3,1,2] [4,3,2] = " ++ showSet (setBoth (setPut (setPut (setPut setEmpty 3) 1) 2) (setPut (setPut (setPut setEmpty 4) 3) 2))) in let v20 = print ("set both [5,1] [2,9] = " ++ showSet (setBoth (setPut (setPut setEmpty 5) 1) (setPut (setPut setEmpty 2) 9))) in let v21 = print ("set both [1,2] [2,1] = " ++ showSet (setBoth (setPut (setPut setEmpty 1) 2) (setPut (setPut setEmpty 2) 1))) in let v22 = print ("set minus [] [] = " ++ showSet (setMinus setEmpty setEmpty)) in let v23 = print ("set minus [1] [] = " ++ showSet (setMinus (setPut setEmpty 1) setEmpty)) in let v24 = print ("set minus [] [1] = " ++ showSet (setMinus setEmpty (setPut setEmpty 1))) in let v25 = print ("set minus [3,1,2] [4,3,2] = " ++ showSet (setMinus (setPut (setPut (setPut setEmpty 3) 1) 2) (setPut (setPut (setPut setEmpty 4) 3) 2))) in let v26 = print ("set minus [5,1] [2,9] = " ++ showSet (setMinus (setPut (setPut setEmpty 5) 1) (setPut (setPut setEmpty 2) 9))) in let v27 = print ("set minus [1,2] [2,1] = " ++ showSet (setMinus (setPut (setPut setEmpty 1) 2) (setPut (setPut setEmpty 2) 1))) in let v28 = print ("mapRun 1 1000 = " ++ mapRun 1 1000 mapEmpty) in let v29 = print ("mapRun 2 100000 = " ++ mapRun 2 100000 mapEmpty) in print ("mapRun 3 1000000 = " ++ mapRun 3 1000000 mapEmpty)
+
+main : Unit ->{Console} Unit
+main = collections0 ()

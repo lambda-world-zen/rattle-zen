@@ -1,0 +1,84 @@
+-- Steps the grant table through the trace in the source folder, one answer a line, as grants.rs does.
+import std.grants (Grants, Refused(..), Wanted(..), Handle(..), Answer(..), noGrants, allow, revoke, admit, issue, readGrant, close, openCalls, liveHandles)
+import std.digest (sha256)
+import store.text (lines, words)
+import syntax.chars (code)
+import syntax.tree (List(..))
+
+number : Text -> Nat
+number t = digits (textBytes t) 0 0
+
+digits : Bytes -> Nat -> Nat -> Nat
+digits b i n = if i < bytesLength b then digits b (i + 1) (n * 10 + (code b i - 48)) else n
+
+-- Object n is its number over and over.
+object : Text -> Bytes
+object n = textBytes (filled (number n * 9 + 5) n "")
+
+filled : Nat -> Text -> Text -> Text
+filled left t out = if left == 0 then out else filled (left - 1) t (out ++ t)
+
+why : Refused -> Text
+why r = match r with
+  | Busy -> "Busy"
+  | Again -> "Again"
+  | Closed -> "Closed"
+  | NotAllowed -> "NotAllowed"
+  | BadGrant -> "BadGrant"
+  | Expired -> "Expired"
+  | NoHandle -> "NoHandle"
+  | TooLong -> "TooLong"
+  | OverLimit -> "OverLimit"
+  | OutOfRange -> "OutOfRange"
+
+wanted : List Text -> Wanted
+wanted row = match row with
+  | Cons o (Cons most (Cons ms rest)) -> Wants (sha256 (object o)) (number most) (number ms) (wanted rest)
+  | _ -> Enough
+
+handles : Handle -> Text -> Text
+handles h out = match h with
+  | NoMore -> out
+  | Handle id object size most until rest -> handles rest (out ++ " " ++ showNat id ++ ":" ++ showNat size ++ ":" ++ showNat most ++ ":" ++ showNat until)
+
+plain : Bytes -> Text
+plain b = match textFromBytes b with
+  | Ok t -> t
+  | Err e -> "?"
+
+-- What follows ok, or the refusal.
+data Step = Step Grants Text
+
+step : Grants -> List Text -> Step
+step g row = match row with
+  | Cons "allow" (Cons now (Cons peer (Cons o (Cons most (Cons ms Nil))))) -> Step (allow g (number now) peer (object o) (number most) (number ms)) "ok"
+  | Cons "revoke" (Cons now (Cons peer (Cons o Nil))) -> Step (revoke g (number now) peer (sha256 (object o))) "ok"
+  | Cons "close" (Cons now (Cons peer (Cons call Nil))) -> Step (close g (number now) peer call) "ok"
+  | Cons "admit" (Cons now (Cons peer (Cons call (Cons remaining rest)))) -> (match admit g (number now) peer call (number remaining) (wanted rest) with
+    | Answer next (Ok u) -> Step next "ok"
+    | Answer next (Err r) -> Step next (why r))
+  | Cons "issue" (Cons now (Cons peer (Cons call Nil))) -> (match issue g (number now) peer call with
+    | Answer next (Ok h) -> Step next ("ok" ++ handles h "")
+    | Answer next (Err r) -> Step next (why r))
+  | Cons "read" (Cons now (Cons peer (Cons call (Cons id (Cons offset (Cons length Nil)))))) -> (match readGrant g (number now) peer call (number id) (number offset) (number length) with
+    | Answer next (Ok b) -> Step next ("ok " ++ plain b)
+    | Answer next (Err r) -> Step next (why r))
+  | _ -> Step g "bad row"
+
+steps : Grants -> List Text -> Text -> Text
+steps g rows out = match rows with
+  | Nil -> out
+  | Cons row rest -> match step g (words row) with
+    | Step next said -> steps next rest (out ++ said ++ " " ++ showNat (openCalls next) ++ "/" ++ showNat (liveHandles next) ++ "\n")
+
+every : Files ->{Files} Text
+every files = match readFile files Source "trace" 60000000 with
+  | Err e -> "no trace"
+  | Ok trace -> match writeFile files "answers" (steps (noGrants 4 8) (lines trace) "") with
+    | Err e -> "not written"
+    | Ok u -> "stepped"
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> every files) with
+  | Err e -> print "no folders were lent"
+  | Ok t -> print t
