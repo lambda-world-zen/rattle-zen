@@ -17,10 +17,23 @@ Run `./lang/rz emit` to inspect the lowered code without installing the Mac kit.
 
 ## What works
 
-The [bootstrap compiler](lang/rz) accepts one main function with immutable bindings, natural numbers, text, addition and printing. Printing requires the Console ability. This small language has no null, unsafe blocks, raw pointers or foreign declarations. Explicit absence, higher kinds and fibers are planned. The Mac build skips proofs.
+The [bootstrap compiler](lang/rz) accepts one main function with immutable bindings, natural numbers, text, addition and printing. Printing requires the Console ability. This small language has no null, unsafe blocks, raw pointers or foreign declarations. Optional values use Some and Nothing. Both cases must be handled by fold. Higher kinds and fibers are planned. The Mac build skips proofs.
 
 ## Compiler sources
 
 The [backend](rattle/compiler) includes the two patches in the [Mac v2 build recipe](deploy/rattle/mac/BUILD.md), applied to qubitpage/rattle-windows at 31a6c67d5a6d033e9030105f54adb5ca9afe2735. The recipe fetches that original revision before patching. The driver uses the prebuilt release. Backend implementation features do not extend the .rz grammar.
 
 The [ARM64 port](README-rattle-arm64.md) and [standard library cache](README-rattle-stdlib-cache.md) retain their Git histories. See the [upstream guide](README-PORT.md), [license](LICENSE) and [notices](NOTICE).
+
+## Optional values
+
+Run `./lang/rz run lang/compiler/nonull/absence.rz` to try [the example](lang/compiler/nonull/absence.rz). A present zero gives 0 and a missing number gives the explicit fallback 99.
+
+```
+main : Unit ->{Console} Unit
+let count = Some(0)
+print fold(count, 99, lambda n: n)
+print fold(Nothing(Nat), 99, lambda n: n)
+```
+
+Run `python3 lang/compiler/nonull/check.py` for the native example and 16 rejected programs. The proof of preservation for the integrated typed core is still pending.

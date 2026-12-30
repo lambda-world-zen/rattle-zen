@@ -9,6 +9,10 @@ import platform
 import re
 import subprocess
 import tempfile
+import sys
+
+sys.dont_write_bytecode = True
+from compiler import nonull
 
 here = Path(__file__).resolve().parent
 
@@ -18,12 +22,17 @@ def lower(path):
     def fail(message):
         raise SystemExit(f'{path}:{number}: {message}')
     def expr(node):
+        if isinstance(node, ast.Call):
+            return nonull.option(node, expr, names, fail)
         if isinstance(node, ast.Name):
+            nonull.binding(node.id, fail)
             if node.id not in names:
                 fail('unknown binding ' + node.id)
             return names[node.id]
         if isinstance(node, ast.Constant):
             value = node.value
+            if value is None:
+                fail("use Nothing(Nat) or Nothing(Text) for explicit absence")
             if type(value) is int and 0 <= value < 2**64:
                 return 'Nat', str(value) + 'usize'
             if type(value) is str and value.isprintable():
@@ -52,12 +61,15 @@ def lower(path):
             fail('invalid expression')
         ty, value = expr(node)
         if name:
+            nonull.binding(name, fail)
             if name in names:
                 fail('duplicate binding ' + name)
             local = 'v' + str(len(names))
             names[name] = ty, local
             out.append(f'    let {local} = {value};')
         else:
+            if isinstance(ty, tuple):
+                fail('handle both Option cases with fold before printing')
             if '{Console}' not in lines[0]:
                 fail('print requires Console in the main signature')
             out.append('    println!("{}", ' + value + ');')

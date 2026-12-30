@@ -1,0 +1,8 @@
+main : Unit ->{Console} Unit
+let zero = Some(0)
+let missing = Nothing(Nat)
+print fold(zero, 99, lambda n: n)
+print fold(missing, 99, lambda n: n)
+print fold(Nothing(Text), "missing", lambda t: t)
+print fold(Some("null"), "missing", lambda t: t)
+print fold(Some(missing), 1, lambda inner: fold(inner, 2, lambda v: v + 3))
