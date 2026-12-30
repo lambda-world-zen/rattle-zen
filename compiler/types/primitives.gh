@@ -168,27 +168,28 @@ stdType toks vars = applied None toks vars
 applied : Option TypeTerm -> List Text -> Vars -> Read
 applied acc toks vars = match toks with
   | Nil -> finish acc toks vars
-  | Cons w rest ->
-    (if w == ")" then finish acc toks vars
-    else if w == "->" then finish acc toks vars
-    else if w == "(" then (match stdType rest vars with
-      | Unread -> Unread
-      | Read inner more next -> match more with
-        | Cons _ beyond -> applied (Some (joined acc inner)) beyond next
-        | Nil -> Unread)
-    else if 96 < code (textBytes w) 0 then (if code (textBytes w) 0 < 123 then (match variable w vars with
-      | Read v _ next -> applied (Some (joined acc v)) rest next
-      | Unread -> Unread) else applied (Some (joined acc (Con w))) rest vars)
-    else applied (Some (joined acc (Con w))) rest vars)
+  | Cons ")" _ -> finish acc toks vars
+  | Cons "->" _ -> finish acc toks vars
+  | Cons "(" rest -> match stdType rest vars with
+    | Unread -> Unread
+    | Read inner more next -> match more with
+      | Cons ")" beyond -> applied (Some (joined acc inner)) beyond next
+      | _ -> Unread
+  | Cons w rest -> let c = code (textBytes w) 0 in if (if 96 < c then c < 123 else False) then variableArg acc w rest vars else applied (Some (joined acc (Con w))) rest vars
+
+variableArg : Option TypeTerm -> Text -> List Text -> Vars -> Read
+variableArg acc w rest vars = match variable w vars with
+  | Read v _ next -> applied (Some (joined acc v)) rest next
+  | Unread -> Unread
 
 finish : Option TypeTerm -> List Text -> Vars -> Read
 finish acc toks vars = match acc with
   | None -> Unread
   | Some t -> match toks with
-    | Cons w rest -> if w == "->" then (match stdType rest vars with
+    | Cons "->" rest -> match stdType rest vars with
       | Read r more next -> Read (pureArrow t r) more next
-      | Unread -> Unread) else Read t toks vars
-    | Nil -> Read t toks vars
+      | Unread -> Unread
+    | _ -> Read t toks vars
 
 stdPoly : Text -> Option Poly
 stdPoly sig = match stdType (words (textBytes sig) 0 0 Nil) (Vars 0 mapEmpty Nil) with
