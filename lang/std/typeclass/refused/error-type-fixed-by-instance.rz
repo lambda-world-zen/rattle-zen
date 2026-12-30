@@ -1,0 +1,6 @@
+-- expect: instance MonadError Option: expected Unit, found Text
+fails : MonadError f Text => f Nat
+fails = raise "no"
+main : Unit ->{Console} Unit
+main =
+  print (match fails with | None -> 0 | Some n -> n)

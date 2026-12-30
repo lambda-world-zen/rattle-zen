@@ -1,0 +1,6 @@
+-- expect: Option Nat has kind Type but is used as kind Type -> Type
+bad : Option Nat Nat -> Nat
+bad x = 1
+main : Unit ->{Console} Unit
+main =
+  print 1

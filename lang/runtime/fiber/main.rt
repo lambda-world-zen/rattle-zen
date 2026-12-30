@@ -1,0 +1,152 @@
+// fibers [check|mapBind|forkJoin|cancel] [workers]: the language score's three workloads, each printing exactly
+// what tools/lang-score.mjs expects, and the behaviour checks. Facts about the run go to stderr.
+
+const N: u64 = 100_000;
+fn count() -> Arc<AtomicUsize> { Arc::new(AtomicUsize::new(0)) }
+
+fn map_bind(i: u64, v: u64) -> Io {
+    if i == 1_000_000 { return pure(v); }
+    bind(map(pure(v), |x| x + 1), move |w| map_bind(i + 1, w + 1))
+}
+
+fn fork_all(i: u64, mut hs: Vec<Fiber>, each: Arc<dyn Fn(u64) -> Io + Send + Sync>, then: Box<dyn FnOnce(Vec<Fiber>) -> Io + Send>) -> Io {
+    if i > N { return then(hs); }
+    let job = each(i);
+    fork(job, move |h| { hs.push(h); fork_all(i + 1, hs, each, then) })
+}
+fn join_sum(hs: Vec<Fiber>, i: usize, sum: u64, canceled: u64, k: Box<dyn FnOnce(u64, u64) -> Io + Send>) -> Io {
+    if i == hs.len() { return k(sum, canceled); }
+    let c = hs[i].done.clone();
+    Io::Await(c, Box::new(move |o| match o {
+        Outcome::Ok(v) => join_sum(hs, i + 1, sum + v, canceled, k),
+        Outcome::Canceled => join_sum(hs, i + 1, sum, canceled + 1, k),
+    }))
+}
+fn cancel_from(hs: Vec<Fiber>, i: usize, then: Io) -> Io {
+    if i == hs.len() { return then; }
+    let f = hs[i].clone();
+    cancel(f, delay(move || cancel_from(hs, i + 1, then)))
+}
+fn wait_until(c: Arc<AtomicUsize>, n: usize, then: Box<dyn FnOnce() -> Io + Send>) -> Io {
+    if c.load(Ordering::SeqCst) >= n { return then(); }
+    bind(sleep(Duration::from_millis(1)), move |_| wait_until(c, n, then))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).cloned().unwrap_or("check".to_string());
+    let workers: usize = args.get(2).and_then(|w| w.parse().ok()).unwrap_or(8);
+    let out: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let o = out.clone();
+    let start = Instant::now();
+    let report = match mode.as_str() {
+        "mapBind" => run(workers, move |_| map(map_bind(0, 0), move |v| { *o.lock().unwrap() = format!("{}\n", v); v })),
+        "forkJoin" => run(workers, move |_| fork_all(1, Vec::new(), Arc::new(|i| pure(i)), Box::new(move |hs| {
+            let n = hs.len() as u64;
+            join_sum(hs, 0, 0, 0, Box::new(move |sum, _| { *o.lock().unwrap() = format!("{} {}\n", n, sum); pure(0) }))
+        }))),
+        "cancel" => {
+            let (held, released) = (count(), count());
+            let (h2, r2) = (held.clone(), released.clone());
+            run(workers, move |rt| {
+                let rt = rt.clone();
+                let each: Arc<dyn Fn(u64) -> Io + Send + Sync> = Arc::new(move |_| {
+                    let (h, r) = (h2.clone(), r2.clone());
+                    bracket(move || { h.fetch_add(1, Ordering::SeqCst); 0 }, |_| never(),
+                            move |_| { r.fetch_add(1, Ordering::SeqCst); pure(0) })
+                });
+                fork_all(1, Vec::new(), each, Box::new(move |hs| wait_until(held.clone(), N as usize, Box::new(move || {
+                    eprintln!("live fibers while all hold a lease: {}", rt.live.load(Ordering::SeqCst));
+                    cancel_from(hs.clone(), 0, join_sum(hs, 0, 0, 0, Box::new(move |_, canceled| {
+                        *o.lock().unwrap() = format!("{} {} {}\n", held.load(Ordering::SeqCst), canceled, released.load(Ordering::SeqCst));
+                        pure(0)
+                    })))
+                }))))
+            })
+        }
+        _ => { checks(workers); return; }
+    };
+    print!("{}", out.lock().unwrap());
+    eprintln!("{} on {} workers ({} OS threads with the timer): {:?}, peak live fibers {}, {:.3} s",
+        mode, report.workers, report.threads, report.outcome, report.peak_live, start.elapsed().as_secs_f64());
+}
+
+fn log_of() -> Arc<Mutex<Vec<String>>> { Arc::new(Mutex::new(Vec::new())) }
+fn note(l: &Arc<Mutex<Vec<String>>>, s: &str) -> Io { let l = l.clone(); let s = s.to_string(); delay(move || { l.lock().unwrap().push(s); pure(0) }) }
+fn held(l: &Arc<Mutex<Vec<String>>>, name: &'static str, used: Io) -> Io {
+    let (a, b) = (l.clone(), l.clone());
+    bracket(move || { a.lock().unwrap().push(format!("open {}", name)); 0 }, move |_| used,
+            move |_| { b.lock().unwrap().push(format!("close {}", name)); pure(0) })
+}
+fn seen(l: &Arc<Mutex<Vec<String>>>) -> String { l.lock().unwrap().join(", ") }
+fn expect(name: &str, got: String, want: &str) {
+    if got != want { eprintln!("FAIL {}: got [{}], want [{}]", name, got, want); std::process::exit(1); }
+    println!("ok {}: {}", name, got);
+}
+fn ms(n: u64) -> Duration { Duration::from_millis(n) }
+
+fn checks(workers: usize) {
+    // Cancelling a parked fiber runs its releases innermost first and it ends Canceled.
+    let l = log_of(); let l2 = l.clone();
+    let r = run(workers, move |_| {
+        let inner = held(&l2, "a", held(&l2, "b", never()));
+        let l3 = l2.clone();
+        fork(inner, move |f| bind(sleep(ms(5)), move |_| { let d = f.clone(); cancel(f, join(&d, move |o| { l3.lock().unwrap().push(format!("{:?}", o)); pure(0) })) }))
+    });
+    expect("cancel runs finalisers", seen(&l), "open a, open b, close b, close a, Canceled");
+    assert!(r.outcome == Outcome::Ok(0));
+
+    // A release is masked: cancelling during it waits for it to end.
+    let l = log_of(); let l2 = l.clone();
+    run(workers, move |_| {
+        let (a, b) = (l2.clone(), l2.clone());
+        let slow = bracket(|| 0, |_| never(), move |_| bind(sleep(ms(20)), move |_| { a.lock().unwrap().push("released".into()); pure(0) }));
+        fork(slow, move |f| bind(sleep(ms(5)), move |_| { let d = f.clone(); cancel(f.clone(), bind(sleep(ms(1)), move |_| cancel(f, join(&d, move |o| { b.lock().unwrap().push(format!("{:?}", o)); pure(0) })))) }))
+    });
+    expect("release is not cut short", seen(&l), "released, Canceled");
+
+    // race: the faster side wins, the slower is cancelled and has cleaned up before race returns.
+    let l = log_of(); let l2 = l.clone();
+    run(workers, move |_| {
+        let slow = held(&l2, "slow", bind(sleep(ms(200)), |_| pure(1)));
+        let fast = bind(sleep(ms(5)), |_| pure(2));
+        let l3 = l2.clone();
+        race(slow, fast, move |side, o| { l3.lock().unwrap().push(format!("side {} {:?}", side, o)); pure(0) })
+    });
+    expect("race", seen(&l), "open slow, close slow, side 1 Ok(2)");
+
+    // both: two outcomes, run at the same time (two 30 ms sleeps take well under 60 ms).
+    let l = log_of(); let l2 = l.clone();
+    let t = Instant::now();
+    run(workers, move |_| both(map(sleep(ms(30)), |_| 3), map(sleep(ms(30)), |_| 4), move |a, b| { l2.lock().unwrap().push(format!("{:?} {:?}", a, b)); pure(0) }));
+    let took = t.elapsed();
+    expect("both", seen(&l), "Ok(3) Ok(4)");
+    if took >= ms(55) { eprintln!("FAIL both ran one after the other: {:?}", took); std::process::exit(1); }
+
+    // timeout: a slow job is cancelled with its cleanup done; a fast one gives its value.
+    let l = log_of(); let l2 = l.clone();
+    run(workers, move |_| {
+        let l3 = l2.clone(); let l4 = l2.clone();
+        timeout(held(&l2, "job", bind(sleep(ms(500)), |_| pure(9))), ms(10), move |v| {
+            l3.lock().unwrap().push(format!("{:?}", v));
+            timeout(pure(5), ms(500), move |v| { l4.lock().unwrap().push(format!("{:?}", v)); pure(0) })
+        })
+    });
+    expect("timeout", seen(&l), "open job, close job, None, Some(5)");
+
+    // Cancelling race itself cancels both sides and waits for their cleanup.
+    let l = log_of(); let l2 = l.clone();
+    run(workers, move |_| {
+        let r = race(held(&l2, "left", never()), held(&l2, "right", never()), |_, _| pure(0));
+        let l3 = l2.clone();
+        fork(r, move |f| bind(sleep(ms(10)), move |_| { let d = f.clone(); cancel(f, join(&d, move |o| { l3.lock().unwrap().push(format!("{:?}", o)); pure(0) })) }))
+    });
+    let mut s = seen(&l); s = s.replace("open right, open left", "open left, open right").replace("close right, close left", "close left, close right");
+    expect("cancelled race cleans both sides", s, "open left, open right, close left, close right, Canceled");
+
+    // A million binds on a fiber use the heap, not the worker's stack.
+    let l = log_of(); let l2 = l.clone();
+    run(workers, move |_| map(map_bind(0, 0), move |v| { l2.lock().unwrap().push(v.to_string()); v }));
+    expect("a million map and bind steps", seen(&l), "2000000");
+    println!("all fiber checks passed on {} workers", workers);
+}

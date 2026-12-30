@@ -1,0 +1,5 @@
+-- expect: no instance Functor Box
+data Box a = Box a
+main : Unit ->{Console} Unit
+main =
+  print (match map (\x -> x + 1) (Box 1) with | Box n -> n)

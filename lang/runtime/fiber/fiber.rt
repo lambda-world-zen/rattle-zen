@@ -1,0 +1,262 @@
+// Rattle Zen fibers: many fibers on a few OS threads, with no unsafe code.
+// A fiber is a value of Io, a description of the work, run by a pool of workers. Each worker takes a fiber off
+// one queue, runs it step by step on an explicit stack of frames (so a million binds use heap, not the thread's
+// stack), and puts it back after a fixed budget of steps so that no fiber holds a worker for long. A fiber that
+// awaits something not yet finished is parked in that thing's cell and costs no thread until it is woken.
+//
+// Cancellation is a request: the fiber sees it at its next step unless it is inside a release, which is masked.
+// It then gives up the rest of its work and runs every release it holds, innermost first, each as Io that may
+// itself await, and ends Canceled. A parked fiber that is cancelled is taken out of its cell and woken to do so.
+// race, both and timeout cancel what they forked and wait for that cleanup before going on, also when they are
+// themselves cancelled. Values are u64 in this first runtime; T98's type classes give the typed surface.
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Outcome { Ok(u64), Canceled }
+
+pub type Then = Box<dyn FnOnce(u64) -> Io + Send>;
+pub type OnOutcome = Box<dyn FnOnce(Outcome) -> Io + Send>;
+pub type Release = Box<dyn FnOnce(u64) -> Io + Send>;
+
+pub enum Io {
+    Pure(u64),
+    Bind(Box<Io>, Then),
+    Delay(Box<dyn FnOnce() -> Io + Send>),
+    WithRt(Box<dyn FnOnce(&Arc<Rt>) -> Io + Send>),
+    Fork(Box<Io>, Box<dyn FnOnce(Fiber) -> Io + Send>),
+    Await(Arc<Cell>, OnOutcome),
+    Cancel(Fiber, Box<Io>),
+    Bracket(Box<dyn FnOnce() -> u64 + Send>, Box<dyn FnOnce(u64) -> Io + Send>, Release),
+    Yield(Box<Io>),
+}
+
+pub fn pure(v: u64) -> Io { Io::Pure(v) }
+pub fn delay(f: impl FnOnce() -> Io + Send + 'static) -> Io { Io::Delay(Box::new(f)) }
+pub fn bind(io: Io, k: impl FnOnce(u64) -> Io + Send + 'static) -> Io { Io::Bind(Box::new(io), Box::new(k)) }
+pub fn map(io: Io, f: impl FnOnce(u64) -> u64 + Send + 'static) -> Io { bind(io, move |v| Io::Pure(f(v))) }
+pub fn fork(io: Io, k: impl FnOnce(Fiber) -> Io + Send + 'static) -> Io { Io::Fork(Box::new(io), Box::new(k)) }
+pub fn join(f: &Fiber, k: impl FnOnce(Outcome) -> Io + Send + 'static) -> Io { Io::Await(f.done.clone(), Box::new(k)) }
+pub fn cancel(f: Fiber, next: Io) -> Io { Io::Cancel(f, Box::new(next)) }
+pub fn yield_then(next: Io) -> Io { Io::Yield(Box::new(next)) }
+pub fn bracket(acquire: impl FnOnce() -> u64 + Send + 'static, used: impl FnOnce(u64) -> Io + Send + 'static,
+               release: impl FnOnce(u64) -> Io + Send + 'static) -> Io {
+    Io::Bracket(Box::new(acquire), Box::new(used), Box::new(release))
+}
+/// Parks until cancelled: a fiber that holds what it acquired and waits.
+pub fn never() -> Io { Io::Await(Cell::new(), Box::new(|_| Io::Pure(0))) }
+pub fn sleep(d: Duration) -> Io {
+    Io::WithRt(Box::new(move |rt| {
+        let c = Cell::new();
+        rt.timers.lock().unwrap().push((Instant::now() + d, c.clone()));
+        rt.tick.notify_one();
+        Io::Await(c, Box::new(|_| Io::Pure(0)))
+    }))
+}
+
+// Something that finishes once: a fiber's end, a timer, the first of a race. Fibers waiting on it park here.
+pub struct Cell { st: Mutex<CellState>, os: Condvar }
+struct CellState { done: Option<Outcome>, waiters: Vec<Waiter> }
+struct Waiter { id: usize, task: Box<Task>, k: OnOutcome }
+
+impl Cell {
+    pub fn new() -> Arc<Cell> { Arc::new(Cell { st: Mutex::new(CellState { done: None, waiters: Vec::new() }), os: Condvar::new() }) }
+    /// The first completion wins; later ones change nothing. Every waiter is woken with the outcome.
+    pub fn complete(&self, rt: &Arc<Rt>, o: Outcome) -> bool {
+        let waiters = {
+            let mut st = self.st.lock().unwrap();
+            if st.done.is_some() { return false; }
+            st.done = Some(o);
+            std::mem::take(&mut st.waiters)
+        };
+        self.os.notify_all();
+        for w in waiters { let mut t = w.task; t.cur = (w.k)(o); rt.push(t); }
+        true
+    }
+    pub fn peek(&self) -> Option<Outcome> { self.st.lock().unwrap().done }
+    fn wait_os(&self) -> Outcome {
+        let mut st = self.st.lock().unwrap();
+        loop { if let Some(o) = st.done { return o; } st = self.os.wait(st).unwrap(); }
+    }
+}
+
+struct Control { id: usize, cancel: AtomicBool, parked: Mutex<Option<Arc<Cell>>> }
+#[derive(Clone)]
+pub struct Fiber { pub done: Arc<Cell>, ctl: Arc<Control> }
+
+enum Frame { Then(Then), Release(Release, u64), Restore(u64) }
+struct Task { cur: Io, frames: Vec<Frame>, ctl: Arc<Control>, done: Arc<Cell>, mask: u32, unwinding: bool, woken_cancelled: bool }
+
+pub struct Rt {
+    queue: Mutex<VecDeque<Box<Task>>>, ready: Condvar, stop: AtomicBool,
+    timers: Mutex<Vec<(Instant, Arc<Cell>)>>, tick: Condvar,
+    ids: AtomicUsize, pub live: AtomicUsize, pub peak: AtomicUsize, pub workers: usize,
+}
+
+const BUDGET: u32 = 1024;
+
+impl Rt {
+    fn push(&self, t: Box<Task>) { self.queue.lock().unwrap().push_back(t); self.ready.notify_one(); }
+    fn pop(&self) -> Option<Box<Task>> {
+        let mut q = self.queue.lock().unwrap();
+        loop {
+            if let Some(t) = q.pop_front() { return Some(t); }
+            if self.stop.load(Ordering::SeqCst) { return None; }
+            q = self.ready.wait(q).unwrap();
+        }
+    }
+    fn spawn(&self, io: Io) -> Fiber {
+        let ctl = Arc::new(Control { id: self.ids.fetch_add(1, Ordering::Relaxed), cancel: AtomicBool::new(false), parked: Mutex::new(None) });
+        let done = Cell::new();
+        let now = self.live.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak.fetch_max(now, Ordering::Relaxed);
+        self.push(Box::new(Task { cur: io, frames: Vec::new(), ctl: ctl.clone(), done: done.clone(), mask: 0, unwinding: false, woken_cancelled: false }));
+        Fiber { done, ctl }
+    }
+    /// Asks a fiber to stop. If it is parked where it can be cancelled, it is taken out and woken to clean up.
+    pub fn cancel(&self, f: &Fiber) {
+        f.ctl.cancel.store(true, Ordering::SeqCst);
+        let parked = f.ctl.parked.lock().unwrap().clone();
+        if let Some(cell) = parked {
+            let w = {
+                let mut st = cell.st.lock().unwrap();
+                st.waiters.iter().position(|w| w.id == f.ctl.id).map(|i| st.waiters.swap_remove(i))
+            };
+            if let Some(w) = w { let mut t = w.task; t.woken_cancelled = true; self.push(t); }
+        }
+    }
+    fn finish(self: &Arc<Self>, t: Box<Task>, o: Outcome) {
+        self.live.fetch_sub(1, Ordering::Relaxed);
+        t.done.complete(self, o);
+    }
+    fn run(self: &Arc<Self>, mut t: Box<Task>) {
+        let mut budget = BUDGET;
+        loop {
+            if !t.unwinding && t.mask == 0 && (t.woken_cancelled || t.ctl.cancel.load(Ordering::Relaxed)) {
+                t.unwinding = true;
+                t.cur = Io::Pure(0);
+            }
+            budget -= 1;
+            if budget == 0 { self.push(t); return; }
+            match std::mem::replace(&mut t.cur, Io::Pure(0)) {
+                Io::Pure(v) => match t.frames.pop() {
+                    None => { let o = if t.unwinding { Outcome::Canceled } else { Outcome::Ok(v) }; self.finish(t, o); return; }
+                    // Unwinding drops the work it gives up, but a release (masked) runs its own steps in full.
+                    Some(Frame::Then(k)) => { if !t.unwinding || t.mask > 0 { t.cur = k(v); } }
+                    Some(Frame::Release(r, a)) => { t.mask += 1; t.frames.push(Frame::Restore(v)); t.cur = r(a); }
+                    Some(Frame::Restore(v)) => { t.mask -= 1; t.cur = Io::Pure(v); }
+                },
+                Io::Bind(io, k) => { t.frames.push(Frame::Then(k)); t.cur = *io; }
+                Io::Delay(f) => t.cur = f(),
+                Io::WithRt(f) => t.cur = f(self),
+                Io::Fork(io, k) => { let f = self.spawn(*io); t.cur = k(f); }
+                Io::Cancel(f, next) => { self.cancel(&f); t.cur = *next; }
+                Io::Bracket(acquire, used, release) => {
+                    // Acquire and the registration of its release are one step: no cancellation between them.
+                    let a = acquire();
+                    t.frames.push(Frame::Release(release, a));
+                    t.cur = used(a);
+                }
+                Io::Yield(next) => { t.cur = *next; self.push(t); return; }
+                Io::Await(cell, k) => {
+                    let mut st = cell.st.lock().unwrap();
+                    if let Some(o) = st.done { drop(st); t.cur = k(o); continue; }
+                    let cancellable = t.mask == 0 && !t.unwinding;
+                    *t.ctl.parked.lock().unwrap() = if cancellable { Some(cell.clone()) } else { None };
+                    if cancellable && t.ctl.cancel.load(Ordering::SeqCst) { drop(st); continue; }
+                    let id = t.ctl.id;
+                    st.waiters.push(Waiter { id, task: t, k });
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub struct Report { pub outcome: Outcome, pub peak_live: usize, pub workers: usize, pub threads: usize }
+
+/// Runs main on `workers` OS threads plus one timer thread and returns when main has ended.
+pub fn run(workers: usize, main: impl FnOnce(&Arc<Rt>) -> Io) -> Report {
+    let rt = Arc::new(Rt { queue: Mutex::new(VecDeque::new()), ready: Condvar::new(), stop: AtomicBool::new(false),
+        timers: Mutex::new(Vec::new()), tick: Condvar::new(), ids: AtomicUsize::new(0),
+        live: AtomicUsize::new(0), peak: AtomicUsize::new(0), workers });
+    let mut threads = Vec::new();
+    for _ in 0..workers { let r = rt.clone(); threads.push(std::thread::spawn(move || { while let Some(t) = r.pop() { r.run(t); } })); }
+    let r = rt.clone();
+    threads.push(std::thread::spawn(move || timer(r)));
+    let m = rt.spawn(main(&rt));
+    let outcome = m.done.wait_os();
+    rt.stop.store(true, Ordering::SeqCst);
+    { let _q = rt.queue.lock().unwrap(); rt.ready.notify_all(); }
+    { let _t = rt.timers.lock().unwrap(); rt.tick.notify_all(); }
+    let n = threads.len();
+    for t in threads { t.join().unwrap(); }
+    Report { outcome, peak_live: rt.peak.load(Ordering::Relaxed), workers, threads: n }
+}
+
+fn timer(rt: Arc<Rt>) {
+    let mut ts = rt.timers.lock().unwrap();
+    loop {
+        if rt.stop.load(Ordering::SeqCst) { return; }
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut i = 0;
+        while i < ts.len() { if ts[i].0 <= now { due.push(ts.swap_remove(i).1); } else { i += 1; } }
+        if !due.is_empty() { drop(ts); for c in due { c.complete(&rt, Outcome::Ok(0)); } ts = rt.timers.lock().unwrap(); continue; }
+        let next = ts.iter().map(|t| t.0).min();
+        ts = match next {
+            None => rt.tick.wait(ts).unwrap(),
+            Some(at) => rt.tick.wait_timeout(ts, at.saturating_duration_since(now)).unwrap().0,
+        };
+    }
+}
+
+// Children forked by a combinator, cancelled and awaited by its release whether it ends or is cancelled.
+type Kids = Arc<Mutex<Vec<Fiber>>>;
+fn cancel_all_and_wait(kids: Kids) -> Io {
+    let list: Vec<Fiber> = std::mem::take(&mut *kids.lock().unwrap());
+    Io::WithRt(Box::new(move |rt| { for f in &list { rt.cancel(f); } await_all(list, 0) }))
+}
+fn await_all(list: Vec<Fiber>, i: usize) -> Io {
+    if i == list.len() { return Io::Pure(0); }
+    let c = list[i].done.clone();
+    Io::Await(c, Box::new(move |_| await_all(list, i + 1)))
+}
+fn supervised(body: impl FnOnce(Kids) -> Io + Send + 'static) -> Io {
+    let kids: Kids = Arc::new(Mutex::new(Vec::new()));
+    let k2 = kids.clone();
+    bracket(|| 0, move |_| body(k2), move |_| cancel_all_and_wait(kids))
+}
+fn signal_at_end(io: Io, first: Arc<Cell>, side: u64) -> Io {
+    bracket(|| 0, move |_| io, move |_| Io::WithRt(Box::new(move |rt| { first.complete(rt, Outcome::Ok(side)); Io::Pure(0) })))
+}
+
+/// Runs both; the first to end wins, the other is cancelled and its cleanup has finished before k runs.
+pub fn race(a: Io, b: Io, k: impl FnOnce(usize, Outcome) -> Io + Send + 'static) -> Io {
+    supervised(move |kids| {
+        let first = Cell::new();
+        let (fa, fb) = (signal_at_end(a, first.clone(), 0), signal_at_end(b, first.clone(), 1));
+        fork(fa, move |ha| { kids.lock().unwrap().push(ha.clone());
+        fork(fb, move |hb| { kids.lock().unwrap().push(hb.clone());
+        Io::Await(first, Box::new(move |o| {
+            let side = match o { Outcome::Ok(s) => s as usize, Outcome::Canceled => 0 };
+            let (win, lose) = if side == 0 { (ha, hb) } else { (hb, ha) };
+            let lost = lose.done.clone();
+            cancel(lose, Io::Await(lost, Box::new(move |_| join(&win, move |o| k(side, o)))))
+        }))})})
+    })
+}
+
+/// Runs both at once and gives both outcomes.
+pub fn both(a: Io, b: Io, k: impl FnOnce(Outcome, Outcome) -> Io + Send + 'static) -> Io {
+    supervised(move |kids| fork(a, move |ha| { kids.lock().unwrap().push(ha.clone());
+        fork(b, move |hb| { kids.lock().unwrap().push(hb.clone());
+        join(&ha, move |oa| join(&hb, move |ob| k(oa, ob))) }) }))
+}
+
+/// The value if io ends within d, else None after io was cancelled and cleaned up.
+pub fn timeout(io: Io, d: Duration, k: impl FnOnce(Option<u64>) -> Io + Send + 'static) -> Io {
+    race(io, sleep(d), move |side, o| k(match (side, o) { (0, Outcome::Ok(v)) => Some(v), _ => None }))
+}

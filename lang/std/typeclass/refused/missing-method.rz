@@ -1,0 +1,13 @@
+-- expect: is missing bind
+data Box a = Box a
+instance Functor Box
+  map g x = match x with
+    | Box a -> Box (g a)
+instance Applicative Box
+  pure a = Box a
+  ap g x = match g with
+    | Box h -> map h x
+instance Monad Box
+main : Unit ->{Console} Unit
+main =
+  print 1

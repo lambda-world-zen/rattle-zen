@@ -1,0 +1,6 @@
+-- expect: instance Functor Option is defined twice
+instance Functor Option
+  map g x = None
+main : Unit ->{Console} Unit
+main =
+  print 1

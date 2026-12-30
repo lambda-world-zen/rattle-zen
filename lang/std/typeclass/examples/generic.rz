@@ -1,0 +1,57 @@
+-- One generic program run against four type constructors: Option, Result, Effect and a list defined here.
+
+data List a = Nil | Cons a (List a)
+
+append : List a -> List a -> List a
+append xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (append rest ys)
+
+instance Functor List
+  map g xs = match xs with
+    | Nil -> Nil
+    | Cons x rest -> Cons (g x) (map g rest)
+
+instance Applicative List
+  pure a = Cons a Nil
+  ap gs xs = bind gs (\g -> map g xs)
+
+instance Monad List
+  bind xs k = match xs with
+    | Nil -> Nil
+    | Cons x rest -> append (k x) (bind rest k)
+
+-- Written once: works in any monad.
+addBoth : Monad f => f Nat -> f Nat -> f Nat
+addBoth x y = bind x (\a -> bind y (\b -> pure (a + b)))
+
+-- Written once: works in any monad that fails with Text.
+minus : MonadError f Text => Nat -> Nat -> f Nat
+minus a b = if a < b then raise "below zero" else pure (a - b)
+
+option : Option Nat -> Text
+option x = match x with
+  | None -> "None"
+  | Some n -> "Some " ++ showNat n
+
+result : Result Text Nat -> Text
+result x = match x with
+  | Err e -> "Err " ++ e
+  | Ok n -> "Ok " ++ showNat n
+
+list : List Nat -> Text
+list xs = match xs with
+  | Nil -> "."
+  | Cons x rest -> showNat x ++ " " ++ list rest
+
+main : Unit ->{Console} Unit
+main =
+  print (option (addBoth (Some 40) (Some 2)))
+  print (option (addBoth (Some 40) None))
+  print (result (addBoth (Ok 40) (Ok 2)))
+  print (result (addBoth (Ok 40) (minus 1 2)))
+  print (result (run (addBoth (pure 40) (minus 5 3))))
+  print (result (run (orElse (minus 1 2) (pure 7))))
+  print (list (addBoth (Cons 1 (Cons 2 Nil)) (Cons 10 (Cons 20 Nil))))
+  print (option (join (Some (Some 5))))
+  print (result (liftA2 (\a b -> a * b) (Ok 6) (Ok 7)))

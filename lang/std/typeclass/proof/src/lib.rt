@@ -1,0 +1,9 @@
+//! The laws of Rattle Zen's standard type classes, proved of the instances in lang/std/typeclass/prelude.rz.
+//! specs/Lib.antt is generated from that source by lang/compiler/hkt/model.py; proofs/Laws.antt proves the laws.
+#![total]
+#![targets("x86_64-linux")]
+
+/// Nothing runs here: the crate exists so that Rattle's prover has something to attach the theorems to.
+pub fn laws() -> bool {
+    true
+}

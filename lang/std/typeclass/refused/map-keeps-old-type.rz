@@ -1,0 +1,7 @@
+-- expect: expected b, found a
+data Box a = Box a
+instance Functor Box
+  map g x = x
+main : Unit ->{Console} Unit
+main =
+  print 1

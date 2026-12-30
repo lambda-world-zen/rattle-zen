@@ -1,0 +1,45 @@
+pub option_map_id : {a : Type 0} (m : Option a) → Option_map (λ x. x) m ≡ m
+pub option_map_compose : {a b c : Type 0} (f : b → c) (g : a → b) (m : Option a)
+  → Option_map (λ x. f (g x)) m ≡ Option_map f (Option_map g m)
+pub option_ap_id : {a : Type 0} (v : Option a) → Option_ap (Option_pure (λ x. x)) v ≡ v
+pub option_homomorphism : {a b : Type 0} (f : a → b) (x : a)
+  → Option_ap (Option_pure f) (Option_pure x) ≡ Option_pure (f x)
+pub option_left_id : {a b : Type 0} (x : a) (k : a → Option b) → Option_bind (Option_pure x) k ≡ k x
+pub option_right_id : {a : Type 0} (m : Option a) → Option_bind m (λ x. Option_pure x) ≡ m
+pub option_assoc : {a b c : Type 0} (m : Option a) (f : a → Option b) (g : b → Option c)
+  → Option_bind (Option_bind m f) g ≡ Option_bind m (λ x. Option_bind (f x) g)
+pub option_ap_bind : {a b : Type 0} (mf : Option (a → b)) (mx : Option a)
+  → Option_ap mf mx ≡ Option_bind mf (λ f. Option_map f mx)
+pub option_recover_raise : {a : Type 0} (h : ⊤ → Option a) → Option_recover (Option_raise tt) h ≡ h tt
+pub option_recover_pure : {a : Type 0} (x : a) (h : ⊤ → Option a) → Option_recover (Option_pure x) h ≡ Option_pure x
+pub result_map_id : {e a : Type 0} (m : Result e a) → Result_map (λ x. x) m ≡ m
+pub result_map_compose : {e a b c : Type 0} (f : b → c) (g : a → b) (m : Result e a)
+  → Result_map (λ x. f (g x)) m ≡ Result_map f (Result_map g m)
+pub result_ap_id : {e a : Type 0} (v : Result e a) → Result_ap (Result_pure (λ x. x)) v ≡ v
+pub result_homomorphism : {e a b : Type 0} (f : a → b) (x : a)
+  → Result_ap {e = e} (Result_pure f) (Result_pure x) ≡ Result_pure (f x)
+pub result_left_id : {e a b : Type 0} (x : a) (k : a → Result e b) → Result_bind (Result_pure x) k ≡ k x
+pub result_right_id : {e a : Type 0} (m : Result e a) → Result_bind m (λ x. Result_pure x) ≡ m
+pub result_assoc : {e a b c : Type 0} (m : Result e a) (f : a → Result e b) (g : b → Result e c)
+  → Result_bind (Result_bind m f) g ≡ Result_bind m (λ x. Result_bind (f x) g)
+pub result_ap_bind : {e a b : Type 0} (mf : Result e (a → b)) (mx : Result e a)
+  → Result_ap mf mx ≡ Result_bind mf (λ f. Result_map f mx)
+pub result_recover_raise : {e a : Type 0} (d : e) (h : e → Result e a) → Result_recover (Result_raise d) h ≡ h d
+pub result_recover_pure : {e a : Type 0} (x : a) (h : e → Result e a) → Result_recover (Result_pure x) h ≡ Result_pure x
+pub effect_map_id : {e a : Type 0} (m : Effect e a) → run (Effect_map (λ x. x) m) ≡ run m
+pub effect_map_compose : {e a b c : Type 0} (f : b → c) (g : a → b) (m : Effect e a)
+  → run (Effect_map (λ x. f (g x)) m) ≡ run (Effect_map f (Effect_map g m))
+pub effect_ap_id : {e a : Type 0} (v : Effect e a) → run (Effect_ap (Effect_pure (λ x. x)) v) ≡ run v
+pub effect_homomorphism : {e a b : Type 0} (f : a → b) (x : a)
+  → run (Effect_ap {e = e} (Effect_pure f) (Effect_pure x)) ≡ run (Effect_pure (f x))
+pub effect_left_id : {e a b : Type 0} (x : a) (k : a → Effect e b) → run (Effect_bind (Effect_pure x) k) ≡ run (k x)
+pub effect_right_id : {e a : Type 0} (m : Effect e a) → run (Effect_bind m (λ x. Effect_pure x)) ≡ run m
+pub effect_assoc : {e a b c : Type 0} (m : Effect e a) (f : a → Effect e b) (g : b → Effect e c)
+  → run (Effect_bind (Effect_bind m f) g) ≡ run (Effect_bind m (λ x. Effect_bind (f x) g))
+pub effect_ap_bind : {e a b : Type 0} (mf : Effect e (a → b)) (mx : Effect e a)
+  → run (Effect_ap mf mx) ≡ run (Effect_bind mf (λ f. Effect_map f mx))
+pub effect_recover_raise : {e a : Type 0} (d : e) (h : e → Effect e a) → run (Effect_recover (Effect_raise d) h) ≡ run (h d)
+pub effect_recover_pure : {e a : Type 0} (x : a) (h : e → Effect e a)
+  → run (Effect_recover (Effect_pure x) h) ≡ run (Effect_pure x)
+pub effect_ap_order : {e a b : Type 0} (d1 d2 : e)
+  → run (Effect_ap (Effect_raise {a = a → b} d1) (Effect_raise {a = a} d2)) ≡ Err d1

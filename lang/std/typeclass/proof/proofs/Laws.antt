@@ -1,0 +1,153 @@
+-- The laws of Functor, Applicative, Monad and MonadError, proved of the instances of lang/std/typeclass/prelude.rz
+-- for every type and every function. Effect is a suspended computation, so its laws are stated of what it gives when
+-- run: two effects are the same when running them gives the same Result.
+from RattleGenerated.Prelude use refl, ⊤, ◌≡◌
+from Rattle.typeclass_laws.specs use Option, None, Some, Result, Err, Ok, Effect, Suspend, run,
+  Option_map, Option_pure, Option_ap, Option_bind, Option_raise, Option_recover,
+  Result_map, Result_pure, Result_ap, Result_bind, Result_raise, Result_recover,
+  Effect_map, Effect_pure, Effect_ap, Effect_ap_case1, Effect_bind, Effect_bind_case1, Effect_raise, Effect_recover
+
+-- Option
+
+pub option_map_id : {a : Type 0} (m : Option a) → Option_map (λ x. x) m ≡ m
+option_map_id None = refl
+option_map_id (Some x) = refl
+
+pub option_map_compose : {a b c : Type 0} (f : b → c) (g : a → b) (m : Option a)
+  → Option_map (λ x. f (g x)) m ≡ Option_map f (Option_map g m)
+option_map_compose f g None = refl
+option_map_compose f g (Some x) = refl
+
+pub option_ap_id : {a : Type 0} (v : Option a) → Option_ap (Option_pure (λ x. x)) v ≡ v
+option_ap_id v = option_map_id v
+
+pub option_homomorphism : {a b : Type 0} (f : a → b) (x : a)
+  → Option_ap (Option_pure f) (Option_pure x) ≡ Option_pure (f x)
+option_homomorphism f x = refl
+
+pub option_left_id : {a b : Type 0} (x : a) (k : a → Option b) → Option_bind (Option_pure x) k ≡ k x
+option_left_id x k = refl
+
+pub option_right_id : {a : Type 0} (m : Option a) → Option_bind m (λ x. Option_pure x) ≡ m
+option_right_id None = refl
+option_right_id (Some x) = refl
+
+pub option_assoc : {a b c : Type 0} (m : Option a) (f : a → Option b) (g : b → Option c)
+  → Option_bind (Option_bind m f) g ≡ Option_bind m (λ x. Option_bind (f x) g)
+option_assoc None f g = refl
+option_assoc (Some x) f g = refl
+
+pub option_ap_bind : {a b : Type 0} (mf : Option (a → b)) (mx : Option a)
+  → Option_ap mf mx ≡ Option_bind mf (λ f. Option_map f mx)
+option_ap_bind None mx = refl
+option_ap_bind (Some f) mx = refl
+
+pub option_recover_raise : {a : Type 0} (h : ⊤ → Option a) → Option_recover (Option_raise tt) h ≡ h tt
+option_recover_raise h = refl
+
+pub option_recover_pure : {a : Type 0} (x : a) (h : ⊤ → Option a) → Option_recover (Option_pure x) h ≡ Option_pure x
+option_recover_pure x h = refl
+
+-- Result e, for every error type e
+
+pub result_map_id : {e a : Type 0} (m : Result e a) → Result_map (λ x. x) m ≡ m
+result_map_id (Err d) = refl
+result_map_id (Ok x) = refl
+
+pub result_map_compose : {e a b c : Type 0} (f : b → c) (g : a → b) (m : Result e a)
+  → Result_map (λ x. f (g x)) m ≡ Result_map f (Result_map g m)
+result_map_compose f g (Err d) = refl
+result_map_compose f g (Ok x) = refl
+
+pub result_ap_id : {e a : Type 0} (v : Result e a) → Result_ap (Result_pure (λ x. x)) v ≡ v
+result_ap_id v = result_map_id v
+
+pub result_homomorphism : {e a b : Type 0} (f : a → b) (x : a)
+  → Result_ap {e = e} (Result_pure f) (Result_pure x) ≡ Result_pure (f x)
+result_homomorphism f x = refl
+
+pub result_left_id : {e a b : Type 0} (x : a) (k : a → Result e b) → Result_bind (Result_pure x) k ≡ k x
+result_left_id x k = refl
+
+pub result_right_id : {e a : Type 0} (m : Result e a) → Result_bind m (λ x. Result_pure x) ≡ m
+result_right_id (Err d) = refl
+result_right_id (Ok x) = refl
+
+pub result_assoc : {e a b c : Type 0} (m : Result e a) (f : a → Result e b) (g : b → Result e c)
+  → Result_bind (Result_bind m f) g ≡ Result_bind m (λ x. Result_bind (f x) g)
+result_assoc (Err d) f g = refl
+result_assoc (Ok x) f g = refl
+
+pub result_ap_bind : {e a b : Type 0} (mf : Result e (a → b)) (mx : Result e a)
+  → Result_ap mf mx ≡ Result_bind mf (λ f. Result_map f mx)
+result_ap_bind (Err d) mx = refl
+result_ap_bind (Ok f) mx = refl
+
+pub result_recover_raise : {e a : Type 0} (d : e) (h : e → Result e a) → Result_recover (Result_raise d) h ≡ h d
+result_recover_raise d h = refl
+
+pub result_recover_pure : {e a : Type 0} (x : a) (h : e → Result e a) → Result_recover (Result_pure x) h ≡ Result_pure x
+result_recover_pure x h = refl
+
+-- Effect e, observed by running it
+
+bind_case_any : {e a b : Type 0} (m n : Effect e a) (k : a → Effect e b) (r : Result e a)
+  → Effect_bind_case1 m k r ≡ Effect_bind_case1 n k r
+bind_case_any m n k (Err d) = refl
+bind_case_any m n k (Ok x) = refl
+
+pub effect_map_id : {e a : Type 0} (m : Effect e a) → run (Effect_map (λ x. x) m) ≡ run m
+effect_map_id m = result_map_id (run m)
+
+pub effect_map_compose : {e a b c : Type 0} (f : b → c) (g : a → b) (m : Effect e a)
+  → run (Effect_map (λ x. f (g x)) m) ≡ run (Effect_map f (Effect_map g m))
+effect_map_compose f g m = result_map_compose f g (run m)
+
+pub effect_ap_id : {e a : Type 0} (v : Effect e a) → run (Effect_ap (Effect_pure (λ x. x)) v) ≡ run v
+effect_ap_id v = result_map_id (run v)
+
+pub effect_homomorphism : {e a b : Type 0} (f : a → b) (x : a)
+  → run (Effect_ap {e = e} (Effect_pure f) (Effect_pure x)) ≡ run (Effect_pure (f x))
+effect_homomorphism f x = refl
+
+pub effect_left_id : {e a b : Type 0} (x : a) (k : a → Effect e b) → run (Effect_bind (Effect_pure x) k) ≡ run (k x)
+effect_left_id x k = refl
+
+right_id_at : {e a : Type 0} (m : Effect e a) (r : Result e a) → Effect_bind_case1 m (λ x. Effect_pure x) r ≡ r
+right_id_at m (Err d) = refl
+right_id_at m (Ok x) = refl
+
+pub effect_right_id : {e a : Type 0} (m : Effect e a) → run (Effect_bind m (λ x. Effect_pure x)) ≡ run m
+effect_right_id m = right_id_at m (run m)
+
+assoc_at : {e a b c : Type 0} (m : Effect e a) (f : a → Effect e b) (g : b → Effect e c) (r : Result e a)
+  → Effect_bind_case1 (Effect_bind m f) g (Effect_bind_case1 m f r)
+    ≡ Effect_bind_case1 m (λ x. Effect_bind (f x) g) r
+assoc_at m f g (Err d) = refl
+assoc_at m f g (Ok x) = bind_case_any (Effect_bind m f) (f x) g (run (f x))
+
+pub effect_assoc : {e a b c : Type 0} (m : Effect e a) (f : a → Effect e b) (g : b → Effect e c)
+  → run (Effect_bind (Effect_bind m f) g) ≡ run (Effect_bind m (λ x. Effect_bind (f x) g))
+effect_assoc m f g = assoc_at m f g (run m)
+
+ap_bind_at : {e a b : Type 0} (mf : Effect e (a → b)) (mx : Effect e a) (r : Result e (a → b))
+  → Effect_ap_case1 mf mx r ≡ Effect_bind_case1 mf (λ f. Effect_map f mx) r
+ap_bind_at mf mx (Err d) = refl
+ap_bind_at mf mx (Ok f) = refl
+
+-- ap runs the function's effect first, then the argument's: the same order as bind.
+pub effect_ap_bind : {e a b : Type 0} (mf : Effect e (a → b)) (mx : Effect e a)
+  → run (Effect_ap mf mx) ≡ run (Effect_bind mf (λ f. Effect_map f mx))
+effect_ap_bind mf mx = ap_bind_at mf mx (run mf)
+
+pub effect_recover_raise : {e a : Type 0} (d : e) (h : e → Effect e a) → run (Effect_recover (Effect_raise d) h) ≡ run (h d)
+effect_recover_raise d h = refl
+
+pub effect_recover_pure : {e a : Type 0} (x : a) (h : e → Effect e a)
+  → run (Effect_recover (Effect_pure x) h) ≡ run (Effect_pure x)
+effect_recover_pure x h = refl
+
+-- When both fail, ap reports the function's failure: effects run left to right.
+pub effect_ap_order : {e a b : Type 0} (d1 d2 : e)
+  → run (Effect_ap (Effect_raise {a = a → b} d1) (Effect_raise {a = a} d2)) ≡ Err d1
+effect_ap_order d1 d2 = refl

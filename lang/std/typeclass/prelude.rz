@@ -1,0 +1,97 @@
+-- Rattle Zen's standard type classes, written once over type constructors of kind Type -> Type.
+-- Absence is Option, failure is Result: there is no null and no default value.
+
+data Option a = None | Some a
+data Result e a = Err e | Ok a
+-- A suspended computation that ends in a value or a typed error. The fiber runtime replaces how it runs.
+data Effect e a = Suspend (Unit -> Result e a)
+
+class Functor (f : Type -> Type)
+  map : (a -> b) -> f a -> f b
+
+class Applicative (f : Type -> Type) extends Functor
+  pure : a -> f a
+  ap : f (a -> b) -> f a -> f b
+
+class Monad (f : Type -> Type) extends Applicative
+  bind : f a -> (a -> f b) -> f b
+
+-- f decides e: Option fails with Unit, Result e and Effect e with their own e.
+class MonadError (f : Type -> Type) (e : Type) extends Monad
+  raise : e -> f a
+  recover : f a -> (e -> f a) -> f a
+
+-- Written once, for every monad.
+liftA2 : Applicative f => (a -> b -> c) -> f a -> f b -> f c
+liftA2 g x y = ap (map g x) y
+
+andThen : Monad f => f a -> f b -> f b
+andThen x y = bind x (\ignored -> y)
+
+join : Monad f => f (f a) -> f a
+join x = bind x (\inner -> inner)
+
+orElse : MonadError f e => f a -> f a -> f a
+orElse x y = recover x (\failure -> y)
+
+run : Effect e a -> Result e a
+run x = match x with
+  | Suspend k -> k ()
+
+instance Functor Option
+  map g x = match x with
+    | None -> None
+    | Some a -> Some (g a)
+
+instance Applicative Option
+  pure a = Some a
+  ap mg x = match mg with
+    | None -> None
+    | Some g -> map g x
+
+instance Monad Option
+  bind x k = match x with
+    | None -> None
+    | Some a -> k a
+
+instance MonadError Option Unit
+  raise u = None
+  recover x h = match x with
+    | None -> h ()
+    | Some a -> Some a
+
+instance Functor (Result e)
+  map g x = match x with
+    | Err e -> Err e
+    | Ok a -> Ok (g a)
+
+instance Applicative (Result e)
+  pure a = Ok a
+  ap mg x = match mg with
+    | Err e -> Err e
+    | Ok g -> map g x
+
+instance Monad (Result e)
+  bind x k = match x with
+    | Err e -> Err e
+    | Ok a -> k a
+
+instance MonadError (Result e) e
+  raise e = Err e
+  recover x h = match x with
+    | Err e -> h e
+    | Ok a -> Ok a
+
+instance Functor (Effect e)
+  map g x = Suspend (\u -> map g (run x))
+
+instance Applicative (Effect e)
+  pure a = Suspend (\u -> Ok a)
+  ap mg x = Suspend (\u -> match run mg with | Err e -> Err e | Ok g -> map g (run x))
+
+instance Monad (Effect e)
+  bind x k = Suspend (\u -> match run x with | Err e -> Err e | Ok a -> run (k a))
+
+instance MonadError (Effect e) e
+  raise e = Suspend (\u -> Err e)
+  recover x h = Suspend (\u -> match run x with | Err e -> run (h e) | Ok a -> Ok a)

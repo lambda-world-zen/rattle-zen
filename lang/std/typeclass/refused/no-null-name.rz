@@ -1,0 +1,6 @@
+-- expect: unknown name null
+bad : Option Nat
+bad = null
+main : Unit ->{Console} Unit
+main =
+  print 1

@@ -1,0 +1,6 @@
+-- expect: Nat has kind Type but is used as kind Type -> Type
+instance Functor Nat
+  map g x = x
+main : Unit ->{Console} Unit
+main =
+  print 1

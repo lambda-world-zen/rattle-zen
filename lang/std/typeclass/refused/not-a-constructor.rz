@@ -1,0 +1,4 @@
+-- expect: expected a value inside a type constructor (such as Option Nat), found Nat
+main : Unit ->{Console} Unit
+main =
+  print (match map (\x -> x) 5 with | None -> 0 | Some n -> n)

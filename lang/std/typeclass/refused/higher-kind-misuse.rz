@@ -1,0 +1,6 @@
+-- expect: f has kind Type -> Type but is used as kind Type
+bad : Functor f => f -> Nat
+bad x = 1
+main : Unit ->{Console} Unit
+main =
+  print 1

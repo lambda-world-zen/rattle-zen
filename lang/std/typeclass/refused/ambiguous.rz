@@ -1,0 +1,5 @@
+-- expect: ambiguous: which Applicative is meant here?
+main : Unit ->{Console} Unit
+main =
+  let x = pure 3
+  print 1

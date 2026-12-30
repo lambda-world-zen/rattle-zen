@@ -1,0 +1,10 @@
+fibers: both 42
+fibers: race 2
+fibers: timeout 10 ms gave up
+fibers: timeout 200 ms got 7
+the slow side was cancelled and gave back what it held
+fibers: race with clean-up 42
+fibers: 100000 started and joined, sum 100000
+in order: both 42
+in order: race 1
+in order: timeout 10 ms got 7

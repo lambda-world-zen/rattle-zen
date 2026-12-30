@@ -1,0 +1,9 @@
+-- expect: needs an instance Functor Box first
+data Box a = Box a
+instance Applicative Box
+  pure a = Box a
+  ap g x = match g with
+    | Box h -> match x with | Box a -> Box (h a)
+main : Unit ->{Console} Unit
+main =
+  print 1

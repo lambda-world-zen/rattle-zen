@@ -1,0 +1,6 @@
+-- expect: print needs the Console ability
+say : Nat -> Unit
+say n = print n
+main : Unit ->{Console} Unit
+main =
+  print 1

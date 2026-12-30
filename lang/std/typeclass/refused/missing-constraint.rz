@@ -1,0 +1,6 @@
+-- expect: no instance Monad f: add Monad f to the signature
+twice : Applicative f => f Nat -> f Nat
+twice x = bind x (\a -> pure (a + a))
+main : Unit ->{Console} Unit
+main =
+  print 1

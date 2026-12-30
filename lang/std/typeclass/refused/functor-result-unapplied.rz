@@ -1,0 +1,7 @@
+-- expect: Pair has kind Type -> Type -> Type but is used as kind Type -> Type
+data Pair a b = Pair a b
+instance Functor Pair
+  map g x = x
+main : Unit ->{Console} Unit
+main =
+  print 1

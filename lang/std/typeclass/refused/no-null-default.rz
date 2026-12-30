@@ -1,0 +1,7 @@
+-- expect: this match does not cover None
+unwrap : Option Nat -> Nat
+unwrap x = match x with
+  | Some n -> n
+main : Unit ->{Console} Unit
+main =
+  print 1
