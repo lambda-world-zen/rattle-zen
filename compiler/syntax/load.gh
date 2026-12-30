@@ -1,0 +1,72 @@
+-- The caller supplies each requested file from a granted folder or an editor buffer.
+-- Errors keep discovery order for provisional file numbers. Success returns dependencies first.
+export (Load(..), Pending, load, loadFrom, supply, folder, pathOf)
+import syntax.chars (code, piece)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.spans (SourceFile(..))
+import syntax.header (Import(..), Header(..), header)
+
+data Frame = Frame Text SourceFile (List Import)
+data State = State Text Nat (List SourceFile) (List SourceFile) (Map Text Bool)
+data Pending = Pending At Text Text State (List Frame)
+data Load = Need Text Pending | Loaded (List SourceFile) | Stopped Refusal (List SourceFile)
+
+folder : Text -> Text
+folder path = directory (textBytes path) (textByteLength path)
+
+directory : Bytes -> Nat -> Text
+directory b i = if i == 0 then "" else if code b (i - 1) == 47 then piece b 0 i else directory b (i - 1)
+
+pathOf : Text -> Text -> Text
+pathOf root name = segments (textBytes name) 0 0 root
+
+segments : Bytes -> Nat -> Nat -> Text -> Text
+segments b i start out = (
+  if i == bytesLength b then out ++ piece b start i ++ ".gh"
+  else if code b i == 46 then segments b (i + 1) (i + 1) (out ++ piece b start i ++ "/")
+  else segments b (i + 1) start out)
+
+load : Text -> Text -> Nat -> Load
+load path source first = loadFrom (folder path) path source first
+
+loadFrom : Text -> Text -> Text -> Nat -> Load
+loadFrom root path source first = enter "" path source (State root first Nil Nil mapEmpty) Nil
+
+supply : Pending -> Option Text -> Load
+supply request answer = match request with
+  | Pending at name path state stack -> match answer with
+    | Some source -> enter name path source state stack
+    | None -> match state with
+      | State root next files done seen -> Stopped (Refusal at ("no module " ++ name ++ ": there is no readable file " ++ path)) (reversed files)
+
+enter : Text -> Text -> Text -> State -> List Frame -> Load
+enter name path source state stack = match state with
+  | State root next files done seen ->
+    let file = SourceFile path source False
+    let read = Cons file files
+    match header next source with
+      | Err r -> Stopped r (reversed read)
+      | Ok (Header exports imports lines offset) -> advance (State root (next + 1) read done (mapPut seen path True)) (Cons (Frame name file imports) stack)
+
+advance : State -> List Frame -> Load
+advance state stack = match state with
+  | State root next files done seen -> match stack with
+    | Nil -> Loaded (reversed done)
+    | Cons (Frame name file imports) rest -> match imports with
+      | Nil -> match file with
+        | SourceFile path text lib -> advance (State root next files (Cons file done) (mapPut seen path False)) rest
+      | Cons (Import at target names) more ->
+        let wanted = pathOf root target
+        let later = Cons (Frame name file more) rest
+        match mapGet seen wanted with
+          | None -> Need wanted (Pending at target wanted state later)
+          | Some False -> advance state later
+          | Some True -> Stopped (Refusal at ("files import each other in a circle: " ++ circle stack wanted target target)) (reversed files)
+
+circle : List Frame -> Text -> Text -> Text -> Text
+circle stack wanted target suffix = match stack with
+  | Nil -> suffix
+  | Cons (Frame name (SourceFile path text lib) imports) rest -> (
+    if path == wanted then target ++ " imports " ++ suffix
+    else circle rest wanted target (name ++ " imports " ++ suffix))
