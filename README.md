@@ -37,3 +37,14 @@ print fold(Nothing(Nat), 99, lambda n: n)
 ```
 
 Run `python3 lang/compiler/nonull/check.py` for the native example and 16 rejected programs. The proof of preservation for the integrated typed core is still pending.
+
+## Contributing upstream
+
+For a fresh clone, configure the original Rattle repository once.
+
+```sh
+git remote add upstream https://github.com/anthropics/rattle.git
+git fetch upstream
+```
+
+Start an upstream contribution with `git switch -c upstream-fix upstream/main`. Keep the patch focused and open the pull request against anthropics/rattle. The Rattle Zen frontend lives under `lang/`.
