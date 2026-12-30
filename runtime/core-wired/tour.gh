@@ -1,0 +1,36 @@
+-- The trusted core from Gaucho source: every entry point once, through the real gaucho command.
+
+atoms : Unit ->{Trusted} Text
+atoms u = let a = atomNew 40 in let x = atomAdd a 2 in let ok = atomCas a 42 50 in let no = atomCas a 42 60 in let y = atomSub a 100 in "atoms " ++ showNat x ++ " " ++ yes ok ++ " " ++ yes no ++ " " ++ showNat y ++ " " ++ showNat (atomLoad a)
+
+yes : Bool -> Text
+yes b = if b then "yes" else "no"
+
+slots : Unit ->{Trusted} Text
+slots u = let s = slotNew "a" in let old = slotSwap s "b" in let w = slotSet s (slotGet s ++ "c") in "slots " ++ old ++ " " ++ slotGet s
+
+locks : Unit ->{Trusted} Text
+locks u = let l = lockNew () in let a = lockTry l in let b = lockTry l in let g = lockGive l in let c = lockTry l in "locks " ++ yes a ++ " " ++ yes b ++ " " ++ yes c
+
+bump : Atom -> Nat ->{Trusted} Unit
+bump a k = if k < 1 then () else let o = atomAdd a 1 in bump a (k - 1)
+
+-- Four threads add to one atom at once; nothing is lost.
+threads : Unit ->{Trusted} Text
+threads u = let a = atomNew 0 in let t1 = threadStart (\v -> bump a 100000) in let t2 = threadStart (\v -> bump a 100000) in let t3 = threadStart (\v -> bump a 100000) in let t4 = threadStart (\v -> bump a 100000) in let w1 = threadWait t1 in let w2 = threadWait t2 in let w3 = threadWait t3 in let w4 = threadWait t4 in "threads " ++ showNat (atomLoad a)
+
+-- A wake that comes first is kept; with none, the wait ends at its deadline.
+parkers : Unit ->{Trusted} Text
+parkers u = let p = parkerNew () in let w = parkerWake p in let first = parkerWait p (clockNs () + 1000000000) in let second = parkerWait p (clockNs () + 1000000) in "parkers " ++ yes first ++ " " ++ yes second
+
+clock : Unit ->{Trusted} Text
+clock u = let t0 = clockNs () in let y = threadYield () in let t1 = clockNs () in if t1 < t0 then "clock went back" else "clock forward"
+
+main : Unit ->{Trusted, Console} Unit
+main =
+  print (atoms ())
+  print (slots ())
+  print (locks ())
+  print (threads ())
+  print (parkers ())
+  print (clock ())

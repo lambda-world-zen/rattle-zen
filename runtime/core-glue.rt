@@ -1,0 +1,26 @@
+// The by-value face of the trusted core (core.rt) that lowered Gaucho calls: Gaucho passes values, not references,
+// and its Nat is usize. A runtime file's call of atomAdd lowers to zcore::atomAdd; lower.rs puts this file and core.rt
+// inside `pub mod zcore { ... }` only in a program that uses one of them, which the checker allows only in gaucho/runtime.
+pub fn atomNew(n: usize) -> Atom { atom_new(n as u64) }
+pub fn atomLoad(a: Atom) -> usize { atom_load(&a) as usize }
+pub fn atomStore(a: Atom, n: usize) { atom_store(&a, n as u64) }
+pub fn atomCas(a: Atom, old: usize, new: usize) -> bool { atom_cas(&a, old as u64, new as u64) }
+pub fn atomAdd(a: Atom, n: usize) -> usize { atom_add(&a, n as u64) as usize }
+pub fn atomSub(a: Atom, n: usize) -> usize { atom_sub(&a, n as u64) as usize }
+pub fn slotNew<T>(v: T) -> Slot<T> { slot_new(v) }
+pub fn slotGet<T: Clone>(s: Slot<T>) -> T { slot_get(&s) }
+pub fn slotSet<T>(s: Slot<T>, v: T) { slot_set(&s, v) }
+pub fn slotSwap<T>(s: Slot<T>, v: T) -> T { slot_swap(&s, v) }
+pub fn lockNew(_: ()) -> Lock { lock_new() }
+pub fn lockTry(l: Lock) -> bool { lock_try(&l) }
+pub fn lockTake(l: Lock) { lock_take(&l) }
+pub fn lockGive(l: Lock) { lock_give(&l) }
+pub fn threadStart(f: Arc<dyn Fn(()) -> () + Send + Sync>) -> Slot<Thread> { thread_start(Arc::new(move || f(()))) }
+pub fn threadWait(t: Slot<Thread>) { thread_wait(&t) }
+pub fn threadYield(_: ()) { thread_yield() }
+pub fn parkerNew(_: ()) -> Parker { parker_new() }
+pub fn parkerWait(p: Parker, until: usize) -> bool { parker_wait(&p, until as u64) }
+pub fn parkerWake(p: Parker) { parker_wake(&p) }
+pub fn clockNs(_: ()) -> usize { clock_ns() as usize }
+/// For checks: slots made, slots released, threads started, threads ended.
+pub fn coreCounts() -> (usize, usize, usize, usize) { let (a, b, c, d) = core_counts(); (a as usize, b as usize, c as usize, d as usize) }

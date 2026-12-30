@@ -1,0 +1,289 @@
+diff -ru lang.orig/lang/fork/gaucho/src/check.rs lang/fork/gaucho/src/check.rs
+--- a/lang/fork/gaucho/src/check.rs	2026-12-30 20:18:22.000000000 +0000
++++ b/lang/fork/gaucho/src/check.rs	2026-12-30 20:20:03.978812293 +0000
+@@ -747,7 +747,7 @@
+ const HOST_TYPES: [&str; 2] = ["Files", "Process"];
+ const HOST_BUILTINS: [&str; 6] = ["withFiles", "withProcess", "readFile", "listFolder", "writeFile", "runProgram"];
+ /// The abilities an arrow's row carries, in the order a written one is kept.
+-const TRACKED: [&str; 4] = ["Console", "Files", "Grant", "Process"];
++const TRACKED: [&str; 5] = ["Console", "Files", "Grant", "Process", "Trusted"];
+ 
+ /// Whether a program asks for the machine, and so is checked with lang/std/host/host.gh. The words count only as
+ /// names, not in a comment or a text.
+@@ -827,6 +827,8 @@
+     pub unit: Unit,
+     /// Which files hold the standard library: only there may a primitive have a signature and no body.
+     std_files: Vec<u16>,
++    /// Every program file is under gaucho/runtime, so the trusted core (CORE_PRIMS) may be named.
++    pub trusted: bool,
+     /// Which files may leave out a definition's signature (.gh): its type is then inferred.
+     pub infer_files: Vec<u16>,
+     unsigned: Vec<String>,
+@@ -945,6 +947,7 @@
+         let mut c = Checker {
+             unit,
+             std_files,
++            trusted: false,
+             infer_files: Vec::new(),
+             unsigned: Vec::new(),
+             ty: Vec::new(),
+@@ -1645,6 +1648,21 @@
+                 self.kinds.push((name.to_string(), k));
+             }
+         }
++        if self.trusted {
++            for (name, arity) in CORE_TYPES {
++                if let Some(at) = decls.iter().find_map(|d| match d {
++                    CDecl::Data(n, _, _, at) if n == name => Some(*at),
++                    _ => None,
++                }) {
++                    return no(at, format!("{name} belongs to the trusted core: the runtime cannot define it"));
++                }
++                let mut k = 0;
++                for _ in 0..arity {
++                    k = self.kmk(K::Arr(0, k));
++                }
++                self.kinds.push((name.to_string(), k));
++            }
++        }
+         for name in CAPABILITY_TYPES {
+             if self.kind_named(name).is_none() {
+                 self.kinds.push((name.to_string(), 0));
+@@ -2307,7 +2325,7 @@
+                     sig.given.len()
+                 } else if let Some(cname) = self.methods.get(n) {
+                     self.classes[cname].methods.iter().find(|x| x.0 == *n).unwrap().1.given.len()
+-                } else if n == "showNat" || CAPTURE_BUILTINS.contains(&n.as_str()) || fixed_prim(n).is_some() || std_prim(n).is_some() || (self.host() && host_arity(n).is_some()) {
++                } else if n == "showNat" || CAPTURE_BUILTINS.contains(&n.as_str()) || fixed_prim(n).is_some() || std_prim(n).is_some() || core_prim(n).is_some() || (self.host() && host_arity(n).is_some()) {
+                     0
+                 } else if n == "print" {
+                     if !head {
+@@ -2695,6 +2713,16 @@
+         assert!(i == toks.len(), "std primitive signature not read whole: {sig}");
+         t
+     }
++    /// A trusted core primitive's type: as std_builtin, but every arrow carries Trusted, over one rest shared with
++    /// any function it is given (so threadStart's body passes on what it uses).
++    fn core_builtin(&mut self, sig: &str) -> usize {
++        let rest = self.meta();
++        let row = self.able("Trusted", rest);
++        let pure = std::mem::replace(&mut self.pure, row);
++        let t = self.std_builtin(sig);
++        self.pure = pure;
++        t
++    }
+     fn std_type(&mut self, toks: &[&str], i: &mut usize, vars: &mut Vec<(String, usize)>) -> usize {
+         let mut t: Option<usize> = None;
+         while *i < toks.len() && toks[*i] != ")" && toks[*i] != "->" {
+@@ -2815,6 +2843,11 @@
+                     self.fixed_builtin(p)
+                 } else if let Some(sig) = std_prim(&name) {
+                     self.std_builtin(sig)
++                } else if let Some(sig) = core_prim(&name) {
++                    if !self.trusted {
++                        return no(at, format!("{name} belongs to the trusted core: only the runtime in gaucho/runtime may use it"));
++                    }
++                    self.core_builtin(sig)
+                 } else if name == "showNat" {
+                     let (n, tx, m) = (self.named("Nat"), self.named("Text"), self.meta());
+                     self.fun(n, tx, m)
+@@ -3205,6 +3238,7 @@
+     let (program, std_files, infer_files) = read_files(files).map_err(fail)?;
+     let unit = desugar(program).map_err(fail)?;
+     let mut c = Checker::new(unit, std_files);
++    c.trusted = files.iter().all(|(path, _, is_std)| *is_std || under_runtime(path));
+     c.infer_files = infer_files;
+     c.load().map_err(fail)?;
+     c.check_all().map_err(fail)?;
+@@ -3796,6 +3830,7 @@
+         Err(r) => return (None, Some(r)),
+     };
+     let mut c = Checker::new(unit, std_files);
++    c.trusted = files.iter().all(|(path, _, is_std)| *is_std || under_runtime(path));
+     c.infer_files = infer_files;
+     if let Err(r) = c.load() {
+         return (Some(c), Some(r));
+@@ -3954,6 +3989,48 @@
+     ("setMinus", "Set k -> Set k -> Set k"),
+ ];
+ 
++/// The trusted core (gaucho/runtime/core.rt) with the number of type parameters of each of its types.
++const CORE_TYPES: [(&str, usize); 5] = [("Atom", 0), ("Lock", 0), ("Parker", 0), ("Thread", 0), ("Slot", 1)];
++
++/// The trusted core's entry points, named by Gaucho code in gaucho/runtime only; lowered as zcore::name.
++const CORE_PRIMS: &[(&str, &str)] = &[
++    ("atomNew", "Nat -> Atom"),
++    ("atomLoad", "Atom -> Nat"),
++    ("atomStore", "Atom -> Nat -> Unit"),
++    ("atomCas", "Atom -> Nat -> Nat -> Bool"),
++    ("atomAdd", "Atom -> Nat -> Nat"),
++    ("atomSub", "Atom -> Nat -> Nat"),
++    ("slotNew", "a -> Slot a"),
++    ("slotGet", "Slot a -> a"),
++    ("slotSet", "Slot a -> a -> Unit"),
++    ("slotSwap", "Slot a -> a -> a"),
++    ("lockNew", "Unit -> Lock"),
++    ("lockTry", "Lock -> Bool"),
++    ("lockTake", "Lock -> Unit"),
++    ("lockGive", "Lock -> Unit"),
++    ("threadStart", "(Unit -> Unit) -> Thread"),
++    ("threadWait", "Thread -> Unit"),
++    ("threadYield", "Unit -> Unit"),
++    ("parkerNew", "Unit -> Parker"),
++    ("parkerWait", "Parker -> Nat -> Bool"),
++    ("parkerWake", "Parker -> Unit"),
++    ("clockNs", "Unit -> Nat"),
++];
++
++fn core_prim(name: &str) -> Option<&'static str> {
++    CORE_PRIMS.iter().find(|(n, _)| *n == name).map(|x| x.1)
++}
++
++/// Whether `name` is a trusted core primitive, which lowering calls as zcore::name.
++pub fn is_core(name: &str) -> bool {
++    core_prim(name).is_some()
++}
++
++/// A program file the trusted core may be named in: one of gaucho/runtime's own.
++fn under_runtime(path: &str) -> bool {
++    path.starts_with("gaucho/runtime/") || path.contains("/gaucho/runtime/")
++}
++
+ fn std_prim(name: &str) -> Option<&'static str> {
+     STD_PRIMS.iter().find(|(n, _)| *n == name).map(|x| x.1)
+ }
+@@ -3969,7 +4046,7 @@
+     if let Some(p) = fixed_prim(name) {
+         return Some(p.count);
+     }
+-    std_prim(name).map(|sig| sig.matches("->").count())
++    std_prim(name).or_else(|| core_prim(name)).map(|sig| sig.matches("->").count() - sig.matches("(Unit -> Unit)").count())
+ }
+ 
+ /// Whether a library file goes before `program`: not when the program declares a name the file declares (a
+@@ -3986,6 +4063,11 @@
+         let answer = if p.fails { format!("Result NumberError {}", p.answer) } else { p.answer.to_string() };
+         return Some((p.args[..p.count].iter().map(|a| a.to_string()).collect(), answer));
+     }
++    if let Some(sig) = core_prim(name) {
++        let (inputs, answer) = sig.rsplit_once(" -> ")?;
++        let inputs = if inputs == "(Unit -> Unit)" { vec![inputs.to_string()] } else { inputs.split(" -> ").map(String::from).collect() };
++        return Some((inputs, answer.to_string()));
++    }
+     let mut parts: Vec<String> = std_prim(name)?.split("->").map(|t| t.trim().to_string()).collect();
+     let answer = parts.pop()?;
+     Some((parts, answer))
+diff -ru lang.orig/lang/fork/gaucho/src/lower.rs lang/fork/gaucho/src/lower.rs
+--- a/lang/fork/gaucho/src/lower.rs	2026-12-30 20:18:22.000000000 +0000
++++ b/lang/fork/gaucho/src/lower.rs	2026-12-30 20:22:33.883041022 +0000
+@@ -110,6 +110,12 @@
+ /// The native side of the standard library (tools/gaucho-std-runtime): integers, bytes and text, and
+ /// collections, added after the enums to a program that calls any of them.
+ const LIBRARY: &str = include_str!("runtime/std.rt");
++/// The trusted core (gaucho/runtime/core.rt) and its by-value glue, as `zcore`, for a runtime program that uses it.
++const CORE: &str = include_str!("runtime/core.rt");
++const CORE_GLUE: &str = include_str!("runtime/core-glue.rt");
++/// Set while lowering a program that uses the core, so its type names mean the core types only there.
++static USES_CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++fn core_module() -> String { format!("pub mod zcore {{\n{CORE}\n{CORE_GLUE}\n}}\n") }
+ 
+ /// The Rattle type of a library type given `arity` arguments; its arguments follow in angle brackets.
+ fn library_type(name: &str, arity: usize) -> Option<&'static str> {
+@@ -122,6 +128,12 @@
+         ("Array", 1) => "zstd::Array",
+         ("Set", 1) => "zstd::Set",
+         ("Map", 2) => "zstd::Map",
++        _ if !USES_CORE.load(std::sync::atomic::Ordering::Relaxed) => return None,
++        ("Atom", 0) => "zcore::Atom",
++        ("Lock", 0) => "zcore::Lock",
++        ("Parker", 0) => "zcore::Parker",
++        ("Thread", 0) => "zcore::Slot<zcore::Thread>",
++        ("Slot", 1) => "zcore::Slot",
+         _ => return None,
+     })
+ }
+@@ -129,11 +141,16 @@
+ /// A call of a library primitive with all its arguments, or None when `name` is not one.
+ fn library_call(name: &str, given: usize, values: &str) -> Option<String> {
+     let arity = check::library_arity(name)?;
+-    (arity == given).then(|| format!("zstd::{name}({values})"))
++    let module = if check::is_core(name) { "zcore" } else { "zstd" };
++    (arity == given).then(|| format!("{module}::{name}({values})"))
++}
++
++fn uses_core(graph: &[Function]) -> bool {
++    graph.iter().any(|f| f.body.refs.values().any(|r| matches!(r, Ref::Global(k) if check::is_core(k))))
+ }
+ 
+ fn uses_library(graph: &[Function]) -> bool {
+-    graph.iter().any(|f| f.body.refs.values().any(|r| matches!(r, Ref::Global(k) if check::library_arity(k).is_some())))
++    graph.iter().any(|f| f.body.refs.values().any(|r| matches!(r, Ref::Global(k) if check::library_arity(k).is_some() && !check::is_core(k))))
+ }
+ 
+ fn data_in<'c>(c: &'c Checker, name: &str, io: bool) -> Option<(&'c [String], &'c [crate::syntax::Ctor])> {
+@@ -990,6 +1007,10 @@
+ /// The checker's core is rewritten in place, so the checker is not reused afterwards.
+ pub fn lower(c: &mut Checker, views: &Views, graph: &mut Vec<Function>) -> R<String> {
+     let mut out = String::from("#![dialect(Rust)]\n") + &enums(c, false);
++    USES_CORE.store(uses_core(graph), std::sync::atomic::Ordering::Relaxed);
++    if uses_core(graph) {
++        out.push_str(&core_module());
++    }
+     if uses_library(graph) {
+         out.push_str(LIBRARY);
+         out.push_str("zstd_pure!();\n");
+@@ -1800,6 +1821,10 @@
+     pub fn lower(c: &Checker, views: &super::Views, graph: &[Function]) -> R<String> {
+         let mut out = format!("#![dialect(Rust)]\n{FIBER}\n{GLUE}\n");
+         out.push_str(&super::enums(c, true));
++        super::USES_CORE.store(super::uses_core(graph), std::sync::atomic::Ordering::Relaxed);
++        if super::uses_core(graph) {
++            out.push_str(&super::core_module());
++        }
+         if super::uses_library(graph) {
+             out.push_str(super::LIBRARY);
+             out.push_str("zstd_io!();\n");
+diff -ru lang.orig/lang/fork/gaucho/src/specialise.rs lang/fork/gaucho/src/specialise.rs
+--- a/lang/fork/gaucho/src/specialise.rs	2026-12-30 20:18:22.000000000 +0000
++++ b/lang/fork/gaucho/src/specialise.rs	2026-12-30 20:22:47.883150318 +0000
+@@ -455,6 +455,9 @@
+     names.sort();
+     names.dedup();
+     for name in names {
++        if crate::check::is_core(name) {
++            return Err(format!("{name} of the trusted core in a program that uses type classes"));
++        }
+         let (inputs, answer) = crate::check::library_signature(name).ok_or(format!("the primitive {name}"))?;
+         let params: Vec<String> = (0..inputs.len()).map(|i| format!("a{i}: V")).collect();
+         let args = inputs.iter().enumerate().map(|(i, t)| take(t, &format!("a{i}"))).collect::<Result<Vec<_>, _>>()?;
+--- a/lang/fork/mac.sh	2026-12-30 20:22:16.000000000 +0000
++++ b/lang/fork/mac.sh	2026-12-30 20:22:47.919169125 +0000
+@@ -55,6 +55,7 @@
+ mkdir -p rattle/compiler/gaucho/src/runtime
+ cp "$here/../runtime/fiber/"{fiber,io}.rt "$here/../runtime/host/"{host,glue}.rt rattle/compiler/gaucho/src/runtime/
+ cp "$here/../../tools/gaucho-std-runtime/std.rt" rattle/compiler/gaucho/src/runtime/
++cp "$here/../../gaucho/runtime/"{core,core-glue}.rt rattle/compiler/gaucho/src/runtime/
+ cp "$here/adapter.rt" rattle/compiler/driver/src/modules/adapter.rt
+ cd rattle
+ # macOS bash 3 has no associative arrays. Walk the same dependency graph
+--- a/lang/fork/build.sh	2026-12-30 20:22:16.000000000 +0000
++++ b/lang/fork/build.sh	2026-12-30 20:22:47.919575673 +0000
+@@ -37,6 +37,7 @@
+ mkdir -p "$work/gaucho/src/rattle/compiler/gaucho/src/runtime"
+ cp "$here/../runtime/fiber/"{fiber,io}.rt "$here/../runtime/host/"{host,glue}.rt "$work/gaucho/src/rattle/compiler/gaucho/src/runtime/"
+ cp "$here/../../tools/gaucho-std-runtime/std.rt" "$work/gaucho/src/rattle/compiler/gaucho/src/runtime/"
++cp "$here/../../gaucho/runtime/"{core,core-glue}.rt "$work/gaucho/src/rattle/compiler/gaucho/src/runtime/"
+ cp "$here/adapter.rt" "$work/gaucho/src/rattle/compiler/driver/src/modules/adapter.rt"
+ patch -d "$work/gaucho/src" -p1 --forward < "$here/dispatch.patch"
+ stage1 base
+--- a/lang/gaucho	2026-12-30 20:22:16.000000000 +0000
++++ b/lang/gaucho	2026-12-30 20:22:58.723244708 +0000
+@@ -75,7 +75,7 @@
+   printf '%s\n' fork/PIN fork/adapter.rt fork/dispatch.patch fork/mac.sh mac-cache/main.rs \
+     std/typeclass/prelude.rz std/typeclass/concurrent.rz runtime/fiber/fiber.rt runtime/fiber/io.rt \
+     std/host/host.gh runtime/host/host.rt runtime/host/glue.rt runtime/host/launch.c \
+-    std/integers/integers.gh std/text/text.gh ../tools/gaucho-std-runtime/std.rt
++    std/integers/integers.gh std/text/text.gh ../tools/gaucho-std-runtime/std.rt ../gaucho/runtime/core.rt ../gaucho/runtime/core-glue.rt
+   find fork/gaucho -type f ! -path '*/__pycache__/*'
+ } | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; done | shasum -a 256 | cut -c1-16)
+ home=$kit/gaucho-$key
