@@ -1,4 +1,4 @@
-export (showType, rowLabels, unify)
+export (render, showType, rowLabels, unify)
 import syntax.token (At(..), Refusal(..))
 import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve)
 

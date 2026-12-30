@@ -1,4 +1,4 @@
-export (Use(..), instantiate, opened, usesIn)
+export (Bindings(..), freshen, Use(..), instantiate, opened, usesIn)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import types.schemes (Poly(..), Predicate(..), substitute, substituteArgs)
