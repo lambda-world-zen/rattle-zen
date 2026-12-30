@@ -1,4 +1,4 @@
-export (Test(..), Typed(..), Pending(..), Work(..), Inferred(..), begin, finish, recordUse, changeSolution, typeOf, placeOf)
+export (Specialization(..), Test(..), Typed(..), Pending(..), Work(..), Inferred(..), begin, finish, recordUse, changeSolution, typeOf, placeOf)
 import syntax.tree (Form(..), List(..))
 import syntax.token (At(..))
 import types.unify (Solution(..), TypeTerm(..))
@@ -12,7 +12,8 @@ import types.evidence (Wanted(..))
 -- copy fresh identities, even though its source locations are unchanged.
 data Typed = Typed Nat At TypeTerm (Form Typed)
 data Test = Test At TypeTerm Text
-data Pending = Pending (List Call) (List Loan) (List Kept) (List Wanted) (List Test) (Map Nat (Map Nat TypeTerm))
+data Specialization = Specialization At (Map Nat TypeTerm)
+data Pending = Pending (List Call) (List Loan) (List Kept) (List Wanted) (List Test) (Map Nat Specialization)
 data Work = Work Solution Nat Pending
 data Inferred = Inferred Work Typed
 
@@ -45,6 +46,6 @@ keep at bindings keys i acc = match arrayAt keys i with
 
 recordUse : Work -> At -> Form Typed -> Bool -> Use -> Inferred
 recordUse (Work _ n (Pending calls loans kept wanted tests specs)) at form named (Use state t ps bindings) =
-  let used = if named then mapPut specs n bindings else specs
+  let used = if named then mapPut specs n (Specialization at bindings) else specs
   let saved = keep at bindings (mapKeys bindings) 0 kept
   finish (Work state n (Pending calls loans saved (needs n ps wanted) tests used)) at t form

@@ -1,0 +1,63 @@
+export (checkGrowth)
+import syntax.tree (List(..), reversed)
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution, TypeTerm(..), walk)
+import types.typed (Pending(..), Specialization(..))
+import types.signed (Bodies(..), Checked(..))
+
+-- A bare parameter can travel around a cycle, including a permutation.
+-- A parameter under a constructor must never travel back to itself.
+data Edge = Edge Nat Nat At
+data Graph = Graph (Map Nat (List Nat)) (List Edge)
+
+link : Graph -> Nat -> Nat -> At -> Bool -> Graph
+link (Graph edges wrapped) src dst at nested =
+  let old = match mapGet edges src with
+    | Some xs -> xs
+    | None -> Nil
+  Graph (mapPut edges src (Cons dst old)) (if nested then Cons (Edge src dst at) wrapped else wrapped)
+
+collect : Solution -> Graph -> Nat -> At -> Bool -> TypeTerm -> Graph
+collect s g dst at nested t = match walk s t with
+  | Rigid src _ -> link g src dst at nested
+  | Apply (Apply (Apply (Con "->") _) a) b -> collect s (collect s g dst at True b) dst at True a
+  | Apply a b -> collect s (collect s g dst at True b) dst at True a
+  | _ -> g
+
+arguments : Solution -> Graph -> At -> Map Nat TypeTerm -> Array Nat -> Nat -> Graph
+arguments s g at args keys i = match arrayAt keys i with
+  | None -> g
+  | Some dst -> match mapGet args dst with
+    | None -> arguments s g at args keys (i + 1)
+    | Some t -> arguments s (collect s g dst at False t) at args keys (i + 1)
+
+uses : Solution -> Graph -> Map Nat Specialization -> Array Nat -> Nat -> Graph
+uses s g specs keys i = match arrayAt keys i with
+  | None -> g
+  | Some node -> match mapGet specs node with
+    | None -> uses s g specs keys (i + 1)
+    | Some (Specialization at args) -> uses s (arguments s g at args (mapKeys args) 0) specs keys (i + 1)
+
+build : Solution -> Graph -> List Checked -> Graph
+build s g Nil = g
+build s g (Cons (Checked _ _ _ _ (Pending _ _ _ _ _ specs)) rest) = build s (uses s g specs (mapKeys specs) 0) rest
+
+push : List Nat -> List Nat -> List Nat
+push Nil todo = todo
+push (Cons x xs) todo = push xs (Cons x todo)
+
+reaches : Map Nat (List Nat) -> Nat -> Set Nat -> List Nat -> Bool
+reaches edges goal seen Nil = False
+reaches edges goal seen (Cons x xs) =
+  if x == goal then True else if setHas seen x then reaches edges goal seen xs else match mapGet edges x with
+    | None -> reaches edges goal (setPut seen x) xs
+    | Some more -> reaches edges goal (setPut seen x) (push more xs)
+
+verify : Map Nat (List Nat) -> List Edge -> Result Refusal Unit
+verify edges Nil = Ok ()
+verify edges (Cons (Edge src dst at) rest) =
+  if reaches edges src setEmpty (Cons dst Nil) then Err (Refusal at "this recursive call requires ever larger types") else verify edges rest
+
+checkGrowth : Bodies -> Result Refusal Unit
+checkGrowth (Bodies s bodies) = match build s (Graph mapEmpty Nil) bodies with
+  | Graph edges wrapped -> verify edges (reversed wrapped)
