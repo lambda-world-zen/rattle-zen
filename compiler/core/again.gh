@@ -1,4 +1,5 @@
--- The compiler's own check, core/verify.gh, on the program as fusion left it. A copy of a generic function answers
+-- The compiler's own check, core/verify.gh, on the program as fusion left it. Fusion writes only one case of a
+-- Result it goes on with, and names in its plan the constructor that passes through; the check sees both. A copy of a generic function answers
 -- to the signature and the class choices of the function it was copied from.
 export (verifyFused, origin)
 import syntax.token (Refusal(..), At(..))
@@ -9,7 +10,8 @@ import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
 import types.typed (Pending(..))
 import core.linked (Function(..))
-import core.fuse (Optimised(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
+import core.fuse (Plan(..), Optimised(..))
 import core.verify (Facts, factsOf, proofsOf, verifyBody)
 
 -- map@412@ is a copy of map.
@@ -24,17 +26,41 @@ byName cs out = match cs with
   | Nil -> out
   | Cons (Checked name d poly tree pending) rest -> byName rest (mapPut out name (Checked name d poly tree pending))
 
+-- The body with the case that passes through written out.
+whole : Map Nat Text -> Core -> Core
+whole pass (Core i at t node) = Core i at t (match node with
+  | NApp f xs -> NApp (whole pass f) (wholes pass xs)
+  | NLam s caps b -> NLam s caps (whole pass b)
+  | NLet s a b -> NLet s (whole pass a) (whole pass b)
+  | NSeq a b -> NSeq (whole pass a) (whole pass b)
+  | NOp op a b -> NOp op (whole pass a) (whole pass b)
+  | NIf c a b -> NIf (whole pass c) (whole pass a) (whole pass b)
+  | NMatch x bs -> NMatch (whole pass x) (arms pass bs (match mapGet pass i with
+    | None -> Nil
+    | Some tag -> Cons (Branch (Fields tag (Cons None Nil)) (Core i at t NUnit)) Nil))
+  | other -> other)
+
+wholes : Map Nat Text -> List Core -> List Core
+wholes pass xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (whole pass x) (wholes pass rest)
+
+arms : Map Nat Text -> List (Branch Core) -> List (Branch Core) -> List (Branch Core)
+arms pass bs last = match bs with
+  | Nil -> last
+  | Cons (Branch s b) rest -> Cons (Branch s (whole pass b)) (arms pass rest last)
+
 verifyFused : Text -> CheckedUnit -> Map Nat Optimised -> Result Refusal Unit
 verifyFused pass (CheckedUnit d i p (Program g (Bodies s checked))) kept =
   every pass (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) (byName checked mapEmpty) kept (mapKeys kept) 0
 
 every : Text -> Facts -> Map Text Checked -> Map Nat Optimised -> Array Nat -> Nat -> Result Refusal Unit
-every pass facts named kept keys k = match arrayAt keys k with
+every step facts named kept keys k = match arrayAt keys k with
   | None -> Ok ()
   | Some i -> match mapGet kept i with
-    | None -> every pass facts named kept keys (k + 1)
-    | Some (Optimised (Function name _ body _) _) -> match mapGet named (origin name) with
-      | None -> Err (Refusal (At 0 0 0) ("compiler check after " ++ pass ++ " failed in " ++ name ++ ": it has no source"))
-      | Some (Checked label _ poly _ (Pending _ _ _ wanted _ _)) -> match verifyBody facts pass label poly (proofsOf wanted mapEmpty) body with
+    | None -> every step facts named kept keys (k + 1)
+    | Some (Optimised (Function name _ (Body params slots core) _) (Plan _ _ _ pass)) -> match mapGet named (origin name) with
+      | None -> Err (Refusal (At 0 0 0) ("compiler check after " ++ step ++ " failed in " ++ name ++ ": it has no source"))
+      | Some (Checked label _ poly _ (Pending _ _ _ wanted _ _)) -> match verifyBody facts step label poly (proofsOf wanted mapEmpty) (Body params slots (whole pass core)) with
         | Err r -> Err r
-        | Ok _ -> every pass facts named kept keys (k + 1)
+        | Ok _ -> every step facts named kept keys (k + 1)

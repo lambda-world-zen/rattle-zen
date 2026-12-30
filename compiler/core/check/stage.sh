@@ -27,10 +27,10 @@ one() { # FOLDER PROGRAM: both commands on one program of a folder, and whether 
   rm -rf "$d"
 }
 list=$work/list; : > "$list"
-for f in "$root"/tools/gaucho-check/cases/*.gh "$root"/lang/compiler/capture/*.rz "$root"/lang/compiler/core/examples/*.*z "$root"/lang/compiler/core/examples/*.gh "$root"/lang/examples/*.gh "$root"/lang/std/typeclass/examples/*.*; do
+for f in "$root"/tools/gaucho-check/cases/*.gh "$root"/lang/compiler/capture/*.rz "$root"/lang/compiler/core/examples/*.*z "$root"/lang/compiler/core/examples/*.gh "$root"/lang/examples/*.gh "$root"/lang/std/typeclass/examples/*.* "$root"/tools/gaucho-error-order/*.rz "$root"/tools/gaucho-tail-args/*.rz "$root"/tools/gaucho-loop-captures/*.rz "$root"/tools/gaucho-slots/*.gh "$root"/tools/gaucho-result-lower/*.gh "$root"/tools/gaucho-value-shapes/*.gh; do
   case $f in *.gh | *.rz) [[ -f $f ]] || continue;; *) continue;; esac
   # The seed's command takes only the ending .gh.
-  mkdir -p "$work/flat"; n=$(basename "${f%.*}"); cp "$f" "$work/flat/$n.gh"; echo "$work/flat $n.gh" >> "$list"
+  mkdir -p "$work/flat"; n=$(basename "${f%.*}"); [[ ! -e $work/flat/$n.gh ]] || n=$(basename "$(dirname "$f")")-$n; cp "$f" "$work/flat/$n.gh"; echo "$work/flat $n.gh" >> "$list"
 done
 sort -u "$list" -o "$list"
 (cd "$root/lang/examples/modules"; for f in *.gh refusals/*.gh; do [[ -f $f ]] && echo "$root/lang/examples/modules $f"; done) >> "$list" || true
