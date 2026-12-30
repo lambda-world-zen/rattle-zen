@@ -1,0 +1,360 @@
+export (checkCaptures)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), Ty(..), TyForm(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Decl(..), Def(..), Scheme(..), Method(..))
+
+-- Values carry live grants and the abilities needed when called.
+data Shape = Plain | Capability | Closure | Fiber
+data Value = Value Shape (Set Nat) (Set Text)
+data Globals = Globals (Map Text Ty) (Set Text)
+data Binding = Binding Nat Value
+data Context = Context Globals (Map Text Binding) Nat
+-- One capture set per active lambda, innermost first. Only the current
+-- body's effects are active. Entering a lambda saves its caller's effects.
+data State = State (List (Set Nat)) (Set Text)
+data Outcome = Failed Refusal | Done State Value
+
+plain : Value
+plain = Value Plain setEmpty setEmpty
+
+higher : Shape -> Shape -> Shape
+higher a b = match a with
+  | Fiber -> Fiber
+  | Plain -> b
+  | Closure -> match b with
+    | Fiber -> Fiber
+    | _ -> Closure
+  | Capability -> match b with
+    | Plain -> Capability
+    | _ -> b
+
+joinValue : Value -> Value -> Value
+joinValue (Value a x s) (Value b y t) = Value (higher a b) (setUnion x y) (setUnion s t)
+
+need : State -> Set Text -> State
+need (State frames effects) extra = State frames (setUnion effects extra)
+
+one : Text -> Set Text
+one name = setPut setEmpty name
+
+-- The parser separates ability names with a comma and a space.
+labels : Text -> Nat -> Nat -> Set Text -> Set Text
+labels text start i seen = if i == textByteLength text then addLabel text start i seen else match textSlice text i (i + 2) with
+  | Some ", " -> labels text (i + 2) (i + 2) (addLabel text start i seen)
+  | _ -> labels text start (i + 1) seen
+
+addLabel : Text -> Nat -> Nat -> Set Text -> Set Text
+addLabel text start i seen = match textSlice text start i with
+  | Some label -> if label == "" then seen else setPut seen label
+  | None -> seen
+
+abilities : Option Text -> Set Text
+abilities ab = match ab with
+  | None -> setEmpty
+  | Some text -> labels text 0 0 setEmpty
+
+namesText : Array Text -> Nat -> Text -> Text
+namesText names i out = match arrayAt names i with
+  | None -> out
+  | Some name -> namesText names (i + 1) (if i == 0 then name else out ++ ", " ++ name)
+
+arrow : Set Text -> Text
+arrow names = if setLength names == 0 then " -> " else " ->{" ++ namesText (setKeys names) 0 "" ++ "} "
+
+render : Ty -> Set Text -> Text
+render (Ty _ form) extra = match form with
+  | TCon n -> n
+  | TVar n -> n
+  | TApp f a -> render f setEmpty ++ " " ++ argument a True
+  | TFun a b ab -> argument a False ++ arrow (setUnion extra (abilities ab)) ++ render b setEmpty
+
+argument : Ty -> Bool -> Text
+argument (Ty at form) app =
+  let text = render (Ty at form) setEmpty
+  match form with
+    | TFun _ _ _ -> "(" ++ text ++ ")"
+    | TApp _ _ -> if app then "(" ++ text ++ ")" else text
+    | _ -> text
+
+isCap : Text -> Bool
+isCap n = match n with
+  | "Network" -> True
+  | "Config" -> True
+  | "Files" -> True
+  | "Process" -> True
+  | _ -> False
+
+mentions : Ty -> Text -> Bool
+mentions (Ty _ form) cap = match form with
+  | TCon n -> if cap == "" then isCap n else cap == n
+  | TVar _ -> False
+  | TApp a b -> if mentions a cap then True else mentions b cap
+  | TFun a b _ -> if mentions a cap then True else mentions b cap
+
+resultType : Ty -> Ty
+resultType (Ty at form) = match form with
+  | TFun _ b _ -> resultType b
+  | _ -> Ty at form
+
+asValue : Option Ty -> Value
+asValue ty = match ty with
+  | Some (Ty _ (TFun _ _ ab)) -> Value Closure setEmpty (abilities ab)
+  | _ -> plain
+
+bindName : Context -> Text -> Value -> Context
+bindName (Context globals locals depth) name v = Context globals (mapPut locals name (Binding depth v)) depth
+
+bindPat : Context -> Pat -> Value -> Context
+bindPat ctx (Pat _ form) v = match form with
+  | PVar n -> bindName ctx n v
+  | PAs n p -> bindPat (bindName ctx n v) p v
+  | PCon _ ps -> bindAll ctx ps v
+  | POr (Cons p _) -> bindPat ctx p v
+  | _ -> ctx
+
+bindAll : Context -> List Pat -> Value -> Context
+bindAll ctx ps v = match ps with
+  | Nil -> ctx
+  | Cons p rest -> bindAll (bindPat ctx p v) rest v
+
+capture : List (Set Nat) -> Nat -> Set Nat -> List (Set Nat)
+capture frames count scopes = if count == 0 then frames else match frames with
+  | Nil -> Nil
+  | Cons here rest -> Cons (setUnion here scopes) (capture rest (count - 1) scopes)
+
+lookupValue : Context -> State -> Text -> Outcome
+lookupValue (Context (Globals sigs _) locals depth) (State frames effects) name = match mapGet locals name with
+  | None -> Done (State frames effects) (asValue (mapGet sigs name))
+  | Some (Binding level (Value k scopes ab)) -> Done (State (capture frames (depth - level) scopes) effects) (Value k scopes ab)
+
+-- A callback runs now, whereas an ordinary closure defers its effects.
+data Mode = Deferred | Granted Text Text At Nat
+
+finishGrant : State -> Text -> Text -> At -> Nat -> Value -> Set Text -> Outcome
+finishGrant state opener cap at scope (Value k scopes ab) effects = if setHas scopes scope then Failed (Refusal at (escapeMessage k cap opener)) else Done (need state (setCut effects cap)) (Value k scopes ab)
+
+escapeMessage : Shape -> Text -> Text -> Text
+escapeMessage k cap opener = match k with
+  | Closure -> "returned closure captures " ++ cap ++ " outside its " ++ opener ++ " grant"
+  | Fiber -> "forked fiber captures " ++ cap ++ " and may outlive its " ++ opener ++ " grant"
+  | _ -> cap ++ " capability outlives its " ++ opener ++ " grant"
+
+callbackParam : Mode -> Value
+callbackParam mode = match mode with
+  | Deferred -> plain
+  | Granted _ _ _ scope -> Value Capability (setPut setEmpty scope) setEmpty
+
+lambdaBody : Context -> State -> List Pat -> Expr -> Mode -> Outcome
+lambdaBody (Context globals locals depth) (State frames saved) ps body mode =
+  let param = callbackParam mode
+  let inner = bindAll (Context globals locals (depth + 1)) ps param
+  match visit inner (State (Cons setEmpty frames) setEmpty) body with
+    | Failed e -> Failed e
+    | Done (State (Cons held outer) effects) v -> match mode with
+      | Deferred -> Done (State outer saved) (Value Closure held effects)
+      | Granted opener cap at scope -> finishGrant (State outer saved) opener cap at scope v effects
+    | Done (State Nil _) _ -> Failed (Refusal (place body) "missing capture frame")
+
+place : Expr -> At
+place (Expr at _) = at
+
+callback : Context -> State -> Text -> Text -> Expr -> Outcome
+callback (Context (Globals sigs own) locals depth) state opener cap (Expr at form) =
+  let ctx = Context (Globals sigs own) locals depth
+  let mode = Granted opener cap at depth
+  let bad = Failed (Refusal at (opener ++ " takes a lambda or a named function as its callback"))
+  match form with
+    | ELam n body -> lambdaBody ctx state (Cons (Pat at (PVar n)) Nil) body mode
+    | EPLam ps body -> lambdaBody ctx state ps body mode
+    | EVar name -> match mapGet locals name with
+      | Some _ -> bad
+      | None -> match mapGet sigs name with
+        | None -> Failed (Refusal at (name ++ " needs a signature to be a " ++ opener ++ " callback"))
+        | Some (Ty _ (TFun _ b ab)) -> finishGrant state opener cap at depth (if mentions (resultType b) cap then Value Capability (setPut setEmpty depth) setEmpty else plain) (abilities ab)
+        | Some _ -> Failed (Refusal at (name ++ " is not a function of the " ++ cap ++ " capability"))
+    | _ -> bad
+
+grant : Context -> State -> At -> Text -> Text -> Text -> List Expr -> Outcome
+grant ctx state at opener cap before args =
+  let next = need state (one "Grant")
+  let bad = Failed (Refusal at (opener ++ " takes " ++ before ++ "a callback"))
+  match args with
+    | Cons cb Nil -> if before == "" then callback ctx next opener cap cb else bad
+    | Cons a (Cons cb Nil) -> if before == "" then bad else match visit ctx next a with
+      | Failed e -> Failed e
+      | Done s _ -> callback ctx s opener cap cb
+    | _ -> bad
+
+-- Signed calls check each argument before visiting the next one. A partial
+-- application keeps all supplied scopes and the next arrow's effects.
+data Action = Signed Ty | Operation Text Nat | Spawn | Discard
+
+allowed : Action -> Value -> At -> Option Refusal
+allowed action v at = match action with
+  | Signed (Ty _ (TFun (Ty pos (TFun a b ab)) _ _)) -> match v with
+    | Value Closure _ latent -> mismatch (Ty pos (TFun a b ab)) (setMinus latent (abilities ab)) at
+    | _ -> None
+  | _ -> None
+
+mismatch : Ty -> Set Text -> At -> Option Refusal
+mismatch ty extra at = if setLength extra == 0 then None else Some (Refusal at ("expected " ++ render ty setEmpty ++ ", found " ++ render ty extra))
+
+finishCall : State -> Action -> Set Nat -> Outcome
+finishCall state action scopes = match action with
+  | Spawn -> Done state (Value Fiber scopes setEmpty)
+  | Discard -> Done state plain
+  | Operation cap left -> if left == 0 then Done (need state (one cap)) plain else Done state (Value Closure scopes (one cap))
+  | Signed (Ty _ (TFun _ _ ab)) -> Done state (Value Closure scopes (abilities ab))
+  | Signed ty -> if mentions ty "" then Done state (Value Capability scopes setEmpty) else Done state plain
+
+arguments : Context -> State -> Action -> List Expr -> Set Nat -> Outcome
+arguments ctx state action args scopes = match args with
+  | Nil -> finishCall state action scopes
+  | Cons a rest -> match visit ctx state a with
+    | Failed e -> Failed e
+    | Done s (Value k held latent) -> match allowed action (Value k held latent) (place a) with
+      | Some e -> Failed e
+      | None -> advance ctx s action rest (setUnion scopes held) latent
+
+advance : Context -> State -> Action -> List Expr -> Set Nat -> Set Text -> Outcome
+advance ctx state action rest scopes latent = match action with
+  | Spawn -> arguments ctx (need state latent) Spawn rest scopes
+  | Signed (Ty _ (TFun _ b ab)) -> arguments ctx (need state (abilities ab)) (Signed b) rest scopes
+  | Operation cap left -> arguments ctx state (Operation cap (if left == 0 then 0 else left - 1)) rest scopes
+  | _ -> arguments ctx state action rest scopes
+
+ordinary : Context -> State -> Expr -> List Expr -> Outcome
+ordinary ctx state head args = match visit ctx state head with
+  | Failed e -> Failed e
+  | Done s (Value _ _ ab) -> arguments ctx (need s ab) Discard args setEmpty
+
+namedCall : Context -> State -> At -> Expr -> List Expr -> Text -> Option Ty -> Outcome
+namedCall ctx state at head args builtin sig = match builtin with
+  | "withNetwork" -> grant ctx state at builtin "Network" "a host and " args
+  | "withConfig" -> grant ctx state at builtin "Config" "a name and " args
+  | "withFiles" -> grant ctx state at builtin "Files" "" args
+  | "withProcess" -> grant ctx state at builtin "Process" "" args
+  | "status" -> arguments ctx state (Operation "Network" 2) args setEmpty
+  | "setting" -> arguments ctx state (Operation "Config" 2) args setEmpty
+  | "readFile" -> arguments ctx state (Operation "Files" 4) args setEmpty
+  | "listFolder" -> arguments ctx state (Operation "Files" 3) args setEmpty
+  | "writeFile" -> arguments ctx state (Operation "Files" 3) args setEmpty
+  | "runProgram" -> arguments ctx state (Operation "Process" 4) args setEmpty
+  | "fork" -> arguments ctx (need state (one "Fork")) Spawn args setEmpty
+  | "await" -> arguments ctx (need state (one "Fork")) Discard args setEmpty
+  | "print" -> arguments ctx (need state (one "Console")) Discard args setEmpty
+  | _ -> match sig with
+    | Some ty -> arguments ctx state (Signed ty) args setEmpty
+    | None -> ordinary ctx state head args
+
+call : Context -> State -> At -> Expr -> List Expr -> Outcome
+call (Context (Globals sigs own) locals depth) state at (Expr pos form) args =
+  let ctx = Context (Globals sigs own) locals depth
+  let head = Expr pos form
+  match form with
+    | EVar n -> match mapGet locals n with
+      | Some _ -> ordinary ctx state head args
+      | None -> namedCall ctx state at head args (if setHas own n then "" else n) (mapGet sigs n)
+    | _ -> ordinary ctx state head args
+
+arms : Context -> State -> Value -> List (Arm Expr) -> Value -> Outcome
+arms ctx state v cases out = match cases with
+  | Nil -> Done state out
+  | Cons (Arm p guard body) rest -> match guarded (bindPat ctx p v) state guard body with
+    | Failed e -> Failed e
+    | Done s x -> arms ctx s v rest (joinValue out x)
+
+guarded : Context -> State -> Option Expr -> Expr -> Outcome
+guarded ctx state guard body = match guard with
+  | None -> visit ctx state body
+  | Some g -> match visit ctx state g with
+    | Failed e -> Failed e
+    | Done s _ -> visit ctx s body
+
+visit : Context -> State -> Expr -> Outcome
+visit ctx state (Expr at form) = match form with
+  | EVar n -> lookupValue ctx state n
+  | EApp head args -> call ctx state at head args
+  | EOp _ a b -> arguments ctx state Discard (Cons a (Cons b Nil)) setEmpty
+  | ELam name body -> lambdaBody ctx state (Cons (Pat at (PVar name)) Nil) body Deferred
+  | EPLam ps body -> lambdaBody ctx state ps body Deferred
+  | ELet name a b -> match visit ctx state a with
+    | Failed e -> Failed e
+    | Done s v -> visit (bindName ctx name v) s b
+  | EPLet p a b -> match visit ctx state a with
+    | Failed e -> Failed e
+    | Done s v -> visit (bindPat ctx p v) s b
+  | EIf c a b -> match guarded ctx state (Some c) a with
+    | Failed e -> Failed e
+    | Done s x -> match visit ctx s b with
+      | Failed e -> Failed e
+      | Done t y -> Done t (joinValue x y)
+  | EMatch a cases -> match visit ctx state a with
+    | Failed e -> Failed e
+    | Done s v -> arms ctx s v cases plain
+  | ESeq a b -> guarded ctx state (Some a) b
+  | _ -> Done state plain
+
+-- Only the machine grants and fiber names yield to user declarations.
+declare : Set Text -> Text -> Set Text
+declare own n = match n with
+  | "fork" -> setPut own n
+  | "await" -> setPut own n
+  | "withFiles" -> setPut own n
+  | "withProcess" -> setPut own n
+  | "readFile" -> setPut own n
+  | "listFolder" -> setPut own n
+  | "writeFile" -> setPut own n
+  | "runProgram" -> setPut own n
+  | _ -> own
+
+methods : Set Text -> List Method -> Set Text
+methods own ms = match ms with
+  | Nil -> own
+  | Cons (Method n _ _) rest -> methods (declare own n) rest
+
+collect : List Decl -> Map Text Ty -> Set Text -> Globals
+collect ds sigs own = match ds with
+  | Nil -> Globals sigs own
+  | Cons d rest -> match d with
+    | DSig n (Scheme _ ty) _ -> collect rest (mapPut sigs n ty) (declare own n)
+    | DDef (Def n _ _ _) -> collect rest sigs (declare own n)
+    | DClass _ _ _ ms _ -> collect rest sigs (methods own ms)
+    | _ -> collect rest sigs own
+
+parameter : Ty -> Value
+parameter (Ty at form) = match form with
+  | TFun _ _ ab -> Value Closure setEmpty (abilities ab)
+  | _ -> if mentions (Ty at form) "" then Value Capability setEmpty setEmpty else plain
+
+definition : Context -> List Pat -> Option Ty -> Set Text -> Expr -> Result Refusal (Set Text)
+definition ctx ps ty given body = match ps with
+  | Nil -> match visit ctx (State Nil setEmpty) body with
+    | Failed e -> Err e
+    | Done (State _ used) _ -> Ok (setMinus used given)
+  | Cons p rest -> match ty with
+    | Some (Ty _ (TFun a b ab)) -> definition (bindPat ctx p (parameter a)) rest (Some b) (setUnion given (abilities ab)) body
+    | _ -> definition (bindAll ctx ps plain) Nil None given body
+
+initial : List Pat -> Option Ty -> Set Text
+initial ps ty = match ps with
+  | Nil -> match ty with
+    | Some (Ty _ (TFun _ _ ab)) -> abilities ab
+    | _ -> setEmpty
+  | _ -> setEmpty
+
+definitions : Globals -> List Decl -> Result Refusal Unit
+definitions (Globals sigs own) ds =
+  let globals = Globals sigs own
+  match ds with
+    | Nil -> Ok ()
+    | Cons (DDef (Def n ps body at)) rest -> match definition (Context globals mapEmpty 0) ps (mapGet sigs n) (initial ps (mapGet sigs n)) body with
+      | Err e -> Err e
+      | Ok missing -> match mapGet sigs n with
+        | None -> definitions globals rest
+        | Some _ -> match arrayAt (setKeys missing) 0 with
+          | None -> definitions globals rest
+          | Some a -> Err (Refusal at (n ++ " uses the " ++ a ++ " ability, which its signature does not give"))
+    | Cons _ rest -> definitions globals rest
+
+checkCaptures : List Decl -> Result Refusal Unit
+checkCaptures ds = definitions (collect ds mapEmpty setEmpty) ds
