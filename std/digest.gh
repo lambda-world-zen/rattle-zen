@@ -1,6 +1,6 @@
 -- SHA-256, which names every definition and object, and SHA-1, which Git names its objects by (FIPS 180-4).
 -- Both answer in lower-case hexadecimal.
-export (sha256, sha1, isHex)
+export (sha256, sha1, isHex, sha256Bytes)
 
 -- A table of 32-bit words, written as hexadecimal.
 table : Text -> Array U32
@@ -170,3 +170,12 @@ mixed i b c d = if i < 20 then choice b c d else if i < 40 then xor3 b c d else 
 
 added : Nat -> U32
 added i = word (if i < 20 then 1518500249 else if i < 40 then 1859775393 else if i < 60 then 2400959708 else 3395469782)
+
+-- Object references embed the 32 bytes, without hexadecimal formatting.
+sha256Bytes : Bytes -> Bytes
+sha256Bytes b = unpack (textBytes (sha256 b)) 0 (textBytes "")
+
+unpack : Bytes -> Nat -> Bytes -> Bytes
+unpack hex i acc = if i == 64 then acc else match u8FromNat (number hex i (i + 2) 0) with
+  | Ok u -> unpack hex (i + 2) (bytesConcat acc (bytesOne u))
+  | Err _ -> textBytes ""

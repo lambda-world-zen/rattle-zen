@@ -3,8 +3,8 @@
 -- constructors does. The object's SHA-256 is the type's identity.
 --
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
-export (header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder, after)
-import std.digest (sha256)
+export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder, after)
+import std.digest (sha256, sha256Bytes)
 import store.text (joinedWith, lines)
 import syntax.chars (code, piece, inName)
 import syntax.declarations (parseFile)
@@ -418,3 +418,34 @@ unchanged types known keys i source = match arrayAt keys i with
   | Some hash -> match mapGet known hash with
     | None -> Ok source
     | Some (Known b row) -> after (dataObject types ("D" ++ hash ++ "_0")) (\again -> if sameBytes again b then unchanged types known keys (i + 1) source else Err ("merging equal slots changes data identity " ++ hash))
+
+-- Function identities use the same rooted data objects as the package
+-- store. A constructor is its owner's digest followed by its ordinal.
+data DataIds = DataIds (Map Text Bytes) (Map Text Bytes)
+
+dataIds : List Decl -> Result Text DataIds
+dataIds ds = match loadData False ds with
+  | Err (Refusal _ why) -> Err why
+  | Ok _ -> match collected (onlyData ds Nil) mapEmpty Nil with
+    | Err why -> Err why
+    | Ok types -> identifyData types (typeNames types) (DataIds mapEmpty mapEmpty)
+
+onlyData : List Decl -> List Decl -> List Decl
+onlyData Nil out = reversed out
+onlyData (Cons d rest) out = match d with
+  | DData _ _ _ _ -> onlyData rest (Cons d out)
+  | _ -> onlyData rest out
+
+identifyData : Types -> List Text -> DataIds -> Result Text DataIds
+identifyData types Nil out = Ok out
+identifyData types (Cons name rest) (DataIds ids ctors) = match dataObject types name with
+  | Err why -> Err why
+  | Ok b -> let h = sha256Bytes b in match identifyCtors (constructorNames types name) h 0 ctors with
+    | Err why -> Err why
+    | Ok more -> identifyData types rest (DataIds (mapPut ids name h) more)
+
+identifyCtors : List Text -> Bytes -> Nat -> Map Text Bytes -> Result Text (Map Text Bytes)
+identifyCtors Nil h i out = Ok out
+identifyCtors (Cons name rest) h i out = match mapGet out name with
+  | Some _ -> Err ("ambiguous constructor " ++ name)
+  | None -> identifyCtors rest h (i + 1) (mapPut out name (bytesConcat h (eight i)))
