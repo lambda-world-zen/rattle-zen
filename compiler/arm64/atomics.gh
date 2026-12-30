@@ -1,0 +1,31 @@
+-- Borrow a live aligned Nat cell in x0. No reference count changes.
+-- SeqCst uses acquire loads and release stores, including exclusive pairs.
+-- Retry on interference, clear the reservation on comparison failure.
+export (atomicRoutines)
+import syntax.tree (List(..))
+import arm64.frame (Encoded(..))
+import macho.pack (Named(..))
+import macho.objects.macho (Words(..), Relocs(..))
+
+-- ldar x0, [x0] / ret
+codeLoad : Named
+codeLoad = Named "_atomLoad" (Encoded (Word 3370122240 (Word 3596551104 WEnd)) REnd)
+
+-- stlr x1, [x0] / mov x0, #0 / ret
+codeStore : Named
+codeStore = Named "_atomStore" (Encoded (Word 3365927937 (Word 3531603968 (Word 3596551104 WEnd))) REnd)
+
+-- 1: ldaxr x3, [x0] / cmp x3, x1 / b.ne 2f / stlxr w4, x2, [x0] / cbnz w4, 1b / mov x0, #1 / ret / 2: clrex / mov x0, #0 / ret
+codeCas : Named
+codeCas = Named "_atomCas" (Encoded (Word 3361733635 (Word 3942711423 (Word 1409286305 (Word 3355769858 (Word 905969540 (Word 3531604000 (Word 3596551104 (Word 3573759839 (Word 3531603968 (Word 3596551104 WEnd)))))))))) REnd)
+
+-- 1: ldaxr x3, [x0] / add x2, x3, x1 / stlxr w4, x2, [x0] / cbnz w4, 1b / mov x0, x3 / ret
+codeAdd : Named
+codeAdd = Named "_atomAdd" (Encoded (Word 3361733635 (Word 2332098658 (Word 3355769858 (Word 905969572 (Word 2852324320 (Word 3596551104 WEnd)))))) REnd)
+
+-- 1: ldaxr x3, [x0] / subs x2, x3, x1 / csel x2, x2, xzr, hs / stlxr w4, x2, [x0] / cbnz w4, 1b / mov x0, x3 / ret
+codeSub : Named
+codeSub = Named "_atomSub" (Encoded (Word 3361733635 (Word 3942711394 (Word 2594119746 (Word 3355769858 (Word 905969540 (Word 2852324320 (Word 3596551104 WEnd))))))) REnd)
+
+atomicRoutines : List Named
+atomicRoutines = (Cons codeLoad (Cons codeStore (Cons codeCas (Cons codeAdd (Cons codeSub Nil)))))
