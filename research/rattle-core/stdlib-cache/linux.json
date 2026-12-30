@@ -1,0 +1,262 @@
+{
+  "compiler": "official Rattle x86-64, f33002fbf311",
+  "host": "srv2044532",
+  "cpu": "AMD EPYC 9354P 32-Core Processor",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "units": "ms",
+  "runs": 5,
+  "folders": {
+    "rust": [
+      {
+        "clean": 168.7,
+        "clean_opt": 255.9,
+        "edit": 155.4
+      },
+      {
+        "clean": 181.6,
+        "clean_opt": 230.0,
+        "edit": 136.8
+      },
+      {
+        "clean": 151.1,
+        "clean_opt": 246.3,
+        "edit": 149.5
+      },
+      {
+        "clean": 137.0,
+        "clean_opt": 238.6,
+        "edit": 167.5
+      },
+      {
+        "clean": 189.3,
+        "clean_opt": 248.9,
+        "edit": 153.2
+      }
+    ],
+    "rattle-source": [
+      {
+        "clean": 1101.6,
+        "clean_opt": 1708.5,
+        "edit": 5.6
+      },
+      {
+        "clean": 1324.2,
+        "clean_opt": 1549.9,
+        "edit": 8.3
+      },
+      {
+        "clean": 1388.1,
+        "clean_opt": 1418.0,
+        "edit": 8.1
+      },
+      {
+        "clean": 1366.6,
+        "clean_opt": 1395.4,
+        "edit": 5.2
+      },
+      {
+        "clean": 943.6,
+        "clean_opt": 1108.4,
+        "edit": 5.3
+      }
+    ],
+    "rattle-prebuilt": [
+      {
+        "clean": 32.5,
+        "clean_opt": 263.5,
+        "edit": 5.7
+      },
+      {
+        "clean": 31.9,
+        "clean_opt": 235.2,
+        "edit": 4.9
+      },
+      {
+        "clean": 48.2,
+        "clean_opt": 296.4,
+        "edit": 4.2
+      },
+      {
+        "clean": 37.5,
+        "clean_opt": 244.9,
+        "edit": 5.9
+      },
+      {
+        "clean": 27.8,
+        "clean_opt": 180.6,
+        "edit": 3.8
+      }
+    ],
+    "outputs": {
+      "0": [
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250"
+      ],
+      "1": [
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250"
+      ],
+      "2": [
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250"
+      ],
+      "3": [
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250"
+      ],
+      "4": [
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250",
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\n250"
+      ]
+    },
+    "medians": {
+      "rust": {
+        "clean": 168.7,
+        "clean_opt": 246.3,
+        "edit": 153.2
+      },
+      "rattle-source": {
+        "clean": 1324.2,
+        "clean_opt": 1418.0,
+        "edit": 5.6
+      },
+      "rattle-prebuilt": {
+        "clean": 32.5,
+        "clean_opt": 244.9,
+        "edit": 4.9
+      }
+    }
+  },
+  "large": {
+    "rust": [
+      {
+        "clean": 1056.5,
+        "clean_opt": 22370.6,
+        "edit": 702.8
+      },
+      {
+        "clean": 1026.3,
+        "clean_opt": 20616.6,
+        "edit": 726.4
+      },
+      {
+        "clean": 1739.0,
+        "clean_opt": 27414.4,
+        "edit": 872.9
+      },
+      {
+        "clean": 1124.9,
+        "clean_opt": 21691.3,
+        "edit": 707.2
+      },
+      {
+        "clean": 1116.6,
+        "clean_opt": 20639.0,
+        "edit": 772.7
+      }
+    ],
+    "rattle-source": [
+      {
+        "clean": 1837.3,
+        "clean_opt": 1409.9,
+        "edit": 32.9
+      },
+      {
+        "clean": 1760.1,
+        "clean_opt": 2231.1,
+        "edit": 31.3
+      },
+      {
+        "clean": 1414.8,
+        "clean_opt": 1675.5,
+        "edit": 36.0
+      },
+      {
+        "clean": 1231.3,
+        "clean_opt": 1868.3,
+        "edit": 33.4
+      },
+      {
+        "clean": 1350.0,
+        "clean_opt": 1472.5,
+        "edit": 37.6
+      }
+    ],
+    "rattle-prebuilt": [
+      {
+        "clean": 107.3,
+        "clean_opt": 528.4,
+        "edit": 26.1
+      },
+      {
+        "clean": 136.6,
+        "clean_opt": 657.9,
+        "edit": 36.7
+      },
+      {
+        "clean": 189.6,
+        "clean_opt": 559.5,
+        "edit": 26.3
+      },
+      {
+        "clean": 133.1,
+        "clean_opt": 507.3,
+        "edit": 28.8
+      },
+      {
+        "clean": 130.4,
+        "clean_opt": 551.7,
+        "edit": 35.4
+      }
+    ],
+    "outputs": {
+      "0": [
+        "9081731986688384639",
+        "9081731986688384639",
+        "8435561342415339439"
+      ],
+      "1": [
+        "13609059896172357641",
+        "13609059896172357641",
+        "4770021181716570975"
+      ],
+      "2": [
+        "14726612952069648473",
+        "14726612952069648473",
+        "10079186701713920155"
+      ],
+      "3": [
+        "876204899428356824",
+        "876204899428356824",
+        "2096051263528238302"
+      ],
+      "4": [
+        "1850460940421679080",
+        "1850460940421679080",
+        "1682751832492213880"
+      ]
+    },
+    "medians": {
+      "rust": {
+        "clean": 1116.6,
+        "clean_opt": 21691.3,
+        "edit": 726.4
+      },
+      "rattle-source": {
+        "clean": 1414.8,
+        "clean_opt": 1675.5,
+        "edit": 33.4
+      },
+      "rattle-prebuilt": {
+        "clean": 133.1,
+        "clean_opt": 551.7,
+        "edit": 28.8
+      }
+    }
+  }
+}
