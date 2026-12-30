@@ -78,19 +78,19 @@ dictionary table given caller e = match e with
     | None -> Err ("no dictionary " ++ showNat (argument + 1))
     | Some id -> match nth given argument with
       | None -> Err ("no dictionary " ++ showNat (argument + 1))
-      | Some (Predicate class _ _) -> project table id class path
+      | Some (Predicate cls _ _) -> project table id cls path
 
 project : Table -> Nat -> Text -> List Nat -> Result Text Nat
-project (Table checked byId byKey classes methods) id class path = match path with
+project (Table checked byId byKey classes methods) id cls path = match path with
   | Nil -> Ok id
   | Cons slot rest -> match mapGet byId id with
     | None -> Err ("no instance " ++ showNat id)
-    | Some (Dictionary _ _ head _ _ _ _) -> match mapGet classes class with
-      | None -> Err ("unknown class " ++ class)
+    | Some (Dictionary _ _ head _ _ _ _) -> match mapGet classes cls with
+      | None -> Err ("unknown cls " ++ cls)
       | Some (ClassInfo _ supers _) -> match nth supers slot with
-        | None -> Err (class ++ " has no superclass " ++ showNat slot)
+        | None -> Err (cls ++ " has no superclass " ++ showNat slot)
         | Some super -> match mapGet byKey (dictionaryKey super head) with
-          | None -> Err ("no instance " ++ dictionaryKey super head ++ " under " ++ dictionaryKey class head)
+          | None -> Err ("no instance " ++ dictionaryKey super head ++ " under " ++ dictionaryKey cls head)
           | Some (Dictionary next _ _ _ _ _ _) -> project (Table checked byId byKey classes methods) next super rest
 
 -- The evidence comes last first, so the instances come out in the order of the constraints.
@@ -105,13 +105,13 @@ choices table given caller es out = match es with
 target : Table -> Text -> List Nat -> Result Text Want
 target (Table _ byId _ _ methods) name ids = match mapGet methods name with
   | None -> Ok (Want name ids)
-  | Some class -> match ids with
+  | Some cls -> match ids with
     | Nil -> Err (name ++ " has no dictionary")
     | Cons id rest -> match mapGet byId id with
       | None -> Err ("no instance " ++ showNat id)
       | Some (Dictionary _ own head _ _ _ _) -> (
-        if own == class then Ok (Want (dictionaryKey class head ++ "." ++ name) rest)
-        else Err (name ++ " needs " ++ class ++ ", given " ++ own))
+        if own == cls then Ok (Want (dictionaryKey cls head ++ "." ++ name) rest)
+        else Err (name ++ " needs " ++ cls ++ ", given " ++ own))
 
 keyOf : List Nat -> Text -> Text
 keyOf ids out = match ids with
@@ -144,13 +144,13 @@ fits (Table checked byId byKey classes methods) name given ids i = match given w
   | Nil -> match ids with
     | Nil -> Ok ()
     | Cons _ _ -> Err (name ++ " is given too many dictionaries")
-  | Cons (Predicate class _ _) rest -> match ids with
+  | Cons (Predicate cls _ _) rest -> match ids with
     | Nil -> Err (name ++ " is given too few dictionaries")
     | Cons id more -> match mapGet byId id with
       | None -> Err ("no instance " ++ showNat id)
       | Some (Dictionary _ own head _ _ _ _) -> (
-        if own == class then fits (Table checked byId byKey classes methods) name rest more (i + 1)
-        else Err (name ++ ": dictionary " ++ showNat i ++ " is " ++ dictionaryKey own head ++ ", wanted " ++ class))
+        if own == cls then fits (Table checked byId byKey classes methods) name rest more (i + 1)
+        else Err (name ++ ": dictionary " ++ showNat i ++ " is " ++ dictionaryKey own head ++ ", wanted " ++ cls))
 
 -- A body is resolved once however many instances it is used with.
 bodyOf : Text -> Checked -> Map Text Body -> Result Text Body
