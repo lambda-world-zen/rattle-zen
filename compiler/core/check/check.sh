@@ -40,6 +40,9 @@ cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz
 limited() { env -i /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
 start=$SECONDS
 for ((p = 0; p < parts; p++)); do limited 240 "$work/core" "$work/in/$p" "$work/gaucho/$p" > "$work/said.$p" & done; wait
+# A type not known is shown as ? and a serial number, which depends on how each checker numbers its unknowns.
+{ grep -rlE '^(captures )?refused .*\?[0-9]' "$work/rust" "$work/gaucho" || true; } | while read -r f; do sed -i '' -E '/^(captures )?refused /s/\?[0-9]+/?n/g' "$f"; echo "$f" >> "$work/numbered"; done
+[[ ! -f $work/numbered ]] || echo "$(grep -c "^$work/rust" "$work/numbered") refusals compared without the number of an unknown type"
 if ! diff -r "$work/rust" "$work/gaucho" > "$work/diff"; then
   echo "FAIL: $(diff -rq "$work/rust" "$work/gaucho" | wc -l) files differ after $((SECONDS - start)) s"; cat "$work"/said.*
   cd "$work"; diff -rq rust gaucho | awk '{print $2}' | head -30 | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
