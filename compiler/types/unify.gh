@@ -59,9 +59,7 @@ sharedTail state a b = match rowEnd state a with
 
 exchange : Solution -> Text -> Text -> TypeTerm -> TypeTerm -> Bool
 exchange state x y a b =
-  if x == y then False
-  else if tracked x then (if tracked y then (if sharedTail state a b then False else True) else False)
-  else False
+  if x == y then False else if tracked x then (if tracked y then (if sharedTail state a b then False else True) else False) else False
 
 solve : Solution -> TypeTerm -> TypeTerm -> Option Solution
 solve state a b = loop state (Cons (Equal a b) Nil)
@@ -99,7 +97,10 @@ applied state f u g v rest =
   let normal = Cons (Equal u v) (Cons (Equal f g) rest)
   match f with
     | Con x -> match g with
-      | Con y -> if exchange state x y u v then (match newMeta state with
-        | Fresh next tail -> loop next (Cons (Equal v (Apply f tail)) (Cons (Equal u (Apply g tail)) rest))) else loop state normal
+      | Con y -> if exchange state x y u v then swapRows state f u g v rest else loop state normal
       | _ -> loop state normal
     | _ -> loop state normal
+
+swapRows : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> List Equation -> Option Solution
+swapRows state f u g v rest = match newMeta state with
+  | Fresh next tail -> loop next (Cons (Equal v (Apply f tail)) (Cons (Equal u (Apply g tail)) rest))
