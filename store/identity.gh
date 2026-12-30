@@ -1,0 +1,61 @@
+export (Identity(..), identify, identifyOne, identifyData)
+import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty)
+import syntax.token (Refusal(..))
+import types.check (checkUnit)
+import types.groups (groups, listed)
+import store.identityBody (Part(..))
+import store.identityGroup (Context(..), MemberId(..), identifyGroup)
+import store.linked (Function(..), Target(..), link)
+import store.data (Types, dataObject, DataIds(..), dataIds, header, eight)
+import std.digest (sha256)
+
+data Identity = Identity Text Text Bytes
+
+signatures : List Decl -> Map Text Ty -> Map Text Ty
+signatures Nil acc = acc
+signatures (Cons (DSig name (Scheme _ t) _) rest) acc = signatures rest (mapPut acc name t)
+signatures (Cons _ rest) acc = signatures rest acc
+
+edges : List Part -> Array Nat -> Array Nat
+edges Nil out = out
+edges (Cons (Use i _) rest) out = edges rest (arrayPush out i)
+edges (Cons _ rest) out = edges rest out
+
+graph : List Function -> Array (Array Nat) -> Array (Array Nat)
+graph Nil out = out
+graph (Cons (Function _ _ _ parts) rest) out = graph rest (arrayPush out (edges (listed parts) arrayEmpty))
+
+encode : Context -> List (Array Nat) -> Map Nat MemberId -> Result Text (Map Nat MemberId)
+encode ctx Nil done = Ok done
+encode ctx (Cons members rest) done = match identifyGroup ctx done members with
+  | Err why -> Err why
+  | Ok more -> encode ctx rest more
+
+-- Keep specialisations in link order. Methods participate in hashing
+-- but only named definitions are exposed as standalone roots.
+roots : List Function -> Nat -> Map Nat MemberId -> List Identity -> Result Text (List Identity)
+roots Nil i done out = Ok (reversed out)
+roots (Cons (Function (MethodOf _ _) _ _ _) rest) i done out = roots rest (i + 1) done out
+roots (Cons (Function (Definition name) _ _ _) rest) i done out = match mapGet done i with
+  | None -> Err "root not identified"
+  | Some (MemberId group _ pos) -> let b = bytesConcat (header "gaucho-generic-v3") (bytesConcat group (eight pos)) in roots rest (i + 1) done (Cons (Identity name (sha256 b) b) out)
+
+identify : Set Nat -> Set Nat -> List Decl -> Result Text (List Identity)
+identify std unsigned ds = match checkUnit std unsigned ds with
+  | Err (Refusal _ why) -> Err why
+  | Ok unit -> match dataIds ds with
+    | Err why -> Err why
+    | Ok (DataIds ids ctors) -> match link ctors unit with
+      | Err why -> Err why
+      | Ok fs -> let ordered = listed fs in match encode (Context ds ids (signatures ds mapEmpty) fs) (groups (graph ordered arrayEmpty)) mapEmpty with
+        | Err why -> Err why
+        | Ok done -> roots ordered 0 done Nil
+
+identifyOne : List Identity -> Text -> Result Text Identity
+identifyOne Nil name = Err (name ++ " is not reachable from main")
+identifyOne (Cons (Identity n h b) rest) name = if n == name then Ok (Identity n h b) else identifyOne rest name
+
+identifyData : Types -> Text -> Result Text Identity
+identifyData types name = match dataObject types name with
+  | Err why -> Err why
+  | Ok b -> Ok (Identity name (sha256 b) b)
