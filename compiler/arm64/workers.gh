@@ -112,12 +112,15 @@ build f names out = match names with
     | Err e -> Err e
     | Ok routine -> build f rest (Cons (Named name routine) out)
 
+bindings : Frame -> Result Text (List Named)
+bindings f =
+  let timers = Cons "_clockNs" (Cons "_parkerNew" (Cons "_parkerWake" (Cons "_parkerWait" Nil)))
+  let threads = Cons "_threadStart" (Cons "_gh_worker_entry" (Cons "_threadWait" (Cons "_threadYield" timers)))
+  let locks = Cons "_lockNew" (Cons "_lockTry" (Cons "_lockTake" (Cons "_lockGive" threads)))
+  let slots = Cons "_slotNew" (Cons "_slotGet" (Cons "_slotSet" (Cons "_slotSwap" locks)))
+  build f (Cons "_atomNew" slots) atomicRoutines
+
 workerRoutines : Result Text (List Named)
 workerRoutines = match frame 3 2 with
   | Err e -> Err e
-  | Ok f ->
-    let timers = Cons "_clockNs" (Cons "_parkerNew" (Cons "_parkerWake" (Cons "_parkerWait" Nil)))
-    let threads = Cons "_threadStart" (Cons "_gh_worker_entry" (Cons "_threadWait" (Cons "_threadYield" timers)))
-    let locks = Cons "_lockNew" (Cons "_lockTry" (Cons "_lockTake" (Cons "_lockGive" threads)))
-    let slots = Cons "_slotNew" (Cons "_slotGet" (Cons "_slotSet" (Cons "_slotSwap" locks)))
-    build f (Cons "_atomNew" slots) atomicRoutines
+  | Ok f -> bindings f
