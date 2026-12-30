@@ -1,0 +1,205 @@
+-- Exact Gaucho sources from a pinned commit and tree, offline. Both are full ids, never refs or prefixes, and the
+-- commit must name exactly that tree. Nothing is checked out and the work tree is never read.
+export (Pinned(..), openPinned, sourcesOf, sourceOf, sourcedFrom)
+import std.digest (isHex)
+import store.bytes (hexOf)
+import store.manifest (Dep(..), Manifest(..), Sourced(..))
+import store.repository (Repository(..), openRepository, readObject)
+import store.text (Halves(..), dropped, halves, starts)
+import syntax.chars (code)
+import syntax.tree (List(..), reversed)
+
+-- A repository and the tree its pinned commit has.
+data Pinned = Pinned Repository Text
+
+-- Mode, name and id.
+data Item = Item Text Text Text
+
+fullId : Text -> Text -> Result Text Text
+fullId what id = (
+  let good = if textByteLength id == 40 then isHex id else False in
+  if good then Ok id
+  else Err ("invalid " ++ what ++ " \"" ++ id ++ "\": give the full 40-digit lowercase SHA-1, not a ref or prefix"))
+
+-- `path` is the repository from the lent folder, whose full path is `root`. It may not lead out of that folder.
+openPinned : Files -> Process -> Text -> Text -> Text -> Text ->{Files, Process} Result Text Pinned
+openPinned files process root path commit tree = match fullId "commit" commit with
+  | Err e -> Err e
+  | Ok c -> match fullId "tree" tree with
+    | Err e -> Err e
+    | Ok t -> match inside path with
+      | None -> Err (path ++ " is outside the folder lent to this program")
+      | Some folder -> match openRepository files process root folder path with
+        | Err e -> Err e
+        | Ok repository -> match readObject process repository commit "commit" with
+          | Err e -> Err e
+          | Ok body -> match treeOf body with
+            | None -> Err ("malformed commit " ++ commit)
+            | Some has -> (
+              if has == tree then Ok (Pinned repository tree)
+              else Err ("wrong tree: commit " ++ commit ++ " has tree " ++ has ++ ", not " ++ tree))
+
+treeOf : Bytes -> Option Text
+treeOf body = match textBetween body 0 (stopAt body 10 0) with
+  | None -> None
+  | Some line -> dropped line "tree "
+
+textBetween : Bytes -> Nat -> Nat -> Option Text
+textBetween b from to = match bytesSlice b from to with
+  | None -> None
+  | Some s -> match textFromBytes s with
+    | Err e -> None
+    | Ok t -> Some t
+
+-- Where a byte next stands, or the end.
+stopAt : Bytes -> Nat -> Nat -> Nat
+stopAt b c i = if i < bytesLength b then (if code b i == c then i else stopAt b c (i + 1)) else i
+
+-- The path without "." and "..", None when it leads out.
+inside : Text -> Option Text
+inside path = match dropped path "/" with
+  | Some rest -> None
+  | None -> steps (split path) Nil
+
+split : Text -> List Text
+split path = match halves path "/" with
+  | None -> Cons path Nil
+  | Some (Halves first rest) -> Cons first (split rest)
+
+steps : List Text -> List Text -> Option Text
+steps parts kept = match parts with
+  | Nil -> Some (joined (reversed kept))
+  | Cons ("" | ".") rest -> steps rest kept
+  | Cons ".." rest -> (match kept with
+    | Nil -> None
+    | Cons last before -> steps rest before)
+  | Cons part rest -> steps rest (Cons part kept)
+
+joined : List Text -> Text
+joined parts = match parts with
+  | Nil -> "."
+  | Cons part Nil -> part
+  | Cons part rest -> part ++ "/" ++ joined rest
+
+items : Bytes -> Text -> Nat -> List Item -> Result Text (List Item)
+items b id at out = (
+  if at < bytesLength b then (
+    let space = stopAt b 32 at in
+    let zero = stopAt b 0 space in
+    if space == bytesLength b then Err ("malformed tree " ++ id)
+    else if bytesLength b < zero + 21 then Err ("malformed tree " ++ id)
+    else match textBetween b (space + 1) zero with
+      | None -> Err ("tree " ++ id ++ " has a name that is not UTF-8")
+      | Some name -> match textBetween b at space with
+        | None -> Err ("malformed tree " ++ id)
+        | Some mode -> match bytesSlice b (zero + 1) (zero + 21) with
+          | None -> Err ("malformed tree " ++ id)
+          | Some raw -> items b id (zero + 21) (Cons (Item mode name (hexOf raw)) out))
+  else Ok (reversed out))
+
+itemsOf : Process -> Repository -> Text ->{Process} Result Text (List Item)
+itemsOf process repository tree = match readObject process repository tree "tree" with
+  | Err e -> Err e
+  | Ok body -> items body tree 0 Nil
+
+isSource : Text -> Bool
+isSource path = let n = textByteLength path in if n < 3 then False else (match textSlice path (n - 3) n with
+  | Some ".gh" -> True
+  | _ -> False)
+
+data Sort = AFolder | AFile | ALink | Unknown
+
+sortOf : Text -> Sort
+sortOf mode = match mode with
+  | "40000" -> AFolder
+  | "100644" | "100755" -> AFile
+  | "120000" | "160000" -> ALink
+  | _ -> Unknown
+
+-- Every .gh file of the tree, put before `out` under the alias.
+sourcesOf : Process -> Pinned -> Text -> Sourced ->{Process} Result Text Sourced
+sourcesOf process pinned alias out = match pinned with
+  | Pinned repository tree -> walked process repository alias tree "" out
+
+walked : Process -> Repository -> Text -> Text -> Text -> Sourced ->{Process} Result Text Sourced
+walked process repository alias tree prefix out = match itemsOf process repository tree with
+  | Err e -> Err e
+  | Ok found -> each process repository alias prefix found out
+
+each : Process -> Repository -> Text -> Text -> List Item -> Sourced ->{Process} Result Text Sourced
+each process repository alias prefix found out = match found with
+  | Nil -> Ok out
+  | Cons (Item mode name id) rest -> let path = prefix ++ name in match sortOf mode with
+    | AFolder -> (match walked process repository alias id (path ++ "/") out with
+      | Err e -> Err e
+      | Ok more -> each process repository alias prefix rest more)
+    | AFile -> (
+      if isSource path then (match readObject process repository id "blob" with
+        | Err e -> Err e
+        | Ok bytes -> match textFromBytes bytes with
+          | Err e -> Err (path ++ " is not UTF-8")
+          | Ok text -> each process repository alias prefix rest (Sourced alias path text out))
+      else each process repository alias prefix rest out)
+    | ALink -> if isSource path then Err (linked path) else each process repository alias prefix rest out
+    | Unknown -> each process repository alias prefix rest out
+
+linked : Text -> Text
+linked path = path ++ " is a link or submodule, not a source file"
+
+-- The committed bytes of one .gh file.
+sourceOf : Process -> Pinned -> Text ->{Process} Result Text Bytes
+sourceOf process pinned path = match pinned with
+  | Pinned repository tree -> (
+    if isSource path then (
+      let parts = split path in
+      if allSteps parts then stepped process repository tree path tree parts
+      else Err ("invalid path \"" ++ path ++ "\""))
+    else Err (path ++ " is not a Gaucho source (.gh)"))
+
+allSteps : List Text -> Bool
+allSteps parts = match parts with
+  | Nil -> True
+  | Cons ("" | "." | "..") rest -> False
+  | Cons part rest -> allSteps rest
+
+stepped : Process -> Repository -> Text -> Text -> Text -> List Text ->{Process} Result Text Bytes
+stepped process repository top path tree parts = match itemsOf process repository tree with
+  | Err e -> Err e
+  | Ok found -> match parts with
+    | Nil -> Err (untracked path top)
+    | Cons part rest -> match itemNamed found part with
+      | None -> Err (untracked path top)
+      | Some (Item mode name id) -> match rest with
+        | Nil -> (match sortOf mode with
+          | AFile -> readObject process repository id "blob"
+          | _ -> Err (linked path))
+        | Cons next more -> match sortOf mode with
+          | AFolder -> stepped process repository top path id rest
+          | _ -> Err (untracked path top)
+
+untracked : Text -> Text -> Text
+untracked path tree = path ++ " is not tracked in tree " ++ tree
+
+itemNamed : List Item -> Text -> Option Item
+itemNamed found name = match found with
+  | Nil -> None
+  | Cons (Item mode its id) rest -> if its == name then Some (Item mode its id) else itemNamed rest name
+
+-- Every source a package file depends on, each repository found from the folder the package file is in.
+sourcedFrom : Files -> Process -> Text -> Text -> Manifest ->{Files, Process} Result Text Sourced
+sourcedFrom files process root folder manifest = match manifest with
+  | Manifest name version deps -> depsFrom files process root folder deps (mapKeys deps) 0 NoSources
+
+depsFrom : Files -> Process -> Text -> Text -> Map Text Dep -> Array Text -> Nat -> Sourced ->{Files, Process} Result Text Sourced
+depsFrom files process root folder deps aliases i out = match arrayAt aliases i with
+  | None -> Ok out
+  | Some alias -> match mapGet deps alias with
+    | None -> Ok out
+    | Some (Dep git commit tree) -> match openPinned files process root (beside folder git) commit tree with
+      | Err e -> Err e
+      | Ok pinned -> match sourcesOf process pinned alias out with
+        | Err e -> Err e
+        | Ok more -> depsFrom files process root folder deps aliases (i + 1) more
+
+beside : Text -> Text -> Text
+beside folder git = if folder == "" then git else if starts git "/" then git else folder ++ "/" ++ git

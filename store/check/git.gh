@@ -1,0 +1,62 @@
+-- Reads the repositories git.py made. The first row of `plan` is the full path of the lent folder; each other row is
+-- list, cat or lock, then what it takes, with tabs between. Writes each answer, or why not, under the row's number.
+import store.bytes (hexOf)
+import store.git (Pinned(..), openPinned, sourcesOf, sourceOf, sourcedFrom)
+import store.manifest (Sourced(..), manifestOf, sourceLock, blobId)
+import store.text (Halves(..), halves, lines)
+import syntax.tree (List(..))
+
+read : Files -> Text ->{Files} Text
+read files name = match readFile files Source name 60000000 with
+  | Err e -> ""
+  | Ok t -> t
+
+cells : Text -> List Text
+cells row = match halves row "\t" with
+  | None -> Cons row Nil
+  | Some (Halves cell rest) -> Cons cell (cells rest)
+
+listed : Sourced -> Text -> Text
+listed found out = match found with
+  | NoSources -> out
+  | Sourced alias path text rest -> listed rest (blobId text ++ " " ++ showNat (textByteLength text) ++ " " ++ path ++ "\n" ++ out)
+
+answer : Files -> Process -> Text -> List Text ->{Files, Process} Result Text Text
+answer files process root row = match row with
+  | Cons "list" (Cons repo (Cons commit (Cons tree Nil))) -> (match openPinned files process root repo commit tree with
+    | Err e -> Err e
+    | Ok pinned -> match sourcesOf process pinned "it" NoSources with
+      | Err e -> Err e
+      | Ok found -> Ok (listed found ""))
+  | Cons "cat" (Cons repo (Cons commit (Cons tree (Cons path Nil)))) -> (match openPinned files process root repo commit tree with
+    | Err e -> Err e
+    | Ok pinned -> match sourceOf process pinned path with
+      | Err e -> Err e
+      | Ok bytes -> Ok (hexOf bytes))
+  | Cons "lock" (Cons folder Nil) -> (match manifestOf (read files (folder ++ "/gaucho.toml")) with
+    | Err e -> Err e
+    | Ok manifest -> match sourcedFrom files process root folder manifest with
+      | Err e -> Err e
+      | Ok found -> Ok (sourceLock manifest found))
+  | _ -> Err "not a row"
+
+each : Files -> Process -> Text -> List Text -> Nat ->{Files, Process} Nat
+each files process root plan n = match plan with
+  | Nil -> n
+  | Cons row rest -> (
+    let said = (match answer files process root (cells row) with
+      | Err e -> "refused " ++ e
+      | Ok t -> "ok\n" ++ t) in
+    match writeFile files (showNat n) said with
+      | Err e -> n
+      | Ok u -> each files process root rest (n + 1))
+
+every : Files -> Process ->{Files, Process} Nat
+every files process = match lines (read files "plan") with
+  | Nil -> 0
+  | Cons root rest -> each files process root rest 0
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> withProcess (\process -> every files process)) with
+  | Ok (Ok n) -> print (showNat n ++ " rows")
+  | _ -> print "nothing was lent"
