@@ -25,9 +25,9 @@ locate files index f line col = match files with
 row : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Place
 row b f library line col i =
   let e = lineEnd b (bytesLength b) i
-  if line == 1 then column b f library col i e
+  (if line == 1 then column b f library col i e
   else if e == bytesLength b then ByteRange f library e 0
-  else row b f library (line - 1) col (nextLine b e)
+  else row b f library (line - 1) col (nextLine b e))
 
 column : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Place
 column b f library col i e = (
