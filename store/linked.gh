@@ -83,14 +83,13 @@ target index name args saved node = match index with
         | None -> Err "missing method instance"
         | Some key -> match mapGet ds key with
           | None -> Err ("unknown instance " ++ key)
-          | Some (Dictionary _ owner _ _ _ _ _) -> if owner == cls then match mapGet classes cls with
+          | Some (Dictionary _ owner _ _ _ _ _) -> if (if owner == cls then False else True) then Err ("wrong class for " ++ name) else match mapGet classes cls with
             | None -> Err "missing class"
             | Some (ClassInfo _ _ members) -> match slot members name 0 with
               | None -> Err "member not in class"
               | Some i -> match arguments index args rest arrayEmpty with
                 | Err why -> Err why
                 | Ok tuple -> Ok (Entry (key ++ "." ++ name) (MethodOf key i) tuple)
-            else Err ("wrong class for " ++ name)
 
 entryKey : Text -> Array Text -> Nat -> Text
 entryKey name args i = match arrayAt args i with
