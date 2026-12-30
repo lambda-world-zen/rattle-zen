@@ -1,0 +1,95 @@
+export (desugar)
+import syntax.tree (List(..), reversed, Decl(..), Def(..), Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.patterns (Index(..), patternIndex)
+import types.decision (Emitted(..), Action(..), decisionTree)
+import types.normalize (normalize)
+import types.rows (rowsOf)
+import types.matchplan (Parameters(..), parameters, simpleFields)
+
+data Run = Run (List Def) (List Decl)
+data Grouped = Grouped Def Nat
+data Pass = Pass (List Decl) Nat
+
+-- Only adjacent clauses combine. A signature in between ends a run.
+takeRun : Text -> List Decl -> List Def -> Run
+takeRun name items acc = match items with
+  | Cons (DDef (Def other pats body at)) rest -> if name == other then takeRun name rest (Cons (Def other pats body at) acc) else Run (reversed acc) items
+  | _ -> Run (reversed acc) items
+
+width : List Pat -> Nat -> Nat
+width Nil n = n
+width (Cons _ rest) n = width rest (n + 1)
+
+sameWidth : Text -> Nat -> List Def -> Result Refusal Unit
+sameWidth name count Nil = Ok ()
+sameWidth name count (Cons (Def _ ps _ at) rest) = if width ps 0 == count then sameWidth name count rest else Err (Refusal at ("every clause of " ++ name ++ " takes " ++ showNat count ++ " parameter(s)"))
+
+binders : List Text -> At -> List Pat -> List Pat
+binders Nil at acc = reversed acc
+binders (Cons name rest) at acc = binders rest at (Cons (Pat at (PVar name)) acc)
+
+combine : Index -> Text -> At -> List Pat -> List Def -> Nat -> List (List Pat) -> List Action -> Result Refusal Grouped
+combine ix name at ps (Cons (Def _ pats body _) rest) n patterns actions = match normalize ix body n with
+  | Err e -> Err e
+  | Ok (Emitted b k) -> combine ix name at ps rest k (Cons pats patterns) (Cons (Action None b) actions)
+combine ix name at ps Nil n patterns actions =
+  let label = match actions with
+    | Cons _ Nil -> "this clause does"
+    | _ -> "these clauses do"
+  match rowsOf ix (reversed patterns) Nil at label (Some name) with
+    | Err e -> Err e
+    | Ok rows -> match parameters ps n Nil with
+      | Parameters names k -> match decisionTree ix rows names (reversed actions) at k with
+        | Err e -> Err e
+        | Ok (Emitted b j) -> Ok (Grouped (Def name (binders names at Nil) b at) j)
+
+group : Index -> Def -> List Def -> Nat -> Result Refusal Grouped
+group ix (Def name ps body at) rest n = match sameWidth name (width ps 0) rest with
+  | Err e -> Err e
+  | Ok _ -> groupChecked ix name ps body at rest n
+
+groupChecked ix name ps body at rest n =
+  let simple = match rest with
+    | Nil -> simpleFields ps
+    | _ -> False
+  if simple then plain ix name ps body at n else combine ix name at ps (Cons (Def name ps body at) rest) n Nil Nil
+
+plain ix name ps body at n = match normalize ix body n with
+  | Err e -> Err e
+  | Ok (Emitted b k) -> Ok (Grouped (Def name ps b at) k)
+
+top : Index -> List Decl -> Nat -> List Decl -> Result Refusal Pass
+top ix Nil n acc = Ok (Pass (reversed acc) n)
+top ix (Cons d rest) n acc = match d with
+  | DDef (Def name ps body at) -> match takeRun name rest Nil with
+    | Run more tail -> match group ix (Def name ps body at) more n with
+      | Err e -> Err e
+      | Ok (Grouped def k) -> top ix tail k (Cons (DDef def) acc)
+  | _ -> top ix rest n (Cons d acc)
+
+asDecls : List Def -> List Decl -> List Decl
+asDecls Nil acc = reversed acc
+asDecls (Cons d rest) acc = asDecls rest (Cons (DDef d) acc)
+
+asDefs : List Decl -> List Def -> List Def
+asDefs Nil acc = reversed acc
+asDefs (Cons (DDef d) rest) acc = asDefs rest (Cons d acc)
+asDefs (Cons _ rest) acc = asDefs rest acc
+
+-- Instance methods follow all top-level bodies in the seed's diagnostic
+-- order and share their supply of fresh pattern variables.
+members : Index -> List Decl -> Nat -> List Decl -> Result Refusal (List Decl)
+members ix Nil n acc = Ok (reversed acc)
+members ix (Cons d rest) n acc = match d with
+  | DInstance name args defs at -> match top ix (asDecls defs Nil) n Nil with
+    | Err e -> Err e
+    | Ok (Pass ds k) -> members ix rest k (Cons (DInstance name args (asDefs ds Nil) at) acc)
+  | _ -> members ix rest n (Cons d acc)
+
+desugar : List Decl -> Result Refusal (List Decl)
+desugar source =
+  let ix = patternIndex source
+  match top ix source 0 Nil with
+    | Err e -> Err e
+    | Ok (Pass ds n) -> members ix ds n Nil
