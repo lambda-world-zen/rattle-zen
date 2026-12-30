@@ -1,0 +1,50 @@
+export (usesLocal, closedLambda)
+import syntax.tree (Expr(..), Form(..), Arm(..), List(..), Pat(..), PatForm(..))
+
+-- Remove shadowed names only for the subtree in which they bind.
+hide : Set Text -> Pat -> Set Text
+hide names (Pat _ p) = match p with
+  | PVar n -> setCut names n
+  | PCon _ fs -> hideAll names fs
+  | PAs n sub -> hide (setCut names n) sub
+  | POr (Cons first _) -> hide names first
+  | _ -> names
+
+hideAll : Set Text -> List Pat -> Set Text
+hideAll names ps = match ps with
+  | Nil -> names
+  | Cons p rest -> hideAll (hide names p) rest
+
+anyUse : Set Text -> List Expr -> Bool
+anyUse names es = match es with
+  | Nil -> False
+  | Cons e rest -> if usesLocal names e then True else anyUse names rest
+
+armUse : Set Text -> List (Arm Expr) -> Bool
+armUse names arms = match arms with
+  | Nil -> False
+  | Cons (Arm p guard body) rest -> if inArm (hide names p) guard body then True else armUse names rest
+
+inArm : Set Text -> Option Expr -> Expr -> Bool
+inArm names guard body = match guard with
+  | None -> usesLocal names body
+  | Some g -> if usesLocal names g then True else usesLocal names body
+
+usesLocal : Set Text -> Expr -> Bool
+usesLocal names (Expr _ form) = match form with
+  | EVar n -> setHas names n
+  | EApp h args -> if usesLocal names h then True else anyUse names args
+  | ELam n b -> usesLocal (setCut names n) b
+  | EPLam ps b -> usesLocal (hideAll names ps) b
+  | ELet n v b -> if usesLocal names v then True else usesLocal (setCut names n) b
+  | EPLet p v b -> if usesLocal names v then True else usesLocal (hide names p) b
+  | ESeq a b -> if usesLocal names a then True else usesLocal names b
+  | EOp _ a b -> if usesLocal names a then True else usesLocal names b
+  | EIf a b c -> if usesLocal names a then True else if usesLocal names b then True else usesLocal names c
+  | EMatch s arms -> if usesLocal names s then True else armUse names arms
+  | _ -> False
+
+closedLambda : Set Text -> Text -> Expr -> Bool
+closedLambda names name value = match value with
+  | Expr _ (ELam _ _) -> if name == "_" then False else if usesLocal names value then False else True
+  | _ -> False
