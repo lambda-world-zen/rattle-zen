@@ -1,0 +1,46 @@
+export (Constructor(..), findConstructor, Applied(..), applyConstructor, constructorType)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.unify (Solution(..), TypeTerm(..), functionType)
+import types.instantiate (Use(..), Bindings(..), freshen)
+import types.schemes (substituteArgs)
+
+-- Check reachability and field count in a pattern before allocating
+-- variables. Expressions also keep the substitution for storage checks.
+data Constructor = Constructor Text (List TypeTerm) (List TypeTerm)
+data Applied = Applied Solution TypeTerm (List TypeTerm) (Map Nat TypeTerm)
+
+findFields : Text -> Text -> List TypeTerm -> List Variant -> Option Constructor
+findFields name owner params vs = match vs with
+  | Nil -> None
+  | Cons (Variant key fields) rest -> if name == key then Some (Constructor owner params fields) else findFields name owner params rest
+
+findConstructor : DataTable -> Text -> Option Constructor
+findConstructor (DataTable _ _ _ families owners) name = match mapGet owners name with
+  | None -> None
+  | Some owner -> match mapGet families owner with
+    | None -> None
+    | Some (Family params variants) -> findFields name owner params variants
+
+resultType : TypeTerm -> List TypeTerm -> TypeTerm
+resultType t args = match args with
+  | Nil -> t
+  | Cons a rest -> resultType (Apply t a) rest
+
+applyConstructor : Solution -> Constructor -> Applied
+applyConstructor state (Constructor owner params fields) = match freshen state mapEmpty params with
+  | Bindings next bindings -> Applied next (resultType (Con owner) (substituteArgs bindings params)) (substituteArgs bindings fields) bindings
+
+arrows : TypeTerm -> List TypeTerm -> TypeTerm
+arrows t fields = match fields with
+  | Nil -> t
+  | Cons f rest -> arrows (functionType f t (Con "pure")) rest
+
+constructorType : DataTable -> Solution -> At -> Text -> Result Refusal Use
+constructorType table state at name = match findConstructor table name with
+  | None -> match name with
+    | "Files" | "Process" -> Err (Refusal at (name ++ " has no constructor: only with" ++ name ++ " lends one"))
+    | _ -> Err (Refusal at ("unknown constructor " ++ name))
+  | Some ctor -> match applyConstructor state ctor with
+    | Applied next t fields bindings -> Ok (Use next (arrows t (reversed fields)) Nil bindings)
