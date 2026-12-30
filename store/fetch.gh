@@ -1,0 +1,15 @@
+export (fetch)
+import store.data (header)
+import store.objects (Object(..), getObject, troubled)
+
+hasHeader : Bytes -> Bytes -> Bool
+hasHeader b h = match bytesSlice b 0 (bytesLength h) with
+  | None -> False
+  | Some p -> match bytesCompare p h with
+    | Equal -> True
+    | _ -> False
+
+fetch : Files -> Place -> Text -> Text ->{Files} Result Text Object
+fetch files place folder prefix = match getObject files place folder prefix with
+  | Err trouble -> Err (troubled trouble)
+  | Ok (Object id b) -> if hasHeader b (header "gaucho-generic-v3") then Ok (Object id b) else if hasHeader b (header "gaucho-data-v1") then Ok (Object id b) else Err ("unknown object kind #" ++ id)
