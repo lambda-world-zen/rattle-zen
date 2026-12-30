@@ -1,4 +1,4 @@
-export (Identity(..), identify, identifyOne, identifyData)
+export (Identity(..), identify, identifyOne, identifyData, fetch)
 import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty)
 import syntax.token (Refusal(..))
 import types.check (checkUnit)
@@ -7,6 +7,7 @@ import store.identityBody (Part(..))
 import store.identityGroup (Context(..), MemberId(..), identifyGroup)
 import store.linked (Function(..), Target(..), link)
 import store.data (Types, dataObject, DataIds(..), dataIds, header, eight)
+import store.objects (Object(..), getObject, troubled)
 import std.digest (sha256)
 
 data Identity = Identity Text Text Bytes
@@ -59,3 +60,15 @@ identifyData : Types -> Text -> Result Text Identity
 identifyData types name = match dataObject types name with
   | Err why -> Err why
   | Ok b -> Ok (Identity name (sha256 b) b)
+
+hasHeader : Bytes -> Bytes -> Bool
+hasHeader b h = match bytesSlice b 0 (bytesLength h) with
+  | None -> False
+  | Some p -> match bytesCompare p h with
+    | Equal -> True
+    | _ -> False
+
+fetch : Files -> Place -> Text -> Text ->{Files} Result Text Object
+fetch files place folder prefix = match getObject files place folder prefix with
+  | Err trouble -> Err (troubled trouble)
+  | Ok (Object id b) -> if hasHeader b (header "gaucho-generic-v3") then Ok (Object id b) else if hasHeader b (header "gaucho-data-v1") then Ok (Object id b) else Err ("unknown object kind #" ++ id)

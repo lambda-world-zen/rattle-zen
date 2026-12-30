@@ -76,11 +76,11 @@ start : Nat -> Writer
 start n = Writer (Writing (eight n) arrayEmpty mapEmpty) arrayEmpty mapEmpty
 
 keys : Map Nat Nat -> Group -> Nat -> List Keyed -> Result Text (List Keyed)
-keys class g i out = match mapGet class i with
+keys ranks g i out = match mapGet ranks i with
   | None -> Ok out
-  | Some r -> match nodes g class "Q" (Cons i Nil) (start r) with
+  | Some r -> match nodes g ranks "Q" (Cons i Nil) (start r) with
     | Err e -> Err e
-    | Ok b -> keys class g (i + 1) (Cons (Keyed b i) out)
+    | Ok b -> keys ranks g (i + 1) (Cons (Keyed b i) out)
 
 at : Map Nat Nat -> Nat -> Nat
 at table k = match mapGet table k with
@@ -126,7 +126,7 @@ numbered ks last next out = match ks with
       | Greater -> numbered rest (Some k) (next + 1) (mapPut out m next)
 
 refined : Group -> Map Nat Nat -> Nat -> Result Text Classes
-refined ms class count = match keys class ms 0 Nil with
+refined ms ranks count = match keys ranks ms 0 Nil with
   | Err e -> Err e
   | Ok ks -> match numbered (sorted ks) None 0 mapEmpty with
     | Classes next n -> if n == count then Ok (Classes next n) else refined ms next n
@@ -141,10 +141,10 @@ allZero i n out = if i == n then out else allZero (i + 1) n (mapPut out i 0)
 
 -- The members of class c, in their given order.
 tie : Map Nat Nat -> Nat -> Nat -> Nat -> List Nat -> List Nat
-tie class c i n out = if i == n then reversed out else tie class c (i + 1) n (if at class i == c then Cons i out else out)
+tie ranks c i n out = if i == n then reversed out else tie ranks c (i + 1) n (if at ranks i == c then Cons i out else out)
 
 ties : Map Nat Nat -> Nat -> Nat -> Nat -> List (List Nat) -> List (List Nat)
-ties class c count n out = if c == count then reversed out else ties class (c + 1) count n (Cons (tie class c 0 n Nil) out)
+ties ranks c count n out = if c == count then reversed out else ties ranks (c + 1) count n (Cons (tie ranks c 0 n Nil) out)
 
 -- n!, or 5041 once it passes 5040.
 capped : Nat -> Nat -> Nat
@@ -242,4 +242,4 @@ identifyGroup ctx done members =
   let g = Group ctx done members (positions (listed members) 0 mapEmpty)
   match refined g (allZero 0 n mapEmpty) 1 with
     | Err e -> Err e
-    | Ok (Classes class count) -> ordered g (ties class 0 count n Nil)
+    | Ok (Classes ranks count) -> ordered g (ties ranks 0 count n Nil)
