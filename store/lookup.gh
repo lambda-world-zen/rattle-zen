@@ -15,11 +15,11 @@ data Sources = Sources (Set Nat) (Set Nat) (Array Text)
 filesOf : List SourceFile -> Sources -> Sources
 filesOf files (Sources std infer names) = match files with
   | Nil -> Sources std infer names
-  | Cons (SourceFile path _ library) rest ->
+  | Cons (SourceFile path _ library) rest -> (
     let i = arrayLength names
     let n = bytesLength (textBytes path)
     let gh = if n < 3 then False else piece (textBytes path) (n - 3) n == ".gh"
-    filesOf rest (Sources (if library then setPut std i else std) (if gh then setPut infer i else infer) (arrayPush names path))
+    filesOf rest (Sources (if library then setPut std i else std) (if gh then setPut infer i else infer) (arrayPush names path)))
 
 reason : Array Text -> Refusal -> Text
 reason paths (Refusal (At file line col) why) = match arrayAt paths file with
