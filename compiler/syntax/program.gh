@@ -31,6 +31,11 @@ definesMain ts = match ts with
 signature : Tokens -> Tokens -> Tokens
 signature ts prev = match ts with
   | Done -> inOrder Done prev
+  -- The body is already indented under the signature: it is main's block as written.
+  | Next (Placed a Newline) (Next (Placed at Indent) rest) -> (
+    let before = Next (Placed a Newline) prev in
+    let head = Next (Placed at (Symbol "=")) (Next (Placed at (Name "main")) before) in
+    inOrder (Next (Placed at Indent) rest) (Next (Placed at Newline) head))
   | Next (Placed a Newline) (Next (Placed at t) rest) -> (
     let before = Next (Placed a Newline) prev in
     let head = Next (Placed at (Symbol "=")) (Next (Placed at (Name "main")) before) in
