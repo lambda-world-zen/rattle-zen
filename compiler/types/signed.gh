@@ -1,4 +1,4 @@
-export (Checked(..), Bodies(..), checkSigned, checkMain)
+export (Checked(..), Bodies(..), checkOne, checkSigned, checkMain)
 import syntax.tree (List(..), reversed, Def(..))
 import syntax.token (At(..), Refusal(..))
 import types.unify (Solution(..), TypeTerm(..), resolve)
@@ -15,9 +15,11 @@ data Checked = Checked Text Def Poly Typed Pending
 data Bodies = Bodies Solution (List Checked)
 
 checkOne : Context -> Instances -> Bodies -> Text -> Def -> Poly -> Result Refusal Bodies
-checkOne ctx dicts (Bodies s acc) label d poly = match checkDefinition ctx dicts s label d poly with
-  | Err e -> Err e
-  | Ok (Inferred (Work next _ pending) body) -> Ok (Bodies next (Cons (Checked label d poly body pending) acc))
+checkOne (Context table globals host _ library) dicts (Bodies s acc) label d (Poly vars given t console) =
+  let poly = Poly vars given t console
+  match checkDefinition (Context table globals host console library) dicts s label d poly with
+    | Err e -> Err e
+    | Ok (Inferred (Work next _ pending) body) -> Ok (Bodies next (Cons (Checked label d poly body pending) acc))
 
 members : Context -> Instances -> Text -> List Implementation -> Bodies -> Result Refusal Bodies
 members ctx dicts key Nil state = Ok state
@@ -40,9 +42,9 @@ ordinary ctx dicts unsigned polys (Cons (Def name ps x at) rest) state =
       | Err e -> Err e
       | Ok next -> ordinary ctx dicts unsigned polys rest next
 
-checkSigned : Context -> Instances -> Set Text -> Solution -> Result Refusal Bodies
-checkSigned (Context table (Globals classes defs polys) a b library) dicts unsigned s =
-  ordinary (Context table (Globals classes defs polys) a b library) dicts unsigned polys defs (Bodies s Nil)
+checkSigned : Context -> Instances -> Set Text -> Bodies -> Result Refusal Bodies
+checkSigned (Context table (Globals classes defs polys) a b library) dicts unsigned initial =
+  ordinary (Context table (Globals classes defs polys) a b library) dicts unsigned polys defs initial
 
 -- The seed checks recursive growth before checking the entry point.
 entry : List Def -> Map Text Poly -> Solution -> Result Refusal Unit
