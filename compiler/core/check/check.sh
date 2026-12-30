@@ -28,7 +28,7 @@ wrong() { # NAME FILE FROM TO
   if cmp -s "$work/src/core/$2.gh" "$d/src/core/$2.gh"; then echo "FAIL $1: nothing was changed"; return 1; fi
   build "$d/src" "$d/core"
 }
-wrongs=(capture-everything captures-reversed inner-name-lost superclass-skipped choices-reversed recover-as-bind raise-goes-on jump-under-lambda)
+wrongs=(capture-everything captures-reversed inner-name-lost superclass-skipped choices-reversed recover-as-bind raise-goes-on jump-short-of-arguments)
 jobs=($rust)
 build "$work/src" "$work/core" & jobs+=($!)
 wrong capture-everything bindings 'if slot < start then' 'if slot < start + 1 then' & jobs+=($!)
@@ -38,7 +38,7 @@ wrong superclass-skipped linked 'classes methods) next super rest$' 'classes met
 wrong choices-reversed linked 'mapPut out node (Cons e es)' 'mapPut out node es' & jobs+=($!)
 wrong recover-as-bind fuse 'let tag = if recovering then "Err" else "Ok"' 'let tag = "Ok"' & jobs+=($!)
 wrong raise-goes-on fuse 'body else skipped scene w (Place i at t) m$' 'body else bound scene w (Place i at t) slot x body' & jobs+=($!)
-wrong jump-under-lambda tails '| NSeq _ b -> last' '| NLam _ _ b -> last known found (Cons b rest) out | NSeq _ b -> last' & jobs+=($!)
+wrong jump-short-of-arguments tails 'if n == count args 0 then Cons' 'if 0 < count args 0 then Cons' & jobs+=($!)
 bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
 echo "built in $SECONDS s"
 cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz' \) | sort)
