@@ -1,0 +1,5 @@
+-- Written once for every monad; at Option the compiler leaves a plain loop. A million steps on an ordinary stack.
+steps : Monad f => Nat -> Nat -> f Nat
+steps k x = if k < 1 then pure x else bind (map (\v -> v + 1) (pure x)) (\y -> steps (k - 1) (y + 1))
+main : Unit ->{Console} Unit
+main = print (match steps 1000000 0 with | None -> 0 | Some n -> n)

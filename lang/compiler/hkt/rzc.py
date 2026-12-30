@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
+from compiler import noenv
 PRELUDE = HERE.parent.parent / 'std' / 'typeclass' / 'prelude.rz'
 CONCURRENT = HERE.parent.parent / 'std' / 'typeclass' / 'concurrent.rz'
 FIBER_RUNTIME = HERE.parent.parent / 'runtime' / 'fiber' / 'fiber.rt'
@@ -49,6 +51,7 @@ class Tok:
 
 
 def lex(path, text):
+    noenv.check(path, text)
     """Tokens with Python-style layout: NEWLINE, INDENT and DEDENT outside brackets."""
     out, stack, depth = [], [0], 0
     for number, line in enumerate(text.splitlines(), 1):
@@ -1636,7 +1639,7 @@ def compile_source(path, prelude=True):
     prog = Program()
     prog.load(decls)
     prog.check_all()
-    return Lower(prog).run()
+    return noenv.emitted(Lower(prog).run())
 
 
 def build(code, out):
@@ -1646,10 +1649,10 @@ def build(code, out):
         if sys.platform == 'darwin':
             kit = Path(os.environ.get('RZ_HOME', Path.home() / 'Library/Caches/rattle-zen/mac-v2'))
             if not kit.exists():
-                subprocess.run(['bash', HERE.parent / 'install-mac-v2.sh', kit], check=True, stdout=2)
-            subprocess.run([kit / 'rattle-mac', '--app', src, '-o', out], check=True, stdout=2)
+                subprocess.run(['bash', HERE.parent / 'install-mac-v2.sh', kit], check=True, stdout=2, env=noenv.tools(work))
+            subprocess.run([kit / 'rattle-mac', '--app', src, '-o', out], check=True, stdout=2, env=noenv.tools(work))
         else:
-            subprocess.run([HERE / 'build-x86.sh', src, out], check=True, stdout=2)
+            subprocess.run([HERE / 'build-x86.sh', src, out, os.environ['RATTLE_X86_KIT']], check=True, stdout=2, env=noenv.tools(work))
 
 
 def main(argv):
@@ -1676,7 +1679,7 @@ def main(argv):
     with tempfile.TemporaryDirectory() as work:
         exe = Path(work) / 'app'
         build(code, exe)
-        return subprocess.call([exe])
+        return noenv.launch(exe)
 
 
 if __name__ == '__main__':

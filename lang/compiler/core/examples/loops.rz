@@ -1,0 +1,39 @@
+-- Definitions whose last act is to call themselves, where a careless loop would go wrong.
+
+-- The parameters change places: both must be read before either is written.
+gcd : Nat -> Nat -> Nat
+gcd a b = if a == b then a else if a < b then gcd b a else gcd (a - b) b
+
+-- Text is carried from round to round, and used twice in one.
+stars : Nat -> Text -> Text -> Text
+stars n row all = if n < 1 then all else stars (n - 1) (row ++ "*") (all ++ row ++ ";")
+
+-- Prints on the way, in order.
+count : Nat ->{Console} Unit
+count n = if n < 1 then print "go" else let shown = print n in count (n - 1)
+
+-- A closure made in one round keeps that round's value.
+keep : Nat -> (Nat -> Nat) -> Nat
+keep n f = if n < 1 then f 0 else keep (n - 1) (\x -> f x + n)
+
+-- Stops in the middle with an error, then recovers.
+until : Nat -> Nat -> Effect Text Nat
+until stop n = if n == stop then raise ("stopped at " ++ showNat n) else bind (pure (n + 1)) (\m -> until stop m)
+
+-- Not a loop: work is left after the call.
+sum : Nat -> Effect Text Nat
+sum n = if n < 1 then pure 0 else map (\rest -> rest + n) (sum (n - 1))
+
+show : Result Text Nat -> Text
+show r = match r with
+  | Err e -> "Err " ++ e
+  | Ok n -> "Ok " ++ showNat n
+
+main : Unit ->{Console} Unit
+main =
+  print (gcd 48 180)
+  print (stars 3 "" "")
+  count 3
+  print (keep 4 (\x -> x))
+  print (show (run (until 5 0)))
+  print (show (run (orElse (until 5 0) (sum 10))))

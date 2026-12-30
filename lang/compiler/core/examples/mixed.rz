@@ -1,0 +1,8 @@
+-- As effect.rz, with a step that no compiler can replace by a formula: the workload for an honest time.
+steps : Nat -> Nat -> Effect Text Nat
+steps k x = if k < 1 then pure x else bind (map (\v -> if v < 1000 then v * 3 + 1 else v - 997) (pure x)) (\y -> steps (k - 1) (y + 1))
+
+main : Unit ->{Console} Unit
+main = match run (steps 1000000 0) with
+  | Err e -> print e
+  | Ok n -> print n

@@ -1,0 +1,8 @@
+-- The language score's map and bind workload, written with Effect: a million times map (+1), then bind (+1).
+steps : Nat -> Nat -> Effect Text Nat
+steps k x = if k < 1 then pure x else bind (map (\v -> v + 1) (pure x)) (\y -> steps (k - 1) (y + 1))
+
+main : Unit ->{Console} Unit
+main = match run (steps 1000000 0) with
+  | Err e -> print e
+  | Ok n -> print n

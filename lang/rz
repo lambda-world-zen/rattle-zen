@@ -13,7 +13,7 @@ import tempfile
 import sys
 
 sys.dont_write_bytecode = True
-from compiler import nonull, nounsafe
+from compiler import nonull, nounsafe, noenv
 from compiler.hkt import rzc
 
 here = Path(__file__).resolve().parent
@@ -110,8 +110,10 @@ cli.add_argument('action', choices=['run', 'build', 'emit', 'check'])
 cli.add_argument('source', type=Path, nargs='?', default=here/'examples/hello.rz')
 cli.add_argument('-o', type=Path, default=Path('app'))
 args = cli.parse_args()
+noenv.check(args.source, args.source.read_text('utf8'))
 code = lower(args.source) if bootstrap_form(args.source) else program(args.source)
 nounsafe.emitted(code)
+noenv.emitted(code)
 if args.action == 'check':
     print('ok')
     raise SystemExit
@@ -121,11 +123,11 @@ if args.action == 'emit':
 if platform.system() != 'Darwin' or platform.machine() != 'arm64':
     cli.error('native bootstrap requires Apple silicon macOS')
 kit = Path(os.environ.get('RZ_HOME', Path.home()/'Library/Caches/rattle-zen/mac-v2')).absolute()
-env = {k:v for k,v in os.environ.items() if k not in ('RATTLE_KIT','RATTLE_CACHE')}
-if not kit.exists():
-    kit.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    subprocess.run(['bash', here/'compiler/install-mac-v2.sh', kit], check=True, env=env, stdout=2)
 with tempfile.TemporaryDirectory() as work:
+    env = noenv.tools(work)
+    if not kit.exists():
+        kit.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        subprocess.run(['bash', here/'compiler/install-mac-v2.sh', kit], check=True, env=env, stdout=2)
     src = Path(work)/'main.rt'
     src.write_text(code, encoding='utf8')
     exe = Path(work)/'app' if args.action == 'run' else args.o.absolute()
@@ -133,4 +135,4 @@ with tempfile.TemporaryDirectory() as work:
         cli.error('output already exists')
     subprocess.run([kit/'rattle-mac','--app',src,'-o',exe], check=True, env=env, stdout=2)
     if args.action == 'run':
-        raise SystemExit(subprocess.call([exe]))
+        raise SystemExit(noenv.launch(exe))

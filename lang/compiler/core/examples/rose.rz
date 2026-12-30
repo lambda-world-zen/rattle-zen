@@ -1,0 +1,12 @@
+-- Two data types that contain each other.
+data List a = Nil | Cons a (List a)
+data Rose a = Rose a (List (Rose a))
+sum : Rose Nat -> Nat
+sum r = match r with
+  | Rose n kids -> n + sums kids
+sums : List (Rose Nat) -> Nat
+sums l = match l with
+  | Nil -> 0
+  | Cons r rest -> sum r + sums rest
+main : Unit ->{Console} Unit
+main = print (sum (Rose 1 (Cons (Rose 2 Nil) (Cons (Rose 3 Nil) Nil))))

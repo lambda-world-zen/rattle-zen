@@ -1,0 +1,14 @@
+-- A host supplies a public limit and one operation. No connection string.
+data Settings = Settings Nat
+
+lookup : Nat -> Nat
+lookup key = key + 1
+
+request : Settings -> (Nat -> Nat) -> Nat
+request settings find = match settings with
+  | Settings limit -> find limit
+
+main : Unit ->{Console} Unit
+main =
+  print (request (Settings 41) lookup)
+  print "getenv is text"
