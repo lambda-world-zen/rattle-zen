@@ -224,8 +224,8 @@ diff -ru lang.orig/lang/fork/gaucho/src/lower.rs lang/fork/gaucho/src/lower.rs
 @@ -990,6 +1007,10 @@
  /// The checker's core is rewritten in place, so the checker is not reused afterwards.
  pub fn lower(c: &mut Checker, views: &Views, graph: &mut Vec<Function>) -> R<String> {
-     let mut out = String::from("#![dialect(Rust)]\n") + &enums(c, false);
 +    USES_CORE.store(uses_core(graph), std::sync::atomic::Ordering::Relaxed);
+     let mut out = String::from("#![dialect(Rust)]\n") + &enums(c, false);
 +    if uses_core(graph) {
 +        out.push_str(&core_module());
 +    }
@@ -235,8 +235,8 @@ diff -ru lang.orig/lang/fork/gaucho/src/lower.rs lang/fork/gaucho/src/lower.rs
 @@ -1800,6 +1821,10 @@
      pub fn lower(c: &Checker, views: &super::Views, graph: &[Function]) -> R<String> {
          let mut out = format!("#![dialect(Rust)]\n{FIBER}\n{GLUE}\n");
-         out.push_str(&super::enums(c, true));
 +        super::USES_CORE.store(super::uses_core(graph), std::sync::atomic::Ordering::Relaxed);
+         out.push_str(&super::enums(c, true));
 +        if super::uses_core(graph) {
 +            out.push_str(&super::core_module());
 +        }
@@ -287,3 +287,41 @@ diff -ru lang.orig/lang/fork/gaucho/src/specialise.rs lang/fork/gaucho/src/speci
    find fork/gaucho -type f ! -path '*/__pycache__/*'
  } | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; done | shasum -a 256 | cut -c1-16)
  home=$kit/gaucho-$key
+@@ -128,6 +128,14 @@
+ fi
+ start=$PWD
+ cd "$work/src"
++entry=main.gh
++# Preserve the runtime namespace only for files from this checkout's runtime.
++case "$(cd "$start" && cd "$folder" && pwd -P)/" in
++  "$(cd "$here/../gaucho/runtime" && pwd -P)/"*)
++    cd "$work" && mkdir -p gaucho
++    ln -s "$work/src" gaucho/runtime
++    entry=gaucho/runtime/main.gh ;;
++esac
+ # Rattle's diagnostics, given back as SOURCE:LINE: MESSAGE, every one, a module by its path from where the
+ # command was run, a hole's details after it; what carries no place is given whole, the program by its name.
+ refused() {
+@@ -147,11 +155,11 @@
+   printf '%s: native Gaucho refused this program\n%s\n' "$source" "${lines//main.gh/$source}" >&2
+   exit 1
+ }
+-"${tools[@]}" "$home/rattle-aarch64-macos/rattle" check main.gh >"$work/said" 2>&1 || refused
++"${tools[@]}" "$home/rattle-aarch64-macos/rattle" check "$entry" >"$work/said" 2>&1 || refused
+ case $action in
+   check) echo ok; exit 0 ;;
+   emit)
+-    "${tools[@]}" "$home/rattle-aarch64-macos/rattle" lower main.gh -o main.rt >"$work/said" 2>&1 \
++    "${tools[@]}" "$home/rattle-aarch64-macos/rattle" lower "$entry" -o main.rt >"$work/said" 2>&1 \
+       || refused
+     [[ -f main.rt ]] || die "$source: native Gaucho compiles the first subset whole; there is no Rattle text to emit"
+     cat main.rt; exit 0 ;;
+@@ -160,7 +168,7 @@
+   case $out in /*) exe=$out ;; *) exe=$start/$out ;; esac
+ fi
+ [[ -e $exe || -L $exe ]] && die 'output already exists'
+-"${tools[@]}" "$home/gaucho" build main.gh -o "$exe" >"$work/said" 2>&1 || refused
++"${tools[@]}" "$home/gaucho" build "$entry" -o "$exe" >"$work/said" 2>&1 || refused
+ cat "$work/said" >&2
+ [[ $action = run ]] || exit 0
+ # No settings, search path or input: the program sees no host environment but what was lent by name.
