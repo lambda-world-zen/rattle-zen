@@ -168,28 +168,45 @@ stdType toks vars = applied None toks vars
 applied : Option TypeTerm -> List Text -> Vars -> Read
 applied acc toks vars = match toks with
   | Nil -> finish acc toks vars
-  | Cons ")" _ -> finish acc toks vars
-  | Cons "->" _ -> finish acc toks vars
-  | Cons "(" rest -> match stdType rest vars with
-    | Unread -> Unread
-    | Read inner more next -> match more with
-      | Cons ")" beyond -> applied (Some (joined acc inner)) beyond next
-      | _ -> Unread
-  | Cons w rest -> let c = code (textBytes w) 0 in if (if 96 < c then c < 123 else False) then variableArg acc w rest vars else applied (Some (joined acc (Con w))) rest vars
+  | Cons w rest -> word acc w rest toks vars
 
-variableArg : Option TypeTerm -> Text -> List Text -> Vars -> Read
-variableArg acc w rest vars = match variable w vars with
+word : Option TypeTerm -> Text -> List Text -> List Text -> Vars -> Read
+word acc w rest toks vars =
+  (if w == ")" then finish acc toks vars
+  else if w == "->" then finish acc toks vars
+  else if w == "(" then grouped acc (stdType rest vars)
+  else if lowerStart w then named acc (variable w vars) rest
+  else applied (Some (joined acc (Con w))) rest vars)
+
+lowerStart : Text -> Bool
+lowerStart w = let c = code (textBytes w) 0 in (if c < 97 then False else c < 123)
+
+grouped : Option TypeTerm -> Read -> Read
+grouped acc r = match r with
+  | Unread -> Unread
+  | Read inner more next -> match more with
+    | Cons _ beyond -> applied (Some (joined acc inner)) beyond next
+    | Nil -> Unread
+
+named : Option TypeTerm -> Read -> List Text -> Read
+named acc r rest = match r with
   | Read v _ next -> applied (Some (joined acc v)) rest next
   | Unread -> Unread
 
 finish : Option TypeTerm -> List Text -> Vars -> Read
 finish acc toks vars = match acc with
   | None -> Unread
-  | Some t -> match toks with
-    | Cons "->" rest -> match stdType rest vars with
-      | Read r more next -> Read (pureArrow t r) more next
-      | Unread -> Unread
-    | _ -> Read t toks vars
+  | Some t -> rightOf t toks vars
+
+rightOf : TypeTerm -> List Text -> Vars -> Read
+rightOf t toks vars = match toks with
+  | Nil -> Read t toks vars
+  | Cons w rest -> if w == "->" then arrowed t (stdType rest vars) else Read t toks vars
+
+arrowed : TypeTerm -> Read -> Read
+arrowed t r = match r with
+  | Read right more next -> Read (pureArrow t right) more next
+  | Unread -> Unread
 
 stdPoly : Text -> Option Poly
 stdPoly sig = match stdType (words (textBytes sig) 0 0 Nil) (Vars 0 mapEmpty Nil) with
