@@ -5,6 +5,7 @@ import arm64.slots (Homes(..), homes, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
 import arm64.words (Reg(..))
 import arm64.ops (primitive, transfer, fetch, copyValue)
+import arm64.text (literalName)
 import arm64.closure (entryName, routineName, allocate, field, applyOne)
 
 data Built = Built Nat Machine
@@ -17,7 +18,7 @@ load (Homes f _ table) a r c = match a with
   | Number n -> literal r n c
   | Truth b -> literal r (if b then 1 else 0) c
   | Nothing -> literal r 0 c
-  | Words _ -> Invalid "text literal needs storage"
+  | Words t -> address r (literalName t) c
 
 save : Homes -> Nat -> Reg -> Machine -> Machine
 save (Homes f _ table) s r c = match mapGet table s with

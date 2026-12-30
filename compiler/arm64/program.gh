@@ -1,8 +1,9 @@
 -- The optimiser can remove a routine without renumbering the remaining calls.
 -- Keep the original numbers both in direct branches and in partial applications.
-export (emitProgram)
+export (emitProgram, executable)
 import syntax.tree (List(..))
-import arm64.steps (Routine(..), Routines(..))
+import arm64.text (literalName, literalRoutine, textRoutines)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (finish)
 import arm64.slots (countArgs)
@@ -15,8 +16,49 @@ prefixes i arity left acc = if left == 0 then Ok acc else match finish (wrapper 
   | Err e -> Err e
   | Ok code -> prefixes i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
 
-routines : Map Nat Routine -> Array Nat -> Nat -> List Named -> Result Text (List Named)
-routines table keys left acc = if left == 0 then Ok acc else match arrayAt keys (left - 1) with
+atoms : List Atom -> Map Text Text -> Map Text Text
+atoms xs out = match xs with
+  | Nil -> out
+  | Cons (Words t) rest -> atoms rest (mapPut out (literalName t) t)
+  | Cons _ rest -> atoms rest out
+
+step : Step -> Map Text Text -> Map Text Text
+step s out = match s with
+  | Same a -> atoms (Cons a Nil) out
+  | Make _ _ xs -> atoms xs out
+  | Native _ xs -> atoms xs out
+  | Call _ xs -> atoms xs out
+  | Close _ xs -> atoms xs out
+  | Enter a xs -> atoms xs (atoms (Cons a Nil) out)
+
+literals : Code -> Map Text Text -> Map Text Text
+literals c out = match c with
+  | Give a -> atoms (Cons a Nil) out
+  | Do _ s rest -> literals rest (step s out)
+  | Join _ first rest -> literals rest (literals first out)
+  | Jump _ xs -> atoms xs out
+  | Leap a xs -> atoms xs (atoms (Cons a Nil) out)
+  | Choose a yes no -> literals no (literals yes (atoms (Cons a Nil) out))
+  | Switch a arms other -> cases arms other (atoms (Cons a Nil) out)
+
+cases : List (Case Code) -> Option Code -> Map Text Text -> Map Text Text
+cases arms other out = match arms with
+  | Cons (Case _ _ _ body) rest -> cases rest other (literals body out)
+  | Nil -> match other with
+    | None -> out
+    | Some body -> literals body out
+
+data Got = Got (List Named) (Map Text Text)
+
+placed : Map Text Text -> Array Text -> Nat -> List Named -> List Named
+placed texts names i out = match arrayAt names i with
+  | None -> out
+  | Some name -> match mapGet texts name with
+    | None -> out
+    | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
+
+routines : Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
+routines table keys left (Got acc texts) = if left == 0 then Ok (placed texts (mapKeys texts) 0 acc) else match arrayAt keys (left - 1) with
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
@@ -24,13 +66,21 @@ routines table keys left acc = if left == 0 then Ok acc else match arrayAt keys 
       | Err e -> Err (name ++ ": " ++ e)
       | Ok code -> match prefixes i (countArgs params) (countArgs params) acc with
         | Err e -> Err (name ++ ": " ++ e)
-        | Ok rest -> routines table keys (left - 1) (Cons (Named (routineName i) code) rest)
+        | Ok rest -> routines table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
 
 -- The linker driver supplies the process entry and runtime routines.
 emitProgram : Routines -> Result Text (List Named)
-emitProgram (Routines n table) = match mapGet table 0 with
+emitProgram program = assemble program Nil
+
+executable : Routines -> Result Text (List Named)
+executable program = match textRoutines () with
+  | Err e -> Err e
+  | Ok runtime -> assemble program runtime
+
+assemble : Routines -> List Named -> Result Text (List Named)
+assemble (Routines n table) runtime = match mapGet table 0 with
   | None -> Err "missing main"
   | Some (Routine _ Nil _) -> match sound (Routines n table) with
     | Err e -> Err e
-    | Ok size -> routines table (mapKeys table) size Nil
+    | Ok size -> routines table (mapKeys table) size (Got runtime mapEmpty)
   | Some _ -> Err "main takes arguments"
