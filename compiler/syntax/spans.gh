@@ -1,0 +1,46 @@
+-- Keep the original path and source even when parsing a blanked module body.
+export (SourceFile(..), Place(..), place, atByte)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import syntax.chars (code, charEnd)
+import syntax.lexer (lineEnd, nextLine)
+
+-- Path, source, standard library flag. A range is file, flag, first byte and byte count.
+data SourceFile = SourceFile Text Text Bool
+data Place = Program | FileEnd Nat Bool Nat | ByteRange Nat Bool Nat Nat
+
+place : Option At -> List SourceFile -> Place
+place location files = match location with
+  | None -> Program
+  | Some (At f line col) -> locate files f f line col
+
+locate : List SourceFile -> Nat -> Nat -> Nat -> Nat -> Place
+locate files index f line col = match files with
+  | Nil -> Program
+  | Cons (SourceFile path source library) more -> (
+    if 0 < index then locate more (index - 1) f line col
+    else if line == 0 then FileEnd f library (textByteLength source)
+    else row (textBytes source) f library line col 0)
+
+row : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Place
+row b f library line col i =
+  let e = lineEnd b (bytesLength b) i
+  if line == 1 then column b f library col i e
+  else if e == bytesLength b then ByteRange f library e 0
+  else row b f library (line - 1) col (nextLine b e)
+
+column : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Place
+column b f library col i e = (
+  if i == e then ByteRange f library i 0
+  else if col < 2 then ByteRange f library i (charEnd b i - i)
+  else column b f library (col - 1) (charEnd b i) e)
+
+atByte : Nat -> Text -> Nat -> At
+atByte f source target = walk f (textBytes source) target 0 1 1
+
+walk : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> At
+walk f b target i line col = (
+  if (if i < target then i < bytesLength b else False) then (
+    if (if code b i == 10 then True else code b i == 13) then walk f b target (nextLine b i) (line + 1) 1
+    else walk f b target (charEnd b i) line (col + 1))
+  else At f line col)
