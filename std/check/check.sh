@@ -1,7 +1,7 @@
 #!/bin/bash
 # The standard modules written in Gaucho, built by the frozen seed, on an ARM64 Mac with Rust and Python:
 #   bash gaucho/std/check/check.sh SEED_RELEASE_DIRECTORY
-# Collections against the seed's own, digests against Python's, the grant table against the receiver's, trees and
+# The library carried over byte for byte, collections against the seed's own, digests against Python's, the grant table against the receiver's, trees and
 # class laws against their definitions, and every refused example refused in its own words.
 set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: check.sh SEED_RELEASE_DIRECTORY' >&2; exit 2; }
@@ -28,13 +28,24 @@ table() { # GRANTS_FILE FOLDER: answers to the trace
   build "$2" || return 1
   mkdir "$work/$2/in" "$work/$2/out"; cp "$work/trace" "$work/$2/in/"; "$work/$2/program" "$work/$2/in" "$work/$2/out" > "$work/$2/said"
 }
+wrongtable() { # NAME FROM TO: a table made wrong must answer otherwise
+  sed "s/$2/$3/" "$root/gaucho/std/grants.gh" > "$1.gh"
+  ! cmp -s "$1.gh" "$root/gaucho/std/grants.gh" || { echo "FAIL $1: nothing was changed"; return; }
+  table "$PWD/$1.gh" "$1" || return 0
+  cmp -s want "$work/$1/out/answers" && echo "FAIL $1 was not noticed" || echo "wrong table noticed: $1"
+}
 grants() {
   r=$root/lang/remote; mkdir "$work/rust"; cd "$work/rust"
   rustc --edition=2021 -O --cap-lints=allow --crate-type=lib --crate-name protocol "$r/protocol/src/lib.rs" -o libprotocol.rlib
   rustc --edition=2021 -O --cap-lints=allow --crate-type=lib --crate-name grants "$r/grants/src/lib.rs" --extern protocol=libprotocol.rlib -o libgrants.rlib
   rustc --edition=2021 -O --cap-lints=allow "$here/grants.rs" -L . --extern protocol=libprotocol.rlib --extern grants=libgrants.rlib -o witness
-  python3 -I "$here/grants.py" > "$work/trace"; ./witness "$work/trace" > want
-  table - table || return 0
+  python3 -I "$here/grants.py" ./witness "$work/trace" want
+  table - table > said.right &
+  wrongtable uncounted '(left - length)' 'left' > said.1 &
+  wrongtable kept-after-revoke 'peer == pair who object' 'False' > said.2 &
+  wrongtable any-call 'if key == pair peer call then' 'if True then' > said.3 &
+  wrongtable callers-time 'smaller until (upTo now ms)' 'until' > said.4 &
+  wait; cat said.*
   same grants want "$work/table/out/answers" "$(wc -l < want | tr -d ' ') steps as the receiver, $(cut -d' ' -f1 want | sort | uniq -c | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')"
 }
 trees() { staged trees "$here/trees.gh"; build trees || return 0; "$work/trees/program" > "$work/trees/out"; same trees "$here/trees.out" "$work/trees/out" 'balanced, ordered, and older versions kept'; }
@@ -46,6 +57,10 @@ refusals() { # Every example the class design refuses.
   for d in "$work"/refused/*/; do echo "$(basename "$d"): $(cat "$d/said")"; done > "$work/refused.out"
   same refusals "$here/refused.out" "$work/refused.out" "$(grep -c ': line' "$work/refused.out") programs refused, each for its own reason"
 }
-for part in collections digests grants trees laws refusals; do ( $part ) > "$work/said.$part" 2>&1 & done; wait
+library() { # The classes, effects, text, numbers and host library, carried over as the seed has them.
+  l=$seed/release/native/rattle-aarch64-macos/library/gaucho; n=0
+  for f in prelude.rz concurrent.rz text.gh integers.gh host.gh; do cmp "$l/$f" "$root/gaucho/std/${f%.*}.gh" && n=$((n + 1)) || echo "FAIL $f"; done; echo "library: $n modules byte for byte the seed's"
+}
+for part in library collections digests grants trees laws refusals; do ( $part ) > "$work/said.$part" 2>&1 & done; wait
 cat "$work"/said.*; good=$(cat "$work"/said.* | grep -vc '^FAIL' || true)
-! grep -q FAIL "$work"/said.* && [[ $good = 6 ]] && echo 'all as expected'
+! grep -q FAIL "$work"/said.* && [[ $good = 11 ]] && echo 'all as expected'

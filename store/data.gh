@@ -3,7 +3,7 @@
 -- constructors does. The object's SHA-256 is the type's identity.
 --
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
-export (Types, typesOf, dataObject, constructorObject, declarations, merged)
+export (Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged)
 import std.digest (sha256)
 import store.text (joinedWith, lines)
 import syntax.chars (code, piece, inName)
@@ -35,6 +35,22 @@ collected decls shapes names = match decls with
   | Nil -> Ok (Types shapes (reversed names))
   | Cons (DData name params ctors at) rest -> collected rest (mapPut shapes name (Shape params ctors)) (Cons name names)
   | _ -> Err "expected only data declarations"
+
+-- In the order they were written.
+typeNames : Types -> List Text
+typeNames types = match types with
+  | Types shapes names -> names
+
+constructorNames : Types -> Text -> List Text
+constructorNames types name = match types with
+  | Types shapes names -> match mapGet shapes name with
+    | None -> Nil
+    | Some (Shape params ctors) -> ctorNames ctors
+
+ctorNames : List Ctor -> List Text
+ctorNames ctors = match ctors with
+  | Nil -> Nil
+  | Cons (Ctor name types at) rest -> Cons name (ctorNames rest)
 
 byteOf : Nat -> Bytes
 byteOf n = match u8FromNat n with

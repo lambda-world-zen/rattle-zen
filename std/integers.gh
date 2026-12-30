@@ -1,0 +1,133 @@
+-- Gaucho's fixed-width numbers: U8, U32, U64 and I64. Nothing overflows silently: an operation that can fail
+-- answers Result, and the ones that wrap are called wrapping.
+--
+-- U8, U32, U64, I64 and the primitives (u8CheckedAdd, i64ShiftRight, ...) come from the compiler, which lowers
+-- each to integers.rt beside this file.
+
+data NumberError = Overflow | DivideByZero | ShiftTooLarge | OutOfRange
+
+class Fixed (n : Type)
+  -- Overflow instead of a wrong number.
+  checkedAdd : n -> n -> Result NumberError n
+  checkedSub : n -> n -> Result NumberError n
+  checkedMul : n -> n -> Result NumberError n
+  -- Wraps on purpose, and says so.
+  wrappingAdd : n -> n -> n
+  wrappingSub : n -> n -> n
+  wrappingMul : n -> n -> n
+  -- Rounds toward zero; the remainder takes the sign of the left number. DivideByZero, or Overflow for the
+  -- smallest I64 divided by -1.
+  divide : n -> n -> Result NumberError n
+  remainder : n -> n -> Result NumberError n
+  bitAnd : n -> n -> n
+  bitOr : n -> n -> n
+  bitXor : n -> n -> n
+  -- ShiftTooLarge from the type's width on. shiftRight keeps the sign of an I64.
+  shiftLeft : n -> Nat -> Result NumberError n
+  shiftRight : n -> Nat -> Result NumberError n
+  less : n -> n -> Bool
+  same : n -> n -> Bool
+  -- The same number in another type, or OutOfRange.
+  toU8 : n -> Result NumberError U8
+  toU32 : n -> Result NumberError U32
+  toU64 : n -> Result NumberError U64
+  toI64 : n -> Result NumberError I64
+  toNat : n -> Result NumberError Nat
+  fromNat : Nat -> Result NumberError n
+  showFixed : n -> Text
+
+instance Fixed U8
+  checkedAdd a b = u8CheckedAdd a b
+  checkedSub a b = u8CheckedSub a b
+  checkedMul a b = u8CheckedMul a b
+  wrappingAdd a b = u8WrappingAdd a b
+  wrappingSub a b = u8WrappingSub a b
+  wrappingMul a b = u8WrappingMul a b
+  divide a b = u8Divide a b
+  remainder a b = u8Remainder a b
+  bitAnd a b = u8BitAnd a b
+  bitOr a b = u8BitOr a b
+  bitXor a b = u8BitXor a b
+  shiftLeft a b = u8ShiftLeft a b
+  shiftRight a b = u8ShiftRight a b
+  less a b = u8Less a b
+  same a b = u8Same a b
+  toU8 a = u8ToU8 a
+  toU32 a = u8ToU32 a
+  toU64 a = u8ToU64 a
+  toI64 a = u8ToI64 a
+  toNat a = u8ToNat a
+  fromNat a = u8FromNat a
+  showFixed a = u8ShowFixed a
+
+instance Fixed U32
+  checkedAdd a b = u32CheckedAdd a b
+  checkedSub a b = u32CheckedSub a b
+  checkedMul a b = u32CheckedMul a b
+  wrappingAdd a b = u32WrappingAdd a b
+  wrappingSub a b = u32WrappingSub a b
+  wrappingMul a b = u32WrappingMul a b
+  divide a b = u32Divide a b
+  remainder a b = u32Remainder a b
+  bitAnd a b = u32BitAnd a b
+  bitOr a b = u32BitOr a b
+  bitXor a b = u32BitXor a b
+  shiftLeft a b = u32ShiftLeft a b
+  shiftRight a b = u32ShiftRight a b
+  less a b = u32Less a b
+  same a b = u32Same a b
+  toU8 a = u32ToU8 a
+  toU32 a = u32ToU32 a
+  toU64 a = u32ToU64 a
+  toI64 a = u32ToI64 a
+  toNat a = u32ToNat a
+  fromNat a = u32FromNat a
+  showFixed a = u32ShowFixed a
+
+instance Fixed U64
+  checkedAdd a b = u64CheckedAdd a b
+  checkedSub a b = u64CheckedSub a b
+  checkedMul a b = u64CheckedMul a b
+  wrappingAdd a b = u64WrappingAdd a b
+  wrappingSub a b = u64WrappingSub a b
+  wrappingMul a b = u64WrappingMul a b
+  divide a b = u64Divide a b
+  remainder a b = u64Remainder a b
+  bitAnd a b = u64BitAnd a b
+  bitOr a b = u64BitOr a b
+  bitXor a b = u64BitXor a b
+  shiftLeft a b = u64ShiftLeft a b
+  shiftRight a b = u64ShiftRight a b
+  less a b = u64Less a b
+  same a b = u64Same a b
+  toU8 a = u64ToU8 a
+  toU32 a = u64ToU32 a
+  toU64 a = u64ToU64 a
+  toI64 a = u64ToI64 a
+  toNat a = u64ToNat a
+  fromNat a = u64FromNat a
+  showFixed a = u64ShowFixed a
+
+instance Fixed I64
+  checkedAdd a b = i64CheckedAdd a b
+  checkedSub a b = i64CheckedSub a b
+  checkedMul a b = i64CheckedMul a b
+  wrappingAdd a b = i64WrappingAdd a b
+  wrappingSub a b = i64WrappingSub a b
+  wrappingMul a b = i64WrappingMul a b
+  divide a b = i64Divide a b
+  remainder a b = i64Remainder a b
+  bitAnd a b = i64BitAnd a b
+  bitOr a b = i64BitOr a b
+  bitXor a b = i64BitXor a b
+  shiftLeft a b = i64ShiftLeft a b
+  shiftRight a b = i64ShiftRight a b
+  less a b = i64Less a b
+  same a b = i64Same a b
+  toU8 a = i64ToU8 a
+  toU32 a = i64ToU32 a
+  toU64 a = i64ToU64 a
+  toI64 a = i64ToI64 a
+  toNat a = i64ToNat a
+  fromNat a = i64FromNat a
+  showFixed a = i64ShowFixed a

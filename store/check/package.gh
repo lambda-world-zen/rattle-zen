@@ -1,0 +1,88 @@
+-- Runs the packages check.py wrote: each row of `plan` is a case folder holding app/gaucho.toml, maybe app/gaucho.lock,
+-- and sources/ALIAS/PATH as the pinned trees have them. Writes the lock, or why not, and the store with its imports.
+import std.digest (sha256)
+import store.index (indexOf, writeIndex, importsOf)
+import store.manifest (Sourced(..), manifestOf, sourceLock, lockHolds, unitsOf)
+import store.text (Halves(..), halves, lines)
+import syntax.chars (code)
+import syntax.tree (List(..))
+
+read : Files -> Text ->{Files} Text
+read files name = match readFile files Source name 60000000 with
+  | Err e -> ""
+  | Ok t -> t
+
+isSource : Text -> Bool
+isSource name =
+  let b = textBytes name
+  let n = bytesLength b
+  if n < 3 then False else if code b (n - 3) == 46 then (if code b (n - 2) == 103 then code b (n - 1) == 104 else False) else False
+
+-- Every .gh file below the folder; the first step under it is the alias.
+gathered : Files -> Text -> Text -> Entries -> Sourced ->{Files} Sourced
+gathered files top inner entries out = match entries with
+  | NoEntries -> out
+  | Entry name kind rest -> (
+    let path = if inner == "" then name else inner ++ "/" ++ name in
+    match listFolder files Source (top ++ "/" ++ path) with
+      | Ok below -> gathered files top inner rest (gathered files top path below out)
+      | Err e -> gathered files top inner rest (if isSource name then found path (read files (top ++ "/" ++ path)) out else out))
+
+found : Text -> Text -> Sourced -> Sourced
+found path text out = match halves path "/" with
+  | None -> out
+  | Some (Halves alias inner) -> Sourced alias inner text out
+
+sources : Files -> Text ->{Files} Sourced
+sources files folder = match listFolder files Source (folder ++ "/sources") with
+  | Err e -> NoSources
+  | Ok entries -> gathered files (folder ++ "/sources") "" entries NoSources
+
+shown : Result Text Text -> Text
+shown r = match r with
+  | Ok t -> "ok\n" ++ t
+  | Err e -> "refused " ++ e
+
+locked : Text -> Sourced -> Result Text Text
+locked text given = match manifestOf text with
+  | Err e -> Err e
+  | Ok manifest -> Ok (sourceLock manifest given)
+
+holds : Text -> Text -> Sourced -> Result Text Text
+holds text lock given = match lockHolds "app/gaucho.toml" text "app/gaucho.lock" lock given with
+  | Err e -> Err e
+  | Ok manifest -> Ok ""
+
+store : Files -> Text -> Text -> Text -> Sourced ->{Files} Result Text Text
+store files folder text lock given = match unitsOf "app/gaucho.toml" text "app/gaucho.lock" lock given with
+  | Err e -> Err e
+  | Ok units -> match indexOf units with
+    | Err e -> Err e
+    | Ok index -> match writeIndex files (folder ++ "/store") index with
+      | Err e -> Err e
+      | Ok u -> match importsOf index with
+        | Halves imports names -> Ok (imports ++ names)
+
+done : Result HostError Unit -> Nat -> Nat
+done r n = match r with
+  | Err e -> n
+  | Ok u -> n + 1
+
+each : Files -> List Text -> Nat ->{Files} Nat
+each files plan n = match plan with
+  | Nil -> n
+  | Cons row rest -> match halves row " " with
+    | None -> n
+    | Some (Halves kind folder) -> (
+      let text = read files (folder ++ "/app/gaucho.toml") in
+      let given = sources files folder in
+      let answer = (match kind with
+        | "lock" -> locked text given
+        | "verify" -> holds text (read files (folder ++ "/app/gaucho.lock")) given
+        | _ -> store files folder text (read files (folder ++ "/app/gaucho.lock")) given) in
+      each files rest (done (writeFile files (folder ++ "/said") (shown answer)) n))
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> each files (lines (read files "plan")) 0) with
+  | Err e -> print "no folders were lent"
+  | Ok n -> print (showNat n ++ " packages")

@@ -1,5 +1,5 @@
 -- Reading plain text files: lines, words, what stands before and after a mark. White space is Unicode's.
-export (Halves(..), lines, words, trim, trimEnd, starts, dropped, halves, contains, among, joinedWith)
+export (Halves(..), lines, words, trim, trimStart, trimEnd, starts, dropped, halves, contains, among, joinedWith)
 import syntax.chars (code, piece, whiteWidth)
 import syntax.tree (List(..), reversed)
 
@@ -39,6 +39,9 @@ trim t = let b = textBytes t in trimFrom b (skipWhite b 0)
 
 trimFrom : Bytes -> Nat -> Text
 trimFrom b start = piece b start (lastInk b start start)
+
+trimStart : Text -> Text
+trimStart t = let b = textBytes t in piece b (skipWhite b 0) (bytesLength b)
 
 trimEnd : Text -> Text
 trimEnd t = trimFrom (textBytes t) 0

@@ -6,7 +6,8 @@ fn object(n: &str) -> Arc<[u8]> { n.repeat(n.parse::<usize>().unwrap() * 9 + 5).
 fn main() {
     let clock = AtomicU64::new(0);
     let g = Grants::new(|| clock.load(SeqCst), 4, 8);
-    for row in std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap().lines() {
+    for row in std::io::stdin().lines() {
+        let row = row.unwrap();
         let w: Vec<&str> = row.split_whitespace().collect();
         let n = |i: usize| w[i].parse::<u64>().unwrap();
         clock.store(n(1), SeqCst);
