@@ -1,0 +1,484 @@
+-- An Effect that runs where it is made becomes plain code: bind of pure is a let, map under bind a nested let,
+-- raise skips to the end and recover keeps the innermost handler. As fusion in lang/fork/gaucho/src/optimise.rs
+-- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
+-- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
+export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
+import syntax.token (At(..))
+import syntax.tree (List(..), reversed, Def(..))
+import syntax.chars (code)
+import types.unify (TypeTerm(..), Solution(..), walk)
+import types.schemes (Poly(..))
+import types.signed (Bodies(..), Checked(..))
+import types.bodies (Program(..))
+import types.check (CheckedUnit(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+import core.linked (Function(..))
+
+-- Heads by node: a pure that is now Ok, a raise that is now Err, and a call whose answer is already the Result.
+-- Then, by match, the constructor that passes through a bind or a recover unchanged.
+data Plan = Plan (Set Nat) (Set Nat) (Set Nat) (Map Nat Text)
+
+data Optimised = Optimised Function Plan
+
+-- What the checker settled, the type of each function by name, and the names the prelude defines.
+data Facts = Facts Solution (Map Text TypeTerm) (Set Text)
+
+-- What a function is to fusion. Makes gives an Effect, Takes is given one, Both does both.
+data Role = Runs | Pures | Raises | Binds | Recovers | Maps | Makes | Takes | Both
+
+data Env = Env Solution (Map Nat Role) (Map Nat Nat)
+
+-- Next node, next slot, slots added last first, the plan.
+data Work = Work Nat Nat (List Slot) Plan
+data Place = Place Nat At TypeTerm
+data Out = Out Work Core
+data Outs = Outs Work (List Core)
+data Arms = Arms Work (List (Branch Core))
+
+factsOf : CheckedUnit -> Facts
+factsOf (CheckedUnit _ _ _ (Program _ (Bodies s checked))) = facts checked s mapEmpty setEmpty
+
+facts : List Checked -> Solution -> Map Text TypeTerm -> Set Text -> Facts
+facts cs s types prelude = match cs with
+  | Nil -> Facts s types prelude
+  | Cons (Checked name (Def _ _ _ (At file _ _)) (Poly _ _ t _) _ _) rest -> facts rest s (mapPut types name t) (if file == 0 then setPut prelude name else prelude)
+
+-- ---------------------------------------------------------------- what each function is
+
+isEffect : Solution -> TypeTerm -> Bool
+isEffect s t = match walk s t with
+  | Apply f _ -> match walk s f with
+    | Apply g _ -> match walk s g with
+      | Con "Effect" -> True
+      | _ -> False
+    | _ -> False
+  | _ -> False
+
+data Arrow = Arrow TypeTerm TypeTerm | NoArrow
+
+arrow : Solution -> TypeTerm -> Arrow
+arrow s t = match walk s t with
+  | Apply f b -> match walk s f with
+    | Apply g a -> match walk s g with
+      | Apply h _ -> match walk s h with
+        | Con "->" -> Arrow a b
+        | _ -> NoArrow
+      | _ -> NoArrow
+    | _ -> NoArrow
+  | _ -> NoArrow
+
+shaped : Solution -> TypeTerm -> Bool -> Option Role
+shaped s t takes = match arrow s t with
+  | Arrow a b -> shaped s b (if takes then True else isEffect s a)
+  | NoArrow -> (
+    if isEffect s t then Some (if takes then Both else Makes)
+    else if takes then Some Takes
+    else None)
+
+library : Text -> Option Role
+library name = match name with
+  | "run" -> Some Runs
+  | "Applicative Effect.pure" -> Some Pures
+  | "MonadError Effect.raise" -> Some Raises
+  | "Monad Effect.bind" -> Some Binds
+  | "MonadError Effect.recover" -> Some Recovers
+  | "Functor Effect.map" -> Some Maps
+  | _ -> None
+
+-- A method belongs to an instance, whose name holds a space; it is never fused itself.
+method : Bytes -> Nat -> Bool
+method b i = if i == bytesLength b then False else if code b i == 32 then True else method b (i + 1)
+
+roleOf : Facts -> Text -> Option Role
+roleOf (Facts s types prelude) name = match (if setHas prelude name then library name else None) with
+  | Some r -> Some r
+  | None -> (
+    if name == "main" then None
+    else if method (textBytes name) 0 then None
+    else match mapGet types name with
+      | None -> None
+      | Some t -> shaped s t False)
+
+rolesOf : Facts -> List Function -> Nat -> Map Nat Role -> Map Nat Role
+rolesOf facts fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name _ _ _) rest -> rolesOf facts rest (i + 1) (match roleOf facts name with
+    | None -> out
+    | Some r -> mapPut out i r)
+
+called : Env -> Core -> Option Role
+called (Env _ roles found) (Core i _ _ node) = match node with
+  | NGlobal _ -> match mapGet found i with
+    | None -> None
+    | Some f -> mapGet roles f
+  | _ -> None
+
+-- run, or a function that runs the Effect it is given.
+observes : Env -> Core -> Bool
+observes env h = match called env h with
+  | Some Runs | Some Takes | Some Both -> True
+  | _ -> False
+
+-- ---------------------------------------------------------------- the plan
+
+markOk : Nat -> Work -> Work
+markOk i (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan (setPut oks i) errs calls pass)
+
+markErr : Nat -> Work -> Work
+markErr i (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan oks (setPut errs i) calls pass)
+
+markCall : Nat -> Work -> Work
+markCall i (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan oks errs (setPut calls i) pass)
+
+passes : Nat -> Text -> Work -> Work
+passes i tag (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan oks errs calls (mapPut pass i tag))
+
+-- ---------------------------------------------------------------- code that does not make the answer
+
+plain : Env -> Work -> Core -> Result Text Out
+plain env w (Core i at t node) = match node with
+  | NApp h args -> application env w (Place i at t) h args
+  | NLam slot caps b -> andThen (plain env w b) (\(Out v x) -> Ok (Out v (Core i at t (NLam slot caps x))))
+  | NLet slot a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NSeq a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NOp op a b -> andThen (plain env w a) (\(Out v x) -> andThen (plain env v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
+  | NIf c a b -> andThen (plain env w c) (\(Out v x) -> andThen (plain env v a) (\(Out u y) -> andThen (plain env u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NMatch x bs -> andThen (plain env w x) (\(Out v s) -> andThen (branches env v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | _ -> Ok (Out w (Core i at t node))
+
+application : Env -> Work -> Place -> Core -> List Core -> Result Text Out
+application env w (Place i at t) h args =
+  if observes env h then (match args with
+    | Cons x Nil -> andThen (made env w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
+    | _ -> Err (nameOf h ++ " called with " ++ showNat (count args 0) ++ " arguments"))
+  else andThen (plain env w h) (\(Out v f) -> andThen (many env v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs)))))
+
+nameOf : Core -> Text
+nameOf (Core _ _ _ node) = match node with
+  | NGlobal name -> name
+  | _ -> "a function"
+
+count : List a -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> count rest (n + 1)
+
+many : Env -> Work -> List Core -> List Core -> Result Text Outs
+many env w xs out = match xs with
+  | Nil -> Ok (Outs w (reversed out))
+  | Cons x rest -> match plain env w x with
+    | Err e -> Err e
+    | Ok (Out v y) -> many env v rest (Cons y out)
+
+branches : Env -> Work -> List (Branch Core) -> Bool -> List (Branch Core) -> Result Text Arms
+branches env w bs making out = match bs with
+  | Nil -> Ok (Arms w (reversed out))
+  | Cons (Branch s b) rest -> match (if making then made env w b else plain env w b) with
+    | Err e -> Err e
+    | Ok (Out v x) -> branches env v rest making (Cons (Branch s x) out)
+
+-- ---------------------------------------------------------------- code whose answer is the Effect being run
+
+made : Env -> Work -> Core -> Result Text Out
+made env w (Core i at t node) = match node with
+  | NIf c a b -> andThen (plain env w c) (\(Out v x) -> andThen (made env v a) (\(Out u y) -> andThen (made env u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NSeq a b -> andThen (plain env w a) (\(Out v x) -> andThen (made env v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NLet slot a b -> andThen (plain env w a) (\(Out v x) -> andThen (made env v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NMatch x bs -> andThen (plain env w x) (\(Out v s) -> andThen (branches env v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NApp (Core hi ha ht hn) args -> effect env w (Place i at t) (called env (Core hi ha ht hn)) (Core hi ha ht hn) hi args
+  | NGlobal _ -> match env with
+    | Env _ _ found -> match mapGet found i with
+      | None -> Ok (Out w (Core i at t node))
+      | Some _ -> Ok (Out (markCall i w) (Core i at t node))
+  | _ -> plain env w (Core i at t node)
+
+effect : Env -> Work -> Place -> Option Role -> Core -> Nat -> List Core -> Result Text Out
+effect env w (Place i at t) role h hi args = match role with
+  | Some Pures -> match args with
+    | Cons _ Nil -> application env (markOk hi w) (Place i at t) h args
+    | _ -> application env (markCall hi w) (Place i at t) h args
+  | Some Raises -> match args with
+    | Cons _ Nil -> application env (markErr hi w) (Place i at t) h args
+    | _ -> application env (markCall hi w) (Place i at t) h args
+  | Some Binds -> match args with
+    | Cons m (Cons k Nil) -> chained env w (Place i at t) False h m k
+    | _ -> application env (markCall hi w) (Place i at t) h args
+  | Some Recovers -> match args with
+    | Cons m (Cons k Nil) -> chained env w (Place i at t) True h m k
+    | _ -> application env (markCall hi w) (Place i at t) h args
+  | _ -> application env (markCall hi w) (Place i at t) h args
+
+-- A named function k as \x -> k x, so the rewrites below meet a lambda.
+eta : Env -> Work -> Core -> Out
+eta (Env s _ _) (Work n slot slots plan) (Core i at t node) =
+  let input = match arrow s t with
+    | Arrow a _ -> a
+    | NoArrow -> Con "Unit"
+  let answer = match arrow s t with
+    | Arrow _ b -> b
+    | NoArrow -> Con "Unit"
+  let caps = match node with
+    | NLocal k -> Cons k Nil
+    | _ -> Nil
+  let body = Core (n + 1) at answer (NApp (Core i at t node) (Cons (Core n at input (NLocal slot)) Nil))
+  Out (Work (n + 3) (slot + 1) (Cons (Slot ("eta" ++ showNat slot) at OfLambda (Some (n + 2))) slots) plan) (Core (n + 2) at t (NLam slot caps body))
+
+named : Core -> Bool
+named (Core _ _ _ node) = match node with
+  | NLocal _ | NGlobal _ -> True
+  | _ -> False
+
+-- bind m k, or recover m k.
+chained : Env -> Work -> Place -> Bool -> Core -> Core -> Core -> Result Text Out
+chained env w (Place i at t) recovering h m k =
+  if named k then (match eta env w k with
+    | Out v l -> chained env v (Place i at t) recovering h m l)
+  else match k with
+    | Core ki ka kt (NLam slot caps body) -> next env w (Place i at t) recovering h m (Core ki ka kt (NLam slot caps body)) slot caps body (inputOf env m)
+    | _ -> application env w (Place i at t) h (Cons m (Cons k Nil))
+
+-- What the first argument is.
+data Input = Pure Core | Raised Core | Mapped Core Core | Other
+
+inputOf : Env -> Core -> Input
+inputOf env (Core _ _ _ node) = match node with
+  | NApp p args -> match called env p with
+    | Some Pures -> match args with
+      | Cons x Nil -> Pure x
+      | _ -> Other
+    | Some Raises -> match args with
+      | Cons x Nil -> Raised x
+      | _ -> Other
+    | Some Maps -> match args with
+      | Cons g (Cons x Nil) -> Mapped g x
+      | _ -> Other
+    | _ -> Other
+  | _ -> Other
+
+next : Env -> Work -> Place -> Bool -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Input -> Result Text Out
+next env w (Place i at t) recovering h m k slot caps body input = match input with
+  | Pure x -> if recovering then skipped env w (Place i at t) m else bound env w (Place i at t) slot x body
+  | Raised x -> if recovering then bound env w (Place i at t) slot x body else skipped env w (Place i at t) m
+  | Mapped g x -> if recovering then handled env w (Place i at t) recovering slot m body else mapped env w (Place i at t) h m k slot caps body g x
+  | Other -> handled env w (Place i at t) recovering slot m body
+
+-- recover (pure x) k is pure x; bind (raise e) k is raise e.
+skipped : Env -> Work -> Place -> Core -> Result Text Out
+skipped env w (Place i at t) (Core _ _ _ node) = made env w (Core i at t node)
+
+bound : Env -> Work -> Place -> Nat -> Core -> Core -> Result Text Out
+bound env w (Place i at t) slot value body = andThen (plain env w value) (\(Out v x) -> andThen (made env v body) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+
+-- Only one constructor goes on to the continuation; the other passes through.
+handled : Env -> Work -> Place -> Bool -> Nat -> Core -> Core -> Result Text Out
+handled env w (Place i at t) recovering slot m body =
+  let tag = if recovering then "Err" else "Ok"
+  let other = if recovering then "Ok" else "Err"
+  andThen (made env (passes i other w) m) (\(Out v x) -> andThen (made env v body) (\(Out u y) -> Ok (Out u (Core i at t (NMatch x (Cons (Branch (Fields tag (Cons (Some slot) Nil)) y) Nil))))))
+
+-- bind (map g x) k: g first when x is pure, else x runs, then g, then k, as before.
+mapped : Env -> Work -> Place -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Core -> Core -> Result Text Out
+mapped env w (Place i at t) h m k slot caps body g x =
+  if named g then (match eta env w g with
+    | Out v l -> mapped env v (Place i at t) h m k slot caps body l x)
+  else match g with
+    | Core gi ga gt (NLam param held inner) -> match inputOf env x with
+      | Pure value -> andThen (plain env w value) (\(Out v y) -> andThen (plain env v inner) (\(Out u z) -> andThen (made env u body) (\(Out q r) -> Ok (Out q (Core i at t (NLet slot (nested m param y z) r))))))
+      | _ -> match w with
+        | Work n s slots plan ->
+          let joined = Core n at t (NLet slot inner body)
+          let caught = heldBy param caps held
+          let step = Core (n + 1) at (function env gt t) (NLam param caught joined)
+          chained env (Work (n + 2) s slots plan) (Place i at t) False h x step
+    | _ -> application env w (Place i at t) h (Cons m (Cons k Nil))
+
+nested : Core -> Nat -> Core -> Core -> Core
+nested (Core mi ma _ _) param value (Core zi za zt zn) = Core mi ma zt (NLet param value (Core zi za zt zn))
+
+function : Env -> TypeTerm -> TypeTerm -> TypeTerm
+function (Env s _ _) g answer = match arrow s g with
+  | Arrow a _ -> Apply (Apply (Apply (Con "->") (Con "pure")) a) answer
+  | NoArrow -> g
+
+heldBy : Nat -> List Nat -> List Nat -> List Nat
+heldBy param more held = match more with
+  | Nil -> held
+  | Cons s rest -> heldBy param rest (if s == param then held else if has s held then held else append held s)
+
+has : Nat -> List Nat -> Bool
+has s xs = match xs with
+  | Nil -> False
+  | Cons x rest -> if x == s then True else has s rest
+
+append : List Nat -> Nat -> List Nat
+append xs s = match xs with
+  | Nil -> Cons s Nil
+  | Cons x rest -> Cons x (append rest s)
+
+-- ---------------------------------------------------------------- one body
+
+children : Node Core -> List Core -> List Core
+children node rest = match node with
+  | NApp f xs -> Cons f (together xs rest)
+  | NLam _ _ b -> Cons b rest
+  | NLet _ a b -> Cons a (Cons b rest)
+  | NSeq a b -> Cons a (Cons b rest)
+  | NOp _ a b -> Cons a (Cons b rest)
+  | NIf c a b -> Cons c (Cons a (Cons b rest))
+  | NMatch x bs -> Cons x (results bs rest)
+  | _ -> rest
+
+together : List Core -> List Core -> List Core
+together xs rest = match xs with
+  | Nil -> rest
+  | Cons x more -> together more (Cons x rest)
+
+results : List (Branch Core) -> List Core -> List Core
+results bs rest = match bs with
+  | Nil -> rest
+  | Cons (Branch _ b) more -> results more (Cons b rest)
+
+highest : List Core -> Nat -> Nat
+highest todo n = match todo with
+  | Nil -> n
+  | Cons (Core i _ _ node) rest -> highest (children node rest) (if n < i then i else n)
+
+uses : Nat -> List Core -> Nat -> Nat
+uses slot todo n = match todo with
+  | Nil -> n
+  | Cons (Core _ _ _ node) rest -> match node with
+    | NLocal s -> uses slot rest (if s == slot then n + 1 else n)
+    | _ -> uses slot (children node rest) n
+
+-- A function given an Effect may only run it, once, before anything else: then running it early changes nothing.
+strict : Env -> Text -> Body -> Result Text Unit
+strict env name (Body params _ (Core i at t node)) = match params with
+  | Cons slot Nil -> match node with
+    | NMatch (Core _ _ _ (NApp h args)) _ -> (
+      let runs = match called env h with
+        | Some Runs -> True
+        | _ -> False
+      let given = match args with
+        | Cons (Core _ _ _ (NLocal s)) Nil -> s == slot
+        | _ -> False
+      if (if runs then given else False) then (if uses slot (Cons (Core i at t node) Nil) 0 == 1 then Ok () else Err (once name)) else Err (once name))
+    | NMatch _ _ -> Err (name ++ " matches on its Effect without running it")
+    | _ -> Err (name ++ " stores the Effect it is given")
+  | _ -> Err (name ++ " takes an Effect beside other inputs")
+
+once : Text -> Text
+once name = name ++ " uses its Effect other than by running it once"
+
+emptyPlan : Unit -> Plan
+emptyPlan u = Plan setEmpty setEmpty setEmpty mapEmpty
+
+rewritten : Env -> Function -> Bool -> Result Text Optimised
+rewritten env (Function name ids (Body params slots core) found) making =
+  let start = Work (highest (Cons core Nil) 0 + 1) (count slots 0) (reversed slots) (emptyPlan ())
+  andThen (if making then made env start core else plain env start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
+
+fuseOne : Facts -> Map Nat Role -> Function -> Result Text Optimised
+fuseOne (Facts s types prelude) roles (Function name ids (Body params slots core) found) =
+  let env = Env s roles found
+  let f = Function name ids (Body params slots core) found
+  if method (textBytes name) 0 then Ok (Optimised f (emptyPlan ()))
+  else match ids with
+    | Cons _ _ -> Err (name ++ " needs class dictionaries at run time")
+    | Nil -> match roleOf (Facts s types prelude) name with
+      | Some Runs -> Ok (Optimised f (emptyPlan ()))
+      | Some Makes -> rewritten env f True
+      | Some Takes -> andThen (strict env name (Body params slots core)) (\_ -> rewritten env f False)
+      | Some Both -> andThen (strict env name (Body params slots core)) (\_ -> rewritten env f True)
+      | _ -> rewritten env f False
+
+each : Facts -> Map Nat Role -> List Function -> List (Result Text Optimised) -> List (Result Text Optimised)
+each facts roles fs out = match fs with
+  | Nil -> reversed out
+  | Cons f rest -> each facts roles rest (Cons (fuseOne facts roles f) out)
+
+-- Each body on its own, fused or with the reason it is not: what the proofs read.
+optimiseBody : Facts -> List Function -> List (Result Text Optimised)
+optimiseBody facts fs = each facts (rolesOf facts fs 0 mapEmpty) fs Nil
+
+-- ---------------------------------------------------------------- the whole program
+
+-- What a fused body still asks for, or why it holds an Effect as a value. In fused code a function that makes an
+-- Effect answers with a Result, so every mention of one must be a call in the plan.
+data Asked = Asked (List Nat)
+
+asks : Env -> Plan -> List Core -> List Nat -> Result Text Asked
+asks (Env s roles found) (Plan oks errs calls pass) todo out =
+  let env = Env s roles found
+  let plan = Plan oks errs calls pass
+  match todo with
+    | Nil -> Ok (Asked out)
+    | Cons (Core i at t node) rest -> match node with
+      | NGlobal name -> match mapGet found i with
+        | None -> (if setHas calls i then Err (stored name) else asks env plan rest out)
+        | Some f -> match mapGet roles f with
+          | None -> (if setHas calls i then Err (stored name) else asks env plan rest (Cons f out))
+          | Some Pures -> if setHas oks i then asks env plan rest out else Err (stored name)
+          | Some Raises -> if setHas errs i then asks env plan rest out else Err (stored name)
+          | Some Makes -> if setHas calls i then asks env plan rest (Cons f out) else Err (stored name)
+          | _ -> Err (stored name)
+      | NApp (Core hi _ _ hn) args -> (
+        if (match called env (Core hi at t hn) with
+          | Some Both -> setHas calls hi == False
+          | _ -> False) then Err (stored (nameOf (Core hi at t hn)))
+        else if observes env (Core hi at t hn) then asks env plan (together args rest) (match mapGet found hi with
+          | None -> out
+          | Some f -> Cons f out)
+        else if (if setHas calls hi then local hn else False) then Err (stored "a function value")
+        else asks env plan (children node rest) out)
+      | NCon "Suspend" -> Err (stored "Suspend")
+      | NMatch _ bs -> if suspended bs then Err (stored "Suspend") else asks env plan (children node rest) out
+      | _ -> asks env plan (children node rest) out
+
+local : Node Core -> Bool
+local node = match node with
+  | NGlobal _ -> False
+  | _ -> True
+
+suspended : List (Branch Core) -> Bool
+suspended bs = match bs with
+  | Nil -> False
+  | Cons (Branch (Fields "Suspend" _) _) rest -> True
+  | Cons _ rest -> suspended rest
+
+stored : Text -> Text
+stored name = name ++ " leaves an Effect that is not run where it is made"
+
+table : List (Result Text Optimised) -> Nat -> Map Nat (Result Text Optimised) -> Map Nat (Result Text Optimised)
+table xs i out = match xs with
+  | Nil -> out
+  | Cons x rest -> table rest (i + 1) (mapPut out i x)
+
+-- Only what main still reaches has to fuse. run is left as a mark: its argument is already the Result.
+reach : Env -> Map Nat (Result Text Optimised) -> List Nat -> Map Nat Optimised -> Result Text (Map Nat Optimised)
+reach (Env s roles none) all todo out = match todo with
+  | Nil -> Ok out
+  | Cons i rest -> match mapGet out i with
+    | Some _ -> reach (Env s roles none) all rest out
+    | None -> match mapGet all i with
+      | None -> Err ("missing function " ++ showNat i)
+      | Some (Err why) -> Err why
+      | Some (Ok (Optimised (Function name ids (Body params slots core) found) plan)) ->
+        let f = Optimised (Function name ids (Body params slots core) found) plan
+        match mapGet roles i with
+          | Some Runs -> reach (Env s roles none) all rest (mapPut out i f)
+          | _ -> match asks (Env s roles found) plan (Cons core Nil) Nil with
+            | Err why -> Err why
+            | Ok (Asked more) -> reach (Env s roles none) all (both more rest) (mapPut out i f)
+
+both : List Nat -> List Nat -> List Nat
+both xs rest = match xs with
+  | Nil -> rest
+  | Cons x more -> both more (Cons x rest)
+
+-- Every function main needs once its Effects are fused, by its number in the linked list, or the first reason
+-- one of them cannot be. The caller then keeps the unfused program.
+optimise : Facts -> List Function -> Result Text (Map Nat Optimised)
+optimise (Facts s types prelude) fs =
+  let facts = Facts s types prelude
+  let roles = rolesOf facts fs 0 mapEmpty
+  reach (Env s roles mapEmpty) (table (each facts roles fs Nil) 0 mapEmpty) (Cons 0 Nil) mapEmpty

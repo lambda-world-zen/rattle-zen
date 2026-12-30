@@ -15,6 +15,8 @@ import types.signed (Bodies(..), Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Body(..))
 import core.bindings (resolveBody)
 import core.linked (Function(..), link)
+import core.fuse (Plan(..), Optimised(..), factsOf, optimiseBody, optimise)
+import core.tails (Jump(..), jumps, arities)
 import core.written (shown)
 import core.show (Pieces(..), added, joined, showBody, showSlots)
 
@@ -124,7 +126,65 @@ linked files checked = match checked with
   | Err r -> "captures " ++ refused files r
   | Ok (CheckedUnit t (Instances k n byKey ordered) w p) -> match link (CheckedUnit t (Instances k n byKey ordered) w p) with
     | Err why -> "unlinked " ++ why ++ "\n"
-    | Ok fs -> let said = rows (labels (heads ordered mapEmpty) fs 0 mapEmpty) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty
+    | Ok fs -> 
+        let said = rows (labels (heads ordered mapEmpty) fs 0 mapEmpty) fs 0 mapEmpty
+        "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty ++ fused (CheckedUnit t (Instances k n byKey ordered) w p) fs (labels (heads ordered mapEmpty) fs 0 mapEmpty)
+
+-- ---------------------------------------------------------------- each body once its Effects are fused
+
+-- The heads the plan names are marked ok:, err: and call:, then the constructors that pass through are counted.
+marked : Plan -> Core -> Core
+marked (Plan oks errs calls pass) (Core i at t node) =
+  let plan = Plan oks errs calls pass
+  Core i at t (match node with
+    | NGlobal name -> NGlobal (if setHas oks i then "ok:" ++ name else if setHas errs i then "err:" ++ name else if setHas calls i then "call:" ++ name else name)
+    | NApp f xs -> NApp (marked plan f) (markedAll plan xs)
+    | NLam s caps b -> NLam s caps (marked plan b)
+    | NLet s a b -> NLet s (marked plan a) (marked plan b)
+    | NSeq a b -> NSeq (marked plan a) (marked plan b)
+    | NOp op a b -> NOp op (marked plan a) (marked plan b)
+    | NIf c a b -> NIf (marked plan c) (marked plan a) (marked plan b)
+    | NMatch x bs -> NMatch (marked plan x) (markedArms plan bs)
+    | other -> other)
+
+markedAll : Plan -> List Core -> List Core
+markedAll plan xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (marked plan x) (markedAll plan rest)
+
+markedArms : Plan -> List (Branch Core) -> List (Branch Core)
+markedArms plan bs = match bs with
+  | Nil -> Nil
+  | Cons (Branch s b) rest -> Cons (Branch s (marked plan b)) (markedArms plan rest)
+
+passing : Map Nat Text -> Array Nat -> Nat -> Text -> Nat -> Nat
+passing pass keys i tag n = match arrayAt keys i with
+  | None -> n
+  | Some k -> passing pass keys (i + 1) tag (match mapGet pass k with
+    | None -> n
+    | Some t -> if t == tag then n + 1 else n)
+
+jumping : Map Nat Text -> List Jump -> Text -> Text
+jumping ls js out = match js with
+  | Nil -> out
+  | Cons (Jump _ f _) rest -> jumping ls rest (out ++ "|" ++ (match mapGet ls f with | None -> "?" | Some t -> t))
+
+fused : CheckedUnit -> List Function -> Map Nat Text -> Text
+fused unit fs ls = fusedRows (optimiseBody (factsOf unit) fs) (arities fs 0 mapEmpty) ls 0 (added "fused:\n" Empty) ++ (match optimise (factsOf unit) fs with
+  | Err why -> "whole: " ++ why ++ "\n"
+  | Ok kept -> "whole: fused, " ++ showNat (mapLength kept) ++ " functions\n")
+
+fusedRows : List (Result Text Optimised) -> Map Nat Nat -> Map Nat Text -> Nat -> Pieces -> Text
+fusedRows xs known ls i out =
+  let name = (match mapGet ls i with | None -> "?" | Some t -> t)
+  match xs with
+    | Nil -> joined out ""
+    | Cons (Err why) rest -> fusedRows rest known ls (i + 1) (added ("fusion " ++ name ++ " = not: " ++ why ++ "\n") out)
+    | Cons (Ok (Optimised (Function f ids (Body params slots core) found) (Plan oks errs calls pass))) rest ->
+      let start = added ("fusion " ++ name ++ " = ") out
+      let body = showBody (Body params slots (marked (Plan oks errs calls pass) core)) start
+      let ends = " pass Ok " ++ showNat (passing pass (mapKeys pass) 0 "Ok" 0) ++ " Err " ++ showNat (passing pass (mapKeys pass) 0 "Err" 0) ++ " jumps" ++ jumping ls (jumps known (Function f ids (Body params slots core) found)) "" ++ "\n"
+      fusedRows rest known ls (i + 1) (added ends body)
 
 told : Files -> Entries -> Nat -> Text ->{Files, Console} Nat
 told files rest done line =

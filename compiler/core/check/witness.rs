@@ -9,6 +9,9 @@ mod bindings;
 mod capture;
 mod check;
 mod linked;
+mod lower;
+mod optimise;
+mod specialise;
 mod syntax;
 use bindings::{Binder, Ref};
 use check::{Checker, FlatPat, Loc, Refused, Target, C};
@@ -52,7 +55,7 @@ fn vars(c: &Checker, e: usize, out: &mut Vec<usize>) {
     }
 }
 
-fn reached(c: &mut Checker) -> String {
+fn reached(c: &mut Checker, files: &[(String, String, bool)]) -> String {
     let graph = match linked::link(c) { Ok(g) => g, Err(e) => return format!("unlinked {e}\n") };
     let head = |id| { let (class, ty) = c.instance_head(id); format!("{class} {ty}") };
     let label = |f: &linked::Function| {
@@ -74,7 +77,42 @@ fn reached(c: &mut Checker) -> String {
         }
         assert!(rows.insert(label(f), row).is_none());
     }
-    rows.iter().fold(String::from("main reaches:\n"), |t, (k, v)| format!("{t}{k} = {v}\n"))
+    let names: Vec<String> = graph.iter().map(|f| label(f)).collect();
+    rows.iter().fold(String::from("main reaches:\n"), |t, (k, v)| format!("{t}{k} = {v}\n")) + &fused(names, files)
+}
+
+/// Each body after the frozen fusion, its planned heads marked, and its calls in last place. The frozen passes
+/// rewrite the core in place, so they get a checker of their own.
+fn fused(names: Vec<String>, files: &[(String, String, bool)]) -> String {
+    let (mut c, mut graph) = match lower::prepare(files) { Ok(x) => x, Err(e) => return format!("fused:\nunprepared {e}\n") };
+    let mut plans = Vec::new();
+    for i in 0..graph.len() {
+        let target = graph[i].target.clone();
+        plans.push(match &target {
+            Target::Def(name) if !optimise::fusion::run(&c, &target) => lower::optimise_body(&mut c, &mut graph, i, name),
+            _ => Ok(Default::default()),
+        });
+    }
+    let mut out = String::from("fused:\n");
+    for (i, plan) in plans.iter().enumerate() {
+        let f = &graph[i];
+        let Ok(p) = plan else {
+            writeln!(out, "fusion {} = not: {}", names[i], plan.as_ref().err().unwrap()).unwrap();
+            continue;
+        };
+        let mut body = f.body.clone();
+        for (n, r) in body.refs.iter_mut() {
+            if let Ref::Global(g) = r {
+                for (set, tag) in [(&p.ok, "ok:"), (&p.err, "err:"), (&p.calls, "call:")] {
+                    if set.contains(n) { *g = format!("{tag}{g}"); break; }
+                }
+            }
+        }
+        let passing = |tag| p.passthrough.values().filter(|t| **t == tag).count();
+        let jumps: String = lower::mutual::edges(&c, &graph, i).iter().map(|e| format!("|{}", names[e.target])).collect();
+        writeln!(out, "fusion {} = {} pass Ok {} Err {} jumps{jumps}", names[i], bindings::show(&c.unit.core, &body, f.root), passing("Ok"), passing("Err")).unwrap();
+    }
+    out
 }
 
 /// What to say, and how many bodies and reached entries it holds.
@@ -104,10 +142,10 @@ fn said(files: &[(String, String, bool)]) -> (String, usize, usize) {
     let mut text: String = out.values().cloned().collect();
     let links = match capture::check(&c.unit.src) {
         Err(r) => format!("captures {}", refused(Some(r.at), &syntax::modules::shown(files, &r.message))),
-        Ok(()) => reached(&mut c),
+        Ok(()) => reached(&mut c, files),
     };
     text += &links;
-    (text, out.len(), links.lines().count() - 1)
+    (text, out.len(), links.lines().take_while(|l| *l != "fused:").count() - 1)
 }
 
 fn run() {
