@@ -1,0 +1,105 @@
+-- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
+-- then spills, then saved registers. FP always points at the previous FP and LR.
+export (Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, finish)
+import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
+import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26)
+
+-- Keep instructions in reverse order until all branch targets are known.
+data Code = Empty | Ins Instruction Code | Link Text Code | Invalid Text
+data Frame = Frame Nat Nat Nat Nat
+
+emit : Instruction -> Code -> Code
+emit inst code = Ins inst code
+
+invoke : Text -> Code -> Code
+invoke name code = Link name code
+
+rounded : Nat -> Nat
+rounded n = if n == 0 then 0 else if n == 1 then 16 else 16 + rounded (n - 2)
+
+extra : Nat -> Nat -> Nat
+extra n limit = if n < limit then 0 else n - limit
+
+frame : Nat -> Nat -> Result Text Frame
+frame slots outgoing =
+  if slots < 511 then if outgoing < 511 then
+    let saved = if slots < 10 then slots else 10
+    let base = rounded (extra outgoing 8)
+    let area = base + rounded (extra slots 10)
+    let size = area + rounded saved
+    if size < 4096 then Ok (Frame slots outgoing base size) else Err "frame exceeds immediate range"
+  else Err "too many outgoing arguments" else Err "too many local slots"
+
+copyReg : Reg -> Reg -> Code -> Code
+copyReg dst src code = Ins (Shifted Add dst XZR src Lsl 0) code
+
+access : Transfer -> Reg -> Reg -> Nat -> Code -> Code
+access op reg base offset code = Ins (Memory op Full reg base Plain (Plus offset)) code
+
+readSlot : Frame -> Nat -> Reg -> Code -> Code
+readSlot f i dst code = match f with
+  | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg dst (X (19 + i)) code else access Load dst SP (base + (i - 10) * 8) code else Invalid "unallocated local read"
+
+writeSlot : Frame -> Nat -> Reg -> Code -> Code
+writeSlot f i src code = match f with
+  | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg (X (19 + i)) src code else access Store src SP (base + (i - 10) * 8) code else Invalid "unallocated local write"
+
+argument : Frame -> Nat -> Reg -> Code -> Code
+argument f i src code = match f with
+  | Frame _ outgoing _ _ -> if i < outgoing then if i < 8 then copyReg (X i) src code else access Store src SP ((i - 8) * 8) code else Invalid "outgoing argument outside frame"
+
+preserve : Transfer -> Nat -> Nat -> Code -> Code
+preserve op n size code = if n == 0 then code else preserve op (n - 1) size (access op (X (18 + n)) SP (size - n * 8) code)
+
+incoming : Frame -> Nat -> Code -> Code
+incoming f n code = if n == 0 then code else
+  let i = n - 1
+  let next = if i < 8 then writeSlot f i (X i) code else writeSlot f i (X 9) (access Load (X 9) (X 29) (16 + (i - 8) * 8) code)
+  incoming f i next
+
+enter : Frame -> Nat -> Code
+enter f arity = match f with
+  | Frame slots _ _ size ->
+    let start = Ins (PairMem Store (X 29) (X 30) SP Pre (Minus 16)) Empty
+    let fp = Ins (Immediate Add (X 29) SP 0 0) start
+    let stack = Ins (Immediate Sub SP SP size 0) fp
+    if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 10 then slots else 10) size stack)
+
+leave : Frame -> Code -> Code
+leave f code = match f with
+  | Frame slots _ _ size ->
+    let restored = preserve Load (if slots < 10 then slots else 10) size code
+    let stack = Ins (Immediate Add SP SP size 0) restored
+    Ins (Ret (X 30)) (Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack)
+
+asWord : Nat -> Result NumberError U64
+asWord n = fromNat n
+
+pieces : Reg -> Nat -> Nat -> Code -> Code
+pieces dst n shift code = match bind (asWord n) (\v -> bind (asWord 65536) (\d -> bind (divide v d) (\q -> toNat q))) with
+  | Err _ -> Invalid "literal conversion"
+  | Ok high ->
+    let low = n - high * 65536
+    let next = if shift == 0 then Ins (Move Movz dst low 0) code else if low == 0 then code else Ins (Move Movk dst low shift) code
+    if high == 0 then next else pieces dst high (shift + 16) next
+
+literal : Reg -> Nat -> Code -> Code
+literal dst n code = pieces dst n 0 code
+
+count : Code -> Nat -> Nat
+count code n = match code with
+  | Ins _ rest -> count rest (n + 4)
+  | Link _ rest -> count rest (n + 4)
+  | _ -> n
+
+pack : Code -> Nat -> Words -> Relocs -> Result Text (Pair Words Relocs)
+pack code pos ws rs = match code with
+  | Invalid why -> Err why
+  | Empty -> Ok (Pair ws rs)
+  | Ins inst rest -> match encode inst with
+    | Err why -> Err why
+    | Ok w -> pack rest (pos - 4) (Word w ws) rs
+  | Link name rest -> pack (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
+
+finish : Code -> Result Text (Pair Words Relocs)
+finish code = pack code (count code 0) WEnd REnd
