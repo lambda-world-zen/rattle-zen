@@ -1,18 +1,18 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers. FP always points at the previous FP and LR.
-export (Encoded(..), Code(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
+export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
 import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
 -- Keep instructions in reverse order until all branch targets are known.
 data Encoded = Encoded Words Relocs
-data Code = Empty | Ins Instruction Code | Link Text Code | Address Reg Text Code | Mark Nat Code | Go Nat Code | IfZero Reg Nat Code | Invalid Text
+data Machine = Empty | Ins Instruction Machine | Link Text Machine | Address Reg Text Machine | Mark Nat Machine | Go Nat Machine | IfZero Reg Nat Machine | Invalid Text
 data Frame = Frame Nat Nat Nat Nat
 
-emit : Instruction -> Code -> Code
+emit : Instruction -> Machine -> Machine
 emit inst code = Ins inst code
 
-invoke : Text -> Code -> Code
+invoke : Text -> Machine -> Machine
 invoke name code = Link name code
 
 rounded : Nat -> Nat
@@ -33,61 +33,61 @@ sized slots outgoing =
     let size = area + rounded saved
     if size < 4096 then Ok (Frame slots outgoing base size) else Err "frame exceeds immediate range"
 
-copyReg : Reg -> Reg -> Code -> Code
+copyReg : Reg -> Reg -> Machine -> Machine
 copyReg dst src code = Ins (Shifted Add dst XZR src Lsl 0) code
 
-access : Transfer -> Reg -> Reg -> Nat -> Code -> Code
+access : Transfer -> Reg -> Reg -> Nat -> Machine -> Machine
 access op reg base offset code = Ins (Memory op Full reg base Plain (Plus offset)) code
 
-readSlot : Frame -> Nat -> Reg -> Code -> Code
+readSlot : Frame -> Nat -> Reg -> Machine -> Machine
 readSlot f i dst code = match f with
   | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg dst (X (19 + i)) code else access Load dst SP (base + (i - 10) * 8) code else Invalid "unallocated local read"
 
-writeSlot : Frame -> Nat -> Reg -> Code -> Code
+writeSlot : Frame -> Nat -> Reg -> Machine -> Machine
 writeSlot f i src code = match f with
   | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg (X (19 + i)) src code else access Store src SP (base + (i - 10) * 8) code else Invalid "unallocated local write"
 
-argument : Frame -> Nat -> Reg -> Code -> Code
+argument : Frame -> Nat -> Reg -> Machine -> Machine
 argument f i src code = match f with
   | Frame _ outgoing _ _ -> if i < outgoing then if i < 8 then copyReg (X i) src code else access Store src SP ((i - 8) * 8) code else Invalid "outgoing argument outside frame"
 
-preserve : Transfer -> Nat -> Nat -> Code -> Code
+preserve : Transfer -> Nat -> Nat -> Machine -> Machine
 preserve op n size code = if n == 0 then code else preserve op (n - 1) size (access op (X (18 + n)) SP (size - n * 8) code)
 
-incoming : Frame -> Nat -> Code -> Code
+incoming : Frame -> Nat -> Machine -> Machine
 incoming f n code = if n == 0 then code else receive f n code
 
-receive : Frame -> Nat -> Code -> Code
+receive : Frame -> Nat -> Machine -> Machine
 receive f n code =
   let i = n - 1
   let next = if i < 8 then writeSlot f i (X i) code else writeSlot f i (X 9) (access Load (X 9) (X 29) (16 + (i - 8) * 8) code)
   incoming f i next
 
-enter : Frame -> Nat -> Code
+enter : Frame -> Nat -> Machine
 enter f arity = match f with
   | Frame slots _ _ size -> prologue f arity slots size
 
-prologue : Frame -> Nat -> Nat -> Nat -> Code
+prologue : Frame -> Nat -> Nat -> Nat -> Machine
 prologue f arity slots size =
     let start = Ins (PairMem Store (X 29) (X 30) SP Pre (Minus 16)) Empty
     let fp = Ins (Immediate Add (X 29) SP 0 0) start
     let stack = Ins (Immediate Sub SP SP size 0) fp
     if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 10 then slots else 10) size stack)
 
-leave : Frame -> Code -> Code
+leave : Frame -> Machine -> Machine
 leave f code = Ins (Ret (X 30)) (release f code)
 
-release : Frame -> Code -> Code
+release : Frame -> Machine -> Machine
 release f code = match f with
   | Frame slots _ _ size -> epilogue slots size code
 
-epilogue : Nat -> Nat -> Code -> Code
+epilogue : Nat -> Nat -> Machine -> Machine
 epilogue slots size code =
     let restored = preserve Load (if slots < 10 then slots else 10) size code
     let stack = Ins (Immediate Add SP SP size 0) restored
     Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack
 
-pieces : Reg -> Nat -> Nat -> Code -> Code
+pieces : Reg -> Nat -> Nat -> Machine -> Machine
 pieces dst n shift code = match u64FromNat n with
   | Err _ -> Invalid "literal conversion"
   | Ok value -> match u64ShiftRight value 16 with
@@ -96,20 +96,20 @@ pieces dst n shift code = match u64FromNat n with
       | Err _ -> Invalid "literal conversion"
       | Ok high -> piece dst n shift code high
 
-piece : Reg -> Nat -> Nat -> Code -> Nat -> Code
+piece : Reg -> Nat -> Nat -> Machine -> Nat -> Machine
 piece dst n shift code high =
     let low = n - high * 65536
     let next = if shift == 0 then Ins (Move Movz dst low 0) code else if low == 0 then code else Ins (Move Movk dst low shift) code
     if high == 0 then next else pieces dst high (shift + 16) next
 
-literal : Reg -> Nat -> Code -> Code
+literal : Reg -> Nat -> Machine -> Machine
 literal dst n code = pieces dst n 0 code
 
-address : Reg -> Text -> Code -> Code
+address : Reg -> Text -> Machine -> Machine
 address dst name code = Address dst name code
 
 -- Distances from the end are known on the first walk, including forward labels.
-layout : Code -> Code -> Nat -> Map Nat Nat -> Result Text Encoded
+layout : Machine -> Machine -> Nat -> Map Nat Nat -> Result Text Encoded
 layout whole code n labels = match code with
   | Invalid why -> Err why
   | Empty -> pack (Layout n labels) whole n WEnd REnd
@@ -127,14 +127,14 @@ data Layout = Layout Nat (Map Nat Nat)
 distance : Nat -> Nat -> Offset
 distance pc target = if pc < target then Plus (target - pc) else Minus (pc - target)
 
-resolve : Layout -> Nat -> Nat -> Option Reg -> Code -> Code
+resolve : Layout -> Nat -> Nat -> Option Reg -> Machine -> Machine
 resolve (Layout size labels) pos k test rest = match mapGet labels k with
   | None -> Invalid "unknown branch label"
   | Some back -> match test with
     | None -> Ins (Branch (distance (pos - 4) (size - back))) rest
     | Some r -> Ins (Cbz r (distance (pos - 4) (size - back))) rest
 
-pack : Layout -> Code -> Nat -> Words -> Relocs -> Result Text Encoded
+pack : Layout -> Machine -> Nat -> Words -> Relocs -> Result Text Encoded
 pack plan code pos ws rs = match code with
   | Invalid why -> Err why
   | Empty -> Ok (Encoded ws rs)
@@ -147,5 +147,5 @@ pack plan code pos ws rs = match code with
   | Go k rest -> pack plan (resolve plan pos k None rest) pos ws rs
   | IfZero r k rest -> pack plan (resolve plan pos k (Some r) rest) pos ws rs
 
-finish : Code -> Result Text Encoded
+finish : Machine -> Result Text Encoded
 finish code = layout code code 0 mapEmpty

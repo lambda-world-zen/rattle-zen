@@ -1,0 +1,30 @@
+export (primitive, transfer, fetch)
+import arm64.frame (Machine(..), Frame, literal, address, release, leave, invoke)
+import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
+
+fetch : Reg -> Reg -> Nat -> Machine -> Machine
+fetch dst base i c = Ins (Memory Load Full dst base Plain (Plus (8 * i))) c
+
+-- Stage all arguments before overwriting the incoming stack words.
+slide : Nat -> Machine -> Machine
+slide n c = if n < 9 then c else slide (n - 1) (Ins (Memory Store Full (X 9) (X 29) Plain (Plus (16 + 8 * (n - 9)))) (fetch (X 9) SP (n - 9) c))
+
+transfer : Frame -> Nat -> Text -> Nat -> Machine -> Machine
+transfer f arity name n c = if arity < n then if n < 9 then branch f name c else leave f (invoke name c) else branch f name (slide n c)
+
+branch : Frame -> Text -> Machine -> Machine
+branch f name c = Ins (Br (X 10)) (release f (address (X 10) name c))
+
+compareWords : Nat -> Machine -> Machine
+compareWords cond c =
+  let flags = Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c)
+  Ins (Csel (X 0) (X 9) XZR (Cond cond)) flags
+
+primitive : Text -> Machine -> Machine
+primitive name c = match name with
+  | "+" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
+  | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
+  | "*" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "== Nat" | "== Bool" -> compareWords 0 c
+  | "< Nat" -> compareWords 3 c
+  | _ -> Invalid ("unsupported primitive " ++ name)
