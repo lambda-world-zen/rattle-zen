@@ -1,0 +1,19 @@
+-- Only empty and prepend construct a Sized list. The number exists during checking.
+export (Sized, copies, items)
+import std.list (List(..))
+
+data Sized (n : Size) a = Sized (List a)
+
+emptySized : Sized 0 a
+emptySized = Sized Nil
+
+prepend : a -> Sized n a -> Sized (n + 1) a
+prepend x xs = match xs with
+  | Sized rest -> Sized (Cons x rest)
+
+items : Sized n a -> List a
+items xs = match xs with
+  | Sized rest -> rest
+
+copies : (n : Nat) -> a -> Sized n a
+copies n x = if n == 0 then emptySized else prepend x (copies (n - 1) x)

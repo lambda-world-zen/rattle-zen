@@ -34,12 +34,17 @@ stateOf (Work state _ _) = state
 variable : Context -> Work -> At -> Text -> Result Refusal Inferred
 variable ctx work at name = called ctx work at name emptyScope Nil
 
-sizeArgument : Map Text TypeTerm -> List Expr -> At -> Result Refusal TypeTerm
-sizeArgument mono args at = match args with
+sizeArgument : Solution -> Map Text TypeTerm -> List Expr -> At -> Result Refusal TypeTerm
+sizeArgument s mono args at = match args with
   | Cons (Expr loc (ENat n)) _ -> if 4294967295 < n then Err (Refusal loc "a size in a type is at most 4294967295") else Ok (Con (showNat n))
   | Cons (Expr loc (EVar name)) _ -> (match mapGet mono (" index " ++ name) with
     | Some index -> Ok index
     | None -> Err (Refusal loc (name ++ " has no known size in this scope")))
+  | Cons (Expr loc (EOp "-" (Expr _ (EVar name)) (Expr _ (ENat 1)))) _ -> (match mapGet mono (" index " ++ name) with
+    | None -> Err (Refusal loc (name ++ " has no known size in this scope"))
+    | Some index -> match walk s index with
+      | Apply (Apply (Con "+") smaller) (Con "1") -> Ok smaller
+      | _ -> Err (Refusal loc ("first show that " ++ name ++ " is above zero")))
   | _ -> Err (Refusal at "give the length as a number or a bound size argument")
 
 called : Context -> Work -> At -> Text -> Scope -> List Expr -> Result Refusal Inferred
@@ -55,7 +60,7 @@ called (Context table globals host console library) (Work s n (Pending calls loa
         match index with
           | Some (Rigid id _) -> (match mapGet bindings id with
             | None -> Err (Refusal at "missing size argument")
-            | Some hole -> match sizeArgument mono args at with
+            | Some hole -> match sizeArgument next mono args at with
               | Err e -> Err e
               | Ok size -> match unify next hole size at "length argument: " with
                 | Err e -> Err e
@@ -252,11 +257,26 @@ expect ctx scope row work expr t reason = match infer ctx scope row work expr wi
     | Err e -> Err e
     | Ok s -> Ok (Inferred (changeSolution next s) x)
 
+-- Each evaluated expression has a fresh number in this definition. Keep
+-- its length distinct from signature variables and branch predecessors.
+letScope : Solution -> Scope -> Text -> Typed -> Scope
+letScope s (Scope outer aliases locals) name (Typed id _ t form) =
+  let fresh = Rigid (1152921504606846976 + id) name
+  match bindLocal (Scope outer aliases locals) name t with
+    | Scope mono copies names -> (match walk s t with
+      | Con "Nat" -> (match form with
+        | ENat n -> if 4294967295 < n then Scope mono copies names else Scope (mapPut mono (" index " ++ name) (Con (showNat n))) copies names
+        | EVar old -> (match mapGet outer (" index " ++ old) with
+          | Some size -> Scope (mapPut mono (" index " ++ name) size) copies names
+          | None -> Scope (mapPut mono (" index " ++ name) fresh) copies names)
+        | _ -> Scope (mapPut mono (" index " ++ name) fresh) copies names)
+      | _ -> Scope mono copies names)
+
 letBody : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Expr -> Typed -> Expr -> Result Refusal Inferred
 letBody ctx (Scope mono copies names) row work at name value v body =
   let scope = Scope mono copies names
   let inner = Scope (mapCut (mapCut mono (" index " ++ name)) name) (mapPut copies name value) (setPut names name)
-  if closedLambda names name value then infer ctx inner row work body else match infer ctx (bindLocal scope name (typeOf v)) row work body with
+  if closedLambda names name value then infer ctx inner row work body else match infer ctx (letScope (stateOf work) scope name v) row work body with
     | Err e -> Err e
     | Ok (Inferred done b) -> Ok (finish done at (typeOf b) (ELet name v b))
 
@@ -405,6 +425,31 @@ inferArms ctx scope row work at x result covered arms acc = match ctx with
           | Some after -> inferArms ctx scope row (changeSolution next after) at x result more rest (Cons (Arm pat None b) acc)
     | _ -> Err (Refusal at "expected an unguarded arm")
 
+-- For n == 0 the alternatives say zero and one more than a fresh size.
+-- Keep the equation local by the same rule used for a constructor pattern.
+underTest : Context -> Scope -> TypeTerm -> Work -> Expr -> Bool -> Expr -> TypeTerm -> Text -> Result Refusal Inferred
+underTest ctx (Scope mono copies names) row work test zero body t reason =
+  let scope = Scope mono copies names
+  let s = stateOf work
+  let index = (match test with
+    | Expr _ (EOp "==" (Expr _ (EVar name)) (Expr _ (ENat 0))) -> mapGet mono (" index " ++ name)
+    | _ -> None)
+  match index with
+    | Some (Rigid r name) -> (match walk s (Rigid r name) with
+      | Rigid _ _ -> (match s with
+        | Solution k sub ->
+          let smaller = Rigid (2305843009213693952 + k) "predecessor" in
+          let size = if zero then Con "0" else Apply (Apply (Con "+") smaller) (Con "1") in
+          match learned (Solution (k + 1) sub) size (Rigid r name) Nil with
+            | Learned branch facts -> (match answering ctx scope row (changeSolution work branch) body t reason with
+              | Err e -> Err e
+              | Ok (Inferred done b) -> match forgotten branch (stateOf done) facts with
+                | None -> Err (Refusal (placeOf b) "a size learned in this branch cannot leave it")
+                | Some after -> Ok (Inferred (changeSolution done after) b))
+            | _ -> answering ctx scope row work body t reason)
+      | _ -> answering ctx scope row work body t reason)
+    | _ -> answering ctx scope row work body t reason
+
 -- An expression that is the answer itself, read against the type the signature gives it, so that each case of a match
 -- knows what it has to give. Only for programs with constructors that say what they make: the others learn it after.
 answering : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm -> Text -> Result Refusal Inferred
@@ -414,14 +459,14 @@ answering ctx scope row work (Expr at form) t reason = match form with
     | Ok (Inferred next x) -> inferArms ctx scope row next at x t (Coverage False "" setEmpty) arms Nil)
   | ELet name value body -> (match infer ctx scope row work value with
     | Err e -> Err e
-    | Ok (Inferred next v) -> match answering ctx (bindLocal scope name (typeOf v)) row next body t reason with
+    | Ok (Inferred next v) -> match answering ctx (letScope (stateOf next) scope name v) row next body t reason with
       | Err e -> Err e
       | Ok (Inferred done b) -> Ok (finish done at t (ELet name v b)))
   | EIf cond yes no -> (match expect ctx scope row work cond (Con "Bool") "condition: " with
     | Err e -> Err e
-    | Ok (Inferred next c) -> match answering ctx scope row next yes t reason with
+    | Ok (Inferred next c) -> match underTest ctx scope row next cond True yes t reason with
       | Err e -> Err e
-      | Ok (Inferred middle y) -> match answering ctx scope row middle no t reason with
+      | Ok (Inferred middle y) -> match underTest ctx scope row middle cond False no t reason with
         | Err e -> Err e
         | Ok (Inferred done n) -> Ok (finish done at t (EIf c y n)))
   | _ -> expect ctx scope row work (Expr at form) t reason

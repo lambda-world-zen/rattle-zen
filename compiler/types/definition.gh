@@ -68,7 +68,7 @@ withIndex vars args result = match valueIndex vars with
 checkDefinition : Context -> Instances -> Solution -> Text -> Def -> Poly -> Result Refusal Inferred
 checkDefinition ctx dictionaries s label (Def _ args body at) (Poly vars given t _) = match withIndex vars args (parametersFor label s t args at) with
   | Err e -> Err e
-  | Ok (Bound scope result row) -> match (match (match ctx with | Context table _ _ _ _ -> if saysCases table then answering ctx scope row (begin s) body result (label ++ ": ") else infer ctx scope row (begin s) body) with
+  | Ok (Bound scope result row) -> match (match (match ctx with | Context table _ _ _ _ -> if (match valueIndex vars with | Some _ -> True | None -> saysCases table) then answering ctx scope row (begin s) body result (label ++ ": ") else infer ctx scope row (begin s) body) with
     | Err e -> Err e
     | Ok inferred -> complete ctx dictionaries label given result inferred) with
       | Err e -> Err (if blames ctx then blamed ctx scope row (begin s) body result (label ++ ": ") at e else e)
