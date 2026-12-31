@@ -170,7 +170,7 @@ linked files = match readPart files Output "program.o" 0 most with
   | Ok b -> match facts b with
     | Err e -> Err ("the program's object: " ++ e)
     | Ok program ->
-      all <- pieces files (Cons "std" (Cons "host" (Cons "scheduler" Nil)))
+      all <- pieces files ["std", "host", "scheduler"]
       let names = chosen program all
       match twice program all names with
         | Cons n rest -> Err ("defined twice: " ++ joined (Cons n rest))
@@ -203,7 +203,7 @@ wanted files (Asked verb path) = (
   else if verb == "examples" then (match kept files "written/examples.gh" with
     | None -> print ("no examples in " ++ path)
     | Some source -> after files (compileSource files "object" "examples.gh" source))
-  else if verb == "testList" then (match namedTests files (Cons path (Cons "list" (Cons "" Nil))) with
+  else if verb == "testList" then (match namedTests files [path, "list", ""] with
     | Rejected why -> print (trimmed why)
     | Accepted names -> ended files (match writeFile files "names" names with
       | Err e -> Err "cannot list the tests"
@@ -252,7 +252,7 @@ exampleSource files path = match readFile files Source path most with
 
 namedTests : Files -> List Text ->{Files} Verdict
 namedTests files row = match row with
-  | Cons path (Cons selected (Cons token Nil)) -> (match readFile files Source path most with
+  | [path, selected, token] -> (match readFile files Source path most with
     | Err e -> Rejected ("cannot read " ++ path)
     | Ok source -> (match bind (header 0 source) (\h -> parseFile 0 (body h source)) with
       | Err _ -> compiled files "object" path
@@ -261,7 +261,7 @@ namedTests files row = match row with
         if calls == "" then Rejected ("no matching Test in " ++ path)
         else if selected == "list" then Accepted calls
         else compileSource files "object" path (source ++ "\ngauchoTestResult : Unit -> Text\ngauchoTestResult ignored =\n" ++ calls ++ "main : Unit ->{Console} Unit\nmain = print (gauchoTestResult ())\n"))))
-  | Cons path Nil -> namedTests files (Cons path (Cons "" (Cons "" Nil)))
+  | [path] -> namedTests files [path, "", ""]
   | _ -> Rejected "expected a test file or a replay"
 
 prepareCase : Files -> List Text ->{Files} Result Text Unit
@@ -274,7 +274,7 @@ prepareCase files row = match row with
         | Err e -> Err e
         | Ok u -> match extra with
           | Nil -> Ok ()
-          | Cons sources Nil -> lentFiles files "case" sources
+          | [sources] -> lentFiles files "case" sources
           | _ -> Err "a line is PROGRAM OUTPUT [FOLDER]")
   | _ -> Err "a line is PROGRAM OUTPUT [FOLDER]"
 
