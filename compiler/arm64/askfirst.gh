@@ -1,0 +1,56 @@
+-- An array changed in a loop is changed where it stands. In
+--   match arraySet a i x with Some b -> loop b | None -> a
+-- the case of a missing place still wants the old array, so somebody holds it when it is changed and all of it is
+-- copied. Whether the place exists is asked first instead: then the change is the last use of a on its path, and the
+-- case of a missing place has never handed a over. Nothing is changed when the other case uses a too: it needs the copy.
+export (askFirst)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.direct (Arm(..), arm, inArms, inCode, looked)
+
+-- The code with new slots from the number given on, two for each slot that holds an answer of arraySet.
+askFirst : Nat -> Code -> Code
+askFirst new c = match c with
+  | Do s step rest -> (match asked new s step rest with
+    | Some better -> better
+    | None -> Do s step (askFirst new rest))
+  | Join s first rest -> Join s (askFirst new first) (askFirst new rest)
+  | Choose a yes no -> Choose a (askFirst new yes) (askFirst new no)
+  | Switch a arms other -> Switch a (askArms new arms) (map (askFirst new) other)
+  | _ -> c
+
+askArms : Nat -> List (Case Code) -> List (Case Code)
+askArms new arms = map (\(Case tag name fields body) -> Case tag name fields (askFirst new body)) arms
+
+asked : Nat -> Nat -> Step -> Code -> Option Code
+asked new s step rest = match step with
+  | Native op (Cons (Slot a) (Cons i xs)) -> (match setting op with
+    | None -> None
+    | Some kind -> match looked s rest with
+      | Some (Switch on arms other) -> (match arm "None" arms other with
+        | None -> None
+        | Some (Arm _ missing) -> match present arms with
+          | None -> None
+          | Some there -> (
+            if inArms a (Cons there Nil) then None
+            else if inCode a missing then (
+              let size = new + s + s in
+              let has = size + 1 in
+              Some (Do size (Native ("arrayLength" ++ kind) (Cons (Slot a) Nil))
+                (Do has (Native "< Nat" (Cons i (Cons (Slot size) Nil)))
+                  (Choose (Slot has) (Do s step (Switch on (askArms new (Cons there Nil)) None)) (askFirst new missing)))))
+            else None))
+      | _ -> None)
+  | _ -> None
+
+-- What an arraySet works on, as the end of its name says it.
+setting : Text -> Option Text
+setting op = match textSlice op 0 8 with
+  | Some "arraySet" -> textSlice op 8 (textLength op)
+  | _ -> None
+
+-- The case of a place that exists.
+present : List (Case Code) -> Option (Case Code)
+present arms = match arms with
+  | Nil -> None
+  | Cons (Case tag name fields body) rest -> if name == "Some" then Some (Case tag name fields body) else present rest
