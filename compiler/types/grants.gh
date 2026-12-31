@@ -80,6 +80,7 @@ runLent s cap = match newMeta s with
 --   ioHeld : Channel a -> Io Nat
 -- and one that writes bytes as they are, into the output folder like writeFile:
 --   writeBytes : Files -> Text -> Bytes ->{Files} Result HostError Unit
+--   writeBehind : Files -> Text -> Bytes ->{Files} Result HostError Unit, behind what the file holds, or a new file
 --   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
 hostOperation : Solution -> At -> Text -> Option Builtin
 hostOperation s at name = match name with
@@ -107,7 +108,7 @@ hostOperation s at name = match name with
   | "fileSize" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Nat")))
   | "listFolder" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Entries")))
   | "writeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
-  | "writeBytes" | "writeProgram" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
+  | "writeBytes" | "writeBehind" | "writeProgram" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
   | _ -> None
 
 -- What a queue of the scheduler needs of nobody.
