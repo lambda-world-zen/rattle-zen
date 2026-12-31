@@ -1,0 +1,88 @@
+-- First in, first out: a queue in one flat block that wraps round. fifoPush and fifoRest change it where it stands when
+-- nobody else holds it, and an older queue that is still held stays as it was. length, find, foldl and the rest of std.fold
+-- go through it from the front. A loop takes from it so:
+--   match fifoFront q with None -> q | Some x -> loop (fifoRest q)
+export (Fifo, fifoEmpty, fifoPush, fifoFront, fifoRest, fifoAt)
+import std.fold (Foldable, foldl, foldr, length, find)
+
+-- The block, the place of the front and how many are held. Every free place holds one and the same item, the filler, so
+-- that an item taken is let go: at most one is kept past its time. An empty queue holds nothing.
+data Fifo a = Fifo (Array a) Nat Nat
+
+fifoEmpty : Fifo a
+fifoEmpty = Fifo arrayEmpty 0 0
+
+-- A full block that begins at its front grows at its end. One that has wrapped first moves what stands before the front
+-- to the end: so many places moved, so many made free, and the block is never twice as long as the queue has been.
+fifoPush : Fifo a -> a -> Fifo a
+fifoPush (Fifo block front held) x =
+  let room = arrayLength block
+  (if held < room then Fifo (put block (wrapped (front + held) room) x) front (held + 1)
+  else if front == 0 then Fifo (arrayPush block x) 0 (held + 1)
+  else Fifo (unwrapped block 0 front x) front (held + 1))
+
+fifoFront : Fifo a -> Option a
+fifoFront (Fifo block front _) = arrayAt block front
+
+-- The queue without its front, whose place gets the filler from the free place before it; in a full block the front stays
+-- and is the filler. Two steps, look and then take, so that a loop which answers with the queue when nothing is left does
+-- not hold it while it is changed.
+fifoRest : Fifo a -> Fifo a
+fifoRest (Fifo block front held) = if held < 2 then fifoEmpty else (
+  let room = arrayLength block in
+  let next = wrapped (front + 1) room in
+  if held == room then Fifo block next (held - 1)
+  else match arrayAt block (if front == 0 then room - 1 else front - 1) with
+    | None -> fifoEmpty
+    | Some filler -> Fifo (put block front filler) next (held - 1))
+
+-- The item so many behind the front, which is at 0. Past the last the array is asked for a place it has not, so that there
+-- is one way through and a loop makes no Some.
+fifoAt : Fifo a -> Nat -> Option a
+fifoAt (Fifo block front held) i =
+  let room = arrayLength block
+  arrayAt block (if i < held then wrapped (front + i) room else room)
+
+wrapped : Nat -> Nat -> Nat
+wrapped i room = if i < room then i else i - room
+
+put : Array a -> Nat -> a -> Array a
+put block i x = match arraySet block i x with
+  | Some changed -> changed
+  | None -> block
+
+-- The places from i to the front moved to the end, x left where they stood: the newest item and the filler.
+unwrapped : Array a -> Nat -> Nat -> a -> Array a
+unwrapped block i front x = if i == front then block else match arrayAt block i with
+  | None -> block
+  | Some y -> unwrapped (arrayPush (put block i x) y) (i + 1) front x
+
+-- The block is gone through in two runs, from the front to its end and from its start.
+instance Foldable Fifo
+  foldl f z (Fifo block front held) =
+    let first = tillEnd front held (arrayLength block)
+    ahead f (ahead f z block front (front + first)) block 0 (held - first)
+  foldr f z (Fifo block front held) =
+    let first = tillEnd front held (arrayLength block)
+    back f (back f z block 0 (held - first)) block front (front + first)
+  length (Fifo _ _ held) = held
+  find p q = sought p q 0
+
+-- How many stand from the front to the end of the block.
+tillEnd : Nat -> Nat -> Nat -> Nat
+tillEnd front held room = if room < front + held then room - front else held
+
+ahead : (b -> a -> b) -> b -> Array a -> Nat -> Nat -> b
+ahead f z block i end = if i == end then z else match arrayAt block i with
+  | None -> z
+  | Some x -> ahead f (f z x) block (i + 1) end
+
+back : (a -> b -> b) -> b -> Array a -> Nat -> Nat -> b
+back f z block from i = if i == from then z else match arrayAt block (i - 1) with
+  | None -> z
+  | Some x -> back f (f x z) block from (i - 1)
+
+sought : (a -> Bool) -> Fifo a -> Nat -> Option a
+sought p q i = match fifoAt q i with
+  | None -> None
+  | Some x -> if p x then Some x else sought p q (i + 1)
