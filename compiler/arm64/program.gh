@@ -2,7 +2,7 @@
 -- Keep the original numbers both in direct branches and in partial applications.
 export (emitProgram, executable, executableOf, uncounted, literals, placed)
 import std.list (List(..), filter)
-import arm64.text (literalName, literalRoutine, runtimeFor)
+import arm64.text (spliceRoutines, literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)
 import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
@@ -178,6 +178,13 @@ asked op table runtime = match manyRoutine op with
 
 assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assemble files width (Routines n table) whole =
+  let needed = anyDoes "textBoundary" table (mapKeys table) 0
+  match (if needed then spliceRoutines (anyDoes "ioStart" table (mapKeys table) 0) whole else Ok whole) with
+    | Err why -> Err why
+    | Ok linked -> assembleLinked files width (Routines n table) linked
+
+assembleLinked : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
+assembleLinked files width (Routines n table) whole =
   let bools = unless "print Bool" boolPrinting table (unless "hasPiece" pieceLooking table whole)
   let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" (Cons "sumOfNumbers" (Cons "leastOfNumbers" (Cons "greatestOfNumbers" Nil)))))))
   match mapGet table 0 with

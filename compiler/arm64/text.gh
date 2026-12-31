@@ -3,7 +3,7 @@
 -- once. The routines take and give words as every Gaucho routine does and stand on memcpy, memcmp, write
 -- and abort of libSystem; arm64/memory.gh gives their memory and takes it back. The numbers of slots given to frame are the
 -- saved registers used, X19 first.
-export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor, named)
+export (spliceRoutines, textRoutine, literalName, literalRoutine, textRoutines, runtimeFor, named)
 import std.digest (sha256)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
@@ -16,6 +16,9 @@ import macho.pack (Named(..))
 -- The routine for a built-in on texts, by the name the flat steps give it.
 textRoutine : Text -> Option Text
 textRoutine name = match name with
+  | "textBoundary" -> Some "_gtext_boundary"
+  | "textSplice" -> Some "_gtext_splice"
+  | "textSpliceOwned" -> Some "_gtext_owned"
   | "showNat" -> Some "_gtext_show"
   | "++" -> Some "_gtext_join"
   | "join 3" -> Some "_gtext_join3"
@@ -375,3 +378,55 @@ runtimeFor io width kept start =
     | Ok f -> match named "_main" (begun io kept start f) r7 with
       | Err e -> Err e
       | Ok all -> memoryRoutines io all
+
+-- An offset at the end is valid. Otherwise the first two bits must not be 10.
+textBoundary : Machine
+textBoundary =
+  let c1 = emit (Memory Load Full (X 9) (X 0) Plain (Plus 0)) Empty
+  let c2 = emit (Shifted Subs XZR (X 1) (X 9) Lsl 0) c1
+  let c3 = uncut 1 2 (When (Cond 8) 1 c2)
+  let c4 = emit (Ret (X 30)) (literal (X 0) 1 c3)
+  emit (Ret (X 30)) (literal (X 0) 0 (Mark 1 c4))
+
+-- X19 original, X20 prefix length, X21 suffix offset, X22 replacement.
+-- X23 result, X24 replacement size, X25 suffix size, X26 new length.
+textSplice : Bool -> Bool -> Frame -> Machine
+textSplice io owned f =
+  let c1 = emit (Memory Load Full (X 24) (X 22) Plain (Plus 0)) (enter f 4)
+  let c2 = emit (Shifted Add (X 9) (X 20) (X 24) Lsl 0) c1
+  let c3 = emit (Shifted Sub (X 9) (X 9) (X 21) Lsl 0) c2
+  let c4 = IfZero (X 9) 1 c3
+  let c5 = emit (Immediate Sub (X 9) (X 19) 16 0) (Mark 1 (Go 2 c4))
+  let c6 = emit (Memory Load Full (X 9) (X 9) Plain (Plus 0)) c5
+  let c7 = IfZero (X 9) 3 (emit (Immediate Sub (X 9) (X 9) 1 0) c6)
+  let c8 = Mark 3 (Go 2 c7)
+  let c9 = emit (Shifted Add (X 23) XZR (X 19) Lsl 0) (if io then invoke "_gh_fence" c8 else c8)
+  let c10 = Mark 2 (Go 4 c9)
+  let c11 = emit (Memory Load Full (X 25) (X 19) Plain (Plus 0)) (if owned then c10 else c1)
+  let c12 = emit (Shifted Sub (X 25) (X 25) (X 21) Lsl 0) c11
+  let c13 = emit (Shifted Add (X 26) (X 20) (X 24) Lsl 0) c12
+  let c14 = emit (Shifted Add (X 26) (X 26) (X 25) Lsl 0) c13
+  let c15 = invoke "_gh_new" (emit (Immediate Add (X 0) (X 26) 8 0) c14)
+  let c16 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c15)
+  let c17 = emit (Shifted Add (X 23) XZR (X 0) Lsl 0) c16
+  let c18 = emit (Memory Store Full (X 26) (X 23) Plain (Plus 0)) c17
+  let c19 = emit (Immediate Add (X 0) (X 23) 8 0) c18
+  let c20 = emit (Immediate Add (X 1) (X 19) 8 0) c19
+  let c21 = invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 20) Lsl 0) c20)
+  let c22 = emit (Shifted Add (X 0) (X 0) (X 20) Lsl 0) c21
+  let c23 = emit (Shifted Add (X 0) (X 0) (X 24) Lsl 0) c22
+  let c24 = emit (Immediate Add (X 1) (X 19) 8 0) c23
+  let c25 = emit (Shifted Add (X 1) (X 1) (X 21) Lsl 0) c24
+  let c26 = invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 25) Lsl 0) c25)
+  let c27 = if owned then Mark 4 (invoke "_gh_drop" (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c26)) else c26
+  let c28 = emit (Immediate Add (X 0) (X 23) 8 0) c27
+  let c29 = emit (Shifted Add (X 0) (X 0) (X 20) Lsl 0) c28
+  let c30 = emit (Immediate Add (X 1) (X 22) 8 0) c29
+  let c31 = invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 24) Lsl 0) c30)
+  leave f (emit (Shifted Add (X 0) XZR (X 23) Lsl 0) c31)
+
+spliceRoutines : Bool -> List Named -> Result Text (List Named)
+spliceRoutines io all =
+  let a = named "_gtext_boundary" textBoundary (Ok all)
+  let b = named "_gtext_splice" (framed 8 (textSplice io False)) a
+  named "_gtext_owned" (framed 8 (textSplice io True)) b

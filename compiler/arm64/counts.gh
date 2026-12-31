@@ -12,6 +12,7 @@ import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.askfirst (askFirst)
 import arm64.once (once)
+import arm64.splice (spliceText)
 import arm64.apart (Apart(..), apart, numbers)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
@@ -350,7 +351,7 @@ readied callers keys i (Ready all made) = match arrayAt keys i with
       | Some (Routine name params body) -> match direct (askFirst (1 + highest body (highestOf params 0)) (once body)) (match mapGet callers n with
         | None -> kinds
         | Some ks -> completed params ks 0 kinds) with
-        | Direct short held -> readied callers keys (i + 1) (Ready (mapPut all n held) (mapPut made n (Routine name params short)))
+        | Direct short held -> readied callers keys (i + 1) (Ready (mapPut all n held) (mapPut made n (Routine name params (spliceText (1 + highest short (highestOf params 0)) short))))
 
 countEach : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat (Set Nat) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Routine
 countEach kindsOf names lends made keys i = match arrayAt keys i with

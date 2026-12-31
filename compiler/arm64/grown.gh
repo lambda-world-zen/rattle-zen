@@ -10,9 +10,9 @@ import arm64.direct (inCode)
 
 grown : Code -> Code
 grown c = match c with
-  | Do s (Native name (Cons (Slot x) others)) rest -> (match (if joins name then (if inCode x (Jump 0 others) then None else ungiven x rest) else None) with
+  | Do s (Native name (Cons (Slot x) others)) rest -> (match (if (if name == "textSplice" then True else joins name) then (if inCode x (Jump 0 others) then None else ungiven x rest) else None) with
     | None -> Do s (Native name (Cons (Slot x) others)) (grown rest)
-    | Some after -> Do s (Native ("grow " ++ showNat (1 + length others)) (Cons (Slot x) others)) (grown after))
+    | Some after -> Do s (Native (if name == "textSplice" then "textSpliceOwned" else "grow " ++ showNat (1 + length others)) (Cons (Slot x) others)) (grown after))
   | Do s step rest -> Do s step (grown rest)
   | Join s first rest -> Join s (grown first) (grown rest)
   | Choose a yes no -> Choose a (grown yes) (grown no)
