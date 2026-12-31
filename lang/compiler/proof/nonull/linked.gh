@@ -1,0 +1,109 @@
+-- Number each reachable (function, concrete signature) on first use.
+-- Reserve its position before looking inside the body so recursive uses
+-- refer to the same definition. Calls discover arguments before the head.
+export (Globals(..), linked, position, countGlobals)
+import editor.json (Json(..), field, natOf, written)
+import concrete (Bindings(..), specialise, substitute)
+
+data Globals = NoGlobals | Definition Nat Nat Json Bindings Json Json Globals
+
+countGlobals : Globals -> Nat
+countGlobals defs = match defs with
+  | NoGlobals -> 0
+  | Definition n _ _ _ _ _ _ -> n + 1
+
+position : Globals -> Nat -> Json -> Option Nat
+position defs i t = match defs with
+  | NoGlobals -> None
+  | Definition n j ty _ _ _ rest ->
+    if (if i == j then written ty == written t else False) then Some n else position rest i t
+
+target : Json -> Nat -> Result Text Json
+target fs i = match fs with
+  | JItem f tail -> if i == 0 then Ok f else target tail (i - 1)
+  | _ -> Err "missing linked target"
+
+discover : Json -> Nat -> Json -> Globals -> Result Text Globals
+discover fs i t defs = match position defs i t with
+  | Some _ -> Ok defs
+  | None -> match target fs i with
+    | Err e -> Err e
+    | Ok f -> match field f "type" with
+      | None -> Err "missing signature"
+      | Some signature -> match field f "constraints" with
+        | None -> Err "missing constraints"
+        | Some cs -> match specialise signature t cs with
+          | Err e -> Err e
+          | Ok env -> definition fs i t env f defs
+
+definition : Json -> Nat -> Json -> Bindings -> Json -> Globals -> Result Text Globals
+definition fs i t env f defs = match field f "params" with
+  | Some (JArr params) -> match field f "body" with
+    | Some body -> visit fs env body (Definition (countGlobals defs) i t env params body defs)
+    | None -> Err "missing body"
+  | _ -> Err "missing parameters"
+
+visit : Json -> Bindings -> Json -> Globals -> Result Text Globals
+visit fs env node defs = match node with
+  | JArr (JItem (JNum _) (JItem hint (JItem (JStr op) xs))) -> match op with
+    | "global" -> match xs with
+      | JItem index JEnd -> match natOf index with
+        | None -> Err "bad target index"
+        | Some i -> match substitute hint env with
+          | Err e -> Err e
+          | Ok t -> discover fs i t defs
+      | _ -> Err "invalid global"
+    | "app" -> match xs with
+      | JItem h (JItem (JArr args) JEnd) -> match visitAll fs env args defs with
+        | Err e -> Err e
+        | Ok next -> visit fs env h next
+      | _ -> Err "invalid application"
+    | "match" -> match xs with
+      | JItem subject (JItem (JArr arms) (JItem JNull JEnd)) -> match visit fs env subject defs with
+        | Err e -> Err e
+        | Ok next -> visitArms fs env arms next
+      | _ -> Err "unsupported match or fused passthrough"
+    | "lam" -> afterSlot fs env xs defs
+    | "let" -> afterSlot fs env xs defs
+    | "op" -> afterSlot fs env xs defs
+    | "if" -> visitAll fs env xs defs
+    | "seq" -> visitAll fs env xs defs
+    | "nat" -> Ok defs
+    | "unit" -> Ok defs
+    | "text" -> Ok defs
+    | "bool" -> Ok defs
+    | "local" -> Ok defs
+    | "con" -> Ok defs
+    | "intrinsic" -> Ok defs
+    | _ -> Err ("unmodelled operation " ++ op)
+  | _ -> Err "invalid core node"
+
+afterSlot : Json -> Bindings -> Json -> Globals -> Result Text Globals
+afterSlot fs env xs defs = match xs with
+  | JItem _ tail -> visitAll fs env tail defs
+  | _ -> Err "missing operand"
+
+visitAll : Json -> Bindings -> Json -> Globals -> Result Text Globals
+visitAll fs env xs defs = match xs with
+  | JEnd -> Ok defs
+  | JItem x tail -> match visit fs env x defs with
+    | Err e -> Err e
+    | Ok next -> visitAll fs env tail next
+  | _ -> Err "invalid operands"
+
+visitArms : Json -> Bindings -> Json -> Globals -> Result Text Globals
+visitArms fs env arms defs = match arms with
+  | JEnd -> Ok defs
+  | JItem (JArr (JItem _ (JItem _ (JItem body JEnd)))) rest -> match visit fs env body defs with
+    | Err e -> Err e
+    | Ok next -> visitArms fs env rest next
+  | _ -> Err "invalid arm"
+
+linked : Json -> Result Text Globals
+linked doc = match field doc "format" with
+  | Some (JStr "gaucho-core-v1") -> match field doc "functions" with
+    | Some (JArr (JItem first rest)) -> match field first "name" with
+      | Some (JStr "main") -> discover (JItem first rest) 0 (JArr (JItem (JStr "fn") (JItem (JStr "Unit") (JItem (JStr "Unit") JEnd)))) NoGlobals
+      | _ -> Err "missing main"
+    | _ -> Err "missing definitions"
+  | _ -> Err "unknown core version"
