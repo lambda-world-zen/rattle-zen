@@ -1,4 +1,4 @@
-// The Remote protocol against encode.py's bytes, then every refusal.
+// The Remote protocol against encode.gh's bytes, then every refusal.
 use gaucho_remote::*;
 use std::io::{self, Read};
 

@@ -1,0 +1,110 @@
+-- The fixtures of Gaucho Remote's protocol, written from the format described in ../src/lib.rs and sharing no code
+-- with it nor with gaucho/remote. Prints two lines: every frame in hexadecimal, one after the other, and the length
+-- of each frame in bytes. check.sh turns the first into stream.bin and the second into sizes.txt.
+-- The fingerprints are written out here, as `shasum -a 256` gives them for the words beside them (check.sh compares).
+root : Text
+root = "4813494d137e1631bba301d5acab6e7bb7aa74ce1185d456565ef51d737677b2"
+
+sig : Text
+sig = "a543997d84f12798350c09bdef2cdb171bf41ed3e4a5f808af2feb0c56263009"
+
+obj : Text
+obj = "772a5fb04f9bad38681a2f56ddfdbd6a15185753df8dcc029788d02bf3b6825b"
+
+-- of: inc x = x + 1
+increment : Text
+increment = "acbb3727f0c9b5c066bcd1b5fb8889eb5dae168c9108c106e83ccfa2516b8874"
+
+-- of: dependency
+dependency : Text
+dependency = "f26350dafe3f19aabfd69ac463fb5daf76015c9a2763e76e2ad32fc0fcfedf31"
+
+data Frames = End | Then Text Frames
+
+power : Nat -> Nat
+power k = if k == 0 then 1 else 16 * power (k - 1)
+
+digit : Nat -> Text
+digit d = match textSlice "0123456789abcdef" d (d + 1) with
+  | None -> "?"
+  | Some t -> t
+
+-- n in k hexadecimal digits, the largest first: how often each power of 16 goes into what is left.
+digits : Nat -> Nat -> Text
+digits k n = if k == 0 then "" else counted (k - 1) (power (k - 1)) n 0
+
+counted : Nat -> Nat -> Nat -> Nat -> Text
+counted k p n d = if n < p then digit d ++ digits k n else counted k p (n - p) (d + 1)
+
+-- A number in one, two, four or eight bytes.
+one : Nat -> Text
+one n = digits 2 n
+
+two : Nat -> Text
+two n = digits 4 n
+
+four : Nat -> Text
+four n = digits 8 n
+
+eight : Nat -> Text
+eight n = digits 16 n
+
+raw : Text -> Text
+raw s = rawFrom (textBytes s) 0
+
+rawFrom : Bytes -> Nat -> Text
+rawFrom b i = match bytesAt b i with
+  | None -> ""
+  | Some u -> match u8ToNat u with
+    | Err e -> "?"
+    | Ok n -> one n ++ rawFrom b (i + 1)
+
+pairsIn : Nat -> Nat -> Nat
+pairsIn n half = if n < 2 then half else pairsIn (n - 2) (half + 1)
+
+size : Text -> Nat
+size hex = pairsIn (textByteLength hex) 0
+
+measured : Text -> Text
+measured hex = four (size hex) ++ hex
+
+text : Text -> Text
+text s = measured (raw s)
+
+-- A frame: its length, GHRP, protocol 2, core 1, codec 1, the kind and the payload.
+frame : Nat -> Text -> Text
+frame kind payload = measured (raw "GHRP" ++ "020101" ++ one kind ++ payload)
+
+id : Text
+id = "000102030405060708090a0b0c0d0e0f"
+
+-- The types' tags: Nat 2, Text 3, Pair 4, Option 5, List 6. The two objects stand in the order of their fingerprints.
+frames : Frames
+frames = (
+  Then (frame 0 (four 1048576)) (
+  Then (frame 1 (id ++ root ++ sig ++ eight 1000 ++ one 0 ++ "02" ++ eight 40)) (
+  Then (frame 1 (id ++ root ++ sig ++ eight 30000 ++ one 1 ++ "01" ++ obj ++ four 4096 ++ eight 10000 ++ "04020603" ++ eight 40 ++ four 2 ++ text "a" ++ text "é")) (
+  Then (frame 2 (id ++ "00" ++ "0502" ++ "01" ++ eight 42)) (
+  Then (frame 2 (id ++ "01" ++ two 7 ++ text "no such definition")) (
+  Then (frame 2 (id ++ "02")) (
+  Then (frame 2 (id ++ "03")) (
+  Then (frame 3 (id ++ two 2 ++ increment ++ dependency)) (
+  Then (frame 4 (id ++ two 2 ++ increment ++ text "inc x = x + 1" ++ dependency ++ text "dependency")) (
+  Then (frame 5 "") (
+  Then (frame 6 ("01" ++ id)) (
+  Then (frame 6 "00") (
+  Then (frame 7 id) End)))))))))))))
+
+joined : Frames -> Text
+joined fs = match fs with
+  | End -> ""
+  | Then f rest -> f ++ joined rest
+
+sizes : Frames -> Text
+sizes fs = match fs with
+  | End -> ""
+  | Then f End -> showNat (size f)
+  | Then f rest -> showNat (size f) ++ " " ++ sizes rest
+
+main : Unit ->{Console} Unit
+main = print (joined frames ++ "\n" ++ sizes frames)
