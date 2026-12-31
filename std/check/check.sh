@@ -1,12 +1,11 @@
 #!/bin/bash
-# The standard modules written in Gaucho, built by the frozen seed, on an ARM64 Mac with Rust and Python:
+# The standard modules written in Gaucho, built by the frozen seed, on an ARM64 Mac:
 #   bash gaucho/std/check/check.sh SEED_RELEASE_DIRECTORY
-# The library compared with the seed, collections against the seed's own, digests against Python's, the grant table against the receiver's, trees and
+# The library compared with the seed, collections against the seed's own, digests against shasum's, the grant table against the receiver's answers, saved once, trees and
 # class laws against their definitions, and every refused example refused in its own words.
 set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: check.sh SEED_RELEASE_DIRECTORY' >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../../.." && pwd -P); here=$root/gaucho/std/check; seed=$1; export LC_ALL=C
-account=$(eval echo "~$(id -un)"); export PATH="$account/.cargo/bin:$PATH" RUSTUP_HOME=${RUSTUP_HOME:-$account/.rustup} CARGO_HOME=${CARGO_HOME:-$account/.cargo}
 work=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$work"' EXIT
 staged() { mkdir "$work/$1"; cp -R "$root/gaucho/compiler/syntax" "$root/gaucho/compiler/types" "$root/gaucho/std" "$root/gaucho/store" "$work/$1/"; cp "$2" "$work/$1/main.gh"; }
 build() { bash "$root/seed/build.sh" "$seed" "$work/$1/main.gh" "$work/$1/program" > "$work/$1/log" 2>&1 || { echo "FAIL $1 does not build: $(head -c 900 "$work/$1/log")"; return 1; }; }
@@ -19,9 +18,9 @@ collections() { # The seed's own collections program, its built-ins replaced by 
 digests() {
   staged digests "$here/digest.gh"; build digests || return 0
   "$work/digests/program" > "$work/digests/out"
-  python3 -I -c 'import hashlib
-for n in [*range(70), 40000]: b = ("é" * n).encode(); print(n, hashlib.sha256(b).hexdigest(), hashlib.sha1(b).hexdigest())' > "$work/digests/want"
-  same digests "$work/digests/want" "$work/digests/out" '71 lengths as Python has them'
+  hash() { shasum -a "$1" < "$work/digests/text" | cut -d' ' -f1; }; : > "$work/digests/text"
+  for n in $(seq 0 69) 40000; do perl -e 'print "\xc3\xa9" x $ARGV[0]' "$n" > "$work/digests/text"; echo "$n $(hash 256) $(hash 1)"; done > "$work/digests/want"
+  same digests "$work/digests/want" "$work/digests/out" '71 lengths as shasum has them'
 }
 table() { # GRANTS_FILE FOLDER: answers to the trace
   staged "$2" "$here/grants.gh"; [[ $1 = - ]] || cp "$1" "$work/$2/std/grants.gh"
@@ -35,11 +34,9 @@ wrongtable() { # NAME FROM TO: a table made wrong must answer otherwise
   cmp -s want "$work/$1/out/answers" && echo "FAIL $1 was not noticed" || echo "wrong table noticed: $1"
 }
 grants() {
-  r=$root/lang/remote; mkdir "$work/rust"; cd "$work/rust"
-  rustc --edition=2021 -O --cap-lints=allow --crate-type=lib --crate-name protocol "$r/protocol/src/lib.rs" -o libprotocol.rlib
-  rustc --edition=2021 -O --cap-lints=allow --crate-type=lib --crate-name grants "$r/grants/src/lib.rs" --extern protocol=libprotocol.rlib -o libgrants.rlib
-  rustc --edition=2021 -O --cap-lints=allow "$here/grants.rs" -L . --extern protocol=libprotocol.rlib --extern grants=libgrants.rlib -o witness
-  python3 -I "$here/grants.py" ./witness "$work/trace" want
+  # The steps and what the receiver's own table answered, saved once (tools/gaucho-rust-answers).
+  mkdir "$work/rust"; cd "$work/rust"; xz -dc "$root/tools/gaucho-rust-answers/grants.tar.xz" | tar -xpf -; cp in/trace "$work/trace"; mv want answers; mv answers/answers want
+  [[ -s want && $(wc -l < want) == $(wc -l < "$work/trace") ]] || { echo 'FAIL the saved answers do not fit the steps'; return; }
   table - table > said.right &
   wrongtable uncounted '(left - length)' 'left' > said.1 &
   wrongtable kept-after-revoke 'peer == pair who object' 'False' > said.2 &
