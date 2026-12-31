@@ -1,21 +1,27 @@
--- The build driver, a native Gaucho program: from a source file to a signed Mac program, as
--- gaucho/compiler/macho/build.sh does with xxd, nm, otool, lipo and grep. It is lent two folders, the one the source
--- file stands in and a work folder that the gaucho command makes for this one build, and three programs by their
--- place: 0 the Gaucho compiler, 1 Apple's ld, 2 codesign. All three run in the work folder with nothing else open.
---
+-- The Gaucho driver loads modules and invokes the compiler as a library.
+-- The remaining launcher positions are ld, codesign and the test executable.
 -- The work folder holds `request`, one line VERB FILE; `sdk`, the SDK's folder and its version, a line each;
 -- in/library/ with the library; pieces/ with std.o, host.o and scheduler.o; an empty out/. The verbs:
 --   check FILE      is the program right
 --   emit FILE       its linked, fused core, printed
 --   build FILE      the signed program, in the file `program`
 --   test LIST       each line of the list a program, its saved output and, if it is to be lent files, their folder: built,
---                   run and compared to the byte; `program` is then lent as place 3, and `written` is an empty folder
+--                   run and compared to the byte; `program` is then lent as place 2, and `written` is an empty folder
 --   library FILE    an object of the runtime, in program.o; scheduler FILE the same for the fibers'
 -- What is wrong is printed. The file `done` is written only when all went well: a program has no exit code yet.
-import syntax.token (Refusal)
+import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, supply)
+import core.stage (Ready(..), Failure(..), libraryOf, compile)
+import core.report (report)
+import core.print (showProgram)
+import arm64.flatten (flatten)
+import arm64.program (executable)
+import arm64.library (libraryRoutines)
+import arm64.scheduler (schedulerObject)
+import macho.pack (pack)
+import macho.objects.macho (Written(..), write)
 import store.bytes (unhex)
 import macho.read (Facts(..), Names(..), facts)
 import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
@@ -53,22 +59,32 @@ linesFrom t from at = (
   else if cut t at (at + 1) == "\n" then Cons (cut t from at) (linesFrom t (at + 1) (at + 1))
   else linesFrom t from (at + 1))
 
--- The source file and those it imports, copied beside the library. One that is not there is left for the compiler to
--- name, with the line that asks for it.
-gathered : Files -> Load ->{Files} List SourceFile
+-- Read imports from Source only and the trusted library from the kit only.
+gathered : Files -> Load ->{Files} Load
 gathered files step = match step with
   | Need path pending -> gathered files (supply pending (match readFile files Source path most with
     | Ok t -> Some t
     | Err e -> None))
-  | Loaded own -> own
-  | Stopped why own -> own
+  | other -> other
 
-copied : Files -> Text -> List SourceFile ->{Files} Bool
-copied files folder own = match own with
-  | Nil -> True
-  | Cons (SourceFile path text lib) rest -> match writeFile files (folder ++ "/" ++ path) text with
-    | Err e -> False
-    | Ok u -> copied files folder rest
+offered : Files -> List Text ->{Files} Result Text (List SourceFile)
+offered files names = match names with
+  | Nil -> Ok Nil
+  | Cons n rest -> let path = "library/" ++ n ++ ".gh" in match kept files ("in/" ++ path) with
+    | None -> Err ("cannot read the library file " ++ path)
+    | Some text -> match offered files rest with
+      | Err e -> Err e
+      | Ok more -> Ok (Cons (SourceFile path text True) more)
+
+before : List SourceFile -> List SourceFile -> List SourceFile
+before xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (before rest ys)
+
+count : List SourceFile -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> count rest (n + 1)
 
 append : List Text -> List Text -> List Text
 append xs ys = match xs with
@@ -108,27 +124,41 @@ ran p place name args = match runProgramAt p place (arguments args) 600000 16000
 -- The compiler's word on the program: what it said, and whether it accepted it.
 data Verdict = Accepted Text | Rejected Text
 
-compiled : Files -> Process -> Text -> Text ->{Files, Process} Verdict
-compiled files p verb path = compiledIn files p "in" verb path
+compiled : Files -> Text -> Text ->{Files} Verdict
+compiled files verb path = match readFile files Source path most with
+  | Err e -> Rejected ("cannot read " ++ path)
+  | Ok text -> match offered files (words "prelude concurrent host integers text") with
+    | Err e -> Rejected e
+    | Ok library -> match gathered files (load path text 0) with
+      | Need missing pending -> Rejected ("error: cannot read " ++ missing)
+      | Stopped (Refusal (At file line col) message) own -> (
+        let pre = libraryOf library text own in
+        Rejected (report (before pre own) (Refusal (At (file + count pre 0) line col) message)))
+      | Loaded own -> (
+        let all = before (libraryOf library text own) own in
+        match compile all with
+          | Err (Mistake r) -> Rejected (report all r)
+          | Err (Unlinked why) -> Rejected ("error: " ++ why)
+          | Ok ready -> generated files verb path ready)
 
--- The verdict of an earlier run is wiped first, so that a compiler that dies is never taken for one that accepts.
-compiledIn : Files -> Process -> Text -> Text -> Text ->{Files, Process} Verdict
-compiledIn files p folder verb path = match writeFile files "out/verdict" "none\n" with
-  | Err e -> Rejected "cannot write in the work folder"
-  | Ok v -> match writeFile files (folder ++ "/job") (verb ++ " " ++ path ++ "\n") with
-    | Err e -> Rejected "cannot write in the work folder"
-    | Ok u -> match ran p 0 "the compiler" (Cons folder (Cons "out" Nil)) with
-      | Err e -> Rejected e
-      | Ok said -> match kept files "out/verdict" with
-        | Some "ok\n" -> Accepted said
-        | _ -> Rejected said
-
-object : Files ->{Files} Result Text Bytes
-object files = match kept files "out/object.hex" with
-  | None -> Err "the compiler wrote no object"
-  | Some hex -> let b = unhex hex in match writeBytes files "program.o" b with
-    | Err e -> Err "cannot write the object"
-    | Ok u -> Ok b
+generated : Files -> Text -> Text -> Ready ->{Files} Verdict
+generated files verb path (Ready definitions unit linkedCore functions fused) = (
+  let said = path ++ ": " ++ showNat definitions ++ " definitions checked, main among them" in
+  if verb == "check" then Accepted said
+  else if verb == "core" then (match writeFile files "out/core" (showProgram unit functions fused) with
+    | Err e -> Rejected "cannot write the core"
+    | Ok u -> Accepted said)
+  else match flatten unit functions fused with
+    | Err e -> Rejected ("error: " ++ e)
+    | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executable flat) with
+      | Err e -> Rejected ("error: " ++ e)
+      | Ok routines -> match pack routines with
+        | Err e -> Rejected ("error: " ++ e)
+        | Ok obj -> match write obj with
+          | Refused e -> Rejected ("error: " ++ e)
+          | Done hex -> match writeBytes files "program.o" (unhex hex) with
+            | Err e -> Rejected "cannot write the object"
+            | Ok u -> Accepted said)
 
 read : Files -> Text ->{Files} Result Text Facts
 read files name = match readPart files Output name 0 most with
@@ -152,8 +182,8 @@ objectsOf names after = match names with
   | Name n rest -> Cons ("pieces/" ++ n ++ ".o") (objectsOf rest after)
 
 linked : Files -> Process ->{Files, Process} Result Text Unit
-linked files p = match object files with
-  | Err e -> Err e
+linked files p = match readPart files Output "program.o" 0 most with
+  | Err e -> Err "cannot read program.o"
   | Ok b -> match facts b with
     | Err e -> Err ("the program's object: " ++ e)
     | Ok program -> match pieces files (Cons "std" (Cons "host" (Cons "scheduler" Nil))) with
@@ -166,11 +196,11 @@ signed : Files -> Process -> Facts -> Pieces -> Names ->{Files, Process} Result 
 signed files p program all names = match kept files "sdk" with
   | None -> Err "the work folder does not say where the SDK is"
   | Some t -> match lines t with
-    | Cons folder (Cons version Nil) -> (match ran p 1 "ld" (append (words "-arch arm64 -platform_version macos 13.0") (Cons version (Cons "-syslibroot" (Cons folder (append (words "-no_adhoc_codesign program.o") (objectsOf names (words "-lSystem -o program"))))))) with
+    | Cons folder (Cons version Nil) -> (match ran p 0 "ld" (append (words "-arch arm64 -platform_version macos 13.0") (Cons version (Cons "-syslibroot" (Cons folder (append (words "-no_adhoc_codesign program.o") (objectsOf names (words "-lSystem -o program"))))))) with
       | Err e -> Err e
-      | Ok said -> match ran p 2 "codesign" (words "--sign - --timestamp=none program") with
+      | Ok said -> match ran p 1 "codesign" (words "--sign - --timestamp=none program") with
         | Err e -> Err e
-        | Ok said -> match ran p 2 "codesign" (words "--verify --strict program") with
+        | Ok said -> match ran p 1 "codesign" (words "--verify --strict program") with
           | Err e -> Err e
           | Ok said -> audited files program all names)
     | _ -> Err "the work folder does not say where the SDK is"
@@ -191,21 +221,21 @@ ended files r = match r with
 
 wanted : Files -> Process -> Asked ->{Files, Process, Console} Unit
 wanted files p a = match a with
-  | Asked verb path -> match readFile files Source path most with
+  | Asked verb path -> if verb == "test" then (match readFile files Source path most with
     | Err e -> print ("cannot read " ++ path)
-    | Ok text -> if verb == "test" then tested files p (lines text) 0 0 else if copied files "in" (gathered files (load path text 0)) then does files p verb path else print "cannot write in the work folder"
+    | Ok text -> tested files p (lines text) 0 0) else does files p verb path
 
 does : Files -> Process -> Text -> Text ->{Files, Process, Console} Unit
 does files p verb path = (
-  if verb == "check" then shown files (compiled files p "check" path)
-  else if verb == "emit" then (match compiled files p "core" path with
+  if verb == "check" then shown files (compiled files "check" path)
+  else if verb == "emit" then (match compiled files "core" path with
     | Rejected said -> print (trimmed said)
     | Accepted said -> match kept files "out/core" with
       | None -> print "the compiler wrote no core"
       | Some core -> let u = print (trimmed core) in ended files (Ok ()))
-  else if verb == "build" then after files (compiled files p "object" path) p
-  else if verb == "library" then piece files (compiled files p "library" path)
-  else if verb == "scheduler" then piece files (compiled files p "scheduler" path)
+  else if verb == "build" then after files (compiled files "object" path) p
+  else if verb == "library" then piece files (compiled files "library" path)
+  else if verb == "scheduler" then piece files (compiled files "scheduler" path)
   else print ("no such work: " ++ verb))
 
 shown : Files -> Verdict ->{Files, Console} Unit
@@ -221,9 +251,7 @@ after files v p = match v with
 piece : Files -> Verdict ->{Files, Console} Unit
 piece files v = match v with
   | Rejected said -> print (trimmed said)
-  | Accepted said -> match object files with
-    | Err e -> print e
-    | Ok b -> ended files (Ok ())
+  | Accepted said -> ended files (Ok ())
 
 -- ---------------------------------------------------------------- programs with a saved output
 
@@ -242,13 +270,13 @@ golden : Files -> Process -> Text -> Text -> List Text ->{Files, Process} Result
 golden files p folder path more = match more with
   | Cons saved lentTo -> (match readFile files Source saved most with
     | Err e -> Err ("cannot read " ++ saved)
-    | Ok want -> match built files p folder path with
+    | Ok want -> match built files p path with
       | Err e -> Err e
       | Ok u -> match lentTo with
-        | Nil -> same want (runProgramAt p 3 NoArguments 120000 16000000)
+        | Nil -> same want (runProgramAt p 2 NoArguments 120000 16000000)
         | Cons sources Nil -> (match lentFiles files folder sources with
           | Err e -> Err e
-          | Ok v -> match same want (runProgramAt p 3 (arguments (Cons (folder ++ "/lent") (Cons "written" Nil))) 120000 16000000) with
+          | Ok v -> match same want (runProgramAt p 2 (arguments (Cons (folder ++ "/lent") (Cons "written" Nil))) 120000 16000000) with
             | Err e -> Err e
             | Ok w -> wrote files (lines want) 0)
         | _ -> Err "a line is PROGRAM OUTPUT [FOLDER]")
@@ -259,25 +287,10 @@ same want r = match r with
   | Err e -> Err ("the program: " ++ why e)
   | Ok (Finished code out err) -> if code == 0 then (if out == want then Ok () else Err "another output") else Err ("the program ended with " ++ showNat code)
 
--- Each program is compiled in a folder of its own, with its own copy of the library: a file it lacks is never found
--- because another program had it.
-built : Files -> Process -> Text -> Text ->{Files, Process} Result Text Unit
-built files p folder path = match readFile files Source path most with
-  | Err e -> Err ("cannot read " ++ path)
-  | Ok text -> if copied files folder (gathered files (load path text 0)) then (match shelved files folder (words "prelude concurrent host integers text") with
-    | Err e -> Err e
-    | Ok u -> match compiledIn files p folder "object" path with
-      | Rejected said -> Err said
-      | Accepted said -> linked files p) else Err "cannot write in the work folder"
-
-shelved : Files -> Text -> List Text ->{Files} Result Text Unit
-shelved files folder names = match names with
-  | Nil -> Ok ()
-  | Cons n rest -> match kept files ("in/library/" ++ n ++ ".gh") with
-    | None -> Err ("the library has no " ++ n)
-    | Some t -> match writeFile files (folder ++ "/library/" ++ n ++ ".gh") t with
-      | Err e -> Err "cannot write in the work folder"
-      | Ok u -> shelved files folder rest
+built : Files -> Process -> Text ->{Files, Process} Result Text Unit
+built files p path = match compiled files "object" path with
+  | Rejected said -> Err said
+  | Accepted said -> linked files p
 
 lentFiles : Files -> Text -> Text ->{Files} Result Text Unit
 lentFiles files folder sources = match listFolder files Source sources with

@@ -12,14 +12,14 @@ mkdir "$kit/library" "$kit/pieces"; cp "$one" "$kit/compiler"; cp "$gaucho"/std/
 launch=$gaucho/runtime/host/launch.c; [[ -e $launch ]] || launch=$gaucho/../lang/runtime/host/launch.c
 cc -O2 -Wall -Werror -o "$kit/launch" "$launch"
 xcrun --sdk macosx --find ld > "$kit/ld"; { xcrun --sdk macosx --show-sdk-path; xcrun --sdk macosx --show-sdk-version; } > "$kit/sdk"
-mkdir "$work/src"; cp -R "$gaucho/compiler/syntax" "$gaucho/store" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools/driver.gh" "$work/src/"
+mkdir "$work/src"; cp -R "$gaucho/compiler"/{syntax,core,types,arm64,macho} "$gaucho/store" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools/driver.gh" "$work/src/"
 cp -R "$kit/library" "$work/src/library"; echo 'object driver.gh' > "$work/src/job"
 bash "$gaucho/compiler/macho/build.sh" "$kit/compiler" "$work/src" "$work/driver" > "$work/log" 2>&1 || { tail -c 3000 "$work/log" >&2; exit 1; }
 rm -rf "$kit/compiler.objects"
 drive() { # VERB FOLDER FILE: runs the driver in a work folder of its own, $work/at
   rm -rf "$work/at"; mkdir "$work/at" "$work/at/in" "$work/at/out" "$work/at/pieces"; cp -R "$kit/library" "$work/at/in/library"; cp "$kit/sdk" "$work/at/sdk"
   cp "$kit"/pieces/*.o "$work/at/pieces/" 2>/dev/null || true; echo "$1 $3" > "$work/at/request"
-  "$kit/launch" --program "$kit/compiler" --program "$(cat "$kit/ld")" --program /usr/bin/codesign "$work/at" "$work/driver" "$2" "$work/at" > "$work/said" || true
+  "$kit/launch" --program "$(cat "$kit/ld")" --program /usr/bin/codesign "$work/at" "$work/driver" "$2" "$work/at" > "$work/said" || true
   [[ -e $work/at/done ]] || { echo "install: $1 $3 failed" >&2; cat "$work/said" >&2; exit 1; }
 }
 mkdir "$work/runtime"; cp "$gaucho/runtime/library.gh" "$work/runtime/std.gh"; cp "$gaucho/runtime/host/host.gh" "$work/runtime/host.gh"

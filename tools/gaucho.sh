@@ -28,7 +28,7 @@ work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -r
 mkdir "$work/in" "$work/out" "$work/pieces" "$work/empty" "$work/written"; cp -R "$kit/library" "$work/in/library"; cp "$kit"/pieces/*.o "$work/pieces/"; cp "$kit/sdk" "$work/sdk"
 [[ $verb == run ]] && asked=build || asked=$verb
 printf '%s %s\n' "$asked" "$name" > "$work/request"
-"$kit/launch" --program "$kit/compiler" --program "$(cat "$kit/ld")" --program /usr/bin/codesign --program "$work/program" "$work" "$kit/driver" "$folder" "$work" > "$work/said" || true
+"$kit/launch" --program "$(cat "$kit/ld")" --program /usr/bin/codesign --program "$work/program" "$work" "$kit/driver" "$folder" "$work" > "$work/said" || true
 if [[ ! -e $work/done ]]; then cat "$work/said" >&2; exit 1; fi
 cat "$work/said"
 case $verb in
