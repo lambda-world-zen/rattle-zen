@@ -1,14 +1,15 @@
 -- Classify only resolved native steps. A call to a user definition with the
 -- same spelling has a routine number and never reaches this table.
-export (structures, preference, storage, Need(..), Storage(..))
+export (structures, preference, storage, Need(..), Storage(..), Report(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), titled)
 import syntax.tree (List(..))
 import std.list (split)
 import std.fold (foldl, foldEntries)
 import std.shape (Both(..))
+import core.structureProfile (Counts(..), choice)
 
 data Need = Infer | Reads | Writes | OrderedWalk | Few
-data Use = Starts Text | Changes Text | ReadsKey Text | Counts Text | Walks | Other
+data Use = Starts Text | Changes Text | ReadsKey Text | Lengths Text | Walks | Other
 data Storage = Tree Text | Hashed Text
 
 -- Only the resolved empty primitives can carry a preference. Keep the
@@ -35,7 +36,7 @@ operation name = match name with
   | "setHas Nat/u" -> ReadsKey "hsetHas Nat/u"
   | "setPut Nat/u" -> Changes "hsetPut Nat/u"
   | "setCut Nat/u" -> Changes "hsetCut Nat/u"
-  | "setLength/u" -> Counts "hsetLength/u"
+  | "setLength/u" -> Lengths "hsetLength/u"
   | "setKeys/u" -> Walks
   | "mapEmpty/uu" -> Starts "hashEmpty/uu"
   | "mapEmpty/ub" -> Starts "hashEmpty/ub"
@@ -45,8 +46,8 @@ operation name = match name with
   | "mapPut Nat/ub" -> Changes "hashPut Nat/ub"
   | "mapCut Nat/uu" -> Changes "hashCut Nat/uu"
   | "mapCut Nat/ub" -> Changes "hashCut Nat/ub"
-  | "mapLength/uu" -> Counts "hashLength/uu"
-  | "mapLength/ub" -> Counts "hashLength/ub"
+  | "mapLength/uu" -> Lengths "hashLength/uu"
+  | "mapLength/ub" -> Lengths "hashLength/ub"
   | "mapKeys/uu" | "mapKeys/ub" -> Walks
   | _ -> Other
 
@@ -112,7 +113,7 @@ observe s step u = match step with
     | Cons (Slot x) rest -> (
       let use = operation name in
       let others = foldl escape u rest in
-      let seen = match use with | Counts _ -> others | _ -> mark others x use in
+      let seen = match use with | Lengths _ -> others | _ -> mark others x use in
       match use with
         | Changes _ -> alias seen s x (match name with | "mapPut Nat/uu" | "mapPut Nat/ub" | "setPut Nat/u" -> 1 | _ -> 0)
         | _ -> seen)
@@ -167,7 +168,7 @@ replace (Uses roots plans hints) s step = match step with
       | Some (Hashed _) -> (match operation name with
         | Starts op -> Native op args
         | Changes op -> Native op args
-        | Counts op -> Native op args
+        | Lengths op -> Native op args
         | ReadsKey op -> Native op args
         | _ -> Native name args)
       | _ -> Native name args)
@@ -183,41 +184,81 @@ rewrite u c = match c with
 
 -- The decision and the rewritten operations share the same plans. A slot
 -- number distinguishes separate collections in one routine.
-describe : Text -> Text -> Nat -> Storage -> Text
-describe name kind root plan = titled name ++ kind ++ showNat root ++ " uses " ++ (match plan with
+describe : Text -> Storage -> Text
+describe place plan = place ++ " uses " ++ (match plan with
   | Tree why -> "an ordered tree because " ++ why
   | Hashed why -> "a hash table because " ++ why)
 
-structures : Map Nat Routine -> Both (Map Nat Routine) (List Text)
-structures routines = chooseAll routines (mapKeys routines) 0 Nil
+-- The lines, and each place whose structure may change with how many map steps it has in the code. A record of a run
+-- is about this program only when it names the same places with the same steps (core.structureProfile, fresh).
+data Report = Report (List Text) (Map Text Nat)
 
-chooseAll : Map Nat Routine -> Array Nat -> Nat -> List Text -> Both (Map Nat Routine) (List Text)
-chooseAll routines keys i lines = match arrayAt keys i with
-  | None -> Both routines lines
+-- With the counts of a recorded run, which are empty when there is none. They stand in place of the two cutoffs in the
+-- code, and only there: a map that is handed on or walked in order stays a tree whatever the run says.
+structures : Map Text Counts -> Map Nat Routine -> Both (Map Nat Routine) Report
+structures recorded routines = chooseAll recorded routines (mapKeys routines) 0 (Report Nil mapEmpty)
+
+-- Two routines may have one title, as the copies of one function have. The later place says which it is, so that a
+-- record never gives one the counts of the other.
+unshared : Map Text Nat -> Text -> Nat -> Text
+unshared places place n = (
+  let name = if n == 1 then place else place ++ " (" ++ showNat n ++ ")" in
+  match mapGet places name with
+    | None -> name
+    | Some _ -> unshared places place (n + 1))
+
+-- How many steps the code has on each map or set and on what was made from it, by its root.
+stepsOn : Map Nat (Both Nat Nat) -> Code -> Map Nat Nat -> Map Nat Nat
+stepsOn roots c found = match c with
+  | Do _ step rest -> stepsOn roots rest (match step with
+    | Native name (Cons (Slot x) _) -> (match operation name with
+      | Starts _ | Other -> found
+      | _ -> (match mapGet roots x with
+        | None -> found
+        | Some (Both root _) -> mapPut found root (match mapGet found root with | Some n -> n + 1 | None -> 1)))
+    | _ -> found)
+  | Join _ a b -> stepsOn roots b (stepsOn roots a found)
+  | Choose _ a b -> stepsOn roots b (stepsOn roots a found)
+  | Switch _ arms other -> (
+    let seen = foldl (\out (Case _ _ _ body) -> stepsOn roots body out) found arms in
+    match other with | None -> seen | Some body -> stepsOn roots body seen)
+  | _ -> found
+
+chooseAll : Map Text Counts -> Map Nat Routine -> Array Nat -> Nat -> Report -> Both (Map Nat Routine) Report
+chooseAll recorded routines keys i (Report lines places) = match arrayAt keys i with
+  | None -> Both routines (Report lines places)
   | Some k -> (match mapGet routines k with
-    | None -> chooseAll routines keys (i + 1) lines
+    | None -> chooseAll recorded routines keys (i + 1) (Report lines places)
     | Some (Routine name ps body) -> (
       let u = inspect body (Uses mapEmpty mapEmpty mapEmpty) in
       match u with
-        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll routines keys (i + 1) lines else (
+        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll recorded routines keys (i + 1) (Report lines places) else (
           -- At 17 puts the first resize past 16 still lost to the tree.
           -- Apply the cost decision once for both the report and the code.
           let often = match lookups body (Both mapEmpty mapEmpty) with | Both _ found -> found in
           let large = foldEntries (\acc slot (Both root n) -> if n == 24 then mapPut acc root True else match mapGet often slot with
             | Some _ -> if n == 0 then acc else mapPut acc root False
             | None -> acc) mapEmpty roots in
+          let titles = foldEntries (\out root _ -> (
+            let kind = match mapGet hints root with
+              | Some (Both _ "setEmpty/u") | Some (Both _ "setEmpty/b") -> " set "
+              | _ -> " map " in
+            mapPut out root (unshared places (titled name ++ kind ++ showNat root) 1))) mapEmpty candidates in
+          let placeOf = (\root -> match mapGet titles root with | Some t -> t | None -> titled name) in
           let plans = foldEntries (\acc root plan -> mapPut acc root (match plan with
             | Tree _ -> plan
-            | Hashed _ -> (match mapGet large root with
+            | Hashed _ -> (match bind (mapGet recorded (placeOf root)) choice with
+              | Some (Both hashed why) -> if hashed then Hashed why else Tree why
+              | None -> (match mapGet large root with
               | None -> Tree "fewer than 24 successive puts"
               | Some False -> Hashed "at least 16 lookups on one version"
               | Some True -> (match mapGet hints root with
                 | Some (Both Infer _) -> plan
                 | Some (Both need _) -> storage need False False False False
-                | None -> plan)))) mapEmpty candidates in
-          let more = foldEntries (\out root plan -> (
-            let kind = match mapGet hints root with
-              | Some (Both _ "setEmpty/u") | Some (Both _ "setEmpty/b") -> " set "
-              | _ -> " map " in
-            Cons (describe name kind root plan) out)) lines plans in
-          chooseAll (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) body))) keys (i + 1) more)))
+                | None -> plan))))) mapEmpty candidates in
+          let more = foldEntries (\out root plan -> Cons (describe (placeOf root) plan) out) lines plans in
+          let steps = stepsOn roots body mapEmpty in
+          let known = foldEntries (\out root plan -> match plan with
+            | Tree _ -> out
+            | Hashed _ -> mapPut out (placeOf root) (match mapGet steps root with | Some n -> n | None -> 0)) places candidates in
+          chooseAll recorded (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) body))) keys (i + 1) (Report more known))))
