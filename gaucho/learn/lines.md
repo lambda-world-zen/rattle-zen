@@ -8,9 +8,9 @@ import std.fold (Foldable, length)
 import std.list (List(..))
 
 names : List Text
-names = (Cons "Ana"
-  (Cons "Bruno"
-  (Cons "Carla" Nil)))
+names = ["Ana",
+  "Bruno",
+  "Carla"]
 
 main : Unit ->{Console} Unit
 main = print (showNat (length names))
