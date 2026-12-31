@@ -4,6 +4,7 @@
 -- and abort of libSystem; arm64/memory.gh gives their memory and takes it back. The numbers of slots given to frame are the
 -- saved registers used, X19 first.
 export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor)
+import std.digest (sha256)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
@@ -46,8 +47,10 @@ digit n = piece digits n (n + 1)
 hexed : Bytes -> Nat -> Text -> Text
 hexed b i out = if i < bytesLength b then (let n = code b i in let q = sixteenth n 0 in hexed b (i + 1) (out ++ digit q ++ digit (n - q * 16))) else out
 
+-- A short text's name is its bytes, a longer one's their SHA-256, so that a file taken into a program does not stand in
+-- the object twice more as a name.
 literalName : Text -> Text
-literalName t = "_gtext_" ++ hexed (textBytes t) 0 "of_"
+literalName t = let b = textBytes t in "_gtext_of_" ++ (if bytesLength b < 33 then hexed b 0 "" else sha256 b)
 
 -- The bytes from i, four to a word, low byte first; a byte past the end is 0.
 stored : Bytes -> Nat -> Words
