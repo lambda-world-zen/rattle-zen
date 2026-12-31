@@ -7,7 +7,7 @@
 #
 # Every program goes to native Gaucho: the forked Rattle compiler checks it (no null, no unsafe, no ambient
 # environment, kinds, classes, patterns, captures), lowers it and builds a native arm64 program. No Python.
-# A source still named FILE.rz is read as Gaucho, for the older checks and the score that pass one by that name.
+# A source is named FILE.gh; any other name is refused, the older .rz too.
 # GAUCHO_HOME (or the older RZ_HOME) chooses the kit folder.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -18,6 +18,8 @@ plain_name() {
     *.app) die "$1: macOS stops a program whose name ends in .app at launch, because it expects an application bundle there; choose a name without .app" ;;
   esac
 }
+
+named() { [[ $1 = *.gh ]] || die "$1: a Gaucho source is named FILE.gh"; }
 
 # The folders lent on the command line, for a file or a package's file; what is left goes to rest.
 lent=() rest=()
@@ -52,6 +54,7 @@ case $action in
       plain_name "${4:-app}"
       [[ -e ${4:-app} || -L ${4:-app} ]] && die 'output already exists'
     fi
+    [[ -z ${2:-} ]] || named "$2"
     package=("$@"); set -- ;;
   run|build|emit|check) shift ;;
   *) die 'usage: gaucho lsp | gaucho package lock|verify|check|run|build [FILE.gh] [-o OUT] | gaucho run|build|emit|check [FILE.gh] [-o OUT]' ;;
@@ -68,6 +71,7 @@ if [[ $# -gt 0 ]]; then
   out=$2
   plain_name "$out"
 fi
+[[ $action = lsp || $action = package ]] || named "$source"
 [[ $action = lsp || $action = package || -f $source ]] || die "$source: no such file"
 [[ $(uname -s) = Darwin && $(uname -m) = arm64 ]] || die 'native compilation requires Apple silicon macOS'
 
