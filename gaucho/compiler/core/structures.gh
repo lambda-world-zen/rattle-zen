@@ -39,12 +39,12 @@ storage need escapes walks reads writes = if escapes then Tree "a use needs the 
 
 -- A root is a local mapEmpty. A change shares that root even when both
 -- versions stay live. A map passed outside the routine keeps its ABI.
-data Uses = Uses (Map Nat Nat) (Map Nat Storage)
+data Uses = Uses (Map Nat (Both Nat Nat)) (Map Nat Storage)
 
 mark : Uses -> Nat -> Use -> Uses
 mark (Uses roots plans) slot use = match mapGet roots slot with
   | None -> Uses roots plans
-  | Some root -> (
+  | Some (Both root _) -> (
     let next = match mapGet plans root with
       | Some (Tree why) -> Tree why
       | previous -> (match use with
@@ -62,25 +62,27 @@ escape u a = match a with
   | Slot s -> mark u s Other
   | _ -> u
 
-alias : Uses -> Nat -> Nat -> Uses
-alias (Uses roots plans) s from = match mapGet roots from with
+-- Count successive puts on each version. Two forks from the same small
+-- map do not make a longer chain. Replacements also count as puts.
+alias : Uses -> Nat -> Nat -> Nat -> Uses
+alias (Uses roots plans) s from added = match mapGet roots from with
   | None -> Uses roots plans
-  | Some root -> Uses (mapPut roots s root) plans
+  | Some (Both root n) -> Uses (mapPut roots s (Both root (n + added))) plans
 
 observe : Nat -> Step -> Uses -> Uses
 observe s step u = match step with
-  | Same (Slot x) -> alias u s x
+  | Same (Slot x) -> alias u s x 0
   | Same _ -> u
   | Native name args -> (match args with
     | Nil -> (match operation name with
-      | Starts _ -> (match u with | Uses roots plans -> Uses (mapPut roots s s) plans)
+      | Starts _ -> (match u with | Uses roots plans -> Uses (mapPut roots s (Both s 0)) plans)
       | _ -> u)
     | Cons (Slot x) rest -> (
       let use = operation name in
       let others = foldl escape u rest in
       let seen = match use with | Counts _ -> others | _ -> mark others x use in
       match use with
-        | Changes _ -> alias seen s x
+        | Changes _ -> alias seen s x (match name with | "mapPut Nat/uu" | "mapPut Nat/ub" -> 1 | _ -> 0)
         | _ -> seen)
     | _ -> foldl escape u args)
   | Enter a args -> foldl escape (escape u a) args
@@ -104,7 +106,7 @@ replace : Uses -> Nat -> Step -> Step
 replace (Uses roots plans) s step = match step with
   | Native name args -> (
     let x = match args with | Nil -> Some s | Cons (Slot i) _ -> Some i | _ -> None in
-    match bind (bind x (\i -> mapGet roots i)) (\r -> mapGet plans r) with
+    match bind (bind x (\i -> mapGet roots i)) (\(Both r _) -> mapGet plans r) with
       | Some (Hashed _) -> (match operation name with
         | Starts op -> Native op args
         | Changes op -> Native op args
@@ -140,6 +142,14 @@ chooseAll routines keys i lines = match arrayAt keys i with
     | Some (Routine name ps body) -> (
       let u = inspect body (Uses mapEmpty mapEmpty) in
       match u with
-        | Uses _ plans -> if mapLength plans == 0 then chooseAll routines keys (i + 1) lines else (
+        | Uses roots candidates -> if mapLength candidates == 0 then chooseAll routines keys (i + 1) lines else (
+          -- At 17 puts the first resize past 16 still lost to the tree.
+          -- Apply the cost decision once for both the report and the code.
+          let large = foldEntries (\acc _ (Both root n) -> if n == 24 then mapPut acc root True else acc) mapEmpty roots in
+          let plans = foldEntries (\acc root plan -> mapPut acc root (match plan with
+            | Tree _ -> plan
+            | Hashed _ -> (match mapGet large root with
+              | Some _ -> plan
+              | None -> Tree "fewer than 24 successive puts"))) mapEmpty candidates in
           let more = foldEntries (\out root plan -> Cons (describe name root plan) out) lines plans in
-          chooseAll (mapPut routines k (Routine name ps (rewrite u body))) keys (i + 1) more)))
+          chooseAll (mapPut routines k (Routine name ps (rewrite (Uses roots plans) body))) keys (i + 1) more)))
