@@ -285,7 +285,7 @@ pairAction code =
 
 answered : Machine -> Machine
 answered code =
-  let some = ld 20 19 8 (IfZero (X 9) 1 (ld 9 19 0 (seen 19 code)))
+  let some = ld 20 19 8 (When (Cond 1) 1 (emit (Immediate Subs XZR (X 9) 1 0) (ld 9 19 0 (seen 19 code))))
   let value = taken 20 21 2 some
   let mask = left 22 9 1 (right 9 9 63 (left 9 9 54 (ld 9 9 0 (subi 9 20 8 value))))
   let none = Mark 1 (Go 3 (madeOf 1 21 22 mask))
