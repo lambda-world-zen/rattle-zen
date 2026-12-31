@@ -12,7 +12,7 @@ import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
 import arm64.stops (Stop, Marked(..), marked, quiet, told)
-import std.fold (length)
+import std.fold (foldl, length)
 import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
 import arm64.keeping (keptRoutines)
@@ -160,7 +160,7 @@ asked op table runtime = match manyRoutine op with
 assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assemble files width (Routines n table) whole =
   let bools = if anyDoes "print Bool" table (mapKeys table) 0 then whole else withoutBool whole
-  let runtime = asked "sumOfBytes" table (asked "bytesFrom" table bools)
+  let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" Nil))))
   match mapGet table 0 with
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with

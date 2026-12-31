@@ -51,6 +51,8 @@ primitive name c = match operation name with
   | "kept hold plain" -> invoke "_gh_hold_plain" c
   | "bytesFrom" -> invoke "_gtext_from" c
   | "sumOfBytes" -> invoke "_gtext_sum" c
+  | "leastOfBytes" -> invoke "_gtext_least" c
+  | "greatestOfBytes" -> invoke "_gtext_greatest" c
   | "+" -> bounded name (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)
   | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
   | "*" -> bounded name (Cbz (X 9) (Plus 8)) (Ins (Madd (X 0) (X 0) (X 1) XZR) (Ins (Umulh (X 9) (X 0) (X 1)) c))
