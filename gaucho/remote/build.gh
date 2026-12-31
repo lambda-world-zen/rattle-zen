@@ -25,7 +25,15 @@ data Job = Look Bytes | Make Bytes Text Text Text Bytes | Run Bytes Facts Value 
 data Answer = NotLent | NotKept | Known Facts | Said Text | Not Nat Text
 
 signatureOf : List Text -> Text -> Bytes
-signatureOf params output = digest (textBytes ("gaucho-remote-signature v1\n" ++ inputType params ++ " -> " ++ output ++ "\n"))
+signatureOf params output = digest (textBytes ("gaucho-remote-signature v1\n" ++ inputType (sentOf params) ++ " -> " ++ output ++ "\n"))
+
+-- What a caller sends of an entry's parameters: not the files, which are this receiver's, and a request as its number
+-- in text.
+sentOf : List Text -> List Text
+sentOf params = match params with
+  | Cons "Files" rest -> sentOf rest
+  | Cons "Request" rest -> Cons "Text" rest
+  | _ -> params
 
 inputType : List Text -> Text
 inputType params = match params with
@@ -36,7 +44,7 @@ inputType params = match params with
 -- The call names the entry's own type, and its input is of it.
 agrees : Facts -> Bytes -> Ty -> Bool
 agrees f signature t = match f with
-  | Facts entry params output -> if sameBytes signature (signatureOf params output) then fitsAll params t else False
+  | Facts entry params output -> if sameBytes signature (signatureOf params output) then fitsAll (sentOf params) t else False
 
 fitsAll : List Text -> Ty -> Bool
 fitsAll params t = match params with
@@ -158,7 +166,14 @@ ranTo : Ran -> Answer
 ranTo r = match r with
   | Late -> Not 3 "the program ran past its deadline"
   | TooLong -> Not 3 "the program's answer is too long"
-  | Ended code out -> if code == 0 then ending (textBytes out) else Not 3 "the program ended without an answer"
+  | Ended code out -> (match code with
+    | 0 -> ending (textBytes out)
+    | 5 -> Not 1 "refused: this request number was used for other work"
+    | 6 -> Not 3 "this request was started before and no answer was kept: it may have happened"
+    | 7 -> Not 1 "refused: this step was asked before, and its type takes no Request, so it is not run again"
+    | 8 -> Not 1 "refused: this receiver has no files for a step"
+    | 9 -> Not 1 "refused: a request number is 32 hexadecimal digits"
+    | _ -> Not 3 "the program ended without an answer")
   | _ -> Not 3 "the program ended without an answer"
 
 -- All it printed but the newline that ends it.

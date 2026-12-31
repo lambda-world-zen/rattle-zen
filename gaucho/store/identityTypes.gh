@@ -13,6 +13,7 @@ primitive : Text -> Bool
 primitive name = match name with
   | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" | "Promise" | "Shared" -> True
   | "U8" | "U32" | "U64" | "I64" | "Bytes" | "Array" | "Set" | "Map" -> True
+  | "Files" | "Behind" | "Input" | "Net" | "Connection" | "Socket" | "Channel" | "Grant" | "Process" -> True
   | _ -> False
 
 includeNames : List Text -> Set Text -> Set Text
@@ -39,8 +40,8 @@ term ids t syn (Scope w vars) = match t with
   | Rigid n _ -> (let v = put w (textBytes "V") in match mapGet vars n with
     | Some i -> Ok (Scope (put v (eight i)) vars)
     | None -> let i = mapLength vars in Ok (Scope (put v (eight i)) (mapPut vars n i)))
-  | Con name -> (if primitive name then Ok (Scope (counted (put w (textBytes "T")) name) vars) else match mapGet ids name with
-    | None -> Err ("unknown type " ++ name)
+  | Con name -> (match mapGet ids name with
+    | None -> if primitive name then Ok (Scope (counted (put w (textBytes "T")) name) vars) else Err ("unknown type " ++ name)
     | Some digest -> if bytesLength digest == 32 then Ok (Scope (put (put w (textBytes "W")) digest) vars) else Err "invalid type identity")
   | Apply (Apply (Apply (Con "->") row) a) b -> (match syn with
     | None -> arrow ids row a b None None None (Scope w vars)

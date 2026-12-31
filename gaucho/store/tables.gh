@@ -17,6 +17,7 @@ primitive : Text -> Bool
 primitive name = match name with
   | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" | "Promise" | "Shared" -> True
   | "U8" | "U32" | "U64" | "I64" | "Bytes" | "Array" | "Set" | "Map" -> True
+  | "Files" | "Behind" | "Input" | "Net" | "Connection" | "Socket" | "Channel" | "Grant" | "Process" -> True
   | _ -> False
 
 -- The largest eight-byte number: no name is that long, so it cannot be read as a built-in's name.
@@ -44,9 +45,9 @@ instances ids keys pos w = match arrayAt keys pos with
 
 signature : Map Text Bytes -> Ty -> Vars -> Result Text Vars
 signature ids (Ty _ form) (Vars w vars) = match form with
-  | TCon n -> (if primitive n then Ok (Vars (counted (put w (textBytes "T")) n) vars) else match mapGet ids n with
+  | TCon n -> (match mapGet ids n with
     | Some h -> Ok (Vars (put (put w (textBytes "W")) h) vars)
-    | None -> Err "unsupported type")
+    | None -> if primitive n then Ok (Vars (counted (put w (textBytes "T")) n) vars) else Err "unsupported type")
   | TVar v -> (let tagged = put w (textBytes "V") in match mapGet vars v with
     | Some i -> Ok (Vars (put tagged (eight i)) vars)
     | None -> let i = mapLength vars in Ok (Vars (put tagged (eight i)) (mapPut vars v i)))

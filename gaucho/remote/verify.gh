@@ -2,8 +2,11 @@
 -- holds `entry` (its name), `program` (the call's sources, joined) and library/. It prints
 --   verified, then the entry's identity, its parameters' types with a space between, and its result's type; or
 --   refused, then why.
--- The type is read from the entry's own signature, never from the caller. Only a pure entry of one or two Nat or
--- Text with a Nat or Text result is taken, and sources that import files are not: nothing but the library is here.
+-- The type is read from the entry's own signature, never from the caller. A pure entry takes one or two Nat or Text
+-- and gives a Nat or Text. A step that touches this receiver's files says so in its type and takes them first:
+--   book : Files -> Request -> Nat ->{Files} Text
+-- With a Request it is given the number of the asking, and may be asked again: see builder.sh. Without one it may not.
+-- Sources that import files are not taken: nothing but the library is here.
 import std.fold (Foldable, length)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty(..), TyForm(..))
@@ -48,19 +51,45 @@ plain t = match t with
   | Ty at (TCon "Text") -> Ok "Text"
   | _ -> Err "only Nat and Text parameters and results are callable remotely yet"
 
-shaped : Text -> Ty -> List Text -> Result Text Shape
-shaped entry t params = match t with
-  | Ty at (TFun a b uses) -> (match uses with
-    | Some labels -> Err (entry ++ " uses abilities; a remote entry must be pure")
-    | None -> match plain a with
-      | Err why -> Err why
-      | Ok p -> shaped entry b (Cons p params))
+-- The parameters before this one are given last first: the files come first, and the request right after them.
+parameter : Ty -> List Text -> Result Text Text
+parameter t before = match t with
+  | Ty at (TCon "Files") -> (match before with
+    | Nil -> Ok "Files"
+    | _ -> plain t)
+  | Ty at (TCon "Request") -> (match before with
+    | Cons "Files" Nil -> Ok "Request"
+    | _ -> Err "a Request is taken right after Files, by a step that touches them")
+  | _ -> plain t
+
+shaped : Text -> Ty -> List Text -> Bool -> Result Text Shape
+shaped entry t params touches = match t with
+  | Ty at (TFun a b uses) -> (match parameter a params with
+    | Err why -> Err why
+    | Ok p -> match uses with
+      | None -> shaped entry b (Cons p params) touches
+      | Some "Files" -> shaped entry b (Cons p params) True
+      | Some labels -> Err (impure entry))
   | _ -> match plain t with
     | Err why -> Err why
-    | Ok output -> match params with
-      | Cons a Nil -> Ok (Shape (reversed params) output)
-      | Cons a (Cons b Nil) -> Ok (Shape (reversed params) output)
-      | _ -> Err (entry ++ " must take one or two parameters")
+    | Ok output -> match reversed params with
+      | Cons "Files" rest -> if touches then stepped entry rest output else Err (entry ++ " takes Files and its type does not say that it uses them")
+      | all -> if touches then Err (impure entry) else counted entry all (Shape all output)
+
+impure : Text -> Text
+impure entry = entry ++ " uses abilities; a remote entry must be pure"
+
+stepped : Text -> List Text -> Text -> Result Text Shape
+stepped entry rest output = match rest with
+  | Cons "Request" (Cons a Nil) -> Ok (Shape (Cons "Files" rest) output)
+  | Cons "Request" _ -> Err (entry ++ " must take one parameter after its Request")
+  | _ -> counted entry rest (Shape (Cons "Files" rest) output)
+
+counted : Text -> List Text -> Shape -> Result Text Shape
+counted entry params shape = match params with
+  | Cons a Nil -> Ok shape
+  | Cons a (Cons b Nil) -> Ok shape
+  | _ -> Err (entry ++ " must take one or two parameters")
 
 -- The name the compiler gives the program's entry when the library has that name too. The program is the last file.
 renamed : List SourceFile -> Text -> Text
@@ -74,7 +103,7 @@ shapeOf all entry ds found = match ds with
   | Nil -> match found with
     | None -> Err ("no signature for " ++ entry)
     | Some (Scheme given t) -> match given with
-      | Nil -> shaped entry t Nil
+      | Nil -> shaped entry t Nil False
       | _ -> Err (entry ++ " needs class evidence; a remote entry must be monomorphic")
 
 why : List SourceFile -> Failure -> Text
