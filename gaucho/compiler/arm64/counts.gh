@@ -3,9 +3,9 @@
 -- it is given exactly once on every path: a further use is preceded by a keep, a slot a path does not use is dropped
 -- where that is known, so the last act of a routine can still be a jump. keep, drop and mask are steps without an
 -- answer: they are written into slot 0, which stands for none. mask says which fields of a new object are boxed.
-export (counted, silent, countAll)
+export (counted, silent, countAll, reuseAll)
 import syntax.tree (List(..))
-import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
@@ -286,12 +286,26 @@ letters k xs out = match xs with
 -- The routine counted; its name ends in what each of its slots holds, for its closures.
 counted : Map Nat Text -> Map Nat Text -> Routine -> Routine
 counted kinds names (Routine name params body) = match direct body kinds with
-  | Direct short held -> countedShort (Know held names mapEmpty) (Routine name params short)
+  | Direct short held -> reuseOne (countedShort (Know held names mapEmpty) (Routine name params short))
 
 countedShort : Know -> Routine -> Routine
 countedShort k (Routine name params body) =
   match walk k body with
-    | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (reused (1 + highest body (highestOf params 0)) (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 (grown c)))
+    | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 (grown c))
+
+-- The list representation must be settled before a block is reused.
+reuseOne : Routine -> Routine
+reuseOne (Routine name params body) = Routine name params (reused (1 + highest body (highestOf params 0)) body)
+
+reuseAll : Routines -> Routines
+reuseAll (Routines n table) = Routines n (reuseEach table (mapKeys table) 0)
+
+reuseEach : Map Nat Routine -> Array Nat -> Nat -> Map Nat Routine
+reuseEach table keys i = match arrayAt keys i with
+  | None -> table
+  | Some key -> match mapGet table key with
+    | None -> reuseEach table keys (i + 1)
+    | Some routine -> reuseEach (mapPut table key (reuseOne routine)) keys (i + 1)
 
 paramsOf : Know -> List Nat -> Set Nat -> Set Nat
 paramsOf k xs out = match xs with
