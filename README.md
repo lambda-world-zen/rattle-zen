@@ -15,6 +15,18 @@ Hello, Miguel and Franco!
 
 Run `./lang/rz emit` to inspect the lowered code without installing the Mac kit. To keep the native executable, use `./lang/rz build lang/examples/hello.rz -o hello`.
 
+## Gaucho, the self-hosted compiler (work in progress)
+
+[gaucho/](gaucho) is the compiler for the language, now named Gaucho, written in Gaucho itself, with its own history. It is built once by the frozen seed compiler, then builds itself: stage two and stage three are the same bytes on an Apple silicon Mac. It has an ARM64 back end and Mach-O writer, frees memory by reference counts, runs fibers on its own scheduler, and includes an editor language server and a peer that runs functions sent from another Mac.
+
+Not finished yet:
+
+- **Build tools still outside Gaucho.** The driver that links and signs ([gaucho/compiler/macho/build.sh](gaucho/compiler/macho/build.sh)) is a shell script, the score and golden runners are Python and shell, and some checks beside the code are Python. Moving them into Gaucho is under way ([gaucho/tools](gaucho/tools) holds the first parts).
+- **The older Python front end in `lang/`** remains until that move is done; it is the bootstrap described below.
+- **No release yet:** no reproduced clean install from this repository and no published score for the current sources.
+
+This section is updated as work lands; the code is pushed as it is committed, checked by running, not proved.
+
 ## What works
 
 The [bootstrap compiler](lang/rz) accepts one main function with immutable bindings, natural numbers, text, addition and printing. Printing requires the Console ability. This small language has no null, unsafe blocks, raw pointers or foreign declarations. Optional values use Some and Nothing. Both cases must be handled by fold. Higher kinds and fibers are planned. The Mac build skips proofs.
