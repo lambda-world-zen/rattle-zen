@@ -798,5 +798,134 @@ held4 n = kept (std_mapPut_bu std_mapEmpty_bu Held n n) (kept (std_mapGet_bu std
 held5 : Nat -> Nat
 held5 n = kept (std_mapKeys_bb std_mapEmpty_bb) (kept (std_mapCut_bb std_mapEmpty_bb Held n) (kept (std_mapPut_bb std_mapEmpty_bb Held Held n) (kept (std_mapGet_bb std_mapEmpty_bb Held n) (kept (std_mapLength_bb std_mapEmpty_bb) (kept (std_mapEmpty_bb) (kept (std_mapKeys_bu std_mapEmpty_bu) (kept (std_mapCut_bu std_mapEmpty_bu Held n) (n))))))))
 
+-- ---------------------------------------------------------------- the hash table
+
+-- A map as a hash table, Hash k v, for keys that are plain numbers.
+-- The keys and the values stand close together in the order they came, as full as their count says, so a table is
+-- copied as its buffers are. The index has a power of two of places: 0 for a free one, 1 for one whose key was cut,
+-- else the place of the key and 2. A key goes to the place its number scatters to, or the next free one after it.
+-- A cut leaves the key and its value where they stand until the table is made anew; live counts the keys that are in.
+-- A table nobody else holds is changed where it pointed; of a shared one the buffers are copied first.
+data Table k v = Table Nat (Buffer Nat) (Buffer k) (Buffer v)
+
+-- Where a number starts in an index of that many places.
+scattered : Nat -> Nat -> Nat
+scattered w room = rawAnd (rawRight (rawMul w 11400714819323198485) 32) (rawSub room 1)
+
+onward : Buffer Nat -> Nat -> Nat
+onward ix i = rawAnd (rawAdd i 1) (rawSub (rawRoom ix) 1)
+
+-- The place of the index where w pointed, or the free one where the search for it ends.
+sought : Buffer Nat -> Buffer k -> Nat -> Nat -> Nat
+sought ix ks w i = let p = rawRead ix i in if p == 0 then i else if p == 1 then sought ix ks w (onward ix i) else if rawWord (rawRead ks (rawSub p 2)) == w then i else sought ix ks w (onward ix i)
+
+-- The first free place from i on.
+free : Buffer Nat -> Nat -> Nat
+free ix i = if rawRead ix i == 0 then i else free ix (onward ix i)
+
+zeros : Buffer Nat -> Nat -> Nat -> Buffer Nat
+zeros b i n = if i < n then zeros (rawStore b i 0) (rawAdd i 1) n else b
+
+hashEmptyOf : Table k v
+hashEmptyOf = Table 0 (rawBuffer 0) (rawBuffer 0) (rawBuffer 0)
+
+hashLengthOf : Table k v -> Nat
+hashLengthOf t = match t with
+  | Table live _ _ _ -> live
+
+hashGetOf : Table k v -> k -> Option v
+hashGetOf t k = match t with
+  | Table _ ix ks vs -> if rawRoom ix == 0 then None else (let p = rawRead ix (sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))) in if p == 0 then None else Some (rawRead vs (rawSub p 2)))
+
+hashHasOf : Table k v -> k -> Bool
+hashHasOf t k = match t with
+  | Table _ ix ks _ -> if rawRoom ix == 0 then False else (if rawRead ix (sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))) == 0 then False else True)
+
+hashPutOf : Table k v -> k -> v -> Table k v
+hashPutOf t k v = match t with
+  | Table live ix ks vs -> if rawTaken ks == rawRoom ks then hashPutOf (anew live ix ks vs 1) k v else hashPutIn live ix ks vs k v
+
+-- The same for a table with room for one more key.
+hashPutIn : Nat -> Buffer Nat -> Buffer k -> Buffer v -> k -> v -> Table k v
+hashPutIn live ix ks vs k v =
+  let i = sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))
+  let p = rawRead ix i
+  let n = rawTaken ks
+  if p == 0 then Table (rawAdd live 1) (rawOver (alone ix) i (rawAdd n 2)) (rawStore (alone ks) n k) (rawStore (alone vs) n v) else Table live ix ks (rawOver (alone vs) (rawSub p 2) v)
+
+hashCutOf : Table k v -> k -> Table k v
+hashCutOf t k = match t with
+  | Table live ix ks vs -> if rawRoom ix == 0 then t else (let i = sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix)) in if rawRead ix i == 0 then Table live ix ks vs else (if rawTaken ks < rawAdd live live then Table (rawSub live 1) (rawOver (alone ix) i 1) ks vs else anew (rawSub live 1) (rawOver (alone ix) i 1) ks vs 0))
+
+-- The table made anew with only the keys that are in, and room for `more` and as many again: after a cut that left
+-- half of what pointed dead, or when a put finds no room.
+anew : Nat -> Buffer Nat -> Buffer k -> Buffer v -> Nat -> Table k v
+anew live ix ks vs more =
+  let room = places (rawAdd (rawAdd live live) more) 8
+  let held = rawSub room (rawRight room 3)
+  carried live ix ks vs 0 (rawTaken ks) (zeros (rawBuffer room) 0 room) (rawBuffer held) (rawBuffer held)
+
+-- The least power of two, from p on, whose seven eighths hold n keys.
+places : Nat -> Nat -> Nat
+places n p = if rawSub p (rawRight p 3) < n then places n (rawAdd p p) else p
+
+-- Every key from j on that is still in, with its value, behind what the new buffers have.
+carried : Nat -> Buffer Nat -> Buffer k -> Buffer v -> Nat -> Nat -> Buffer Nat -> Buffer k -> Buffer v -> Table k v
+carried live ix ks vs j n nix nks nvs = if j < n then (if pointed ix ks j then (let to = free nix (scattered (rawWord (rawRead ks j)) (rawRoom nix)) in let m = rawTaken nks in carried live ix ks vs (rawAdd j 1) n (rawOver nix to (rawAdd m 2)) (rawStore nks m (rawRead ks j)) (rawStore nvs m (rawRead vs j))) else carried live ix ks vs (rawAdd j 1) n nix nks nvs) else Table live nix nks nvs
+
+-- Whether the key at place j is in: the index still points at it.
+pointed : Buffer Nat -> Buffer k -> Nat -> Bool
+pointed ix ks j = rawRead ix (sought ix ks (rawWord (rawRead ks j)) (scattered (rawWord (rawRead ks j)) (rawRoom ix))) == rawAdd j 2
+
+-- The keys that are in, lowest first: put into a tree, which keeps them in order. A walk in order is what a tree is
+-- for; a table that is walked often is the wrong shape, and T1349 chooses by that.
+hashKeysOf : Table k v -> Vec k
+hashKeysOf t = match t with
+  | Table _ ix ks _ -> mapKeysOf (ordered ix ks 0 (rawTaken ks) Bare)
+
+ordered : Buffer Nat -> Buffer k -> Nat -> Nat -> Tree k Nat -> Tree k Nat
+ordered ix ks j n out = if j < n then ordered ix ks (rawAdd j 1) n (if pointed ix ks j then setPutOf out (rawRead ks j) 0 else out) else out
+
+-- The built-ins of the hash table, for plain and for boxed values under plain number keys.
+
+std_hashEmpty_uu : Table Nat Nat
+std_hashEmpty_uu = hashEmptyOf
+
+std_hashLength_uu : Table Nat Nat -> Nat
+std_hashLength_uu a0 = hashLengthOf a0
+
+std_hashGet_uu : Table Nat Nat -> Nat -> Option Nat
+std_hashGet_uu a0 a1 = hashGetOf a0 a1
+
+std_hashPut_uu : Table Nat Nat -> Nat -> Nat -> Table Nat Nat
+std_hashPut_uu a0 a1 a2 = hashPutOf a0 a1 a2
+
+std_hashCut_uu : Table Nat Nat -> Nat -> Table Nat Nat
+std_hashCut_uu a0 a1 = hashCutOf a0 a1
+
+std_hashKeys_uu : Table Nat Nat -> Vec Nat
+std_hashKeys_uu a0 = hashKeysOf a0
+
+std_hashEmpty_ub : Table Nat Held
+std_hashEmpty_ub = hashEmptyOf
+
+std_hashLength_ub : Table Nat Held -> Nat
+std_hashLength_ub a0 = hashLengthOf a0
+
+std_hashGet_ub : Table Nat Held -> Nat -> Option Held
+std_hashGet_ub a0 a1 = hashGetOf a0 a1
+
+std_hashPut_ub : Table Nat Held -> Nat -> Held -> Table Nat Held
+std_hashPut_ub a0 a1 a2 = hashPutOf a0 a1 a2
+
+std_hashCut_ub : Table Nat Held -> Nat -> Table Nat Held
+std_hashCut_ub a0 a1 = hashCutOf a0 a1
+
+std_hashKeys_ub : Table Nat Held -> Vec Nat
+std_hashKeys_ub a0 = hashKeysOf a0
+
+held6 : Nat -> Nat
+held6 n = kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n))))))))))))
+
 main : Unit ->{Console} Unit
-main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0)
+main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0)
