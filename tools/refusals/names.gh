@@ -1,0 +1,47 @@
+-- Which names the compiler gives a program that neither writes nor imports them: every word of the file `words` is
+-- asked for in a small program, which is then checked in memory with the library before it. Written to `names`, a
+-- line each: the name alone when the program is right, and the reason behind it when it is refused for anything but an
+-- unknown name (a word of the language, or a value that may not be kept).
+import syntax.token (Refusal(..))
+import syntax.spans (SourceFile(..))
+import core.stage (Failure(..), libraryOf, compile)
+import std.list (List(..), lines, reversed)
+import std.fold (append)
+
+asking : Text -> Text
+asking name = "main : Unit ->{Console} Unit\nmain = let asked = " ++ name ++ " in print 1\n\nhostNeeded : Unit ->{Grant} Result HostError Nat\nhostNeeded u = withFiles (\\files -> 1)\n"
+
+answer : List SourceFile -> Text -> Text
+answer library name =
+  let source = asking name
+  let own = Cons (SourceFile "asked.gh" source False) Nil
+  match compile (append (libraryOf library source own) own) with
+    | Ok ready -> name ++ "\n"
+    | Err (Mistake (Refusal at why)) -> if why == "unknown name " ++ name then "" else name ++ ": " ++ why ++ "\n"
+    | Err (Unlinked why) -> name ++ ": " ++ why ++ "\n"
+
+answers : List SourceFile -> List Text -> Text -> Text
+answers library names out = match names with
+  | Nil -> out
+  | Cons name rest -> answers library rest (out ++ answer library name)
+
+offered : Files -> List Text -> List SourceFile ->{Files} Result HostError (List SourceFile)
+offered files names out = match names with
+  | Nil -> Ok (reversed out)
+  | Cons name rest -> let path = "library/" ++ name ++ ".gh" in match readFile files Source path 10000000 with
+    | Err e -> Err e
+    | Ok text -> offered files rest (Cons (SourceFile path text True) out)
+
+told : Files ->{Files} Text
+told files = match offered files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+  | Err e -> "the library cannot be read"
+  | Ok library -> match readFile files Source "words" 10000000 with
+    | Err e -> "no file words"
+    | Ok text -> match writeFile files "names" (answers library (lines text) "") with
+      | Err e -> "names cannot be written"
+      | Ok u -> "asked"
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles told with
+  | Err e -> print "no folders were lent"
+  | Ok said -> print said
