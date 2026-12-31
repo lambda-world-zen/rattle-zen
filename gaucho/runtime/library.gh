@@ -72,21 +72,19 @@ rawPut b i x = rawPut b i x
 -- How many of the taken places, which stand in order, are below w as numbers.
 rawSeek : Buffer a -> Nat -> Nat
 rawSeek b w = rawSeek b w
--- Three walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
+-- Two walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
 -- fields; two words before an object is how many hold it. The leaf where w is or belongs.
 rawLeaf : a -> Nat -> a
 rawLeaf t w = rawLeaf t w
--- What may be written where it stands at the end of that way: 0 nothing, since somebody else holds a piece of it or the
--- first key of a branch must go down for w; else the leaf's address and 1 when a value of it may be, 2 when a new key may be
--- too, since nobody else has the keys and there is room.
-rawOwned : a -> Nat -> Nat
-rawOwned t w = rawOwned t w
+-- Puts a value under w where the map stands, when nobody else holds any piece on the way down and the leaf has room: one
+-- walk, which remembers the branches it came by and counts the new key in each. 0 when it may not or the first key of a
+-- branch must go down for w, and nothing is written; 1 when all is done. A boxed value is left to the caller, who counts
+-- it: the leaf's address and 1 when w stands there, 2 when a place was made for it.
+rawEnter : a -> Nat -> b -> Nat
+rawEnter t w v = rawEnter t w v
 -- The object at such an address, whatever its last two bits.
 rawHeld : Nat -> a
 rawHeld n = rawHeld n
--- Counts one key more in every branch on that way; answers 1.
-rawMore : a -> Nat -> Nat
-rawMore t w = rawMore t w
 -- All that the second has written behind what the first has, which has room for it; answers with the first.
 rawTail : Buffer a -> Buffer a -> Buffer a
 rawTail out b = rawTail out b
@@ -442,12 +440,12 @@ middle t k = match t with
   | Other _ _ _ b -> middle b k
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
-mapPutOf t k v kind = if kind == 0 then (let may = rawOwned t (rawWord k) in if may == 0 then slow t k v kind else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
+mapPutOf t k v kind = if kind == 0 then (let may = rawEnter t (rawWord k) v in if may == 0 then slow t k v kind else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
 
--- Nobody else holds the way down to the leaf: only the leaf is written, and for a new key the counts on the way.
+-- Nobody else holds the way down to the leaf, where k stands: only the boxed value is written.
 quick : Nat -> Tree k v -> Tree k v -> k -> v -> Tree k v
 quick may t leaf k v = match leaf with
-  | Leaf ks vs -> let i = rawSeek ks (rawWord k) in if stands ks i k 0 then after (rawTaken (rawOver vs i v)) t else if may == 1 then slow t k v 0 else after (rawTaken (rawPut ks i k) + rawTaken (rawPut vs i v) + rawMore t (rawWord k)) t
+  | Leaf ks vs -> let i = rawSeek ks (rawWord k) in after (rawTaken (if may == 2 then rawStore vs i v else rawOver vs i v)) t
   | _ -> slow t k v 0
 
 -- t, once n is known, which is never 0.
