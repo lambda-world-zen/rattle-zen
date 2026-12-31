@@ -226,7 +226,7 @@ given params xs own kinds table = match params with
     | Nil -> None
     | Cons x rest -> if sameKind x p own kinds then given more rest own kinds (mapPut table p x) else None
 
--- With the answer of code without branches written straight into the call's slot, if both are known to hold the same.
+-- With the answer of code that has one way to it written straight into the call's slot, if both are known to hold the same.
 answered : Option Nat -> Code -> Map Nat Text -> Map Nat Text -> Map Nat Atom -> Map Nat Atom
 answered dest body own kinds args = match dest with
   | None -> args
@@ -240,6 +240,8 @@ answer : Code -> Option Nat
 answer c = match c with
   | Give (Slot x) -> Some x
   | Do _ _ rest -> answer rest
+  | Join _ _ rest -> answer rest
+  | Switch _ (Cons (Case _ _ _ body) Nil) None -> answer body
   | _ -> None
 
 sameKind : Atom -> Nat -> Map Nat Text -> Map Nat Text -> Bool
@@ -262,10 +264,14 @@ taken own keys i table next kinds = match arrayAt keys i with
       | None -> kinds
       | Some k -> mapPut kinds (next + s) k)
 
+-- Whether the code has one way to its answer. Taking apart a value of a type with one constructor is no branch, so what
+-- follows the call goes into that arm, where a match on the answer stands right behind the step that made it.
 straight : Code -> Bool
 straight c = match c with
   | Give _ -> True
   | Do _ _ rest -> straight rest
+  | Join _ _ rest -> straight rest
+  | Switch _ (Cons (Case _ _ _ body) Nil) None -> straight body
   | _ -> False
 
 ending : Code -> Nat -> Code -> Code
@@ -273,6 +279,8 @@ ending copy s rest = match copy with
   | Give (Slot x) -> if x == s then rest else Do s (Same (Slot x)) rest
   | Give a -> Do s (Same a) rest
   | Do t step more -> Do t step (ending more s rest)
+  | Join t first more -> Join t first (ending more s rest)
+  | Switch a (Cons (Case tag name xs body) Nil) None -> Switch a (Cons (Case tag name xs (ending body s rest)) Nil) None
   | _ -> Join s copy rest
 
 -- The number a slot of the function has in the copy: that of the call's own answer when the function answers with it.
