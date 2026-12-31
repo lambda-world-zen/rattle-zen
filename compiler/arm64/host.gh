@@ -8,7 +8,7 @@ import macho.objects.macho (Words(..), Relocs(..))
 
 hostCall : Text -> Machine -> Option Machine
 hostCall name c = match name with
-  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeProgram" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readAsked" -> Some (invoke ("_ghost_" ++ name) c)
+  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeProgram" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readAsked" | "netAsked" -> Some (invoke ("_ghost_" ++ name) c)
   | _ -> None
 
 plus : Nat -> Nat -> Nat -> Machine -> Machine

@@ -116,7 +116,7 @@ hostCalls : List Text
 hostCalls = words "_NSGetArgc _NSGetArgv __error close closedir fcntl fdopendir fstat getpid mkdirat openat poll pread read readdir renameat signal unlinkat socket bind listen accept connect setsockopt getsockopt"
 
 schedulerCalls : List Text
-schedulerCalls = words "clock_gettime_nsec_np dispatch_release dispatch_semaphore_create dispatch_semaphore_signal dispatch_semaphore_wait dispatch_time pthread_create pthread_join sched_yield"
+schedulerCalls = words "_exit clock_gettime_nsec_np dispatch_release dispatch_semaphore_create dispatch_semaphore_signal dispatch_semaphore_wait dispatch_time pthread_create pthread_join sched_yield"
 
 importAllowed : List Text -> Text -> Bool
 importAllowed linked n = if starts n "_" then allowedCall linked (after n "_") else False

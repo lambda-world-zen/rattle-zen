@@ -29,6 +29,12 @@ ioShape name = match name with
   | "ioChange" -> Some (Descriptor 15 2)
   | "ioReadPart" -> Some (Descriptor 16 4)
   | "ioServe" -> Some (Descriptor 17 2)
+  | "ioServeNet" -> Some (Descriptor 18 2)
+  | "ioAccept" -> Some (Descriptor 19 0)
+  | "ioDial" -> Some (Descriptor 20 1)
+  | "ioReceive" -> Some (Descriptor 21 2)
+  | "ioSend" -> Some (Descriptor 22 3)
+  | "ioCloseSocket" -> Some (Descriptor 23 1)
   | "ioRun" -> Some RunIo
   | _ -> None
 

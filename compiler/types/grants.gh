@@ -9,6 +9,9 @@ data Builtin = Builtin Solution TypeTerm (Option Loan)
 hostResult : TypeTerm -> TypeTerm
 hostResult value = Apply (Apply (Con "Result") (Con "HostError")) value
 
+later : TypeTerm -> TypeTerm
+later value = Apply (Con "Io") (hostResult value)
+
 -- The callback and its caller share the remaining abilities. The caller
 -- supplies Grant where the callback uses the capability it was lent.
 lend : Solution -> At -> Text -> Builtin
@@ -24,11 +27,12 @@ operation state ability args t = match args with
   | Cons arg rest -> match newMeta state with
     | Fresh next r -> let row = if ability == "" then r else Apply (Con ability) r in operation next "" rest (functionType (Con arg) t row)
 
-runFiles : Solution -> Builtin
-runFiles s = match newMeta s with
+-- A run that is lent the folders or the network.
+runLent : Solution -> Text -> Builtin
+runLent s cap = match newMeta s with
   | Fresh t a -> match newMeta t with
     | Fresh u r -> match newMeta u with
-      | Fresh next q -> Builtin next (functionType (Con "Files") (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) (Apply (Con "Files") r)) q) None
+      | Fresh next q -> Builtin next (functionType (Con cap) (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) (Apply (Con cap) r)) q) None
 
 -- Beside the seed's operations, two that read bytes:
 --   readPart : Files -> Place -> Text -> Nat -> Nat ->{Files} Result HostError Bytes   from a place, at most so many;
@@ -38,6 +42,14 @@ runFiles s = match newMeta s with
 -- lent none answers NotGranted:
 --   ioReadPart : Place -> Text -> Nat -> Nat -> Io (Result HostError Bytes)
 --   ioRunFiles : Files -> Io a ->{Files} Option a
+-- and for fibers on the network, done by the run that was lent it. A socket is a connection of that run, closed when it
+-- ends; one that was closed answers a failure. A fiber that waits here holds no worker:
+--   ioAccept : Io (Result HostError Socket)
+--   ioDial : Nat -> Io (Result HostError Socket)              the --connect of that number, the first at 0
+--   ioReceive : Socket -> Nat -> Io (Result HostError Bytes)  at most so many; none at the end
+--   ioSend : Socket -> Bytes -> Nat -> Io (Result HostError Nat)   the bytes from there on; how many went
+--   ioCloseSocket : Socket -> Io (Result HostError Unit)
+--   ioRunNet : Net -> Io a ->{Net} Option a
 -- and one that writes bytes as they are, into the output folder like writeFile:
 --   writeBytes : Files -> Text -> Bytes ->{Files} Result HostError Unit
 --   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
@@ -55,8 +67,14 @@ hostOperation s at name = match name with
   | "netClose" -> Some (operation s "Net" (Cons "Connection" Nil) (hostResult (Con "Unit")))
   | "readFile" -> Some (operation s "Files" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil)))) (hostResult (Con "Text")))
   | "readPart" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil))))) (hostResult (Con "Bytes")))
-  | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (Apply (Con "Io") (hostResult (Con "Bytes"))))
-  | "ioRunFiles" -> Some (runFiles s)
+  | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (later (Con "Bytes")))
+  | "ioRunFiles" -> Some (runLent s "Files")
+  | "ioRunNet" -> Some (runLent s "Net")
+  | "ioAccept" -> Some (operation s "" Nil (later (Con "Socket")))
+  | "ioDial" -> Some (operation s "" (Cons "Nat" Nil) (later (Con "Socket")))
+  | "ioReceive" -> Some (operation s "" (Cons "Nat" (Cons "Socket" Nil)) (later (Con "Bytes")))
+  | "ioSend" -> Some (operation s "" (Cons "Nat" (Cons "Bytes" (Cons "Socket" Nil))) (later (Con "Nat")))
+  | "ioCloseSocket" -> Some (operation s "" (Cons "Socket" Nil) (later (Con "Unit")))
   | "fileSize" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Nat")))
   | "listFolder" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Entries")))
   | "writeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
