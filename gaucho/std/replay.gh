@@ -1,0 +1,133 @@
+-- A run recorded at its steps and played again without the files or the clock, on any machine. The program is described
+-- with std.world; recorded does the work and notes what was asked and what came back; replayed gives the same answers to
+-- the same questions, so the program takes the same way, also when it has been repaired meanwhile. A recording is a herd
+-- (std.herd), so herdBytes and herdFrom make a file of it. It holds what the program read and wrote, in the clear.
+export (Recorded(..), recorded, replayed, steps)
+import std.fold (Foldable, find)
+import std.herd (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet)
+import std.list (List(..))
+import std.world (World(..), File(..), Outcome(..))
+
+data Recorded a = Recorded a Herd
+
+recorded : Files -> (Unit -> Nat) -> World a ->{Files} Recorded a
+recorded files clock w = noting files clock 1 herdEmpty w
+
+noting : Files -> (Unit -> Nat) -> Nat -> Herd -> World a ->{Files} Recorded a
+noting files clock n h w = match w with
+  | Finished a -> Recorded a h
+  | Reading p name limit k -> (
+    let r = readFile files p name limit in
+    noting files clock (n + 1) (match r with
+      | Ok t -> herdPut (fact n "text") t (herdPut (fact n "asked") (readWords p name limit) h)
+      | Err e -> failed n e (herdPut (fact n "asked") (readWords p name limit) h)) (k r))
+  | Writing name t k -> (
+    let r = writeFile files name t in
+    let noted = herdPut (fact n "wrote") t (herdPut (fact n "asked") (writeWords name) h) in
+    noting files clock (n + 1) (match r with
+      | Ok u -> noted
+      | Err e -> failed n e noted) (k r))
+  | TimeNow k -> (
+    let now = clock () in
+    noting files clock (n + 1) (herdPut (fact n "clock") now (herdPut (fact n "asked") clockWords h)) (k now))
+
+-- The same program or a repaired one, given the answers of the recording. What it writes is handed back, newest first,
+-- and reaches no disk. It is stopped at the first step where it asks for something else than was recorded.
+replayed : Herd -> World a -> Result Text (Outcome a)
+replayed h w = answering h 1 Nil w
+
+answering : Herd -> Nat -> List File -> World a -> Result Text (Outcome a)
+answering h n writes w = match w with
+  | Finished a -> Ok (Outcome a writes)
+  | Reading p name limit k -> bind (asks h n (readWords p name limit)) (\u -> answering h (n + 1) writes (k (match herdGet (fact n "text") h with
+    | Is t -> Ok t
+    | _ -> Err (failure h n))))
+  | Writing name t k -> bind (asks h n (writeWords name)) (\u -> answering h (n + 1) (Cons (File name t) writes) (k (if failedAt h n then Err (failure h n) else Ok ())))
+  | TimeNow k -> bind (asks h n clockWords) (\u -> match herdGet (fact n "clock") h with
+    | Is now -> answering h (n + 1) writes (k now)
+    | _ -> Err ("step " ++ showNat n ++ " of the recording has no time"))
+
+asks : Herd -> Nat -> Text -> Result Text Unit
+asks h n now = match herdGet (fact n "asked") h with
+  | Is before -> if before == now then Ok () else Err ("step " ++ showNat n ++ " is another one: recorded was " ++ before ++ ", now it is " ++ now)
+  | _ -> Err ("the recording ends before step " ++ showNat n ++ ": " ++ now)
+
+-- Each step in words, in order, for a person to read.
+steps : Herd -> List Text
+steps h = stepsFrom h 1
+
+stepsFrom : Herd -> Nat -> List Text
+stepsFrom h n = match herdGet (fact n "asked") h with
+  | Is words -> Cons (showNat n ++ "  " ++ words ++ ": " ++ came h n) (stepsFrom h (n + 1))
+  | _ -> Nil
+
+came : Herd -> Nat -> Text
+came h n = if failedAt h n then errorWords (failure h n) else match herdGet (fact n "clock") h with
+  | Is now -> showNat now
+  | _ -> match herdGet (fact n "text") h with
+    | Is t -> showNat (textByteLength t) ++ " bytes"
+    | _ -> match herdGet (fact n "wrote") h with
+      | Is t -> showNat (textByteLength t) ++ " bytes"
+      | _ -> "nothing noted"
+
+-- ---------------------------------------------------------------- what stands in a recording
+
+fact : Nat -> Text -> Text
+fact n what = showNat n ++ " " ++ what
+
+readWords : Place -> Text -> Nat -> Text
+readWords p name limit = "read " ++ name ++ " from the " ++ (match p with
+  | Source -> "first"
+  | Output -> "second") ++ " folder, at most " ++ showNat limit ++ " bytes"
+
+writeWords : Text -> Text
+writeWords name = "write " ++ name
+
+clockWords : Text
+clockWords = "ask the time"
+
+failed : Nat -> HostError -> Herd -> Herd
+failed n e h = herdPut (fact n "failed") (errorWords e) (herdPut (fact n "number") (errorNumber e) h)
+
+failedAt : Herd -> Nat -> Bool
+failedAt h n = match herdGet (fact n "failed") h with
+  | Is words -> 0 < textByteLength words
+  | _ -> False
+
+failure : Herd -> Nat -> HostError
+failure h n =
+  let number = (match herdGet (fact n "number") h with
+    | Is x -> x
+    | _ -> 0)
+  match herdGet (fact n "failed") h with
+    | Is words -> (match find (\e -> errorWords e == words) (everyError number) with
+      | Some e -> e
+      | None -> SystemError number)
+    | _ -> SystemError number
+
+everyError : Nat -> List HostError
+everyError n = Cons NotGranted (Cons BadPath (Cons IsLink (Cons Missing (Cons NotAFolder (Cons NotAFile (Cons TooLarge (Cons NotText (Cons Denied (Cons PastDeadline (Cons TooMuchOutput (Cons (CannotStart n) (Cons (Killed n) (Cons (SystemError n) Nil)))))))))))))
+
+errorNumber : HostError -> Nat
+errorNumber e = match e with
+  | CannotStart n -> n
+  | Killed n -> n
+  | SystemError n -> n
+  | _ -> 0
+
+errorWords : HostError -> Text
+errorWords e = match e with
+  | NotGranted -> "not granted"
+  | BadPath -> "no such path is allowed"
+  | IsLink -> "it is a link"
+  | Missing -> "not there"
+  | NotAFolder -> "not a folder"
+  | NotAFile -> "not a file"
+  | TooLarge -> "larger than asked for"
+  | NotText -> "no text"
+  | Denied -> "denied by the system"
+  | PastDeadline -> "too late"
+  | TooMuchOutput -> "too much output"
+  | CannotStart n -> "cannot start, " ++ showNat n
+  | Killed n -> "stopped by signal " ++ showNat n
+  | SystemError n -> "system error " ++ showNat n
