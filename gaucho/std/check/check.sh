@@ -1,7 +1,7 @@
 #!/bin/bash
 # The standard modules written in Gaucho, built by the frozen seed, on an ARM64 Mac with Rust and Python:
 #   bash gaucho/std/check/check.sh SEED_RELEASE_DIRECTORY
-# The library carried over byte for byte, collections against the seed's own, digests against Python's, the grant table against the receiver's, trees and
+# The library compared with the seed, collections against the seed's own, digests against Python's, the grant table against the receiver's, trees and
 # class laws against their definitions, and every refused example refused in its own words.
 set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: check.sh SEED_RELEASE_DIRECTORY' >&2; exit 2; }
@@ -49,7 +49,19 @@ grants() {
   same grants want "$work/table/out/answers" "$(wc -l < want | tr -d ' ') steps as the receiver, $(cut -d' ' -f1 want | sort | uniq -c | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')"
 }
 trees() { staged trees "$here/trees.gh"; build trees || return 0; "$work/trees/program" > "$work/trees/out"; same trees "$here/trees.out" "$work/trees/out" 'balanced, ordered, and older versions kept'; }
-laws() { staged laws "$here/laws.gh"; build laws || return 0; "$work/laws/program" > "$work/laws/out"; same laws "$here/laws.out" "$work/laws/out" 'Option, Result and Effect keep them, a false functor is caught'; }
+laws() {
+  staged laws "$here/laws.gh"
+  build laws || return 1
+  "$work/laws/program" > "$work/laws/out" || return 1
+  same laws "$here/laws.out" "$work/laws/out" 'Option, Result and Effect keep them, a false functor is caught'
+  # The seed uses its own handwritten prelude. Build the same samples
+  # again through the installed compiler with the new prelude.
+  local driver
+  driver=$(bash "$root/gaucho/tools/made.sh" "$work" "$seed") || { echo 'FAIL building the native command'; return 1; }
+  "$driver" build "$work/laws/main.gh" -o "$work/laws/derived" || { echo 'FAIL building the derived laws'; return 1; }
+  "$work/laws/derived" > "$work/laws/actual" || { echo 'FAIL running the derived laws'; return 1; }
+  same mappings "$work/laws/out" "$work/laws/actual" 'generated and handwritten mappings agree on None, Some, Err and Ok'
+}
 refusals() { # Every example the class design refuses.
   mkdir "$work/refused"; n=0
   for f in "$root"/lang/std/typeclass/refused/*.rz; do ( k=$(basename "$f" .rz); mkdir "$work/refused/$k"; cp "$f" "$work/refused/$k/main.gh"
@@ -57,10 +69,29 @@ refusals() { # Every example the class design refuses.
   for d in "$work"/refused/*/; do echo "$(basename "$d"): $(cat "$d/said")"; done > "$work/refused.out"
   same refusals "$here/refused.out" "$work/refused.out" "$(grep -c ': line' "$work/refused.out") programs refused, each for its own reason"
 }
-library() { # The classes, effects, text, numbers and host library, carried over as the seed has them.
-  l=$seed/release/native/rattle-aarch64-macos/library/gaucho; n=0
-  for f in prelude.rz concurrent.rz text.gh integers.gh host.gh; do cmp "$l/$f" "$root/gaucho/std/${f%.*}.gh" && n=$((n + 1)) || echo "FAIL $f"; done; echo "library: $n modules byte for byte the seed's"
+library() {
+  l=$seed/release/native/rattle-aarch64-macos/library/gaucho
+  for f in text.gh integers.gh; do
+    cmp "$l/$f" "$root/gaucho/std/${f%.*}.gh" || echo "FAIL $f"
+  done
+  # The frozen library predates shared values and still permits launching
+  # a process. Check every byte of both versions independently.
+  (cd "$root/gaucho/std" && shasum -a 256 -c - >/dev/null <<SUMS
+0f1edc5ec1ee40b3563ef25d7c2a8edf88db1b33e6af707aa1bb9cf84a78e594  $l/concurrent.rz
+4052a8ad9b35e203b90cedefda7417c45e28583972ab89356bd03deb4c225d80  concurrent.gh
+8b70e032d3d3220af387d53b8c44db984659c5be81a1d08ec911128ae78473fc  $l/host.gh
+9adce2bf668ebef1fa7aca786d8ae6cef8b4eef8f1b0694471fc9eda79761dda  host.gh
+SUMS
+  ) || echo "FAIL host or concurrent library changed since T1014 and T1051"
+  # Apply only the two intended replacements to a copy of the seed.
+  sed '
+    /^data Option a = None | Some a$/s/$/ deriving Functor/
+    /^data Result e a = Err e | Ok a$/s/$/ deriving Functor/
+    /^instance Functor Option$/,/^$/d
+    /^instance Functor (Result e)$/,/^$/d
+  ' "$l/prelude.rz" > "$work/expected.gh"
+  same prelude "$work/expected.gh" "$root/gaucho/std/prelude.gh" 'only the two Functor instances differ from the seed'
 }
 for part in library collections digests grants trees laws refusals; do ( $part ) > "$work/said.$part" 2>&1 & done; wait
 cat "$work"/said.*; good=$(cat "$work"/said.* | grep -vc '^FAIL' || true)
-! grep -q FAIL "$work"/said.* && [[ $good = 11 ]] && echo 'all as expected'
+! grep -q FAIL "$work"/said.* && [[ $good = 12 ]] && echo 'all as expected'
