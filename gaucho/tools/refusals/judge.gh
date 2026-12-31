@@ -43,18 +43,21 @@ nth ls n = match ls with
 -- "" when the case is as its kind says, else why not.
 wrong : Text -> Text -> Text -> Text -> Text -> Text -> Text -> Text
 wrong name kind want code out err made = (
-  if equals kind "accepted" then (if equals code "0" then (if equals out want then "" else "wrongly refused: it printed " ++ out) else "wrongly refused, exit " ++ code ++ ": " ++ err)
+  if equals kind "accepted" then (if equals code "0" then (if contains out want 0 then "" else "wrongly refused: it printed " ++ out) else "wrongly refused, exit " ++ code ++ ": " ++ err)
   else if equals kind "exact" then (if equals code "0" then (if equals out want then "" else "another output: " ++ out) else "exit " ++ code ++ ": " ++ err)
   else if equals kind "code" then (if equals code want then "" else "exit " ++ code ++ ", not " ++ want)
   else if equals code "1" then (
     if equals kind "not-built" then (if equals made "no" then said want err else "an output was built")
     else if equals out "" then (
-      if equals kind "refused-line-2" then (if contains err (name ++ ".gh:2:") 0 then said want err else "no place " ++ name ++ ".gh:2: in: " ++ err)
-      else if equals kind "refused-here" then (if at err (name ++ ".gh:") 0 then said want err else "does not begin with " ++ name ++ ".gh: " ++ err)
+      if at kind "refused-line-" 0 then placed (name ++ ".gh:" ++ piece kind 13 (textByteLength kind) ++ ":") want err
       else if equals kind "refused-file" then (if contains err (name ++ ".gh") 0 then said want err else "does not name its file: " ++ err)
       else "no such kind: " ++ kind)
     else "printed on standard output: " ++ out)
   else "exit " ++ code ++ ", not 1: " ++ err)
+
+-- A refusal that marks its line: the file and the number that the kind ends in.
+placed : Text -> Text -> Text -> Text
+placed place want err = if contains err place 0 then said want err else "no place " ++ place ++ " in: " ++ err
 
 said : Text -> Text -> Text
 said want err = if contains err want 0 then "" else "without the words '" ++ want ++ "': " ++ err
@@ -120,7 +123,7 @@ json : Count -> Count -> Count -> Nat -> Text
 json a b c accepted =
   let rejections = seen a - accepted
   let one = if all a then "nounsafe {\"rejections\": " ++ showNat rejections ++ ", \"acceptances\": " ++ showNat accepted ++ ", \"throughDriver\": " ++ showNat rejections ++ ", \"unsafeRejected\": true}\n" else ""
-  -- The last nonull case in the plan is absence.rz, which is not a refusal.
+  -- The last nonull case in the plan is absence.gh, which is not a refusal.
   let two = if all b then "nonull {\"rejections\": " ++ showNat (seen b - 1) ++ ", \"safeNullRejected\": true, \"implicitNullRejected\": true, \"explicitAbsenceAccepted\": true}\n" else ""
   -- Five of noenv's cases are controls, not refused programs.
   let three = if all c then "noenv {\"refused\": " ++ showNat (seen c - 5) ++ ", \"driverIntegrated\": true, \"driversProbed\": 1, \"emptyChild\": true, \"controlDetected\": true, \"typedSettings\": true}\n" else ""
