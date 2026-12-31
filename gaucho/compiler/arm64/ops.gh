@@ -75,6 +75,20 @@ primitive name c = match operation name with
   | "select < Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 3)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
   | "select == Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 0)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
   | "== Nat" | "== Bool" -> compareWords 0 c
+  -- The library's own steps (arm64/library.gh), as arm64/std.gh has them for a call. A sum or product goes round past 64
+  -- bits. A buffer is how many it holds, its room and its items; its holders are counted two words before it.
+  | "rawAdd" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
+  | "rawSub" -> Ins (Shifted Sub (X 0) (X 0) (X 1) Lsl 0) c
+  | "rawMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "rawHigh" -> Ins (Umulh (X 0) (X 0) (X 1)) c
+  | "rawDivide" -> Ins (Udiv (X 0) (X 0) (X 1)) c
+  | "rawDivideSigned" -> Ins (Sdiv (X 0) (X 0) (X 1)) c
+  | "rawWord" | "rawText" -> c
+  | "rawLength" | "rawTaken" -> fetch (X 0) (X 0) 0 c
+  | "rawRoom" -> fetch (X 0) (X 0) 1 c
+  | "rawByte" -> Ins (Memory Load Octet (W 0) (X 0) Plain (Plus 8)) (Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c)
+  | "rawRead" -> fetch (X 0) (X 0) 2 (Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c)
+  | "rawSole" -> Ins (Csel (X 0) (X 9) XZR (Cond 0)) (Ins (Immediate Subs XZR (X 0) 1 0) (literal (X 9) 1 (fetch (X 0) (X 0) 0 (Ins (Immediate Sub (X 0) (X 0) 16 0) c))))
   | "< Nat" -> compareWords 3 c
   | _ -> match textSlice name 0 12 with
    -- X1 is not 0 when the total is too large; behind the name stands the sum it was made of.
