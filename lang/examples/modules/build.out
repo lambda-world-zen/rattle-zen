@@ -1,0 +1,3 @@
+good.calc -> 42
+wrong.calc -> wrong.calc:2:5: unexpected character !
+2 files written

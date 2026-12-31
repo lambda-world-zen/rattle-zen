@@ -1,0 +1,6 @@
+-- One local function used at two types: twice uses no local, so it is generalised and each use gets its own type.
+main : Unit ->{Console} Unit
+main =
+  let twice = \f x -> f (f x)
+  print (twice (\n -> n + 1) 40)
+  print (twice (\t -> t ++ "!") "hi")

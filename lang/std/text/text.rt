@@ -1,0 +1,146 @@
+// Gaucho's bytes and Unicode text, natively. Bytes is Vec<u8>; Text is bytes that are known to be UTF-8,
+// so no Text can hold a bad sequence. Nothing is replaced, cut to fit or read past the end: an operation that
+// can fail answers Option or Result. A primitive of text.gh is the function of the same name here, written
+// in snake case: bytesAt is bytes_at.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextError {
+    /// The byte offset where the first bad sequence starts.
+    InvalidUtf8(u64),
+    /// A number that is no Unicode scalar value (a surrogate, or past 10ffff), with its position in the list.
+    InvalidCodePoint(u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order { Less, Equal, Greater }
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Text { bytes: Vec<u8> }
+
+pub fn bytes_length(b: &[u8]) -> u64 { b.len() as u64 }
+
+/// The byte at `i`, or None past the end.
+pub fn bytes_at(b: &[u8], i: u64) -> Option<u8> {
+    if i >= b.len() as u64 { return None; }
+    Some(b[i as usize])
+}
+
+/// Bytes from `from` up to, not including, `to`. None unless from <= to <= length: never shortened to fit.
+pub fn bytes_slice(b: &[u8], from: u64, to: u64) -> Option<Vec<u8>> {
+    if from > to || to > b.len() as u64 { return None; }
+    Some(b[from as usize..to as usize].to_vec())
+}
+
+pub fn bytes_concat(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
+    out
+}
+
+/// Byte by byte; a prefix comes first.
+pub fn bytes_compare(a: &[u8], b: &[u8]) -> Order {
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] < b[i] { return Order::Less; }
+        if a[i] > b[i] { return Order::Greater; }
+        i += 1;
+    }
+    if a.len() < b.len() { Order::Less } else if a.len() > b.len() { Order::Greater } else { Order::Equal }
+}
+
+/// The code points of UTF-8 bytes, or the offset where the first bad sequence starts. Overlong forms,
+/// surrogates, anything past 10ffff, a lone continuation byte and a cut sequence are all bad.
+pub fn utf8_decode(b: &[u8]) -> Result<Vec<u32>, TextError> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let lead = b[i];
+        if lead < 0x80 { out.push(lead as u32); i += 1; continue; }
+        let (len, least, mut cp) =
+            if lead >= 0xc2 && lead <= 0xdf { (2usize, 0x80u32, (lead & 0x1f) as u32) }
+            else if lead >= 0xe0 && lead <= 0xef { (3usize, 0x800u32, (lead & 0x0f) as u32) }
+            else if lead >= 0xf0 && lead <= 0xf4 { (4usize, 0x10000u32, (lead & 0x07) as u32) }
+            else { return Err(TextError::InvalidUtf8(i as u64)); };
+        if b.len() - i < len { return Err(TextError::InvalidUtf8(i as u64)); }
+        let mut k = 1usize;
+        while k < len {
+            let c = b[i + k];
+            if c & 0xc0 != 0x80 { return Err(TextError::InvalidUtf8(i as u64)); }
+            cp = (cp << 6) | (c & 0x3f) as u32;
+            k += 1;
+        }
+        if cp < least { return Err(TextError::InvalidUtf8(i as u64)); }
+        if cp >= 0xd800 && cp <= 0xdfff { return Err(TextError::InvalidUtf8(i as u64)); }
+        if cp > 0x10ffff { return Err(TextError::InvalidUtf8(i as u64)); }
+        out.push(cp);
+        i += len;
+    }
+    Ok(out)
+}
+
+/// The shortest UTF-8 bytes of each code point, or the position of the first that is no scalar value.
+pub fn utf8_encode(cps: &[u32]) -> Result<Vec<u8>, TextError> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < cps.len() {
+        let c = cps[i];
+        if (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff { return Err(TextError::InvalidCodePoint(i as u64)); }
+        if c < 0x80 { out.push(c as u8); }
+        else if c < 0x800 { out.push(0xc0 | (c >> 6) as u8); out.push(0x80 | (c & 0x3f) as u8); }
+        else if c < 0x10000 {
+            out.push(0xe0 | (c >> 12) as u8); out.push(0x80 | ((c >> 6) & 0x3f) as u8); out.push(0x80 | (c & 0x3f) as u8);
+        } else {
+            out.push(0xf0 | (c >> 18) as u8); out.push(0x80 | ((c >> 12) & 0x3f) as u8);
+            out.push(0x80 | ((c >> 6) & 0x3f) as u8); out.push(0x80 | (c & 0x3f) as u8);
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Text from bytes, only when they are UTF-8.
+pub fn text_from_bytes(b: &[u8]) -> Result<Text, TextError> {
+    match utf8_decode(b) { Ok(_) => Ok(Text { bytes: b.to_vec() }), Err(e) => Err(e) }
+}
+
+pub fn text_from_code_points(cps: &[u32]) -> Result<Text, TextError> {
+    match utf8_encode(cps) { Ok(bytes) => Ok(Text { bytes }), Err(e) => Err(e) }
+}
+
+pub fn text_bytes(t: &Text) -> Vec<u8> { t.bytes.clone() }
+
+// The text given back as its bytes, without a copy.
+pub fn text_into_bytes(t: Text) -> Vec<u8> { let Text { bytes } = t; bytes }
+
+pub fn text_byte_length(t: &Text) -> u64 { t.bytes.len() as u64 }
+
+/// How many code points: every byte that does not continue a sequence starts one.
+pub fn text_length(t: &Text) -> u64 {
+    let mut n = 0u64;
+    let mut i = 0usize;
+    while i < t.bytes.len() { if t.bytes[i] & 0xc0 != 0x80 { n += 1; } i += 1; }
+    n
+}
+
+pub fn text_code_points(t: &Text) -> Vec<u32> {
+    match utf8_decode(&t.bytes) { Ok(cps) => cps, Err(_) => Vec::new() }
+}
+
+fn boundary(b: &[u8], i: usize) -> bool { i == b.len() || (i < b.len() && b[i] & 0xc0 != 0x80) }
+
+/// Text between two byte offsets. None outside the text or inside a code point, so a slice is always UTF-8.
+pub fn text_slice(t: &Text, from: u64, to: u64) -> Option<Text> {
+    match bytes_slice(&t.bytes, from, to) {
+        None => None,
+        Some(bytes) => {
+            if !boundary(&t.bytes, from as usize) || !boundary(&t.bytes, to as usize) { return None; }
+            Some(Text { bytes })
+        }
+    }
+}
+
+pub fn text_concat(a: &Text, b: &Text) -> Text { Text { bytes: bytes_concat(&a.bytes, &b.bytes) } }
+
+/// Ordered by bytes, which for UTF-8 is the order of code points.
+pub fn text_compare(a: &Text, b: &Text) -> Order { bytes_compare(&a.bytes, &b.bytes) }

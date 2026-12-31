@@ -1,0 +1,5 @@
+import lib.leaky (leaked)
+helper : Nat -> Nat
+helper n = n
+main : Unit ->{Console} Unit
+main = print (leaked 1)

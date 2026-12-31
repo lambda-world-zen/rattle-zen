@@ -1,0 +1,77 @@
+-- One application written once against Concurrent: it does not know whether it runs on fibers or in order.
+-- main runs it twice, on Io (real fibers on 8 worker threads, with cancellation) and on Effect (in order).
+
+-- Wait, then answer n.
+fetch : Concurrent f => Nat -> Nat -> f Nat
+fetch ms n = andThen (sleep ms) (pure n)
+
+-- Both at once: the answer is ready after the slower one, not after the two added up.
+pair : Concurrent f => f Nat
+pair = both (\a b -> a + b) (fetch 30 20) (fetch 10 22)
+
+-- The first to finish wins; the other is cancelled.
+fastest : Concurrent f => f Nat
+fastest = race (fetch 60 1) (fetch 5 2)
+
+-- Give up after limit milliseconds: the work is cancelled and the answer is None, never a null.
+patient : Concurrent f => Nat -> f (Option Nat)
+patient limit = timeout limit (fetch 40 7)
+
+-- A loser holding a resource: its clean-up runs when it is cancelled, before the race answers.
+holding : Nat ->{Console} Io Nat
+holding n = race (guarantee (fetch 80 n) (ioPrint "the slow side was cancelled and gave back what it held")) (fetch 5 42)
+
+data List a = Nil | Cons a (List a)
+
+-- Many fibers at once: start n, each waiting 20 ms, then join them all.
+startAll : Nat -> List (Fiber Nat) -> Io (List (Fiber Nat))
+startAll n acc = if n == 0 then ioPure acc else ioBind (ioStart (fetch 20 1)) (\h -> startAll (n - 1) (Cons h acc))
+
+joinAll : List (Fiber Nat) -> Nat -> Io Nat
+joinAll hs total = match hs with
+  | Nil -> ioPure total
+  | Cons h rest -> ioBind (ioJoin h) (\r -> joinAll rest (total + counted r))
+
+counted : Option Nat -> Nat
+counted r = match r with
+  | None -> 0
+  | Some n -> n
+
+many : Nat -> Io Nat
+many n = ioBind (startAll n Nil) (\hs -> joinAll hs 0)
+
+nat : Option Nat -> Text
+nat r = match r with
+  | None -> "none"
+  | Some n -> showNat n
+
+maybe : Option (Option Nat) -> Text
+maybe r = match r with
+  | None -> "none"
+  | Some inner -> match inner with
+    | None -> "gave up"
+    | Some n -> "got " ++ showNat n
+
+result : Result Text Nat -> Text
+result r = match r with
+  | Err e -> "error " ++ e
+  | Ok n -> showNat n
+
+resultMaybe : Result Text (Option Nat) -> Text
+resultMaybe r = match r with
+  | Err e -> "error " ++ e
+  | Ok inner -> match inner with
+    | None -> "gave up"
+    | Some n -> "got " ++ showNat n
+
+main : Unit ->{Console} Unit
+main =
+  print ("fibers: both " ++ nat (ioRun pair))
+  print ("fibers: race " ++ nat (ioRun fastest))
+  print ("fibers: timeout 10 ms " ++ maybe (ioRun (patient 10)))
+  print ("fibers: timeout 200 ms " ++ maybe (ioRun (patient 200)))
+  print ("fibers: race with clean-up " ++ nat (ioRun (holding 1)))
+  print ("fibers: 100000 started and joined, sum " ++ nat (ioRun (many 100000)))
+  print ("in order: both " ++ result (run pair))
+  print ("in order: race " ++ result (run fastest))
+  print ("in order: timeout 10 ms " ++ resultMaybe (run (patient 10)))

@@ -1,0 +1,6 @@
+-- expect: refused: expected U64, found Result NumberError U64
+-- A shift's ShiftTooLarge ignored through the class.
+f : U64 -> U64
+f a = shiftLeft a 3
+main : Unit ->{Console} Unit
+main = print "x"

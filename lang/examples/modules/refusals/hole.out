@@ -1,0 +1,7 @@
+lib/half.gh:5: 1 hole to fill; a program with a hole is not built
+lib/half.gh:5:10: ?step : Nat
+  bytes      93..98
+  abilities  none
+  inside     half
+  local      n : Nat
+  fits  n         exact         local    (Nat)

@@ -1,0 +1,15 @@
+-- Matches the compiler keeps with a default arm, which the model takes as skipped entries and a default that sees
+-- the whole value; and a function value that captures a local. Recursive, so nothing is inlined away.
+data Shape = Circle Nat | Square Nat | Line | Dot
+data List a = Nil | Cons a (List a)
+area : List Shape -> Nat
+area l = match l with
+  | Nil -> 0
+  | Cons (Square s) rest -> s * s + area rest
+  | Cons other rest -> (match other with | Circle r -> 3 * r * r | _ -> 0) + area rest
+count : Nat -> (Nat -> Nat) -> Nat
+count n f = match n with
+  | 0 -> f 0
+  | _ -> count (n - 1) (\x -> f x + n)
+main : Unit ->{Console} Unit
+main = print (area (Cons (Circle 2) (Cons (Square 3) (Cons Line (Cons Dot Nil)))) + count 4 (\x -> x))

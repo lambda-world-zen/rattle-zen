@@ -1,0 +1,6 @@
+export (mistaken)
+import lib.box (Box, open)
+
+data Shape = Round
+mistaken : Box -> Text
+mistaken b = open b

@@ -1,0 +1,1 @@
+ring/b.gh:2:1 files import each other in a circle: ring.a imports ring.b imports ring.a

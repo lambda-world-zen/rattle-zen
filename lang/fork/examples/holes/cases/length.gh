@@ -1,0 +1,16 @@
+-- A pure value of a list length.
+data List a = Nil | Cons a (List a)
+
+length : List Nat -> Nat
+length xs = match xs with
+  | Nil -> 0
+  | Cons _ rest -> 1 + length rest
+
+items : List Nat
+items = Cons 4 (Cons 5 Nil)
+
+total : Effect Text Nat
+total = ?h
+
+main : Unit ->{Console} Unit
+main = print (length items)

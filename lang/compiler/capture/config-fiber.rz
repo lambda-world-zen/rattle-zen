@@ -1,0 +1,6 @@
+-- expect: forked fiber captures Config and may outlive its withConfig grant
+start : Unit ->{Grant, Fork} Fiber Nat
+start u = withConfig "server" (\cfg -> fork (\v -> setting cfg "port"))
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of start"

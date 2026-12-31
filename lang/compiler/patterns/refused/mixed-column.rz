@@ -1,0 +1,12 @@
+-- expect: pattern: expected Shape, found List Nat
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : List Nat -> Nat
+f s = match s with
+  | Nil -> 0
+  | Dot -> 1
+  | _ -> 2
+main : Unit ->{Console} Unit
+main =
+  print 1

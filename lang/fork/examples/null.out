@@ -1,0 +1,8 @@
+error: null is reserved, choose a binding name
+ --> null.gh:3:14
+  |
+3 | main = print null
+  |              ^
+
+found 1 error
+exit 1

@@ -1,0 +1,6 @@
+-- expect: Network capability outlives its withNetwork grant
+pick : Bool ->{Grant} Network
+pick b = withNetwork "example.org" (\net -> if b then net else net)
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of pick"

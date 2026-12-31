@@ -1,0 +1,11 @@
+-- expect: this arm can never be reached
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : Shape -> Nat
+f s = match s with
+  | _ -> 0
+  | Dot -> 1
+main : Unit ->{Console} Unit
+main =
+  print 1

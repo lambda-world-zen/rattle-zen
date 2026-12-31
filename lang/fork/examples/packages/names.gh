@@ -1,0 +1,10 @@
+-- Café: Old_Account.Account stays as written here, and in "Old_Account.Account".
+move : Old_Account -> New_Account
+move a = match a with
+  | Old_Account.Account n -> New_Account.Account (n + 1) "Old_Account.Account é "
+
+show : New_Account -> Text
+show a = match a with | New_Account.Account n t -> t ++ showNat n
+
+main : Unit ->{Console} Unit
+main = print (show (move (Old_Account.Account 41)))

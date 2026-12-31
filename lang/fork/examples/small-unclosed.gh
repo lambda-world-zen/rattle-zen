@@ -1,0 +1,2 @@
+main : Unit ->{Console} Unit
+print (40 + 2

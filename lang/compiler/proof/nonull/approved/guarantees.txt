@@ -1,0 +1,19 @@
+pub none≢some : {A : Type 0} {a : A} → None ≡ Some a → ⊥
+pub some-inj : {A : Type 0} {a b : A} → Some a ≡ Some b → a ≡ b
+pub bind-some : {A B : Type 0} (m : Option A) (k : A → Option B) {v : B} → bind m k ≡ Some v
+  → (a : A) × (m ≡ Some a) × (k a ≡ Some v)
+pub typed-not-null : {D : Decls} {S : List Ty} (t : Ty) → Typed D S vnull t → ⊥
+pub inv-dat : {D : Decls} {S : List Ty} {d : ℕ} (x : V) → Typed D S x (tdat d)
+  → (c : ℕ) × (fs : Vs) × (x ≡ vcon c fs) × (cs : List (List Ty)) × (nth D d ≡ Some cs) × (fts : List Ty)
+    × (nth cs c ≡ Some fts) × TypedAll D S fs fts
+pub option-elim : {D : Decls} {S : List Ty} {d : ℕ} {t : Ty} → nth D d ≡ Some ([] ∷ (t ∷ []) ∷ []) → (x : V)
+  → Typed D S x (tdat d) → (x ≡ vcon zero vnil) ⊎ ((y : V) × (x ≡ vcon (suc zero) (vcons y vnil)) × Typed D S y t)
+pub apply-ok : {D : Decls} {S : List Ty} (o : Op) (vs : Vs) {v : V} → TypedAll D S vs (opArgs o)
+  → apply o vs ≡ Some v → Typed D S v (opRes o)
+  pub preservation : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty) (e : Tm)
+    (t : Ty) → TypedAll D S ρ Γ → Has D S Γ e t → (v : V) → eval n P ρ e ≡ Some v → Typed D S v t
+  pub preservation-all : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty)
+    (es : Tms) (ts : List Ty) → TypedAll D S ρ Γ → HasAll D S Γ es ts → (vs : Vs) → evalAll n P ρ es ≡ Some vs
+    → TypedAll D S vs ts
+pub never-null : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty) (e : Tm) (t : Ty)
+  → TypedAll D S ρ Γ → Has D S Γ e t → eval n P ρ e ≡ Some vnull → ⊥

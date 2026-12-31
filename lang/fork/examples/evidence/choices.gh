@@ -1,0 +1,36 @@
+bothMaps : (Monad f, Functor g) => f Nat -> g Nat -> f Nat
+bothMaps x y =
+  let other = map (\a -> a + 1) y
+  map (\a -> a + 1) x
+
+sample : Result Text Nat
+sample = Ok 2
+
+demo : Option Nat
+demo = bothMaps (Some 1) sample
+
+class Tag (a : Type)
+  tag : a -> Nat
+
+instance Tag Unit
+  tag x = 1
+
+later : (Tag e, MonadError f e) => f Nat -> Nat
+later x = 42
+
+trigger : Nat
+trigger = later (Some 1)
+
+copied : Option Nat
+copied =
+  let inc = \x -> map (\a -> a) (Some x)
+  let text = inc "hi"
+  inc 1
+
+alias : Functor f => (Nat -> Nat) -> f Nat -> f Nat
+alias =
+  let id = \x -> x
+  map
+
+main : Unit ->{Console} Unit
+main = print 42

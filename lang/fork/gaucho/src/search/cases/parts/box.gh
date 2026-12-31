@@ -1,0 +1,16 @@
+export (Box, box, open, spare)
+
+data Box = Box Nat
+
+box : Nat -> Box
+box n = Box n
+
+open : Box -> Nat
+open b = match b with
+  | Box n -> n
+
+spare : Box
+spare = Box 7
+
+hidden : Box
+hidden = Box 8

@@ -1,0 +1,11 @@
+-- expect: these clauses do not cover f (Cons (Rect _ _) _)
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : List Shape -> Nat
+f (Cons (Circle _) _) = 0
+f (Cons Dot _) = 1
+f Nil = 2
+main : Unit ->{Console} Unit
+main =
+  print 1

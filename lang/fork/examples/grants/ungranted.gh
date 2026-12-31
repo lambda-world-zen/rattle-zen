@@ -1,0 +1,9 @@
+hello : Process -> Text
+hello p = match runProgram p NoArguments 5000 1000 with
+  | Ok done -> "ran"
+  | Err e -> "did not run"
+
+main : Unit ->{Grant, Console} Unit
+main = match withProcess (\p -> hello p) with
+  | Err e -> print "no program was lent"
+  | Ok line -> print line

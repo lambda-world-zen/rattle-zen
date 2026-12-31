@@ -1,0 +1,3 @@
+-- The first Gaucho program the forked compiler reads.
+answer = 6 * 7
+main = print answer

@@ -1,0 +1,3 @@
+-- Bytes that are not UTF-8 say where they stop being text; a cut inside a character keeps the whole text.
+main : Unit ->{Console} Unit
+main = let v = print (readText (BytesOf 0)) in print (before "abc" 2)

@@ -1,0 +1,355 @@
+-- Preservation for the typed core: whatever a well-typed program evaluates to has its type, and no type has null.
+-- Proved for every program, every environment and every amount of fuel.
+from RattleGenerated.Prelude use ⊤, ℕ, Bool, true, false, List, [], ◌∷◌, ◌≡◌, Option, None, Some, refl, inl, inr, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from std.Path use subst, sym, ap
+from Rattle.nonull_core.specs use
+    Ty, tnat, ttext, tbool, tunit, tfn, tdat, Decls, Op, opArgs, opRes,
+    addNat, subNat, mulNat, ltNat, joinText, showNat, eqNat, eqText, eqBool, eqUnit, printNat, printText, printBool,
+    Tm, var, glob, lit, text, unit, yes, no, lam, app, tlet, make, tcase, tif, prim, Tms, tnil, tcons,
+    Arms, anil, adflt, arm, skip, dfltOf, isSome, nth, ◌+++◌, Has, HasAll, ArmsOk,
+    V, vnat, vtext, vbool, vunit, vcon, vclos, vnull, Vs, vnil, vcons, Typed, TypedAll,
+    bind, vnth, tnth, ◌⧺◌, nat2, text2, bool2, unit2, nat1, text1, bool1, apply, select, branch, pick, clos, eval,
+    evalAll,
+    ProgOk
+
+-- Option
+
+abbrev IsNone : {A : Type 0} → Option A → Type 0
+IsNone None = ⊤
+IsNone (Some a) = ⊥
+
+pub none≢some : {A : Type 0} {a : A} → None ≡ Some a → ⊥
+none≢some {A = A} p = subst (λ o. IsNone {A = A} o) p tt
+
+abbrev orElse : {A : Type 0} → A → Option A → A
+orElse d None = d
+orElse d (Some a) = a
+
+pub some-inj : {A : Type 0} {a b : A} → Some a ≡ Some b → a ≡ b
+some-inj {A = A} {a = a} p = ap (orElse a) p
+
+infixr 30 ◌∙∙◌
+◌∙∙◌ : {A : Type 0} {a b c : A} → a ≡ b → b ≡ c → a ≡ c
+p ∙∙ q = subst (λ z. _ ≡ z) q p
+
+pub bind-some : {A B : Type 0} (m : Option A) (k : A → Option B) {v : B} → bind m k ≡ Some v
+  → (a : A) × (m ≡ Some a) × (k a ≡ Some v)
+bind-some None k p = absurd (none≢some p)
+bind-some (Some a) k p = (a, refl, p)
+
+-- No value of any type is null.
+pub typed-not-null : {D : Decls} {S : List Ty} (t : Ty) → Typed D S vnull t → ⊥
+typed-not-null t it = it
+
+-- What a value of each type looks like.
+inv-nat : {D : Decls} {S : List Ty} (x : V) → Typed D S x tnat → (a : ℕ) × (x ≡ vnat a)
+inv-nat (vnat a) it = (a, refl)
+inv-nat (vtext a) it = absurd it
+inv-nat (vbool a) it = absurd it
+inv-nat vunit it = absurd it
+inv-nat (vcon c fs) it = absurd it
+inv-nat (vclos r b) it = absurd it
+inv-nat vnull it = absurd it
+
+inv-text : {D : Decls} {S : List Ty} (x : V) → Typed D S x ttext → (a : ℕ) × (x ≡ vtext a)
+inv-text (vnat a) it = absurd it
+inv-text (vtext a) it = (a, refl)
+inv-text (vbool a) it = absurd it
+inv-text vunit it = absurd it
+inv-text (vcon c fs) it = absurd it
+inv-text (vclos r b) it = absurd it
+inv-text vnull it = absurd it
+
+inv-bool : {D : Decls} {S : List Ty} (x : V) → Typed D S x tbool → (a : Bool) × (x ≡ vbool a)
+inv-bool (vnat a) it = absurd it
+inv-bool (vtext a) it = absurd it
+inv-bool (vbool a) it = (a, refl)
+inv-bool vunit it = absurd it
+inv-bool (vcon c fs) it = absurd it
+inv-bool (vclos r b) it = absurd it
+inv-bool vnull it = absurd it
+
+inv-unit : {D : Decls} {S : List Ty} (x : V) → Typed D S x tunit → x ≡ vunit
+inv-unit (vnat a) it = absurd it
+inv-unit (vtext a) it = absurd it
+inv-unit (vbool a) it = absurd it
+inv-unit vunit it = refl
+inv-unit (vcon c fs) it = absurd it
+inv-unit (vclos r b) it = absurd it
+inv-unit vnull it = absurd it
+
+-- A value of a data type is one of its constructors, with fields of the constructor's field types.
+pub inv-dat : {D : Decls} {S : List Ty} {d : ℕ} (x : V) → Typed D S x (tdat d)
+  → (c : ℕ) × (fs : Vs) × (x ≡ vcon c fs) × (cs : List (List Ty)) × (nth D d ≡ Some cs) × (fts : List Ty)
+    × (nth cs c ≡ Some fts) × TypedAll D S fs fts
+inv-dat (vnat a) it = absurd it
+inv-dat (vtext a) it = absurd it
+inv-dat (vbool a) it = absurd it
+inv-dat vunit it = absurd it
+inv-dat (vcon c fs) it = (c, fs, refl, it.0, it.1, it.2, it.3, it.4)
+inv-dat (vclos r b) it = absurd it
+inv-dat vnull it = absurd it
+
+option-case : {D : Decls} {S : List Ty} {t : Ty} (c : ℕ) (fs : Vs) (x : V) → x ≡ vcon c fs → {fts : List Ty}
+  → nth ([] ∷ (t ∷ []) ∷ []) c ≡ Some fts → TypedAll D S fs fts
+  → (x ≡ vcon zero vnil) ⊎ ((y : V) × (x ≡ vcon (suc zero) (vcons y vnil)) × Typed D S y t)
+option-case {D = D} {S = S} {t = t} zero vnil x e f a = inl e
+option-case {D = D} {S = S} {t = t} zero (vcons y r) x e f a = absurd (subst (λ ts. TypedAll D S (vcons y r) ts) (sym (some-inj f)) a)
+option-case {D = D} {S = S} {t = t} (suc zero) vnil x e f a = absurd (subst (λ ts. TypedAll D S vnil ts) (sym (some-inj f)) a)
+option-case {D = D} {S = S} {t = t} (suc zero) (vcons y vnil) x e f a =
+    inr (y, e, (subst (λ ts. TypedAll D S (vcons y vnil) ts) (sym (some-inj f)) a).0)
+option-case {D = D} {S = S} {t = t} (suc zero) (vcons y (vcons z r)) x e f a =
+    absurd (subst (λ ts. TypedAll D S (vcons y (vcons z r)) ts) (sym (some-inj f)) a).1
+option-case {D = D} {S = S} {t = t} (suc (suc c)) fs x e f a = absurd (none≢some f)
+
+-- Option elimination: where Option t is declared as None | Some t, a value of it is None, or Some of a value of t.
+pub option-elim : {D : Decls} {S : List Ty} {d : ℕ} {t : Ty} → nth D d ≡ Some ([] ∷ (t ∷ []) ∷ []) → (x : V)
+  → Typed D S x (tdat d) → (x ≡ vcon zero vnil) ⊎ ((y : V) × (x ≡ vcon (suc zero) (vcons y vnil)) × Typed D S y t)
+option-elim {D = D} {S = S} {d = d} {t = t} decl x it =
+    let w = inv-dat x it in
+    let same = some-inj (sym decl ∙∙ w.4) in
+    option-case {D = D} {S = S} {t = t} w.0 w.1 x w.2 (subst (λ cs. nth cs w.0 ≡ Some w.5) (sym same) w.6) w.7
+
+-- Looking up a variable gives a value of the variable's type.
+lookup-ok : {D : Decls} {S : List Ty} (ρ : Vs) (Γ : List Ty) (i : ℕ) {t : Ty} {v : V} → TypedAll D S ρ Γ
+  → nth Γ i ≡ Some t → vnth ρ i ≡ Some v → Typed D S v t
+lookup-ok vnil Γ i e p q = absurd (none≢some q)
+lookup-ok (vcons w ρ) [] i e p q = absurd e
+lookup-ok {D = D} {S = S} (vcons w ρ) (u ∷ Γ) zero {t = t} {v = v} e p q =
+    subst (λ z. Typed D S z t) (some-inj q) (subst (λ s. Typed D S w s) (some-inj p) e.0)
+lookup-ok (vcons w ρ) (u ∷ Γ) (suc i) e p q = lookup-ok ρ Γ i e.1 p q
+
+append-ok : {D : Decls} {S : List Ty} (fs : Vs) (fts : List Ty) {ρ : Vs} {Γ : List Ty} → TypedAll D S fs fts
+  → TypedAll D S ρ Γ → TypedAll D S (fs ⧺ ρ) (fts +++ Γ)
+append-ok vnil [] a r = r
+append-ok vnil (t ∷ ts) a r = absurd a
+append-ok (vcons f fs) [] a r = absurd a
+append-ok (vcons f fs) (t ∷ ts) a r = (a.0, append-ok fs ts a.1 r)
+
+-- Every operation of the closed list gives a value of its result type.
+nat2-ok : {D : Decls} {S : List Ty} {r : Ty} (f : ℕ → ℕ → V) → ((a b : ℕ) → Typed D S (f a b) r) → (vs : Vs) {v : V}
+  → TypedAll D S vs (tnat ∷ tnat ∷ []) → nat2 f vs ≡ Some v → Typed D S v r
+nat2-ok f h vnil a q = absurd a
+nat2-ok f h (vcons x vnil) a q = absurd a.1
+nat2-ok f h (vcons x (vcons y (vcons z zs))) a q = absurd a.1.1
+nat2-ok {D = D} {S = S} {r = r} f h (vcons x (vcons y vnil)) {v = v} a q =
+    let ix = inv-nat x a.0 in let iy = inv-nat y a.1.0 in
+    subst (λ w. nat2 f (vcons w (vcons y vnil)) ≡ Some v → Typed D S v r) (sym ix.1)
+      (subst (λ w. nat2 f (vcons (vnat ix.0) (vcons w vnil)) ≡ Some v → Typed D S v r) (sym iy.1)
+        (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0 iy.0))) q
+
+text2-ok : {D : Decls} {S : List Ty} {r : Ty} (f : ℕ → ℕ → V) → ((a b : ℕ) → Typed D S (f a b) r) → (vs : Vs)
+  {v : V} → TypedAll D S vs (ttext ∷ ttext ∷ []) → text2 f vs ≡ Some v → Typed D S v r
+text2-ok f h vnil a q = absurd a
+text2-ok f h (vcons x vnil) a q = absurd a.1
+text2-ok f h (vcons x (vcons y (vcons z zs))) a q = absurd a.1.1
+text2-ok {D = D} {S = S} {r = r} f h (vcons x (vcons y vnil)) {v = v} a q =
+    let ix = inv-text x a.0 in let iy = inv-text y a.1.0 in
+    subst (λ w. text2 f (vcons w (vcons y vnil)) ≡ Some v → Typed D S v r) (sym ix.1)
+      (subst (λ w. text2 f (vcons (vtext ix.0) (vcons w vnil)) ≡ Some v → Typed D S v r) (sym iy.1)
+        (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0 iy.0))) q
+
+bool2-ok : {D : Decls} {S : List Ty} {r : Ty} (f : Bool → Bool → V) → ((a b : Bool) → Typed D S (f a b) r) → (vs : Vs)
+  {v : V} → TypedAll D S vs (tbool ∷ tbool ∷ []) → bool2 f vs ≡ Some v → Typed D S v r
+bool2-ok f h vnil a q = absurd a
+bool2-ok f h (vcons x vnil) a q = absurd a.1
+bool2-ok f h (vcons x (vcons y (vcons z zs))) a q = absurd a.1.1
+bool2-ok {D = D} {S = S} {r = r} f h (vcons x (vcons y vnil)) {v = v} a q =
+    let ix = inv-bool x a.0 in let iy = inv-bool y a.1.0 in
+    subst (λ w. bool2 f (vcons w (vcons y vnil)) ≡ Some v → Typed D S v r) (sym ix.1)
+      (subst (λ w. bool2 f (vcons (vbool ix.0) (vcons w vnil)) ≡ Some v → Typed D S v r) (sym iy.1)
+        (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0 iy.0))) q
+
+unit2-ok : {D : Decls} {S : List Ty} {r : Ty} (u : V) → Typed D S u r → (vs : Vs)
+  {v : V} → TypedAll D S vs (tunit ∷ tunit ∷ []) → unit2 u vs ≡ Some v → Typed D S v r
+unit2-ok u h vnil a q = absurd a
+unit2-ok u h (vcons x vnil) a q = absurd a.1
+unit2-ok u h (vcons x (vcons y (vcons z zs))) a q = absurd a.1.1
+unit2-ok {D = D} {S = S} {r = r} u h (vcons x (vcons y vnil)) {v = v} a q =
+    subst (λ w. unit2 u (vcons w (vcons y vnil)) ≡ Some v → Typed D S v r) (sym (inv-unit x a.0))
+      (subst (λ w. unit2 u (vcons vunit (vcons w vnil)) ≡ Some v → Typed D S v r) (sym (inv-unit y a.1.0))
+        (λ e. subst (λ z. Typed D S z r) (some-inj e) h)) q
+
+nat1-ok : {D : Decls} {S : List Ty} {r : Ty} (f : ℕ → V) → ((a : ℕ) → Typed D S (f a) r) → (vs : Vs) {v : V}
+  → TypedAll D S vs (tnat ∷ []) → nat1 f vs ≡ Some v → Typed D S v r
+nat1-ok f h vnil a q = absurd a
+nat1-ok f h (vcons x (vcons y ys)) a q = absurd a.1
+nat1-ok {D = D} {S = S} {r = r} f h (vcons x vnil) {v = v} a q =
+    let ix = inv-nat x a.0 in
+    subst (λ w. nat1 f (vcons w vnil) ≡ Some v → Typed D S v r) (sym ix.1)
+      (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0)) q
+
+text1-ok : {D : Decls} {S : List Ty} {r : Ty} (f : ℕ → V) → ((a : ℕ) → Typed D S (f a) r) → (vs : Vs) {v : V}
+  → TypedAll D S vs (ttext ∷ []) → text1 f vs ≡ Some v → Typed D S v r
+text1-ok f h vnil a q = absurd a
+text1-ok f h (vcons x (vcons y ys)) a q = absurd a.1
+text1-ok {D = D} {S = S} {r = r} f h (vcons x vnil) {v = v} a q =
+    let ix = inv-text x a.0 in
+    subst (λ w. text1 f (vcons w vnil) ≡ Some v → Typed D S v r) (sym ix.1)
+      (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0)) q
+
+bool1-ok : {D : Decls} {S : List Ty} {r : Ty} (f : Bool → V) → ((a : Bool) → Typed D S (f a) r) → (vs : Vs) {v : V}
+  → TypedAll D S vs (tbool ∷ []) → bool1 f vs ≡ Some v → Typed D S v r
+bool1-ok f h vnil a q = absurd a
+bool1-ok f h (vcons x (vcons y ys)) a q = absurd a.1
+bool1-ok {D = D} {S = S} {r = r} f h (vcons x vnil) {v = v} a q =
+    let ix = inv-bool x a.0 in
+    subst (λ w. bool1 f (vcons w vnil) ≡ Some v → Typed D S v r) (sym ix.1)
+      (λ e. subst (λ z. Typed D S z r) (some-inj e) (h ix.0)) q
+
+pub apply-ok : {D : Decls} {S : List Ty} (o : Op) (vs : Vs) {v : V} → TypedAll D S vs (opArgs o)
+  → apply o vs ≡ Some v → Typed D S v (opRes o)
+apply-ok addNat vs a q = nat2-ok _ (λ x y. tt) vs a q
+apply-ok subNat vs a q = nat2-ok _ (λ x y. tt) vs a q
+apply-ok mulNat vs a q = nat2-ok _ (λ x y. tt) vs a q
+apply-ok ltNat vs a q = nat2-ok _ (λ x y. tt) vs a q
+apply-ok joinText vs a q = text2-ok _ (λ x y. tt) vs a q
+apply-ok showNat vs a q = nat1-ok _ (λ x. tt) vs a q
+apply-ok eqNat vs a q = nat2-ok _ (λ x y. tt) vs a q
+apply-ok eqText vs a q = text2-ok _ (λ x y. tt) vs a q
+apply-ok eqBool vs a q = bool2-ok _ (λ x y. tt) vs a q
+apply-ok eqUnit vs a q = unit2-ok _ tt vs a q
+apply-ok printNat vs a q = nat1-ok _ (λ x. tt) vs a q
+apply-ok printText vs a q = text1-ok _ (λ x. tt) vs a q
+apply-ok printBool vs a q = bool1-ok _ (λ x. tt) vs a q
+
+-- A function value: what calling it runs, and in an environment of what types.
+clos-ok : {D : Decls} {S : List Ty} {a r : Ty} (f : V) {cb : Vs × Tm} → Typed D S f (tfn a r) → clos f ≡ Some cb
+  → (Γ : List Ty) × TypedAll D S cb.0 Γ × Has D S (a ∷ Γ) cb.1 r
+clos-ok (vnat x) it q = absurd it
+clos-ok (vtext x) it q = absurd it
+clos-ok (vbool x) it q = absurd it
+clos-ok vunit it q = absurd it
+clos-ok (vcon c fs) it q = absurd it
+clos-ok {D = D} {S = S} {a = a} {r = r} (vclos ρ b) it q =
+    subst (λ cb. (Γ : List Ty) × TypedAll D S cb.0 Γ × Has D S (a ∷ Γ) cb.1 r) (some-inj q) it
+clos-ok vnull it q = absurd it
+
+-- A match: the arm it runs has the match's type, in an environment of the types its body was checked in.
+dflt-ok : {D : Decls} {S : List Ty} {Γ : List Ty} {d : ℕ} {t : Ty} (cs : List (List Ty)) (arms : Arms) {b : Tm}
+  → ArmsOk D S Γ d cs arms t → dfltOf arms ≡ Some b → Has D S (tdat d ∷ Γ) b t
+dflt-ok [] anil ok q = absurd (none≢some q)
+dflt-ok {D = D} {S = S} {Γ = Γ} {d = d} {t = t} [] (adflt c) ok q = subst (λ b. Has D S (tdat d ∷ Γ) b t) (some-inj q) ok
+dflt-ok [] (arm c rest) ok q = absurd ok
+dflt-ok [] (skip rest) ok q = absurd ok
+dflt-ok (fts ∷ cs) anil ok q = absurd ok
+dflt-ok (fts ∷ cs) (adflt c) ok q = absurd ok
+dflt-ok (fts ∷ cs) (arm c rest) ok q = dflt-ok cs rest ok.1 q
+dflt-ok (fts ∷ cs) (skip rest) ok q = dflt-ok cs rest ok.1 q
+
+abbrev Ran : Decls → List Ty → Ty → Vs × Tm → Type 0
+Ran D S t eb = (Γ : List Ty) × TypedAll D S eb.0 Γ × Has D S Γ eb.1 t
+
+select-ok : {D : Decls} {S : List Ty} {Γ : List Ty} {d : ℕ} {t : Ty} (cs : List (List Ty)) (arms : Arms) (c : ℕ)
+  {fs : Vs} {fts : List Ty} {w : V} {ρ : Vs} {eb : Vs × Tm} → ArmsOk D S Γ d cs arms t → nth cs c ≡ Some fts
+  → TypedAll D S fs fts → Typed D S w (tdat d) → TypedAll D S ρ Γ → select arms c fs w ρ ≡ Some eb → Ran D S t eb
+select-ok [] arms c ok n a tw r q = absurd (none≢some n)
+select-ok (u ∷ cs) anil c ok n a tw r q = absurd ok
+select-ok (u ∷ cs) (adflt b) c ok n a tw r q = absurd ok
+select-ok {D = D} {S = S} {Γ = Γ} {d = d} {t = t} (u ∷ cs) (arm b rest) zero {fs = fs} {fts = fts} {w = w} {ρ = ρ} ok n a tw r q =
+    subst (Ran D S t) (some-inj q)
+      (u +++ Γ, append-ok fs u (subst (λ ts. TypedAll D S fs ts) (sym (some-inj n)) a) r, ok.0)
+select-ok {D = D} {S = S} {Γ = Γ} {d = d} {t = t} (u ∷ cs) (skip rest) zero {fs = fs} {fts = fts} {w = w} {ρ = ρ} ok n a tw r q =
+    let s = bind-some (dfltOf rest) (λ b. Some (vcons w ρ, b)) q in
+    subst (Ran D S t) (some-inj s.2) (tdat d ∷ Γ, (tw, r), dflt-ok cs rest ok.1 s.1)
+select-ok (u ∷ cs) (arm b rest) (suc c) ok n a tw r q = select-ok cs rest c ok.1 n a tw r q
+select-ok (u ∷ cs) (skip rest) (suc c) ok n a tw r q = select-ok cs rest c ok.1 n a tw r q
+
+branch-ok : {D : Decls} {S : List Ty} {Γ : List Ty} {d : ℕ} {t : Ty} {cs : List (List Ty)} (arms : Arms) (w : V)
+  {ρ : Vs} {eb : Vs × Tm} → nth D d ≡ Some cs → ArmsOk D S Γ d cs arms t → Typed D S w (tdat d) → TypedAll D S ρ Γ
+  → branch arms w ρ ≡ Some eb → Ran D S t eb
+branch-ok arms (vnat x) e ok tw r q = absurd tw
+branch-ok arms (vtext x) e ok tw r q = absurd tw
+branch-ok arms (vbool x) e ok tw r q = absurd tw
+branch-ok arms vunit e ok tw r q = absurd tw
+branch-ok {D = D} {S = S} {Γ = Γ} {d = d} {t = t} {cs = cs} arms (vcon c fs) e ok tw r q =
+    let same = some-inj (sym e ∙∙ tw.1) in
+    select-ok cs arms c ok (subst (λ z. nth z c ≡ Some tw.2) (sym same) tw.3) tw.4 tw r q
+branch-ok arms (vclos x b) e ok tw r q = absurd tw
+branch-ok arms vnull e ok tw r q = absurd tw
+
+-- An if: the side it runs was checked at the if's own type, so it has that type.
+pick-ok : {D : Decls} {S : List Ty} {Γ : List Ty} {t : Ty} (w : V) (a b : Tm) {e : Tm} → Has D S Γ a t
+  → Has D S Γ b t → pick w a b ≡ Some e → Has D S Γ e t
+pick-ok (vnat x) a b ha hb q = absurd (none≢some q)
+pick-ok (vtext x) a b ha hb q = absurd (none≢some q)
+pick-ok {D = D} {S = S} {Γ = Γ} {t = t} (vbool true) a b ha hb q = subst (λ z. Has D S Γ z t) (some-inj q) ha
+pick-ok {D = D} {S = S} {Γ = Γ} {t = t} (vbool false) a b ha hb q = subst (λ z. Has D S Γ z t) (some-inj q) hb
+pick-ok vunit a b ha hb q = absurd (none≢some q)
+pick-ok (vcon c fs) a b ha hb q = absurd (none≢some q)
+pick-ok (vclos r x) a b ha hb q = absurd (none≢some q)
+pick-ok vnull a b ha hb q = absurd (none≢some q)
+
+-- Preservation.
+mutual
+  pub preservation : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty) (e : Tm)
+    (t : Ty) → TypedAll D S ρ Γ → Has D S Γ e t → (v : V) → eval n P ρ e ≡ Some v → Typed D S v t
+  preservation zero P ok ρ Γ e t r h v q = absurd (none≢some q)
+  preservation (suc n) P ok ρ Γ (var i) t r h v q = lookup-ok ρ Γ i r h q
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (glob g) t r h v q =
+      let s = bind-some (tnth P g) (λ b. eval n P vnil b) q in
+      preservation n P ok vnil [] s.0 t tt (ok g s.0 t s.1 h) v s.2
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (lit k) t r h v q =
+      subst (λ z. Typed D S v z) (sym h) (subst (λ z. Typed D S z tnat) (some-inj q) tt)
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (text k) t r h v q =
+      subst (λ z. Typed D S v z) (sym h) (subst (λ z. Typed D S z ttext) (some-inj q) tt)
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ unit t r h v q =
+      subst (λ z. Typed D S v z) (sym h) (subst (λ z. Typed D S z tunit) (some-inj q) tt)
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ yes t r h v q =
+      subst (λ z. Typed D S v z) (sym h) (subst (λ z. Typed D S z tbool) (some-inj q) tt)
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ no t r h v q =
+      subst (λ z. Typed D S v z) (sym h) (subst (λ z. Typed D S z tbool) (some-inj q) tt)
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (lam a b) t r h v q =
+      subst (λ z. Typed D S v z) (sym h.1) (subst (λ z. Typed D S z (tfn a h.0)) (some-inj q) (Γ, r, h.2))
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (app f x) t r h v q =
+      let s1 = bind-some (eval n P ρ f) _ q in
+      let tf = preservation n P ok ρ Γ f (tfn h.0 t) r h.1 s1.0 s1.1 in
+      let s2 = bind-some (eval n P ρ x) _ s1.2 in
+      let tx = preservation n P ok ρ Γ x h.0 r h.2 s2.0 s2.1 in
+      let s3 = bind-some (clos s1.0) _ s2.2 in
+      let c = clos-ok s1.0 tf s3.1 in
+      preservation n P ok (vcons s2.0 s3.0.0) (h.0 ∷ c.0) s3.0.1 t (tx, c.1) c.2 v s3.2
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (tlet x b) t r h v q =
+      let s1 = bind-some (eval n P ρ x) _ q in
+      let tx = preservation n P ok ρ Γ x h.0 r h.1 s1.0 s1.1 in
+      preservation n P ok (vcons s1.0 ρ) (h.0 ∷ Γ) b t (tx, r) h.2 v s1.2
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (make d c fs) t r h v q =
+      let s1 = bind-some (evalAll n P ρ fs) _ q in
+      let tf = preservation-all n P ok ρ Γ fs h.3 r h.5 s1.0 s1.1 in
+      subst (λ z. Typed D S v z) (sym h.0)
+        (subst (λ z. Typed D S z (tdat d)) (some-inj s1.2) (h.1, h.2, h.3, h.4, tf))
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (tcase s arms) t r h v q =
+      let s1 = bind-some (eval n P ρ s) _ q in
+      let tw = preservation n P ok ρ Γ s (tdat h.0) r h.1 s1.0 s1.1 in
+      let s2 = bind-some (branch arms s1.0 ρ) _ s1.2 in
+      let ran = branch-ok arms s1.0 h.3 h.4 tw r s2.1 in
+      preservation n P ok s2.0.0 ran.0 s2.0.1 t ran.1 ran.2 v s2.2
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (tif s a b) t r h v q =
+      let s1 = bind-some (eval n P ρ s) _ q in
+      let s2 = bind-some (pick s1.0 a b) _ s1.2 in
+      preservation n P ok ρ Γ s2.0 t r (pick-ok s1.0 a b h.1 h.2 s2.1) v s2.2
+  preservation (suc n) {D = D} {S = S} P ok ρ Γ (prim o xs) t r h v q =
+      let s1 = bind-some (evalAll n P ρ xs) (apply o) q in
+      let ta = preservation-all n P ok ρ Γ xs (opArgs o) r h.1 s1.0 s1.1 in
+      subst (λ z. Typed D S v z) (sym h.0) (apply-ok o s1.0 ta s1.2)
+
+  pub preservation-all : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty)
+    (es : Tms) (ts : List Ty) → TypedAll D S ρ Γ → HasAll D S Γ es ts → (vs : Vs) → evalAll n P ρ es ≡ Some vs
+    → TypedAll D S vs ts
+  preservation-all zero {D = D} {S = S} P ok ρ Γ tnil [] r h vs q = subst (λ z. TypedAll D S z []) (some-inj q) tt
+  preservation-all zero P ok ρ Γ tnil (t ∷ ts) r h vs q = absurd h
+  preservation-all zero P ok ρ Γ (tcons e es) ts r h vs q = absurd (none≢some q)
+  preservation-all (suc n) {D = D} {S = S} P ok ρ Γ tnil [] r h vs q = subst (λ z. TypedAll D S z []) (some-inj q) tt
+  preservation-all (suc n) P ok ρ Γ tnil (t ∷ ts) r h vs q = absurd h
+  preservation-all (suc n) P ok ρ Γ (tcons e es) [] r h vs q = absurd h
+  preservation-all (suc n) {D = D} {S = S} P ok ρ Γ (tcons e es) (t ∷ ts) r h vs q =
+      let s1 = bind-some (eval n P ρ e) _ q in
+      let s2 = bind-some (evalAll n P ρ es) _ s1.2 in
+      subst (λ z. TypedAll D S z (t ∷ ts)) (some-inj s2.2)
+        (preservation n P ok ρ Γ e t r h.0 s1.0 s1.1, preservation-all n P ok ρ Γ es ts r h.1 s2.0 s2.1)
+
+-- So a well-typed program never evaluates to null, whatever its type, at any point of its run.
+pub never-null : (n : ℕ) {D : Decls} {S : List Ty} (P : Tms) → ProgOk D S P → (ρ : Vs) (Γ : List Ty) (e : Tm) (t : Ty)
+  → TypedAll D S ρ Γ → Has D S Γ e t → eval n P ρ e ≡ Some vnull → ⊥
+never-null n P ok ρ Γ e t r h q = preservation n P ok ρ Γ e t r h vnull q

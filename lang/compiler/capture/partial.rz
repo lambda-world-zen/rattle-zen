@@ -1,0 +1,6 @@
+-- expect: returned closure captures Network outside its withNetwork grant
+later : Unit ->{Grant} (Text ->{Network} Nat)
+later u = withNetwork "example.org" (\net -> status net)
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of later"

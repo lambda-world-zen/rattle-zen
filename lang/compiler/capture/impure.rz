@@ -1,0 +1,6 @@
+-- expect: expected Nat -> Nat, found Nat ->{Network} Nat
+applyPure : (Nat -> Nat) -> Nat
+applyPure f = f 40
+
+main : Unit ->{Console, Grant} Unit
+main = print (showNat (withNetwork "example.org" (\net -> applyPure (\x -> x + status net "example.org"))))

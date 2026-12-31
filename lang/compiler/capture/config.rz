@@ -1,0 +1,6 @@
+-- expect: accept
+port : Unit ->{Grant} Nat
+port u = withConfig "server" (\cfg -> setting cfg "port")
+
+main : Unit ->{Console, Grant} Unit
+main = print (showNat (port ()))

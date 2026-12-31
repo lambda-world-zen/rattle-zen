@@ -1,0 +1,44 @@
+data List a = Nil | Cons a (List a)
+
+append : List a -> List a -> List a
+append xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (append rest ys)
+
+instance Functor List
+  map g xs = match xs with
+    | Nil -> Nil
+    | Cons x rest -> Cons (g x) (map g rest)
+
+instance Applicative List
+  pure a = Cons a Nil
+  ap gs xs = bind gs (\g -> map g xs)
+
+instance Monad List
+  bind xs k = match xs with
+    | Nil -> Nil
+    | Cons x rest -> append (k x) (bind rest k)
+
+incr : Functor f => f Nat -> f Nat
+incr x = map (\a -> a + 1) x
+
+viaMonad : Monad f => f Nat -> f Nat
+viaMonad x = bind (incr x) (\a -> pure a)
+
+failing : (Monad f, MonadError f Text) => Nat -> f Nat
+failing n = if n < 1 then raise "none" else viaMonad (pure n)
+
+optionCase : Option Nat
+optionCase = viaMonad (Some 1)
+
+listCase : List Nat
+listCase = viaMonad (Cons 1 Nil)
+
+resultCase : Result Text Nat
+resultCase = failing 2
+
+effectCase : Effect Text Nat
+effectCase = failing 3
+
+main : Unit ->{Console} Unit
+main = print 42

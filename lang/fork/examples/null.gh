@@ -1,0 +1,3 @@
+answer : Nat
+answer = 42
+main = print null

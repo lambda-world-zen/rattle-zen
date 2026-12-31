@@ -1,0 +1,9 @@
+-- expect: this clause does not cover f False
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : Bool -> Nat
+f True = 1
+main : Unit ->{Console} Unit
+main =
+  print 1

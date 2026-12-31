@@ -1,0 +1,8 @@
+error: null is reserved, choose a binding name
+ --> small-null.gh:2:7
+  |
+2 | print null
+  |       ^^^^
+
+found 1 error
+exit 1

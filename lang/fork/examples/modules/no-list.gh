@@ -1,0 +1,3 @@
+import lib.none (secret)
+main : Unit ->{Console} Unit
+main = print secret

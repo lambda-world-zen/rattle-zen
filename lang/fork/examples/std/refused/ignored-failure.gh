@@ -1,0 +1,6 @@
+-- expect: refused: expected U8, found Result NumberError U8
+-- A checked sum used as a plain number, its Overflow ignored.
+f : U8 -> U8 -> U8
+f a b = u8CheckedAdd a b
+main : Unit ->{Console} Unit
+main = print "x"

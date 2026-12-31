@@ -9,7 +9,7 @@ set -uo pipefail
 kit=${1:-${RATTLE_X86_KIT:?set RATTLE_X86_KIT to the official x86-64 Linux Rattle kit}} source=${2:-${RATTLE_PROVE:?set RATTLE_PROVE to the Rattle prover checkout}}
 base=${3:-$source/work} work=${4:-$(mktemp -d -t typeclass-laws.XXXXXX)}
 here=$(realpath "$(dirname "$0")"); repo=$(realpath "$here/../../../.."); export LC_ALL=C
-model=$repo/lang/compiler/hkt/model.py prelude=$repo/lang/std/typeclass/prelude.rz
+prelude=$repo/lang/std/typeclass/prelude.rz
 for it in "$kit/rattle" "$base/logic.done" "$base/core.done" "$base/hashes"; do
   [ -e "$it" ] || { echo "missing: $it (core-rattle/prove.sh KIT SOURCE BASE logic, then core)"; exit 2; }
 done
@@ -38,9 +38,12 @@ prove() { # <crate folder> <output, without its extension>
 bad=0
 if grep -rnE 'Prim\.Axiom|unproved' "$here"/{src,specs,proofs}; then echo "FAIL  an axiom or a gap"; bad=1; fi
 # The model must be the one the compiler writes from today's source, never a hand-edited copy.
-if diff -u "$here/specs/Lib.antt" <(python3 "$model" "$prelude") > "$work/model.diff"; then
+model=$work/native-laws
+bash "$here/build-model.sh" "$model" || exit 2
+"$model" "$prelude" > "$work/generated.antt" || exit 2
+if diff -u "$here/specs/Lib.antt" "$work/generated.antt" > "$work/model.diff"; then
   echo "pass  specs/Lib.antt is what the compiler writes from prelude.rz"
-else echo "FAIL  specs/Lib.antt is stale: python3 lang/compiler/hkt/model.py > $here/specs/Lib.antt"; cat "$work/model.diff"; bad=1; fi
+else echo "FAIL  specs/Lib.antt differs from the native Gaucho model"; cat "$work/model.diff"; bad=1; fi
 if prove "$here" "$work/laws" > "$work/laws.log" 2>&1 && [ -s "$work/laws.theorem" ]; then
   echo "pass  proved: every law in proofs/Laws.antt, for Option, Result e and Effect e"
 else echo "FAIL  the laws"; cat "$work/laws.log"; exit 1; fi
@@ -59,7 +62,7 @@ refused() { # <name> <sed expression on prelude.rz> <the law it breaks>
   local copy; copy=$work/false-$((++count)); mkdir "$copy" && cp -R "$here"/{src,specs,proofs} "$copy/" || exit 2
   sed "$2" "$prelude" > "$copy/prelude.rz"
   if cmp -s "$prelude" "$copy/prelude.rz"; then echo "FAIL  $1: the control changed nothing"; bad=1; return; fi
-  if ! python3 "$model" "$copy/prelude.rz" > "$copy/specs/Lib.antt" 2> "$copy/model.log"; then
+  if ! "$model" "$copy/prelude.rz" > "$copy/specs/Lib.antt" 2> "$copy/model.log"; then
     echo "FAIL  $1: the type checker refused it, so it does not test the prover"; cat "$copy/model.log"; bad=1; return
   fi
   if prove "$copy" "$copy/out" > "$copy/log" 2>&1 || [ -e "$copy/out.theorem" ]; then echo "FAIL  $1: accepted"; bad=1

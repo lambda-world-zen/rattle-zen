@@ -1,0 +1,3 @@
+import lib.box (Box(..), open)
+main : Unit ->{Console} Unit
+main = print (open (Box 1))

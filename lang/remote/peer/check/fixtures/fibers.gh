@@ -1,0 +1,27 @@
+grip : (Text -> Io Unit) -> Text -> Io Nat -> Io Nat
+grip note name work = andThen (note (name ++ " acquired")) (ioGuarantee work (note (name ++ " released")))
+
+-- Two at once, each holding its own.
+pair : (Text -> Io Unit) -> Nat -> Io Nat
+pair note ms = ioBoth (\a b -> a + b) (grip note "left" (andThen (ioSleep ms) (ioPure 1))) (grip note "right" (andThen (ioSleep ms) (ioPure 2)))
+
+-- Starts a fiber that starts another, joins neither, and answers after ms.
+leave : (Text -> Io Unit) -> Nat -> Io Nat
+leave note ms = ioBind (ioStart (grip note "child" (ioBind (ioStart (grip note "grandchild" ioNever)) (\g -> ioNever)))) (\h -> andThen (ioSleep ms) (ioPure 5))
+
+-- Clean-up that takes ms.
+slow : (Text -> Io Unit) -> Nat -> Io Nat
+slow note ms = ioGuarantee ioNever (andThen (note "cleaning") (andThen (ioSleep ms) (note "cleaned")))
+
+addUp : (Nat -> Nat) -> Nat -> Nat -> Nat
+addUp read at acc = let b = read at in if b == 256 then acc else addUp read (at + 1) (acc + b)
+
+-- Reads while it holds something.
+reads : (Nat -> Nat) -> (Text -> Io Unit) -> Nat -> Io Nat
+reads read note from = grip note "file" (ioBind (ioSleep 1) (\u -> ioPure (addUp read from 0)))
+
+greet : Text -> Io Text
+greet t = ioPure ("hola, " ++ t)
+
+chatty : (Text -> Io Unit) -> Text -> Io Nat
+chatty note t = ioBind (note t) (\u -> chatty note t)

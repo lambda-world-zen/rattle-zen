@@ -1,0 +1,90 @@
+-- Rich patterns: each form, compiled by the pattern matrix into the core's flat match.
+
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+
+-- Several clauses with nested patterns: the first two elements, then the rest.
+firstTwo : List Nat -> Text
+firstTwo Nil = "empty"
+firstTwo (Cons x Nil) = "one: " ++ showNat x
+firstTwo (Cons x (Cons y _)) = "two or more, starting " ++ showNat x ++ " " ++ showNat y
+
+-- Alternatives with | and a name for the whole value.
+corners : Shape -> Text
+corners s = match s with
+  | Circle _ | Dot -> "no corners"
+  | r@(Rect w h) -> showNat (area r) ++ " in a rectangle " ++ showNat w ++ " by " ++ showNat h
+
+area : Shape -> Nat
+area s = match s with
+  | Circle r -> 3 * r * r
+  | Rect w h -> w * h
+  | Dot -> 0
+
+-- Literals, Nat and Text, with a default that is required: Nat and Text have no last case.
+name : Nat -> Text
+name 0 = "zero"
+name 1 = "one"
+name n = "many"
+
+greet : Text -> Text
+greet word = match word with
+  | "hola" | "hello" -> "a greeting"
+  | other -> "not a greeting: " ++ other
+
+-- Guards: a guarded arm never covers its case, so the arm after it is needed.
+sign : Nat -> Text
+sign n = match n with
+  | k if k < 10 -> "small"
+  | k if k < 100 -> "medium"
+  | _ -> "large"
+
+-- Bool patterns, in two columns.
+truths : Bool -> Bool -> Text
+truths True True = "both"
+truths False False = "neither"
+truths _ _ = "one"
+
+-- A pattern in let, and in a lambda.
+swap : Pair Nat Nat -> Pair Nat Nat
+swap p =
+  let Pair a b = p
+  Pair b a
+
+sumPair : Pair Nat Nat -> Nat
+sumPair = \(Pair a b) -> a + b
+
+-- Nested data in a guard, with fall-through to the next row.
+firstBig : List Nat -> Text
+firstBig xs = match xs with
+  | Cons x _ if 50 < x -> "starts big: " ++ showNat x
+  | Cons x (Cons y _) if 50 < y -> "second is big: " ++ showNat y
+  | Cons _ _ -> "nothing big up front"
+  | Nil -> "empty"
+
+main : Unit ->{Console} Unit
+main =
+  print (firstTwo Nil)
+  print (firstTwo (Cons 7 Nil))
+  print (firstTwo (Cons 7 (Cons 8 (Cons 9 Nil))))
+  print (corners Dot)
+  print (corners (Circle 2))
+  print (corners (Rect 3 4))
+  print (name 0)
+  print (name 1)
+  print (name 5)
+  print (greet "hola")
+  print (greet "hello")
+  print (greet "chau")
+  print (sign 3)
+  print (sign 30)
+  print (sign 300)
+  print (truths True True)
+  print (truths False True)
+  print (truths False False)
+  print (sumPair (swap (Pair 40 2)))
+  print (firstBig (Cons 99 Nil))
+  print (firstBig (Cons 1 (Cons 77 Nil)))
+  print (firstBig (Cons 1 (Cons 2 Nil)))
+  print (firstBig Nil)

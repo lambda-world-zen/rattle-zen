@@ -1,0 +1,5 @@
+import lib.box (Shape, area)
+data Shape2 = Shape2
+data Other = Round
+main : Unit ->{Console} Unit
+main = print (area Round)

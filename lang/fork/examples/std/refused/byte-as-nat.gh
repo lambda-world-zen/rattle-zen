@@ -1,0 +1,8 @@
+-- expect: refused: +: expected Nat, found U8
+-- A byte, which is U8, used as Nat.
+f : Bytes -> Nat
+f b = match bytesAt b 0 with
+  | Some v -> v + 1
+  | None -> 0
+main : Unit ->{Console} Unit
+main = print "x"

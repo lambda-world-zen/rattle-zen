@@ -1,0 +1,10 @@
+-- expect: refused: does not cover Err DivideByZero
+-- A match on a division that forgets one way it fails.
+f : Result NumberError I64 -> Text
+f r = match r with
+  | Ok n -> showFixed n
+  | Err Overflow -> "overflow"
+  | Err ShiftTooLarge -> "shift"
+  | Err OutOfRange -> "range"
+main : Unit ->{Console} Unit
+main = print "x"

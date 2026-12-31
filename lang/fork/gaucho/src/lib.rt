@@ -1,0 +1,41 @@
+// Copyright 2026 Lambda World Zen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Gaucho's front end. Its passes are ordinary Rust in `.rs` files, which rustc checks as they are;
+//! this root only names them, so the Rattle compiler builds them through its Rust dialect.
+
+#![targets("x86_64-linux")]
+
+pub mod front;
+/// The whole surface syntax and where its refusals go, in bytes.
+pub mod syntax;
+/// Kinds, types, classes, instances, abilities and patterns over the parsed program.
+pub mod check;
+/// Capture sets on arrows and scoped grants: no capability leaves its scope.
+pub mod capture;
+/// Each local in a checked body tied to the slot of the binder that introduces it, for lowering.
+pub mod bindings;
+pub mod linked;
+/// Effect fusion, tail self-call sites and list shapes over linked bodies, before lowering.
+pub mod optimise;
+/// Checked, linked programs lowered to Rattle's Rust dialect, tail calls as loops.
+pub mod lower;
+/// Generic programs, whose linked entries still carry class dictionaries, in one shared value form.
+pub mod specialise;
+/// Canonical fingerprints and verified storage of checked definitions.
+pub mod identity;
+/// The disposable local codebase: hash-import locks, invalidation, data objects and the type index.
+/// store/git.rs reads pinned Git sources in-process (loose objects and packs), with no child process.
+pub mod store {
+    pub mod data;
+    pub mod git;
+    pub mod index;
+    pub mod invalidate;
+    pub mod lock;
+}
+/// Resolve hash imports and distinguish versions by their verified identities.
+pub mod resolve;
+/// The package file, its lock, the offline rebuild of its dependencies and the check of its programs.
+pub mod packages;
+/// Bounded expression search for typed holes.
+pub mod search;

@@ -1,0 +1,12 @@
+// A Rattle crate that must compile to the same bytes with and without Gaucho.
+#![targets("x86_64-linux")]
+
+pub fn total(values: &[u64]) -> u64 {
+    let mut sum: u64 = 0;
+    let mut at = 0;
+    while at < values.len() {
+        sum = sum.wrapping_add(values[at]);
+        at += 1;
+    }
+    sum
+}

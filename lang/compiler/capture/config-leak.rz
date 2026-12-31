@@ -1,0 +1,6 @@
+-- expect: Config capability outlives its withConfig grant
+leak : Unit ->{Grant} Config
+leak u = withConfig "server" (\cfg -> cfg)
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of leak"

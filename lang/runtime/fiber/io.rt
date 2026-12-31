@@ -1,0 +1,111 @@
+// Typed Io over the fiber runtime: an Io A is a reusable description that, each time it runs,
+// makes a fresh runtime Io and the slot its A arrives in. Lowered Gaucho Io programs are
+// fiber.rt, then this file, then the program (lang/fork/gaucho/src/lower.rs, mod io).
+type Slot<A> = Arc<Mutex<Option<A>>>;
+fn slot<A>(v: Option<A>) -> Slot<A> { Arc::new(Mutex::new(v)) }
+fn take<A>(s: &Slot<A>) -> Option<A> { s.lock().unwrap().take() }
+fn put<A>(s: &Slot<A>, v: A) -> Io { *s.lock().unwrap() = Some(v); pure(0) }
+#[derive(Clone)]
+struct D_Io<A>(Arc<dyn Fn() -> (Io, Slot<A>) + Send + Sync>);
+#[derive(Clone)]
+struct D_Fiber<A>(Fiber, Slot<A>);
+fn zio_pure<A: Clone + Send + Sync + 'static>(a: A) -> D_Io<A> { D_Io(Arc::new(move || (pure(0), slot(Some(a.clone()))))) }
+// A left-associated bind chain can be arbitrarily deep even before it runs.
+// Build one layer per scheduler step. Dispose unused layers iteratively too.
+thread_local! {
+    static Z_DRAINING: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static Z_PENDING: std::cell::RefCell<Vec<Box<dyn Send>>> = std::cell::RefCell::new(Vec::new());
+}
+struct ZInput<A: Send + 'static>(Option<D_Io<A>>);
+impl<A: Send + 'static> Drop for ZInput<A> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            Z_PENDING.with(|p| p.borrow_mut().push(Box::new(value)));
+            if Z_DRAINING.with(|d| d.replace(true)) { return; }
+            loop {
+                let next = Z_PENDING.with(|p| p.borrow_mut().pop());
+                match next { Some(v) => drop(v), None => break }
+            }
+            Z_DRAINING.with(|d| d.set(false));
+        }
+    }
+}
+fn zio_bind<A: Clone + Send + Sync + 'static, B: Clone + Send + Sync + 'static>(m: D_Io<A>, k: Arc<dyn Fn(A) -> D_Io<B> + Send + Sync>) -> D_Io<B> {
+    let input = ZInput(Some(m));
+    D_Io(Arc::new(move || {
+        let m = input.0.as_ref().unwrap().clone();
+        let out: Slot<B> = slot(None);
+        let o = out.clone();
+        let k = k.clone();
+        (delay(move || {
+          let (io, s) = (m.0)();
+          bind(io, move |_| match take(&s) {
+            Some(a) => { let (next, s2) = (k(a).0)(); bind(next, move |_| match take(&s2) { Some(b) => put(&o, b), None => never() }) }
+            None => never(),
+          })
+        }), out)
+    }))
+}
+fn zio_both<A: Clone + Send + Sync + 'static, B: Clone + Send + Sync + 'static, C: Clone + Send + Sync + 'static>(
+        g: Arc<dyn Fn(A) -> Arc<dyn Fn(B) -> C + Send + Sync> + Send + Sync>, x: D_Io<A>, y: D_Io<B>) -> D_Io<C> {
+    D_Io(Arc::new(move || {
+        let ((ia, sa), (ib, sb)) = ((x.0)(), (y.0)());
+        let out: Slot<C> = slot(None);
+        let o = out.clone();
+        let g = g.clone();
+        (both(ia, ib, move |_, _| match (take(&sa), take(&sb)) { (Some(a), Some(b)) => put(&o, g(a)(b)), _ => never() }), out)
+    }))
+}
+fn zio_race<A: Clone + Send + Sync + 'static>(x: D_Io<A>, y: D_Io<A>) -> D_Io<A> {
+    D_Io(Arc::new(move || {
+        let ((ia, sa), (ib, sb)) = ((x.0)(), (y.0)());
+        let out: Slot<A> = slot(None);
+        let o = out.clone();
+        (race(ia, ib, move |side, _| match if side == 0 { take(&sa) } else { take(&sb) } { Some(a) => put(&o, a), None => never() }), out)
+    }))
+}
+fn zio_timeout<A: Clone + Send + Sync + 'static>(ms: usize, x: D_Io<A>) -> D_Io<D_Option<A>> {
+    D_Io(Arc::new(move || {
+        let (ix, sx) = (x.0)();
+        let out: Slot<D_Option<A>> = slot(None);
+        let o = out.clone();
+        (timeout(ix, Duration::from_millis(ms as u64), move |r| put(&o, match (r, take(&sx)) {
+            (Some(_), Some(a)) => D_Option::Some(a), _ => D_Option::None })), out)
+    }))
+}
+fn zio_sleep(ms: usize) -> D_Io<()> { D_Io(Arc::new(move || (sleep(Duration::from_millis(ms as u64)), slot(Some(()))))) }
+fn zio_guarantee<A: Clone + Send + Sync + 'static>(x: D_Io<A>, fin: D_Io<()>) -> D_Io<A> {
+    D_Io(Arc::new(move || {
+        let (ix, sx) = (x.0)();
+        let fin = fin.clone();
+        (bracket(|| 0, move |_| ix, move |_| (fin.0)().0), sx)
+    }))
+}
+fn zio_print(t: String) -> D_Io<()> {
+    D_Io(Arc::new(move || { let t = t.clone(); (delay(move || { println!("{}", t); pure(0) }), slot(Some(()))) }))
+}
+fn zio_never<A: Clone + Send + Sync + 'static>() -> D_Io<A> { D_Io(Arc::new(|| (never(), slot(None)))) }
+fn zio_start<A: Clone + Send + Sync + 'static>(x: D_Io<A>) -> D_Io<D_Fiber<A>> {
+    D_Io(Arc::new(move || {
+        let (ix, sx) = (x.0)();
+        let out: Slot<D_Fiber<A>> = slot(None);
+        let o = out.clone();
+        (fork(ix, move |h| put(&o, D_Fiber(h, sx))), out)
+    }))
+}
+fn zio_join<A: Clone + Send + Sync + 'static>(f: D_Fiber<A>) -> D_Io<D_Option<A>> {
+    D_Io(Arc::new(move || {
+        let (h, s) = (f.0.clone(), f.1.clone());
+        let out: Slot<D_Option<A>> = slot(None);
+        let o = out.clone();
+        (join(&h, move |oc| put(&o, match (oc, s.lock().unwrap().clone()) {
+            (Outcome::Ok(_), Some(a)) => D_Option::Some(a), _ => D_Option::None })), out)
+    }))
+}
+fn zio_cancel<A: Clone + Send + Sync + 'static>(f: D_Fiber<A>) -> D_Io<()> {
+    D_Io(Arc::new(move || (cancel(f.0.clone(), pure(0)), slot(Some(())))))
+}
+fn zio_run<A: Clone + Send + Sync + 'static>(x: D_Io<A>) -> D_Option<A> {
+    let (ix, sx) = (x.0)();
+    match run(8, move |_| ix).outcome { Outcome::Ok(_) => match take(&sx) { Some(a) => D_Option::Some(a), None => D_Option::None }, _ => D_Option::None }
+}

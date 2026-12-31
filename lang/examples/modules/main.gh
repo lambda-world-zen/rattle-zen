@@ -1,0 +1,35 @@
+-- A small compiler front end in several files: text to tokens to a tree to a value, each mistake shown
+-- at its place. gaucho run lang/examples/modules/main.gh
+import diag (Diag, shown)
+import syntax.lexer (lex)
+import syntax.parser (parse)
+import syntax.tree (Tree, value, size)
+
+compiled : Text -> Result Diag Tree
+compiled source = match lex source with
+  | Err d -> Err d
+  | Ok tokens -> parse tokens
+
+answer : Text -> Text -> Text
+answer name source = match compiled source with
+  | Err d -> shown name d
+  | Ok tree -> showNat (value tree) ++ " from " ++ showNat (size tree) ++ " nodes"
+
+-- 1+x+1+... doubled in length each round.
+grown : Nat -> Text -> Text
+grown k t = if k < 1 then t else grown (k - 1) (t ++ "+" ++ t)
+
+-- Calls the lexer never uses: this file's own finish hides nothing in syntax/lexer.gh.
+finish : Text -> Text
+finish t = t ++ "."
+
+main : Unit ->{Console} Unit
+main =
+  print (answer "a.calc" "1 + 2 * (3 + 4)")
+  print (answer "a.calc" "let x = 6\nx * 7")
+  print (answer "b.calc" "1 + 2\n  * $")
+  print (answer "b.calc" "(1 + 2\n")
+  print (answer "b.calc" "1 + + 2")
+  print (answer "b.calc" "let y = 2\ny + z")
+  print (answer "c.calc" (grown 19 "1"))
+  print (finish "done")

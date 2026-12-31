@@ -1,0 +1,8 @@
+-- A mistake in the program itself, beside a module that has none: the program is named by its own name.
+import lib.deep.count (count)
+
+one : Nat
+one = count 1
+
+main : Unit ->{Console} Unit
+main = print one

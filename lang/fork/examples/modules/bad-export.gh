@@ -1,0 +1,3 @@
+import lib.wrong (wrong)
+main : Unit ->{Console} Unit
+main = print (wrong 1)

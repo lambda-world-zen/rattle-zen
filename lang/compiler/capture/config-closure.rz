@@ -1,0 +1,6 @@
+-- expect: returned closure captures Config outside its withConfig grant
+later : Unit ->{Grant} (Nat ->{Config} Nat)
+later u = withConfig "server" (\cfg -> \x -> x + setting cfg "port")
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of later"

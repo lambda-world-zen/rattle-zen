@@ -1,0 +1,2 @@
+let side = 6
+side * (side + 1)

@@ -1,0 +1,8 @@
+error: wrong: expected Nat, found Text
+ --> wrong-type.gh:2:9
+  |
+2 | wrong = "oops"
+  |         ^
+
+found 1 error
+exit 1

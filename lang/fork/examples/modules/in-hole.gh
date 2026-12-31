@@ -1,0 +1,3 @@
+import lib.box (Box, box, open)
+main : Unit ->{Console} Unit
+main = print (showNat (open ?b))

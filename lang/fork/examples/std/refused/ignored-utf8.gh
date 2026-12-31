@@ -1,0 +1,6 @@
+-- expect: refused: expected Text, found Result TextError Text
+-- Decoded bytes used as Text, the InvalidUtf8 ignored.
+f : Bytes -> Text
+f b = textFromBytes b
+main : Unit ->{Console} Unit
+main = print "x"

@@ -1,0 +1,6 @@
+-- expect: refused: expected U32, found U8
+-- A U8 passed where the U32 primitive is asked.
+f : U8 -> Result NumberError U32
+f a = u32CheckedAdd a a
+main : Unit ->{Console} Unit
+main = print "x"

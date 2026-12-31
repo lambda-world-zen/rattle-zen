@@ -1,0 +1,6 @@
+-- expect: refused: expected U8, found U32
+-- Two widths in one class method call.
+f : U8 -> U32 -> Result NumberError U8
+f a b = checkedAdd a b
+main : Unit ->{Console} Unit
+main = print "x"

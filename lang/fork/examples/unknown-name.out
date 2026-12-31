@@ -1,0 +1,8 @@
+error: unknown name anwser
+ --> unknown-name.gh:3:14
+  |
+3 | main = print anwser
+  |              ^
+
+found 1 error
+exit 1

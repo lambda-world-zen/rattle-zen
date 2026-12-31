@@ -1,0 +1,6 @@
+-- expect: refused: expected Nat, found Text
+-- A map keyed by Nat asked for a Text key.
+f : Map Nat Nat -> Option Nat
+f m = mapGet m "k"
+main : Unit ->{Console} Unit
+main = print "x"

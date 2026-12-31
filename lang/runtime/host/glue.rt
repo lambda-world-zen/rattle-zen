@@ -1,0 +1,71 @@
+// Between Gaucho's host primitives and zhost. The grants live here, opened once from the program's own start:
+// a capability in an emitted program is only (), since the compiler decides who may name one.
+pub mod zgrant {
+    use super::zhost::{Files, HostError, Kind, Place, Process};
+    use std::sync::{Arc, Mutex};
+
+    static FILES: Mutex<Option<Arc<Files>>> = Mutex::new(None);
+    static PROCESS: Mutex<Option<Process>> = Mutex::new(None);
+
+    /// A HostError of host.gh: which constructor, counted from 0, and its number if it has one.
+    pub type Failure = (usize, usize);
+    const NOT_GRANTED: Failure = (0, 0);
+
+    fn failure(e: HostError) -> Failure {
+        match e {
+            HostError::NoLauncher => NOT_GRANTED,
+            HostError::BadPath => (1, 0),
+            HostError::Link => (2, 0),
+            HostError::Missing => (3, 0),
+            HostError::NotAFolder => (4, 0),
+            HostError::NotAFile => (5, 0),
+            HostError::TooLarge => (6, 0),
+            HostError::Denied => (8, 0),
+            HostError::Deadline => (9, 0),
+            HostError::TooMuchOutput => (10, 0),
+            HostError::CannotStart(n) => (11, n as usize),
+            HostError::Killed(n) => (12, n as usize),
+            HostError::System(n) => (13, n as usize),
+        }
+    }
+    fn text(bytes: Vec<u8>) -> Result<String, Failure> { String::from_utf8(bytes).map_err(|_| (7usize, 0usize)) }
+    fn small(n: usize) -> u32 { if n > 0xffff_ffffusize { 0xffff_ffffu32 } else { n as u32 } }
+    fn place(output: bool) -> Place { if output { Place::Output } else { Place::Source } }
+
+    /// The program is started as APP SOURCE OUTPUT. Without both folders there is nothing to lend.
+    pub fn files() -> Result<(), Failure> {
+        let mut held = FILES.lock().unwrap();
+        if held.is_none() {
+            let words: Vec<String> = std::env::args().collect();
+            if words.len() != 3 { return Err(NOT_GRANTED); }
+            *held = Some(Arc::new(Files::grant(&words[1], &words[2]).map_err(failure)?));
+        }
+        Ok(())
+    }
+    fn lent() -> Result<Arc<Files>, Failure> {
+        match &*FILES.lock().unwrap() { Some(f) => Ok(f.clone()), None => Err(NOT_GRANTED) }
+    }
+    pub fn process() -> Result<(), Failure> {
+        let mut held = PROCESS.lock().unwrap();
+        if held.is_none() { *held = Some(Process::grant().map_err(failure)?); }
+        Ok(())
+    }
+    pub fn read(output: bool, path: String, most: usize) -> Result<String, Failure> {
+        text(lent()?.read(place(output), &path, most as u64).map_err(failure)?)
+    }
+    /// Names with 0 for a file, 1 a folder, 2 a link, 3 anything else.
+    pub fn list(output: bool, path: String) -> Result<Vec<(String, usize)>, Failure> {
+        let found = lent()?.list(place(output), &path).map_err(failure)?;
+        Ok(found.into_iter().map(|(name, kind)| {
+            (name, match kind { Kind::File => 0usize, Kind::Folder => 1usize, Kind::Link => 2usize, Kind::Other => 3usize })
+        }).collect())
+    }
+    pub fn write(path: String, text: String) -> Result<(), Failure> { lent()?.write(&path, text.as_bytes()).map_err(failure) }
+    pub fn run(words: Vec<String>, deadline_ms: usize, most: usize) -> Result<(usize, String, String), Failure> {
+        let mut held = PROCESS.lock().unwrap();
+        let Some(process) = held.as_mut() else { return Err(NOT_GRANTED) };
+        let words: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+        let done = process.run(&words, small(deadline_ms), small(most)).map_err(failure)?;
+        Ok((done.code as usize, text(done.out)?, text(done.err)?))
+    }
+}

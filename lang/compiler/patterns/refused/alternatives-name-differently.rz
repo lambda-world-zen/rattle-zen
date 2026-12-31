@@ -1,0 +1,11 @@
+-- expect: both sides of | must name the same values
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : Shape -> Nat
+f s = match s with
+  | Circle r | Dot -> 0
+  | Rect _ _ -> 1
+main : Unit ->{Console} Unit
+main =
+  print 1

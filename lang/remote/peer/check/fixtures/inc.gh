@@ -1,0 +1,2 @@
+inc : Nat -> Nat
+inc x = x + 1

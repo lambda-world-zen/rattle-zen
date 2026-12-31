@@ -1,0 +1,300 @@
+diff -ruN a/rattle/compiler/cli/BUILD.bazel b/rattle/compiler/cli/BUILD.bazel
+--- a/rattle/compiler/cli/BUILD.bazel
++++ b/rattle/compiler/cli/BUILD.bazel
+@@ -31,6 +31,7 @@
+         "//compiler/elaborate",
+         "//compiler/encoding",
+         "//compiler/engine",
++        "//compiler/gaucho",
+         "//compiler/lemmas/goals:goal_lemmas",
+         "//compiler/limits",
+         "//compiler/lower",
+diff -ruN a/rattle/compiler/cli/bootstrap/src/main.rt b/rattle/compiler/cli/bootstrap/src/main.rt
+--- a/rattle/compiler/cli/bootstrap/src/main.rt
++++ b/rattle/compiler/cli/bootstrap/src/main.rt
+@@ -26,6 +26,9 @@
+ 
+ #[unconfined]
+ fn run(words: &[String]) -> Result<(), String> {
++    if let Some(outcome) = cli::gaucho::run(words) {
++        return outcome;
++    }
+     let arguments = Arguments::parse(words)?;
+     disk::remove_old_output(arguments.output)?;
+     cli::compile(&arguments, &Pool::new(arguments.threads.unwrap_or(1)))
+diff -ruN a/rattle/compiler/cli/rattle/src/main.rt b/rattle/compiler/cli/rattle/src/main.rt
+--- a/rattle/compiler/cli/rattle/src/main.rt
++++ b/rattle/compiler/cli/rattle/src/main.rt
+@@ -63,6 +63,9 @@
+         return Err(String::from("error: can't read the arguments as UTF-8"));
+     };
+     let words: Vec<String> = words.skip(1).collect();
++    if let Some(outcome) = cli::gaucho::run(&words) {
++        return outcome;
++    }
+     if asks_for_help(&words) {
+         return print_usage();
+     }
+diff -ruN a/rattle/compiler/cli/src/gaucho.rt b/rattle/compiler/cli/src/gaucho.rt
+--- a/rattle/compiler/cli/src/gaucho.rt
++++ b/rattle/compiler/cli/src/gaucho.rt
+@@ -0,0 +1,207 @@
++// Copyright 2026 Lambda World Zen
++// SPDX-License-Identifier: Apache-2.0
++
++//! Gaucho's `.gh` files, checked by the Rust library in `compiler/gaucho`. A mistake is shown at its
++//! place in the file, as Rattle shows its own.
++
++use crate::{disk, render};
++use base::{SourceFile, Span};
++use std::io::Write;
++
++/// What the command does, if one of its words names a `.gh` file. Other files go on as before.
++#[unconfined]
++pub fn run(words: &[String]) -> Option<Result<(), String>> {
++    if let [verb, path, flag, output] = words {
++        if verb.as_str() == "lower" && flag.as_str() == "-o" && path.ends_with(".gh") {
++            return Some(lower(path.as_str(), output.as_str()));
++        }
++    }
++    let path = words.get(1).filter(|it| words.len() == 2 && it.ends_with(".gh"))?;
++    Some(check(words, path.as_str()))
++}
++
++/// `rattle lower FILE.gh -o OUT.rt`: a whole program, checked with the library beside the compiler,
++/// optimised and lowered to Rattle's Rust dialect in OUT.rt, which then builds as an app. A file of the
++/// first subset is not lowered here (it builds directly through the loader): OUT.rt is not written and
++/// the command says so. A program outside what lowering covers is refused with the reason.
++#[unconfined]
++fn lower(path: &str, output: &str) -> Result<(), String> {
++    let text = read_text(path)?;
++    if first_subset(&text) {
++        let _ = std::io::stdout().write_all(b"first subset: build the .gh file directly\n");
++        return Ok(());
++    }
++    let files = sources(path, text)?;
++    let code = gaucho::lower::compile(&files).map_err(|e| format!("error: {e}"))?;
++    disk::write(output, code.as_bytes())?;
++    let said = format!("{path}: lowered to {output}\n");
++    let _ = std::io::stdout().write_all(said.as_bytes());
++    Ok(())
++}
++
++#[unconfined]
++fn check(words: &[String], path: &str) -> Result<(), String> {
++    let asks_to_check = words.len() == 2 && words.first().is_some_and(|it| it.as_str() == "check");
++    if !asks_to_check {
++        return Err(String::from("error: so far a Gaucho file can only be checked: rattle check FILE.gh"));
++    }
++    let text = read_text(path)?;
++    let count = if first_subset(&text) {
++        match gaucho::front::check(&text) {
++            Ok(program) => program.definitions,
++            Err(e) => return Err(diagnostic(path, text, Span::new(e.start, e.len), &e.message)),
++        }
++    } else {
++        whole(path, text)?
++    };
++    let said = format!("{path}: {count} definitions checked, main among them\n");
++    let _ = std::io::stdout().write_all(said.as_bytes());
++    Ok(())
++}
++
++/// Gaucho's first subset, the same rule the build loader uses: no data, class or instance line, no line
++/// starting with `|`, and no type signature but main's. Such a file keeps front.rs and its words, signed
++/// or not, unless it signs main and also defines it with `main =`; anything else goes to the full checker.
++fn first_subset(text: &str) -> bool {
++    // Files that import or export are modules of a whole program.
++    if gaucho::syntax::modules::has_header(text) {
++        return false;
++    }
++    let (mut signed, mut defined) = (false, false);
++    for line in text.split(|c| c == '\n' || c == '\r') {
++        let line = uncommented(line).trim();
++        let rest = line.strip_prefix("main").map(str::trim_start);
++        signed |= rest.is_some_and(|r| r.starts_with(':'));
++        defined |= rest.is_some_and(|r| r.starts_with('=') && !r.starts_with("=="));
++        if line.starts_with('|') || matches!(line.split_whitespace().next(), Some("data" | "class" | "instance")) {
++            return false;
++        }
++        if let Some(colon) = line.find(':') {
++            let name = line[..colon].trim();
++            if name != "main" && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'') {
++                return false;
++            }
++        }
++    }
++    // A signed main defined with `main =` is a whole program, however small its body.
++    !(signed && defined)
++}
++
++/// The line without its comment: `--` outside a text or character literal.
++fn uncommented(line: &str) -> &str {
++    let bytes = line.as_bytes();
++    let mut quote = None;
++    let mut i = 0;
++    while i < bytes.len() {
++        match (quote, bytes[i]) {
++            (Some(_), b'\\') => i += 1,
++            (Some(q), b) if b == q => quote = None,
++            (None, b'"') | (None, b'\'') => quote = Some(bytes[i]),
++            (None, b'-') if bytes.get(i + 1) == Some(&b'-') => return &line[..i],
++            _ => {}
++        }
++        i += 1;
++    }
++    line
++}
++
++#[unconfined]
++fn read_text(path: &str) -> Result<String, String> {
++    String::from_utf8(disk::read(path)?).map_err(|_| format!("error: {path} isn't UTF-8"))
++}
++
++fn diagnostic(path: &str, text: String, span: Span, message: &str) -> String {
++    let Ok(source) = SourceFile::new(text) else {
++        return format!("error: {path} is too large");
++    };
++    render::with_count(&render::diagnostic(path, &source, span, message), 1)
++}
++
++#[unconfined]
++fn whole(path: &str, text: String) -> Result<usize, String> {
++    use gaucho::check::{CDecl, Loc};
++    let files = sources(path, text)?;
++    let app = files.iter().filter(|f| f.2).count();
++    match gaucho::search::check_sources(&files) {
++        Ok(mut checked) => {
++            if let Err(r) = gaucho::capture::check(&checked.unit.src) {
++                let message = gaucho::syntax::modules::shown(&files, &r.message);
++                return Err(refusal(files, Some(r.at), &message));
++            }
++            gaucho::linked::link(&mut checked)
++                .map_err(|e| format!("error: {}", gaucho::syntax::modules::shown(&files, &e)))?;
++            let mut count = 0;
++            for decl in &checked.unit.decls {
++                if let CDecl::Def(d) = decl {
++                    if d.at.file as usize >= app {
++                        count += 1;
++                    }
++                }
++            }
++            Ok(count)
++        }
++        Err((e, _)) => {
++            let at = match e.loc {
++                Loc::At(a) => Some(a),
++                Loc::Program => None,
++            };
++            Err(refusal(files, at, &e.message))
++        }
++    }
++}
++
++/// A refusal shown at its place among the sources, or as a plain error for the whole program.
++fn refusal(mut files: Vec<(String, String, bool)>, at: Option<gaucho::syntax::At>, message: &str) -> String {
++    use gaucho::syntax::Place;
++    let sources: Vec<(&str, bool)> = files.iter().map(|f| (f.1.as_str(), f.2)).collect();
++    let (id, span) = match gaucho::syntax::place(at, &sources) {
++        Place::Bytes { file, start, len, .. } => (file, Span::new(start, len)),
++        Place::End { file, start, .. } => (file, Span::new(start, 0)),
++        Place::Program => return format!("error: {message}"),
++    };
++    let (name, contents, _) = files.swap_remove(id as usize);
++    diagnostic(&name, contents, span, message)
++}
++
++/// The library sources beside the compiler, then the files the application imports, then the application.
++#[unconfined]
++fn sources(path: &str, text: String) -> Result<Vec<(String, String, bool)>, String> {
++    // The Mac bootstrap may lack /proc/self/exe. Use an explicit invocation
++    // path there, never silently search the application's working directory.
++    let executable = std::env::current_exe().ok()
++        .and_then(|p| p.as_path().to_str().map(|s| s.to_string()))
++        .or_else(|| std::env::try_args().ok()?.next())
++        .ok_or_else(|| String::from("error: cannot locate the Gaucho compiler"))?;
++    let Some((dir, _)) = executable.rsplit_once('/') else {
++        return Err(String::from("error: invoke the compiler by path to locate its Gaucho library"));
++    };
++    let mut files = Vec::new();
++    // Any file of the program may ask for the machine. A mistake in reading them is reported below.
++    let own = match gaucho::syntax::modules::load(path, text.clone(), 0, |p| read_text(p)) {
++        Ok(read) => read,
++        Err((_, read)) => read,
++    };
++    for name in gaucho::check::library(&own) {
++        let file = format!("{dir}/library/gaucho/{name}");
++        let contents = read_text(&file)?;
++        files.push((file, contents, true));
++    }
++    // Fixed-width numbers, then bytes and text, unless the program declares a name of its own that they do.
++    for name in ["integers.gh", "text.gh"] {
++        let file = format!("{dir}/library/gaucho/{name}");
++        let contents = read_text(&file)?;
++        if gaucho::check::library_wanted(&contents, &text) {
++            files.push((file, contents, true));
++        }
++    }
++    let first = files.len() as u16;
++    let (read, refused) = match gaucho::syntax::modules::load(path, text, first, |p| read_text(p)) {
++        Ok(read) => (read, None),
++        Err((r, read)) => (read, Some(r)),
++    };
++    files.extend(read.into_iter().map(|(name, text)| (name, text, false)));
++    match refused {
++        Some(r) => Err(refusal(files, Some(r.at), &r.message)),
++        None => Ok(files),
++    }
++}
+diff -ruN a/rattle/compiler/cli/src/lib.rt b/rattle/compiler/cli/src/lib.rt
+--- a/rattle/compiler/cli/src/lib.rt
++++ b/rattle/compiler/cli/src/lib.rt
+@@ -16,6 +16,7 @@
+ pub mod arguments;
+ pub mod disk;
+ pub mod exports;
++pub mod gaucho;
+ pub mod header;
+ pub mod messages;
+ pub mod mir_file;
+--- a/rattle/compiler/driver/BUILD.bazel
++++ b/rattle/compiler/driver/BUILD.bazel
+@@ -30,4 +30,5 @@
+         "//compiler/encoding",
+         "//compiler/engine",
++        "//compiler/gaucho",
+         "//compiler/interpreter",
+         "//compiler/known",
+--- a/rattle/compiler/cli/src/arguments.rt
++++ b/rattle/compiler/cli/src/arguments.rt
+@@ -501,4 +501,5 @@
+     fn may_read(&self, path: &str) -> bool {
+         path.ends_with(".rt")
++            || path.ends_with(".gh")
+             || (path.ends_with(".rs") && !matches!(self.step, Step::Shims))
+             || path.ends_with(".antt")
+--- a/rattle/compiler/driver/src/modules.rt
++++ b/rattle/compiler/driver/src/modules.rt
+@@ -9,4 +9,5 @@
+ //! puts the name or a `#[path]` in place, the expansion asks for the file, and the crate is loaded again.
+ 
++mod adapter;
+ mod again;
+ mod asked;
+@@ -429,5 +430,9 @@
+         for it in &mut self.modules {
+             if it.id() == module {
+-                it.contents = Contents::parse(source, it.extension(), &configuration);
++                it.contents = if it.path().ends_with(".gh") {
++                    adapter::load(source)
++                } else {
++                    Contents::parse(source, it.extension(), &configuration)
++                };
+                 break;
+             }
+@@ -555,4 +560,5 @@
+     let (contents, is_new) = match old.get(&place.id) {
+         Some(old) if old.extension == extension && old.is_from(&source) => (old.clone(), false),
++        _ if place.path.as_str().ends_with(".gh") => (adapter::load(source), true),
+         _ => (Contents::parse(source, extension, configuration), true),
+     };

@@ -1,0 +1,6 @@
+-- expect: readPort uses the Config ability, which its signature does not give
+readPort : Config -> Nat
+readPort cfg = setting cfg "port"
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of readPort"

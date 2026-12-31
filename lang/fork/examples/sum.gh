@@ -1,0 +1,4 @@
+base = 40
+step = 1 + 1
+-- Two definitions used by main, one through parentheses.
+main = print (base + step)

@@ -1,0 +1,9 @@
+-- A mistake and where it is, as every pass of a compiler reports it.
+export (At(..), Diag(..), shown)
+
+data At = At Nat Nat
+data Diag = Diag At Text
+
+shown : Text -> Diag -> Text
+shown file d = match d with
+  | Diag (At line column) message -> file ++ ":" ++ showNat line ++ ":" ++ showNat column ++ ": " ++ message

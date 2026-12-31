@@ -1,0 +1,5 @@
+export (shown)
+
+shown : New_Account -> Text
+shown a = match a with
+  | New_Account.Account n why -> why ++ " " ++ showNat n

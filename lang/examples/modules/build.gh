@@ -1,0 +1,41 @@
+-- The same front end reading its source from a folder it was lent, and writing the answer to another:
+--   gaucho run lang/examples/modules/build.gh --files lang/examples/modules/sources OUTPUT
+import diag (Diag, shown)
+import syntax.lexer (lex)
+import syntax.parser (parse)
+import syntax.tree (value)
+
+answer : Text -> Text -> Text
+answer name source = match lex source with
+  | Err d -> shown name d
+  | Ok tokens -> match parse tokens with
+    | Err d -> shown name d
+    | Ok tree -> showNat (value tree)
+
+-- Says a line, then goes on with the rest of the folder.
+said : Files -> Entries -> Nat -> Text ->{Files, Console} Nat
+said files rest done line =
+  print line
+  each files rest done
+
+written : Files -> Entries -> Nat -> Text -> Text ->{Files, Console} Nat
+written files rest done name result = match writeFile files (name ++ ".out") result with
+  | Err e -> said files rest done (name ++ " could not be written")
+  | Ok u -> said files rest (done + 1) (name ++ " -> " ++ result)
+
+each : Files -> Entries -> Nat ->{Files, Console} Nat
+each files entries done = match entries with
+  | NoEntries -> done
+  | Entry name kind rest -> match readFile files Source name 100000 with
+    | Err e -> said files rest done (name ++ " could not be read")
+    | Ok source -> written files rest done name (answer name source)
+
+build : Files ->{Files, Console} Nat
+build files = match listFolder files Source "" with
+  | Err e -> 0
+  | Ok entries -> each files entries 0
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> build files) with
+  | Err e -> print "no folders were lent"
+  | Ok n -> print (showNat n ++ " files written")

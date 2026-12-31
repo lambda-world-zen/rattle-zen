@@ -1,0 +1,41 @@
+error: 3 holes to fill; a program with a hole is not built
+places.gh:12:18: ?k : Monad m => Nat -> m Nat
+  bytes      254..256
+  abilities  none
+  inside     twice
+  local      x : m Nat
+  fits  pure      exact         library  (Nat -> m Nat)
+  (the expected type still has unknowns or type parameters)
+  (no search: the expected type still has unknowns or type parameters)
+places.gh:15:10: ? : Unit
+  bytes      295..296
+  abilities  {Console}
+  inside     loud
+  local      n : Nat
+  fits  plain     needs 1 more  here     (Nat -> Unit)
+  fits  silent    needs 1 more  here     (Nat -> Unit)
+  fits  speak     needs 1 more  here     (Nat ->{Console} Unit)
+  fill  plain n
+  fill  silent n
+  fill  speak n
+  fill  print n
+  fill  plain zero
+  (searched up to cost 5: 11 found, 11 rechecked by Gaucho, 161 steps; 5 of 5 kept in place, 1 local(s) in the search)
+places.gh:18:11: ?q : Unit
+  bytes      328..330
+  abilities  none
+  inside     plain
+  local      n : Nat
+  fits  silent    needs 1 more  here     (Nat -> Unit)
+  refused loud    needs 1 more  here     needs the Console ability here
+  refused speak   needs 1 more  here     needs the Console ability here
+  fill  silent n
+  fill  silent zero
+  (searched up to cost 5: 2 found, 2 rechecked by Gaucho, 80 steps; 2 of 2 kept in place, 1 local(s) in the search)
+  --> places.gh:12:18
+   |
+12 | twice x = bind x ?k
+   |                  ^
+
+found 1 error
+exit 1

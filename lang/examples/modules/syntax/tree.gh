@@ -1,0 +1,37 @@
+-- What a sum means. A long sum is a deep tree, so each walk keeps what is left to do in a list of its own:
+-- the depth of the tree costs memory, never stack.
+export (Tree(..), value, size)
+
+data Tree = Leaf Nat | Add Tree Tree | Times Tree Tree
+
+-- What waits for the value on the left: the right side, or the left value itself.
+data Rest = Nothing | PlusTree Tree Rest | TimesTree Tree Rest | PlusNat Nat Rest | TimesNat Nat Rest
+
+down : Tree -> Rest -> Nat
+down t rest = match t with
+  | Leaf n -> up n rest
+  | Add a b -> down a (PlusTree b rest)
+  | Times a b -> down a (TimesTree b rest)
+
+up : Nat -> Rest -> Nat
+up n rest = match rest with
+  | Nothing -> n
+  | PlusTree t more -> down t (PlusNat n more)
+  | TimesTree t more -> down t (TimesNat n more)
+  | PlusNat m more -> up (m + n) more
+  | TimesNat m more -> up (m * n) more
+
+value : Tree -> Nat
+value t = down t Nothing
+
+data Trees = NoTrees | Trees Tree Trees
+
+count : Trees -> Nat -> Nat
+count ts n = match ts with
+  | NoTrees -> n
+  | Trees (Leaf m) more -> count more (n + 1)
+  | Trees (Add a b) more -> count (Trees a (Trees b more)) (n + 1)
+  | Trees (Times a b) more -> count (Trees a (Trees b more)) (n + 1)
+
+size : Tree -> Nat
+size t = count (Trees t NoTrees) 0

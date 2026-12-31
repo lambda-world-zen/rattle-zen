@@ -1,0 +1,5 @@
+-- A stray character two folders down: the refusal names that file, not the program.
+import lib.deep.stray (stray)
+
+main : Unit ->{Console} Unit
+main = print (showNat stray)

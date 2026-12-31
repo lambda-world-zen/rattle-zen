@@ -1,0 +1,6 @@
+-- expect: accept
+applyPure : (Nat -> Nat) -> Nat
+applyPure f = f 40
+
+main : Unit ->{Console} Unit
+main = print (showNat (applyPure (\x -> x + 2)))

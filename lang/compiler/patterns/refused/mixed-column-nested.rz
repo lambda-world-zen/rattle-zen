@@ -1,0 +1,11 @@
+-- expect: Dot is not a constructor of List, as the other patterns in its column are
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+f : List Nat -> Nat
+f s = match s with
+  | Cons _ Nil -> 0
+  | Dot -> 1
+  | _ -> 2
+main : Unit ->{Console} Unit
+main =
+  print 1

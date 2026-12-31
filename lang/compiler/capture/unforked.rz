@@ -1,0 +1,6 @@
+-- expect: start uses the Fork ability, which its signature does not give
+start : Unit ->{Grant} Nat
+start u = withNetwork "example.org" (\net -> await (fork (\v -> status net "example.org")))
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of start"

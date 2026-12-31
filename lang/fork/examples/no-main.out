@@ -1,0 +1,2 @@
+error: a program needs main : Unit ->{Console} Unit
+exit 1

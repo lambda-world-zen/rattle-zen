@@ -1,0 +1,6 @@
+-- expect: open uses the Grant ability, which its signature does not give
+open : Unit -> Nat
+open u = withNetwork "example.org" (\net -> status net "example.org")
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of open"

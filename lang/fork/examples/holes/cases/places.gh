@@ -1,0 +1,24 @@
+-- Holes beside locals, a class constraint and an ability; a ? in a comment or a text is no hole.
+zero : Nat
+zero = 0
+
+silent : Nat -> Unit
+silent n = ()
+
+speak : Nat ->{Console} Unit
+speak n = print n
+
+twice : Monad m => m Nat -> m Nat
+twice x = bind x ?k
+
+loud : Nat ->{Console} Unit
+loud n = ?
+
+plain : Nat -> Unit
+plain n = ?q
+
+quiet : Text
+quiet = "is this a hole?"
+
+main : Unit ->{Console} Unit
+main = print quiet

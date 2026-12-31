@@ -1,0 +1,5 @@
+-- Half of a number, with the step still to write.
+export (half)
+
+half : Nat -> Nat
+half n = ?step

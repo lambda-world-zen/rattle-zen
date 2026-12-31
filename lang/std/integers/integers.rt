@@ -1,0 +1,101 @@
+// Gaucho's fixed-width numbers, natively: U8, U32, U64 and I64 are u8, u32, u64 and i64.
+// Nothing wraps, truncates or stops the program without saying so: an operation that can fail returns
+// Result, and the ones that wrap have it in their name. Lowered programs that use a fixed-width
+// type carry this file. A primitive of integers.gh is the function of the same name here: u8CheckedAdd is
+// <u8 as Fixed>::checked_add. The conversions are convert: u8ToI64 is convert::<u8, i64>, u8ToNat is
+// convert::<u8, u64> and u8FromNat is convert::<u64, u8>.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NumberError { Overflow, DivideByZero, ShiftTooLarge, OutOfRange }
+
+pub trait Fixed: Copy + Ord {
+    const WIDTH: u64;
+    fn checked_add(a: Self, b: Self) -> Result<Self, NumberError>;
+    fn checked_sub(a: Self, b: Self) -> Result<Self, NumberError>;
+    fn checked_mul(a: Self, b: Self) -> Result<Self, NumberError>;
+    fn wrapping_add(a: Self, b: Self) -> Self;
+    fn wrapping_sub(a: Self, b: Self) -> Self;
+    fn wrapping_mul(a: Self, b: Self) -> Self;
+    /// Rounds toward zero. The smallest I64 divided by -1 does not fit: Overflow.
+    fn divide(a: Self, b: Self) -> Result<Self, NumberError>;
+    /// Takes the sign of `a`. The smallest I64 and -1 leave 0.
+    fn remainder(a: Self, b: Self) -> Result<Self, NumberError>;
+    fn bit_and(a: Self, b: Self) -> Self;
+    fn bit_or(a: Self, b: Self) -> Self;
+    fn bit_xor(a: Self, b: Self) -> Self;
+    fn less(a: Self, b: Self) -> bool;
+    fn same(a: Self, b: Self) -> bool;
+    /// Bits that leave are dropped. The amount is a Nat, so no large amount is cut down to a small one.
+    fn shift_left(a: Self, amount: u64) -> Result<Self, NumberError>;
+    /// Keeps the sign of an I64.
+    fn shift_right(a: Self, amount: u64) -> Result<Self, NumberError>;
+    /// Every value of every type here fits in an i128: conversions go through it.
+    fn widen(a: Self) -> i128;
+    fn narrow(wide: i128) -> Result<Self, NumberError>;
+    fn show_fixed(a: Self) -> String;
+}
+
+/// The same number in another type, or OutOfRange. Nat is u64 underneath, so to and from Nat are this too.
+pub fn convert<A: Fixed, B: Fixed>(a: A) -> Result<B, NumberError> { B::narrow(A::widen(a)) }
+
+macro_rules! fixed {
+    ($T:ident, $bits:literal) => {
+        impl Fixed for $T {
+            const WIDTH: u64 = $bits;
+            #[inline]
+            fn checked_add(a: $T, b: $T) -> Result<$T, NumberError> { a.checked_add(b).ok_or(NumberError::Overflow) }
+            #[inline]
+            fn checked_sub(a: $T, b: $T) -> Result<$T, NumberError> { a.checked_sub(b).ok_or(NumberError::Overflow) }
+            #[inline]
+            fn checked_mul(a: $T, b: $T) -> Result<$T, NumberError> { a.checked_mul(b).ok_or(NumberError::Overflow) }
+            #[inline]
+            fn wrapping_add(a: $T, b: $T) -> $T { a.wrapping_add(b) }
+            #[inline]
+            fn wrapping_sub(a: $T, b: $T) -> $T { a.wrapping_sub(b) }
+            #[inline]
+            fn wrapping_mul(a: $T, b: $T) -> $T { a.wrapping_mul(b) }
+            #[inline]
+            fn divide(a: $T, b: $T) -> Result<$T, NumberError> {
+                if b == 0 { return Err(NumberError::DivideByZero); }
+                a.checked_div(b).ok_or(NumberError::Overflow)
+            }
+            #[inline]
+            fn remainder(a: $T, b: $T) -> Result<$T, NumberError> {
+                if b == 0 { return Err(NumberError::DivideByZero); }
+                Ok(a.wrapping_rem(b))
+            }
+            #[inline]
+            fn bit_and(a: $T, b: $T) -> $T { a & b }
+            #[inline]
+            fn bit_or(a: $T, b: $T) -> $T { a | b }
+            #[inline]
+            fn bit_xor(a: $T, b: $T) -> $T { a ^ b }
+            #[inline]
+            fn less(a: $T, b: $T) -> bool { a < b }
+            #[inline]
+            fn same(a: $T, b: $T) -> bool { a == b }
+            #[inline]
+            fn shift_left(a: $T, amount: u64) -> Result<$T, NumberError> {
+                if amount >= Self::WIDTH { return Err(NumberError::ShiftTooLarge); }
+                Ok(a << (amount as u32))
+            }
+            #[inline]
+            fn shift_right(a: $T, amount: u64) -> Result<$T, NumberError> {
+                if amount >= Self::WIDTH { return Err(NumberError::ShiftTooLarge); }
+                Ok(a >> (amount as u32))
+            }
+            #[inline]
+            fn widen(a: $T) -> i128 { a as i128 }
+            #[inline]
+            fn narrow(wide: i128) -> Result<$T, NumberError> {
+                if wide < ($T::MIN as i128) || wide > ($T::MAX as i128) { return Err(NumberError::OutOfRange); }
+                Ok(wide as $T)
+            }
+            fn show_fixed(a: $T) -> String { a.to_string() }
+        }
+    };
+}
+fixed!(u8, 8);
+fixed!(u32, 32);
+fixed!(u64, 64);
+fixed!(i64, 64);

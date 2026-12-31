@@ -1,0 +1,9 @@
+-- expect: a is named twice in one pattern
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : Pair Nat Nat -> Nat
+f (Pair a a) = a
+main : Unit ->{Console} Unit
+main =
+  print 1

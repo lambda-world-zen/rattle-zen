@@ -1,0 +1,9 @@
+-- expect: this function does not cover Nil
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : List Nat -> Nat
+f = \(Cons x _) -> x
+main : Unit ->{Console} Unit
+main =
+  print 1

@@ -1,0 +1,14 @@
+-- Fetch a number, show it as text, save it. The chain is left as a hole for the editor to fill.
+fetch : Effect Text Nat
+fetch = pure 42
+
+save : Text -> Effect Text Unit
+save t = pure ()
+
+step : Effect Text Unit
+step = ?h
+
+main : Unit ->{Console} Unit
+main = match run step with
+  | Err e -> print e
+  | Ok u -> print "saved"

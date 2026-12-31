@@ -1,0 +1,17 @@
+-- Two functions that call each other last, in a program that goes through class dictionaries.
+left : Monad f => f Nat -> Nat -> Nat -> f Nat
+left base k n = if k < 1 then map (\x -> x + n) base else right base (k - 1) (n + 1)
+
+right : Monad f => f Nat -> Nat -> Nat -> f Nat
+right base k n = if k < 1 then base else left base (k - 1) (n + 2)
+
+shown : Option Nat -> Text
+shown o = match o with
+  | None -> "none"
+  | Some n -> showNat n
+
+main : Unit ->{Console} Unit
+main =
+  print (shown (left (Some 5) 0 1))
+  print (shown (left (Some 5) 4 1))
+  print (shown (left (Some 5) 20000000 1))

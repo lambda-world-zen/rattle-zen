@@ -1,0 +1,308 @@
+-- The typed core of Rattle Zen after specialisation (lang/compiler/core/ir.py, the forms lower.py takes), in the
+-- prover's own terms: its types, its terms, its values and how a term is evaluated. The theorems are in proofs/.
+-- `vnull` is a value no typing rule gives: a bare zero address, the null of other languages. It is here so that
+-- "no evaluation yields null" is a statement with content, and so a false primitive that returns it can be shown.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, ℕ, Bool, true, false, List, [], ◌∷◌, ◌≡◌, ◌+◌, ◌*◌, eqb, leb, Option, None, Some
+
+-- Types. After specialisation every data type is a monomorphic declaration, named by its index in `Decls`.
+pub data Ty : Type 0 where
+  tnat : Ty
+  ttext : Ty
+  tbool : Ty
+  tunit : Ty
+  tfn : Ty → Ty → Ty
+  tdat : ℕ → Ty
+
+-- For each data type, its constructors in order, and for each constructor the types of its fields.
+abbrev pub Decls : Type 0
+Decls = List (List (List Ty))
+
+-- The closed list of operations the back end supplies (ir.PRIMS). Text is kept abstract: a number stands for it.
+pub data Op : Type 0 where
+  addNat : Op
+  subNat : Op
+  mulNat : Op
+  ltNat : Op
+  joinText : Op
+  showNat : Op
+  eqNat : Op
+  eqText : Op
+  eqBool : Op
+  eqUnit : Op
+  printNat : Op
+  printText : Op
+  printBool : Op
+
+abbrev pub opArgs : Op → List Ty
+opArgs addNat = tnat ∷ tnat ∷ []
+opArgs subNat = tnat ∷ tnat ∷ []
+opArgs mulNat = tnat ∷ tnat ∷ []
+opArgs ltNat = tnat ∷ tnat ∷ []
+opArgs joinText = ttext ∷ ttext ∷ []
+opArgs showNat = tnat ∷ []
+opArgs eqNat = tnat ∷ tnat ∷ []
+opArgs eqText = ttext ∷ ttext ∷ []
+opArgs eqBool = tbool ∷ tbool ∷ []
+opArgs eqUnit = tunit ∷ tunit ∷ []
+opArgs printNat = tnat ∷ []
+opArgs printText = ttext ∷ []
+opArgs printBool = tbool ∷ []
+
+abbrev pub opRes : Op → Ty
+opRes addNat = tnat
+opRes subNat = tnat
+opRes mulNat = tnat
+opRes ltNat = tbool
+opRes joinText = ttext
+opRes showNat = ttext
+opRes eqNat = tbool
+opRes eqText = tbool
+opRes eqBool = tbool
+opRes eqUnit = tbool
+opRes printNat = tunit
+opRes printText = tunit
+opRes printBool = tunit
+
+-- Terms, with variables as positions in the environment (0 is the nearest binder). `case` has one entry per
+-- constructor, in order: an arm, whose body sees the constructor's fields, or `skip`, which uses the default arm;
+-- the default sees the whole value. Bool is not a data type, so a match on it is `tif s a b`: a when s is true. There is no other form: no null, no cast, no pointer, no foreign call.
+mutual
+  pub data Tm : Type 0 where
+    var : ℕ → Tm
+    glob : ℕ → Tm
+    lit : ℕ → Tm
+    text : ℕ → Tm
+    unit : Tm
+    yes : Tm
+    no : Tm
+    lam : Ty → Tm → Tm
+    app : Tm → Tm → Tm
+    tlet : Tm → Tm → Tm
+    make : ℕ → ℕ → Tms → Tm
+    tcase : Tm → Arms → Tm
+    tif : Tm → Tm → Tm → Tm
+    prim : Op → Tms → Tm
+
+  pub data Tms : Type 0 where
+    tnil : Tms
+    tcons : Tm → Tms → Tms
+
+  -- The entries end with `anil`, or with `adflt b`: the default arm, for the entries that `skip`.
+  pub data Arms : Type 0 where
+    anil : Arms
+    adflt : Tm → Arms
+    arm : Tm → Arms → Arms
+    skip : Arms → Arms
+
+abbrev pub dfltOf : Arms → Option Tm
+dfltOf anil = None
+dfltOf (adflt b) = Some b
+dfltOf (arm b rest) = dfltOf rest
+dfltOf (skip rest) = dfltOf rest
+
+abbrev pub isSome : {A : Type 0} → Option A → Bool
+isSome None = false
+isSome (Some a) = true
+
+abbrev pub nth : {A : Type 0} → List A → ℕ → Option A
+nth [] i = None
+nth (x ∷ rest) zero = Some x
+nth (x ∷ rest) (suc i) = nth rest i
+
+infixr 20 ◌+++◌
+abbrev pub ◌+++◌ : List Ty → List Ty → List Ty
+[] +++ ys = ys
+(x ∷ xs) +++ ys = x ∷ (xs +++ ys)
+
+-- The typing rules, one per form: `Has D S Γ e t` says e has type t where D declares the data types, S gives the
+-- type of each global and Γ the type of each variable.
+abbrev mutual
+    pub Has : Decls → List Ty → List Ty → Tm → Ty → Type 0
+    Has D S Γ (var i) t = nth Γ i ≡ Some t
+    Has D S Γ (glob g) t = nth S g ≡ Some t
+    Has D S Γ (lit k) t = t ≡ tnat
+    Has D S Γ (text k) t = t ≡ ttext
+    Has D S Γ unit t = t ≡ tunit
+    Has D S Γ yes t = t ≡ tbool
+    Has D S Γ no t = t ≡ tbool
+    Has D S Γ (lam a b) t = (r : Ty) × (t ≡ tfn a r) × Has D S (a ∷ Γ) b r
+    Has D S Γ (app f x) t = (a : Ty) × Has D S Γ f (tfn a t) × Has D S Γ x a
+    Has D S Γ (tlet x b) t = (a : Ty) × Has D S Γ x a × Has D S (a ∷ Γ) b t
+    Has D S Γ (make d c fs) t =
+        (t ≡ tdat d) × (cs : List (List Ty)) × (nth D d ≡ Some cs) × (fts : List Ty) × (nth cs c ≡ Some fts)
+          × HasAll D S Γ fs fts
+    Has D S Γ (tcase s arms) t =
+        (d : ℕ) × Has D S Γ s (tdat d) × (cs : List (List Ty)) × (nth D d ≡ Some cs) × ArmsOk D S Γ d cs arms t
+    Has D S Γ (tif s a b) t = Has D S Γ s tbool × Has D S Γ a t × Has D S Γ b t
+    Has D S Γ (prim o xs) t = (t ≡ opRes o) × HasAll D S Γ xs (opArgs o)
+
+    pub HasAll : Decls → List Ty → List Ty → Tms → List Ty → Type 0
+    HasAll D S Γ tnil [] = ⊤
+    HasAll D S Γ (tcons e es) (t ∷ ts) = Has D S Γ e t × HasAll D S Γ es ts
+    HasAll D S Γ _ _ = ⊥
+
+    -- Exactly one entry per constructor: a match can't miss a case. A skipped one needs a default arm.
+    pub ArmsOk : Decls → List Ty → List Ty → ℕ → List (List Ty) → Arms → Ty → Type 0
+    ArmsOk D S Γ d [] anil t = ⊤
+    ArmsOk D S Γ d [] (adflt b) t = Has D S (tdat d ∷ Γ) b t
+    ArmsOk D S Γ d (fts ∷ cs) (arm b rest) t = Has D S (fts +++ Γ) b t × ArmsOk D S Γ d cs rest t
+    ArmsOk D S Γ d (fts ∷ cs) (skip rest) t = (isSome (dfltOf rest) ≡ true) × ArmsOk D S Γ d cs rest t
+    ArmsOk D S Γ d _ _ t = ⊥
+
+-- Values. `vclos` is a function with the environment it was made in.
+mutual
+  pub data V : Type 0 where
+    vnat : ℕ → V
+    vtext : ℕ → V
+    vbool : Bool → V
+    vunit : V
+    vcon : ℕ → Vs → V
+    vclos : Vs → Tm → V
+    vnull : V
+
+  pub data Vs : Type 0 where
+    vnil : Vs
+    vcons : V → Vs → Vs
+
+-- What a value of each type is. Nothing is typed `vnull`.
+abbrev mutual
+    pub Typed : Decls → List Ty → V → Ty → Type 0
+    Typed D S (vnat n) tnat = ⊤
+    Typed D S (vtext n) ttext = ⊤
+    Typed D S (vbool b) tbool = ⊤
+    Typed D S vunit tunit = ⊤
+    Typed D S (vcon c fs) (tdat d) =
+        (cs : List (List Ty)) × (nth D d ≡ Some cs) × (fts : List Ty) × (nth cs c ≡ Some fts) × TypedAll D S fs fts
+    Typed D S (vclos ρ b) (tfn a r) = (Γ : List Ty) × TypedAll D S ρ Γ × Has D S (a ∷ Γ) b r
+    Typed D S _ _ = ⊥
+
+    pub TypedAll : Decls → List Ty → Vs → List Ty → Type 0
+    TypedAll D S vnil [] = ⊤
+    TypedAll D S (vcons v vs) (t ∷ ts) = Typed D S v t × TypedAll D S vs ts
+    TypedAll D S _ _ = ⊥
+
+-- Evaluation, with fuel so that every program, recursive or not, has a meaning: `None` means it ran out.
+abbrev pub bind : {A B : Type 0} → Option A → (A → Option B) → Option B
+bind None k = None
+bind (Some a) k = k a
+
+abbrev pub vnth : Vs → ℕ → Option V
+vnth vnil i = None
+vnth (vcons v rest) zero = Some v
+vnth (vcons v rest) (suc i) = vnth rest i
+
+abbrev pub tnth : Tms → ℕ → Option Tm
+tnth tnil i = None
+tnth (tcons e rest) zero = Some e
+tnth (tcons e rest) (suc i) = tnth rest i
+
+infixr 20 ◌⧺◌
+abbrev pub ◌⧺◌ : Vs → Vs → Vs
+vnil ⧺ ys = ys
+(vcons x xs) ⧺ ys = vcons x (xs ⧺ ys)
+
+abbrev pub nat2 : (ℕ → ℕ → V) → Vs → Option V
+nat2 f (vcons (vnat a) (vcons (vnat b) vnil)) = Some (f a b)
+nat2 f _ = None
+
+abbrev pub text2 : (ℕ → ℕ → V) → Vs → Option V
+text2 f (vcons (vtext a) (vcons (vtext b) vnil)) = Some (f a b)
+text2 f _ = None
+
+abbrev pub bool2 : (Bool → Bool → V) → Vs → Option V
+bool2 f (vcons (vbool a) (vcons (vbool b) vnil)) = Some (f a b)
+bool2 f _ = None
+
+abbrev pub unit2 : V → Vs → Option V
+unit2 v (vcons vunit (vcons vunit vnil)) = Some v
+unit2 v _ = None
+
+abbrev pub nat1 : (ℕ → V) → Vs → Option V
+nat1 f (vcons (vnat a) vnil) = Some (f a)
+nat1 f _ = None
+
+abbrev pub text1 : (ℕ → V) → Vs → Option V
+text1 f (vcons (vtext a) vnil) = Some (f a)
+text1 f _ = None
+
+abbrev pub bool1 : (Bool → V) → Vs → Option V
+bool1 f (vcons (vbool a) vnil) = Some (f a)
+bool1 f _ = None
+
+abbrev pub monus : ℕ → ℕ → ℕ
+monus a zero = a
+monus zero (suc b) = 0
+monus (suc a) (suc b) = monus a b
+
+abbrev pub beq : Bool → Bool → Bool
+beq true true = true
+beq false false = true
+beq _ _ = false
+
+-- What each operation gives. Text is abstract, so joining and showing are any function that gives text.
+abbrev pub apply : Op → Vs → Option V
+apply addNat vs = nat2 (λ a b. vnat (a + b)) vs
+apply subNat vs = nat2 (λ a b. vnat (monus a b)) vs
+apply mulNat vs = nat2 (λ a b. vnat (a * b)) vs
+apply ltNat vs = nat2 (λ a b. vbool (leb (suc a) b)) vs
+apply joinText vs = text2 (λ a b. vtext (a + b)) vs
+apply showNat vs = nat1 (λ a. vtext a) vs
+apply eqNat vs = nat2 (λ a b. vbool (eqb a b)) vs
+apply eqText vs = text2 (λ a b. vbool (eqb a b)) vs
+apply eqBool vs = bool2 (λ a b. vbool (beq a b)) vs
+apply eqUnit vs = unit2 (vbool true) vs
+apply printNat vs = nat1 (λ a. vunit) vs
+apply printText vs = text1 (λ a. vunit) vs
+apply printBool vs = bool1 (λ a. vunit) vs
+
+-- Which body a match runs for constructor c, and in what environment.
+abbrev pub select : Arms → ℕ → Vs → V → Vs → Option (Vs × Tm)
+select anil c fs w ρ = None
+select (adflt b) c fs w ρ = None
+select (arm b rest) zero fs w ρ = Some (fs ⧺ ρ, b)
+select (skip rest) zero fs w ρ = bind (dfltOf rest) (λ b. Some (vcons w ρ, b))
+select (arm b rest) (suc c) fs w ρ = select rest c fs w ρ
+select (skip rest) (suc c) fs w ρ = select rest c fs w ρ
+
+abbrev pub branch : Arms → V → Vs → Option (Vs × Tm)
+branch arms (vcon c fs) ρ = select arms c fs (vcon c fs) ρ
+branch arms _ ρ = None
+
+-- Which side an if runs: the first for true, the second for false; nothing for a value that is not a Bool.
+abbrev pub pick : V → Tm → Tm → Option Tm
+pick (vbool true) a b = Some a
+pick (vbool false) a b = Some b
+pick _ a b = None
+
+abbrev pub clos : V → Option (Vs × Tm)
+clos (vclos ρ b) = Some (ρ, b)
+clos _ = None
+
+abbrev mutual
+    pub eval : ℕ → Tms → Vs → Tm → Option V
+    eval zero P ρ e = None
+    eval (suc n) P ρ (var i) = vnth ρ i
+    eval (suc n) P ρ (glob g) = bind (tnth P g) (λ b. eval n P vnil b)
+    eval (suc n) P ρ (lit k) = Some (vnat k)
+    eval (suc n) P ρ (text k) = Some (vtext k)
+    eval (suc n) P ρ unit = Some vunit
+    eval (suc n) P ρ yes = Some (vbool true)
+    eval (suc n) P ρ no = Some (vbool false)
+    eval (suc n) P ρ (lam a b) = Some (vclos ρ b)
+    eval (suc n) P ρ (app f x) = bind (eval n P ρ f) (λ fv. bind (eval n P ρ x) (λ xv. bind (clos fv) (λ cb. eval n P (vcons xv cb.0) cb.1)))
+    eval (suc n) P ρ (tlet x b) = bind (eval n P ρ x) (λ xv. eval n P (vcons xv ρ) b)
+    eval (suc n) P ρ (make d c fs) = bind (evalAll n P ρ fs) (λ vs. Some (vcon c vs))
+    eval (suc n) P ρ (tcase s arms) = bind (eval n P ρ s) (λ w. bind (branch arms w ρ) (λ eb. eval n P eb.0 eb.1))
+    eval (suc n) P ρ (tif s a b) = bind (eval n P ρ s) (λ w. bind (pick w a b) (λ e. eval n P ρ e))
+    eval (suc n) P ρ (prim o xs) = bind (evalAll n P ρ xs) (apply o)
+
+    pub evalAll : ℕ → Tms → Vs → Tms → Option Vs
+    evalAll zero P ρ tnil = Some vnil
+    evalAll zero P ρ (tcons e es) = None
+    evalAll (suc n) P ρ tnil = Some vnil
+    evalAll (suc n) P ρ (tcons e es) = bind (eval n P ρ e) (λ v. bind (evalAll n P ρ es) (λ vs. Some (vcons v vs)))
+
+-- A well-typed program: every global's body is closed and has the global's type.
+abbrev pub ProgOk : Decls → List Ty → Tms → Type 0
+ProgOk D S P = (g : ℕ) (b : Tm) (t : Ty) → tnth P g ≡ Some b → nth S g ≡ Some t → Has D S [] b t

@@ -1,0 +1,6 @@
+-- expect: accept
+start : Unit ->{Grant, Fork} Nat
+start u = withNetwork "example.org" (\net -> await (fork (\v -> status net "example.org")))
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of start"

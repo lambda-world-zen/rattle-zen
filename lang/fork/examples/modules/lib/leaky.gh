@@ -1,0 +1,3 @@
+export (leaked)
+leaked : Nat -> Nat
+leaked n = helper n

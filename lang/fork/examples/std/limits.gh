@@ -1,0 +1,33 @@
+-- Fixed-width numbers, bytes and text from the standard library the compiler supplies: each
+-- failure (overflow, a zero divisor, a shift too far, a number out of range, bytes that are not UTF-8, a slice
+-- past the end) is an answer the program must handle, never a wrong value.
+
+said : Result NumberError U8 -> Text
+said r = match r with
+  | Ok n -> "Ok " ++ showFixed n
+  | Err Overflow -> "Err Overflow"
+  | Err DivideByZero -> "Err DivideByZero"
+  | Err ShiftTooLarge -> "Err ShiftTooLarge"
+  | Err OutOfRange -> "Err OutOfRange"
+
+u8 : Nat -> U8
+u8 k = match fromNat k with
+  | Ok v -> v
+  | Err e -> u8 0
+
+decoded : Bytes -> Text
+decoded b = match textFromBytes b with
+  | Ok t -> "text " ++ t
+  | Err (InvalidUtf8 i) -> "invalid UTF-8 at byte " ++ showNat i
+  | Err (InvalidCodePoint i) -> "invalid code point at " ++ showNat i
+
+piece : Option Text -> Text
+piece p = match p with
+  | Some t -> "slice " ++ t
+  | None -> "no slice"
+
+limits : Unit ->{Console} Unit
+limits u = let a = print ("200 + 55 = " ++ said (checkedAdd (u8 200) (u8 55))) in let b = print ("200 + 56 = " ++ said (checkedAdd (u8 200) (u8 56))) in let c = print ("200 * 2 wrapping = " ++ showFixed (wrappingMul (u8 200) (u8 2))) in let d = print ("7 / 0 = " ++ said (divide (u8 7) (u8 0))) in let e = print ("1 << 8 = " ++ said (shiftLeft (u8 1) 8)) in let f = print ("256 as U8 = " ++ said (u8FromNat 256)) in let g = print (decoded (textBytes "añ")) in let h = print (decoded (bytesConcat (textBytes "a") (bytesOne (u8 255)))) in let i = print (piece (textSlice "añb" 0 2)) in print (piece (textSlice "añb" 0 1))
+
+main : Unit ->{Console} Unit
+main = limits ()

@@ -1,0 +1,9 @@
+-- Work another Mac runs as a fiber: it holds two things while it waits, and gives each back exactly once,
+-- inner before outer, however it ends. It is handed the receiver's log; it can't print or reach anything else.
+--   gaucho-remote call HOME ADDRESS PEER held.gh held 100 21    answers 42
+
+hold : (Text -> Io Unit) -> Text -> Io Nat -> Io Nat
+hold note name work = andThen (note (name ++ " acquired")) (ioGuarantee work (note (name ++ " released")))
+
+held : (Text -> Io Unit) -> Nat -> Nat -> Io Nat
+held note ms n = hold note "outer" (hold note "inner" (andThen (ioSleep ms) (ioPure (n * 2))))

@@ -1,0 +1,6 @@
+-- expect: refused: expected Text, found Option Text
+-- A text slice, which may fall inside a character, used as plain Text.
+f : Text -> Text
+f t = textConcat (textSlice t 0 1) t
+main : Unit ->{Console} Unit
+main = print "x"

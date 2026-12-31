@@ -1,0 +1,3 @@
+wrong : Nat
+wrong = "oops"
+main = print 42

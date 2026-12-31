@@ -1,0 +1,9 @@
+//! No null in Rattle Zen's typed core: a well-typed program only ever evaluates to a value of its type, and no type
+//! has null. specs/Lib.antt models the core after specialisation; proofs/Preservation.antt proves it.
+#![total]
+#![targets("x86_64-linux")]
+
+/// Nothing runs here: the crate exists so that Rattle's prover has something to attach the theorems to.
+pub fn laws() -> bool {
+    true
+}

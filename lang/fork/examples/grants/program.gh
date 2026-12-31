@@ -1,0 +1,14 @@
+-- Runs the one program it was lent:  gaucho run program.gh --program /bin/echo
+ended : Result HostError Finished -> Text
+ended r = match r with
+  | Ok (Finished code out err) -> showNat code ++ ": " ++ out
+  | Err NotGranted -> "no program was lent"
+  | Err e -> "it did not finish"
+
+hello : Process ->{Process} Text
+hello p = ended (runProgram p (Argument "hello" (Argument "there" NoArguments)) 5000 1000)
+
+main : Unit ->{Grant, Console} Unit
+main = match withProcess (\p -> hello p) with
+  | Err e -> print "no program was lent"
+  | Ok line -> print line

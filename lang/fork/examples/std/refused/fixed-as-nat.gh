@@ -1,0 +1,6 @@
+-- expect: refused: +: expected Nat, found U8
+-- A U8 used as a Nat.
+f : U8 -> Nat
+f a = a + 1
+main : Unit ->{Console} Unit
+main = print "x"

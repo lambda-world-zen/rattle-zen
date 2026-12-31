@@ -1,0 +1,12 @@
+-- Holes in a program of several files: fills use the names each file imported, never one it did not.
+import parts.box (Box, box, open as opened, spare as extra)
+import parts.shelf (first)
+
+mod1_seven : Nat
+mod1_seven = 7
+
+label : Box -> Text
+label b = ?label
+
+main : Unit ->{Console} Unit
+main = print (opened ?b)

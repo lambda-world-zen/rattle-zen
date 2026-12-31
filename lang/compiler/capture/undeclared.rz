@@ -1,0 +1,6 @@
+-- expect: ask uses the Network ability, which its signature does not give
+ask : Network -> Nat
+ask net = status net "example.org"
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of ask"

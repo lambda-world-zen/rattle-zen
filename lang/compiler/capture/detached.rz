@@ -1,0 +1,6 @@
+-- expect: forked fiber captures Network and may outlive its withNetwork grant
+start : Unit ->{Grant, Fork} Fiber Nat
+start u = withNetwork "example.org" (\net -> fork (\v -> status net "example.org"))
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of start"

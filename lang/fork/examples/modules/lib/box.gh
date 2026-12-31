@@ -1,0 +1,21 @@
+export (Box, box, open, Shape(..), Named(..), area)
+
+data Box = Box Nat
+data Shape = Square Nat | Oblong Nat Nat
+class Named (f : Type -> Type)
+  named : f Nat -> Text
+
+box : Nat -> Box
+box n = Box (hidden n)
+
+open : Box -> Nat
+open b = match b with
+  | Box n -> n
+
+hidden : Nat -> Nat
+hidden n = n + 1
+
+area : Shape -> Nat
+area s = match s with
+  | Square n -> n * n
+  | Oblong a b -> a * b

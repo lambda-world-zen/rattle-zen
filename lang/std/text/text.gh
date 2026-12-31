@@ -1,0 +1,56 @@
+-- Gaucho's bytes and Unicode text. Bytes are any bytes; a Text is always UTF-8, so a bad sequence is refused
+-- where bytes become text, never later. Nothing is replaced, cut to fit or read past the end.
+--
+-- Bytes, U8 and the primitives (bytesAt, textFromBytes, ...) come from the compiler, which lowers each to the
+-- function of the same name, in snake case, in text.rt beside this file.
+
+data TextError = InvalidUtf8 Nat | InvalidCodePoint Nat
+data Order = Less | Equal | Greater
+
+-- The primitives, with what they promise:
+--   bytesLength  : Bytes -> Nat
+--   bytesAt      : Bytes -> Nat -> Option U8                 None past the end
+--   bytesSlice   : Bytes -> Nat -> Nat -> Option Bytes       None unless from <= to <= length
+--   bytesConcat  : Bytes -> Bytes -> Bytes
+--   bytesCompare : Bytes -> Bytes -> Order                   byte by byte, a prefix first
+--   textFromBytes : Bytes -> Result TextError Text           InvalidUtf8 at the start of the first bad sequence
+--   textBytes    : Text -> Bytes
+--   textLength   : Text -> Nat                               in code points
+--   textByteLength : Text -> Nat
+--   textSlice    : Text -> Nat -> Nat -> Option Text         byte offsets, None inside a code point
+--   textConcat   : Text -> Text -> Text
+--   textCompare  : Text -> Text -> Order                     the order of code points
+
+-- The first byte, if there is one.
+firstByte : Bytes -> Option U8
+firstByte b = bytesAt b 0
+
+-- The last n bytes, or None when there are fewer.
+lastBytes : Bytes -> Nat -> Option Bytes
+lastBytes b n = match bytesLength b < n with
+  | True -> None
+  | False -> bytesSlice b (bytesLength b - n) (bytesLength b)
+
+-- What went wrong, in words.
+explain : TextError -> Text
+explain e = match e with
+  | InvalidUtf8 n -> textConcat "not UTF-8 from byte " (showNat n)
+  | InvalidCodePoint n -> textConcat "no character at position " (showNat n)
+
+-- Bytes as text, or the reason they are not.
+readText : Bytes -> Text
+readText b = match textFromBytes b with
+  | Ok t -> t
+  | Err e -> explain e
+
+-- The text before a byte offset, kept whole when the offset falls inside a character.
+before : Text -> Nat -> Text
+before t n = match textSlice t 0 n with
+  | Some s -> s
+  | None -> t
+
+sameText : Text -> Text -> Bool
+sameText a b = match textCompare a b with
+  | Equal -> True
+  | Less -> False
+  | Greater -> False

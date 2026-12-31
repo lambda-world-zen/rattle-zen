@@ -1,0 +1,20 @@
+1 hole to fill; a program with a hole is not built
+chain.gh:9:8: ?h : Effect Text Unit
+  bytes      176..178
+  abilities  none
+  inside     step
+  fits  save      needs 1 more  here     (Text -> Effect Text Unit)
+  fits  join      needs 1 more  library  (Effect Text (Effect Text Unit) -> Effect Text Unit)
+  fits  pure      needs 1 more  library  (Unit -> Effect Text Unit)
+  fits  raise     needs 1 more  library  (a -> Effect Text Unit)
+  fits  andThen   needs 2 more  library  (Effect Text a -> Effect Text Unit -> Effect Text Unit)
+  fits  orElse    needs 2 more  library  (Effect Text Unit -> Effect Text Unit -> Effect Text Unit)
+  fits  ap        needs 2 more  library  (Effect Text (a -> Unit) -> Effect Text a -> Effect Text Unit)
+  fits  bind      needs 2 more  library  (Effect Text a -> (a -> Effect Text Unit) -> Effect Text Unit)
+  fits  map       needs 2 more  library  ((a -> Unit) -> Effect Text a -> Effect Text Unit)
+  fits  recover   needs 2 more  library  (Effect Text Unit -> (a -> Effect Text Unit) -> Effect Text Unit)
+  fits  liftA2    needs 3 more  library  ((a -> b -> Unit) -> Effect Text a -> Effect Text b -> Effect Text Unit)
+  fill  bind (map showNat fetch) save
+  fill  bind (map showNat fetch) raise
+  (searched up to cost 5: 2 found, 4762 rechecked by Gaucho, 56713 steps; 2 of 2 kept in place, 0 local(s) in the search)
+exit 2

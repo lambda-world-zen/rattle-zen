@@ -1,0 +1,14 @@
+-- Two pinned versions of one library, side by side: old is the v1 commit, new the v2 commit.
+oldBalance : Old_Account -> Nat
+oldBalance a = match a with
+  | Old_Account.Account n -> n
+
+newBalance : New_Account -> Nat
+newBalance a = match a with
+  | New_Account.Account n _ -> n
+
+upgrade : Old_Account -> New_Account
+upgrade a = New_Account.Account (oldBalance a) "moved"
+
+main : Unit ->{Console} Unit
+main = print (showNat (newBalance (upgrade (Old_Account.Account 42))))

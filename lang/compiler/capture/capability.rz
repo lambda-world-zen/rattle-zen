@@ -1,0 +1,6 @@
+-- expect: Network capability outlives its withNetwork grant
+leak : Unit ->{Grant} Network
+leak u = withNetwork "example.org" (\net -> net)
+
+main : Unit ->{Console} Unit
+main = print "check the declaration of leak"

@@ -1,0 +1,18 @@
+data Chain = End | Link Nat Chain
+
+fib : Nat -> Nat
+fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+size : Chain -> Nat -> Nat
+size c k = match c with
+  | End -> k
+  | Link a rest -> size rest (k + a)
+
+build : Nat -> Chain -> Nat
+build n c = if n == 0 then size c 0 else build (n - 1) (Link n c)
+
+hoard : Nat -> Nat
+hoard n = build n End
+
+grow : Text -> Nat -> Text
+grow t n = if n == 0 then t else grow (t ++ t) (n - 1)

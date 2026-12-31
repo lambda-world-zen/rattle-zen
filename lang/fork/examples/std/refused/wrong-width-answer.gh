@@ -1,0 +1,6 @@
+-- expect: refused: expected U64, found U32
+-- A conversion's answer taken as another width.
+f : U8 -> Result NumberError U64
+f a = toU32 a
+main : Unit ->{Console} Unit
+main = print "x"

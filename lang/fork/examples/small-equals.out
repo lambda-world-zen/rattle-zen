@@ -1,0 +1,8 @@
+error: expected let or print
+ --> small-equals.gh:2:5
+  |
+2 | let answer 6 * 7
+  |     ^^^^^^
+
+found 1 error
+exit 1

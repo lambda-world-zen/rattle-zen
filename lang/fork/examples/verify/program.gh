@@ -1,0 +1,23 @@
+-- The program the after-pass check reads: a constrained call, a lambda capturing a parameter, a match on
+-- data and print under Console. main.rs breaks its checked form one way at a time.
+
+data Shade = Light | Dark
+
+shade : Shade -> Nat
+shade s = match s with
+  | Light -> 1
+  | Dark -> 2
+
+adder : Nat -> Nat -> Nat
+adder a = \b -> a + b
+
+lifted : Monad f => Nat -> f Nat
+lifted n = pure (adder n (shade Dark))
+
+show : Option Nat -> Text
+show x = match x with
+  | None -> "None"
+  | Some n -> "Some " ++ showNat n
+
+main : Unit ->{Console} Unit
+main u = print (show (lifted 40))

@@ -1,0 +1,4 @@
+export (a)
+import ring.b (b)
+a : Nat
+a = b

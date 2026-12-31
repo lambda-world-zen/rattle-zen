@@ -1,0 +1,6 @@
+-- expect: refused: unknown name u16FromNat
+-- No such width.
+f : Nat -> Result NumberError U8
+f a = u16FromNat a
+main : Unit ->{Console} Unit
+main = print "x"

@@ -1,0 +1,6 @@
+-- expect: accept
+applyHere : (Nat ->{Network} Nat) ->{Network} Nat
+applyHere f = f 40
+
+main : Unit ->{Console, Grant} Unit
+main = print (showNat (withNetwork "example.org" (\net -> applyHere (\x -> x + status net "example.org"))))

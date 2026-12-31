@@ -1,0 +1,20 @@
+-- expect: checked
+-- Controls: generic elements, handled slices and decodes.
+count : Map k v -> Set k -> Nat
+count m s = mapLength m + setLength s
+names : Map Nat Text
+names = mapPut (mapPut mapEmpty 1 "one") 2 "two"
+firstName : Array Nat -> Text
+firstName xs = match arrayAt xs 0 with
+  | Some k -> (match mapGet names k with
+    | Some n -> n
+    | None -> "?")
+  | None -> "none"
+decoded : Bytes -> Text
+decoded b = match bytesSlice b 0 2 with
+  | Some s -> readText s
+  | None -> before "short" 2
+bothThree : Set Nat -> Bool
+bothThree s = setHas (setBoth s (setPut setEmpty 3)) 3
+main : Unit ->{Console} Unit
+main = print "x"

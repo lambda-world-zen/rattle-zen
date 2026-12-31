@@ -1,0 +1,11 @@
+-- expect: this alternative can never match
+data List a = Nil | Cons a (List a)
+data Shape = Circle Nat | Rect Nat Nat | Dot
+data Pair a b = Pair a b
+f : Shape -> Nat
+f s = match s with
+  | Dot | Circle _ | Dot -> 0
+  | Rect _ _ -> 1
+main : Unit ->{Console} Unit
+main =
+  print 1

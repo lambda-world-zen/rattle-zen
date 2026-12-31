@@ -1,0 +1,188 @@
+// Copyright 2026 Lambda World Zen
+// SPDX-License-Identifier: Apache-2.0
+
+//! Hand the checked program to the same structured input used by expansion.
+//! No user identifier becomes a target identifier: a definition is `l<i>`, a fold's payload `p<slot>`.
+//! Each definition is bound once, in order; an expression is written where it is used, so a fold's
+//! empty branch is evaluated only when the option is absent, as in the bootstrap's lowering.
+
+use super::{Contents, syntax_errors};
+use crate::error::Error;
+use base::{SourceFile, Span};
+use gaucho::front::{Base, Checked, Op, Statement};
+use resolve::Extension;
+use std::sync::Arc;
+use syntax::{Token, TokenBuf, ParsedFile};
+
+fn put(out: &mut TokenBuf, spelling: &str) -> Option<()> {
+    let token = Token::first(spelling)?;
+    if token.spelling() != spelling {
+        return None;
+    }
+    out.push_with(&token, syntax::Origin::Source, false);
+    Some(())
+}
+
+fn words(out: &mut TokenBuf, spellings: &[&str]) -> Option<()> {
+    for spelling in spellings {
+        put(out, spelling)?;
+    }
+    Some(())
+}
+
+/// A Rust string literal holding exactly these characters.
+fn literal(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in text.chars() {
+        if c == '"' || c == '\\' {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn binary(out: &mut TokenBuf, text: &str, program: &Checked, (a, op, b): (usize, &str, usize), depth: usize) -> Option<()> {
+    put(out, "(")?;
+    expression(out, text, program, a, depth + 1)?;
+    put(out, op)?;
+    expression(out, text, program, b, depth + 1)?;
+    put(out, ")")
+}
+
+fn expression(out: &mut TokenBuf, text: &str, program: &Checked, id: usize, depth: usize) -> Option<()> {
+    if depth > 256 {
+        return None;
+    }
+    let expr = program.expressions.get(id)?;
+    match expr.op {
+        Op::Number => put(out, &format!("{}usize", text.get(expr.start..expr.end)?)),
+        Op::Text(i) => put(out, &literal(program.texts.get(i)?)),
+        Op::Local(i) => put(out, &format!("l{i}")),
+        Op::Payload(slot) => put(out, &format!("p{slot}")),
+        Op::Add(a, b) => binary(out, text, program, (a, "+", b), depth),
+        Op::Sub(a, b) => binary(out, text, program, (a, "-", b), depth),
+        Op::Mul(a, b) => binary(out, text, program, (a, "*", b), depth),
+        Op::Some(inner) => {
+            words(out, &["Some", "("])?;
+            expression(out, text, program, inner, depth + 1)?;
+            put(out, ")")
+        }
+        Op::Nothing => {
+            words(out, &["{", "let", "absent", ":", "Option", "<"])?;
+            match expr.ty.base {
+                Base::Nat => put(out, "usize")?,
+                Base::Text => words(out, &["&", "str"])?,
+            }
+            words(out, &[">", "=", "None", ";", "absent", "}"])
+        }
+        Op::Fold { option, empty, slot, present } => {
+            words(out, &["(", "match"])?;
+            expression(out, text, program, option, depth + 1)?;
+            words(out, &["{", "None", "=>"])?;
+            expression(out, text, program, empty, depth + 1)?;
+            words(out, &[",", "Some", "("])?;
+            put(out, &format!("p{slot}"))?;
+            words(out, &[")", "=>"])?;
+            expression(out, text, program, present, depth + 1)?;
+            words(out, &[",", "}", ")"])
+        }
+    }
+}
+
+fn lower(text: &str, program: &Checked) -> Option<ParsedFile> {
+    let mut out = TokenBuf::new();
+    words(&mut out, &["#", "!", "[", "dialect", "(", "Rust", ")", "]",
+                      "#", "!", "[", "targets", "(", "\"x86_64-linux\"", ")", "]",
+                      "fn", "main", "(", ")", "{"])?;
+    let mut defined = 0;
+    for statement in &program.body {
+        match statement {
+            Statement::Let(i, id) => {
+                if *i != defined { return None; }
+                put(&mut out, "let")?;
+                put(&mut out, &format!("l{i}"))?;
+                put(&mut out, "=")?;
+                expression(&mut out, text, program, *id, 0)?;
+                put(&mut out, ";")?;
+                defined += 1;
+            }
+            Statement::Print(id) => {
+                words(&mut out, &["println", "!", "(", "\"{}\"", ","])?;
+                expression(&mut out, text, program, *id, 0)?;
+                words(&mut out, &[")", ";"])?;
+            }
+        }
+    }
+    put(&mut out, "}")?;
+    syntax::parse_expansion(out).ok()
+}
+
+/// The line without its comment: `--` outside a text or character literal, as lang/rz reads it.
+fn uncommented(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (quote, bytes[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), b) if b == q => quote = None,
+            (None, b'"') | (None, b'\'') => quote = Some(bytes[i]),
+            (None, b'-') if bytes.get(i + 1) == Some(&b'-') => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Only classify failures. Both signed and unsigned programs can lower when front accepts them.
+fn first_subset(text: &str) -> bool {
+    let (mut signed, mut defined) = (false, false);
+    for line in text.split(|c| c == '\n' || c == '\r') {
+        let line = uncommented(line).trim();
+        let rest = line.strip_prefix("main").map(str::trim_start);
+        signed |= rest.is_some_and(|r| r.starts_with(':'));
+        defined |= rest.is_some_and(|r| r.starts_with('=') && !r.starts_with("=="));
+        if line.starts_with('|') || matches!(line.split_whitespace().next(), Some("data" | "class" | "instance")) {
+            return false;
+        }
+        if let Some(colon) = line.find(':') {
+            let name = line[..colon].trim();
+            if name != "main" && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'') {
+                return false;
+            }
+        }
+    }
+    // A signed main defined with `main =` is a whole program, however small its body.
+    !(signed && defined)
+}
+
+pub(super) fn load(source: SourceFile) -> Contents {
+    let text = source.as_str();
+    let result = match gaucho::front::check(text) {
+        Ok(program) => lower(text, &program)
+            .ok_or((Span::new(0, 0), String::from("native Gaucho could not lower this program"))),
+        Err(problem) if first_subset(text) => Err((Span::new(problem.start, problem.len), problem.message)),
+        Err(_) => Err((Span::new(0, 0), String::from(
+            "native Gaucho checks this program but compiles only main, let and print so far",
+        ))),
+    };
+    match result {
+        Ok(file) => Contents {
+            errors: Arc::new(syntax_errors(&file)),
+            file: Arc::new(file),
+            original: Some(Arc::new(source)),
+            extension: Extension::Rt,
+            is_left_out: false,
+        },
+        Err((span, message)) => Contents {
+            errors: Arc::new(vec![(span, Error::Types(message))]),
+            file: Arc::new(syntax::parse_expansion(TokenBuf::new()).unwrap()),
+            original: Some(Arc::new(source)),
+            extension: Extension::Rt,
+            is_left_out: false,
+        },
+    }
+}

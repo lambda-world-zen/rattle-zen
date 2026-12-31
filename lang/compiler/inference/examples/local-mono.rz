@@ -1,0 +1,7 @@
+-- A local function that uses a local (y) is not generalised: using it at two types is refused.
+pick : Nat -> Nat
+pick y =
+  let k = \x -> y
+  k 1 + k "one"
+main : Unit ->{Console} Unit
+main = print (pick 3)

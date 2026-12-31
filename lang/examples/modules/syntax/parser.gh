@@ -1,0 +1,80 @@
+-- Tokens to a tree: lines of let NAME = SUM, then a sum. Brackets nest on the stack; a long sum does not.
+export (parse)
+import diag (At(..), Diag(..))
+import syntax.token (Token(..), Placed(..), Tokens(..), spelled)
+import syntax.tree (Tree(..))
+
+data Scope = Empty | Bound Text Tree Scope
+data Parsed = Parsed Tree Tokens
+
+same : Text -> Text -> Bool
+same a b = a == b
+
+find : Text -> Scope -> Option Tree
+find name s = match s with
+  | Empty -> None
+  | Bound n t rest -> if same n name then Some t else find name rest
+
+wrong : Tokens -> Text -> Result Diag Parsed
+wrong ts wanted = match ts with
+  | Next (Placed at t) rest -> Err (Diag at ("expected " ++ wanted ++ ", found " ++ spelled t))
+  | Done -> Err (Diag (At 0 0) wanted)
+
+atom : Scope -> Tokens -> Result Diag Parsed
+atom s ts = match ts with
+  | Next (Placed at (Number n)) rest -> Ok (Parsed (Leaf n) rest)
+  | Next (Placed at (Word w)) rest -> match find w s with
+    | Some t -> Ok (Parsed t rest)
+    | None -> Err (Diag at ("unknown name " ++ w))
+  | Next (Placed at (Sign "(")) rest -> match sum s rest with
+    | Err d -> Err d
+    | Ok (Parsed t after) -> closed t after
+  | _ -> wrong ts "a number"
+
+closed : Tree -> Tokens -> Result Diag Parsed
+closed t ts = match ts with
+  | Next (Placed at (Sign ")")) rest -> Ok (Parsed t rest)
+  | _ -> wrong ts ")"
+
+product : Scope -> Tokens -> Result Diag Parsed
+product s ts = match atom s ts with
+  | Err d -> Err d
+  | Ok (Parsed t rest) -> times s t rest
+
+times : Scope -> Tree -> Tokens -> Result Diag Parsed
+times s left ts = match ts with
+  | Next (Placed at (Sign "*")) rest -> match atom s rest with
+    | Err d -> Err d
+    | Ok (Parsed t after) -> times s (Times left t) after
+  | _ -> Ok (Parsed left ts)
+
+sum : Scope -> Tokens -> Result Diag Parsed
+sum s ts = match product s ts with
+  | Err d -> Err d
+  | Ok (Parsed t rest) -> plus s t rest
+
+plus : Scope -> Tree -> Tokens -> Result Diag Parsed
+plus s left ts = match ts with
+  | Next (Placed at (Sign "+")) rest -> match product s rest with
+    | Err d -> Err d
+    | Ok (Parsed t after) -> plus s (Add left t) after
+  | _ -> Ok (Parsed left ts)
+
+program : Scope -> Tokens -> Result Diag Tree
+program s ts = match ts with
+  | Next (Placed a (Word "let")) (Next (Placed b (Word name)) (Next (Placed c (Sign "=")) rest)) -> match sum s rest with
+    | Err d -> Err d
+    | Ok (Parsed t after) -> program (Bound name t s) after
+  | _ -> match sum s ts with
+    | Err d -> Err d
+    | Ok (Parsed t after) -> ended t after
+
+ended : Tree -> Tokens -> Result Diag Tree
+ended t ts = match ts with
+  | Next (Placed at End) rest -> Ok t
+  | _ -> match wrong ts "the end" with
+    | Err d -> Err d
+    | Ok p -> Ok t
+
+parse : Tokens -> Result Diag Tree
+parse ts = program Empty ts

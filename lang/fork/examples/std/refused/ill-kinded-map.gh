@@ -1,0 +1,6 @@
+-- expect: refused: Map Nat has kind Type -> Type but is used as kind Type
+-- Map given one type where it takes two, used as a plain type.
+f : Map Nat -> Nat
+f m = 0
+main : Unit ->{Console} Unit
+main = print "x"

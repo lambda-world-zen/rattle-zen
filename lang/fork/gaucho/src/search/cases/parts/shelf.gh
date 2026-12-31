@@ -1,0 +1,6 @@
+export (first)
+import parts.box (Box as Crate, open as opened)
+
+-- The argument shares the name of the function: a local, which hides it.
+first : Crate -> Nat
+first first = ?inside

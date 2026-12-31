@@ -1,0 +1,13 @@
+export (Token(..), Placed(..), Tokens(..), spelled)
+import diag (At(..))
+
+data Token = Number Nat | Word Text | Sign Text | End
+data Placed = Placed At Token
+data Tokens = Done | Next Placed Tokens
+
+spelled : Token -> Text
+spelled t = match t with
+  | Number n -> showNat n
+  | Word w -> w
+  | Sign s -> s
+  | End -> "the end"

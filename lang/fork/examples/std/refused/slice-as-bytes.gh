@@ -1,0 +1,6 @@
+-- expect: refused: expected Bytes, found Option Bytes
+-- A byte slice, which may be None, used as plain Bytes.
+f : Bytes -> Nat
+f b = bytesLength (bytesSlice b 0 2)
+main : Unit ->{Console} Unit
+main = print "x"

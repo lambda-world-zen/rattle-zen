@@ -1,0 +1,3 @@
+import lib.box
+main : Unit ->{Console} Unit
+main = print 1

@@ -1,0 +1,8 @@
+15 from 7 nodes
+42 from 3 nodes
+b.calc:2:5: unexpected character $
+b.calc:2:1: expected ), found the end
+b.calc:1:5: expected a number, found +
+b.calc:2:5: unknown name z
+524288 from 1048575 nodes
+done.

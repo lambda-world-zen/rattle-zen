@@ -1,0 +1,9 @@
+-- A text from what is in scope.
+fetch : Effect Text Nat
+fetch = pure 7
+
+shown : Effect Text Text
+shown = ?h
+
+main : Unit ->{Console} Unit
+main = print 1

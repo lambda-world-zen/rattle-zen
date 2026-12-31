@@ -1,0 +1,7 @@
+1 hole to fill; a program with a hole is not built
+impossible.gh:8:10: ?t : Token
+  bytes      167..169
+  abilities  none
+  inside     minted
+  (no expression of this type up to cost 5: 0 found, 0 rechecked by Gaucho, 12 steps; 0 of 0 kept in place, with the numbers 0 and 1)
+exit 2

@@ -1,4 +1,4 @@
-// fibers [check|mapBind|forkJoin|cancel] [workers]: the language score's three workloads, each printing exactly
+// fibers [check|mapBind|forkJoin|cancel] [workers] [warmups]: the language score's three workloads, each printing exactly
 // what tools/lang-score.mjs expects, and the behaviour checks. Facts about the run go to stderr.
 
 const N: u64 = 100_000;
@@ -32,14 +32,10 @@ fn wait_until(c: Arc<AtomicUsize>, n: usize, then: Box<dyn FnOnce() -> Io + Send
     bind(sleep(Duration::from_millis(1)), move |_| wait_until(c, n, then))
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let mode = args.get(1).cloned().unwrap_or("check".to_string());
-    let workers: usize = args.get(2).and_then(|w| w.parse().ok()).unwrap_or(8);
+fn workload(mode: &str, workers: usize) -> Option<(String, Report)> {
     let out: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let o = out.clone();
-    let start = Instant::now();
-    let report = match mode.as_str() {
+    let report = match mode {
         "mapBind" => run(workers, move |_| map(map_bind(0, 0), move |v| { *o.lock().unwrap() = format!("{}\n", v); v })),
         "forkJoin" => run(workers, move |_| fork_all(1, Vec::new(), Arc::new(|i| pure(i)), Box::new(move |hs| {
             let n = hs.len() as u64;
@@ -56,7 +52,7 @@ fn main() {
                             move |_| { r.fetch_add(1, Ordering::SeqCst); pure(0) })
                 });
                 fork_all(1, Vec::new(), each, Box::new(move |hs| wait_until(held.clone(), N as usize, Box::new(move || {
-                    eprintln!("live fibers while all hold a lease: {}", rt.live.load(Ordering::SeqCst));
+                    eprintln!("live fibers while all hold a lease: {}", rt.live());
                     cancel_from(hs.clone(), 0, join_sum(hs, 0, 0, 0, Box::new(move |_, canceled| {
                         *o.lock().unwrap() = format!("{} {} {}\n", held.load(Ordering::SeqCst), canceled, released.load(Ordering::SeqCst));
                         pure(0)
@@ -64,9 +60,39 @@ fn main() {
                 }))))
             })
         }
-        _ => { checks(workers); return; }
+        _ => return None,
     };
-    print!("{}", out.lock().unwrap());
+    let s = out.lock().unwrap().clone();
+    Some((s, report))
+}
+
+fn quoted(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")) }
+
+// fibers TASK WORKERS            one run: the exact output on stdout, facts on stderr
+// fibers TASK WORKERS WARMUPS    as lang-bench/reference: one untimed run, WARMUPS untimed, five timed; one JSON row.
+//                                Each run starts and stops its own pool of workers inside the timed span.
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).cloned().unwrap_or("check".to_string());
+    let workers: usize = args.get(2).and_then(|w| w.parse().ok()).unwrap_or(8);
+    let warmups: Option<usize> = args.get(3).and_then(|w| w.parse().ok());
+    if let Some(warmups) = warmups {
+        let Some((first, _)) = workload(&mode, workers) else { checks(workers); return; };
+        for _ in 0..warmups { workload(&mode, workers); }
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let (out, _) = workload(&mode, workers).unwrap();
+            let ns = start.elapsed().as_nanos() as u64;
+            samples.push(format!("{{\"ns\":{},\"output\":{}}}", ns, quoted(&out)));
+        }
+        println!("{{\"impl\":\"zen\",\"task\":{},\"workers\":{},\"preflight\":{},\"warmups\":{},\"samples\":[{}]}}",
+            quoted(&mode), workers, quoted(&first), warmups, samples.join(","));
+        return;
+    }
+    let start = Instant::now();
+    let Some((out, report)) = workload(&mode, workers) else { checks(workers); return; };
+    print!("{}", out);
     eprintln!("{} on {} workers ({} OS threads with the timer): {:?}, peak live fibers {}, {:.3} s",
         mode, report.workers, report.threads, report.outcome, report.peak_live, start.elapsed().as_secs_f64());
 }

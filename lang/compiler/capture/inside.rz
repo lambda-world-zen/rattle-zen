@@ -1,0 +1,6 @@
+-- expect: accept
+readStatus : Network ->{Network} Nat
+readStatus net = status net "example.org"
+
+main : Unit ->{Console, Grant} Unit
+main = print (showNat (withNetwork "example.org" readStatus))

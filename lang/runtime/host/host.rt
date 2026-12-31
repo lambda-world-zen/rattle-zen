@@ -1,0 +1,208 @@
+// Files and one program for a Gaucho program, as two grants. Trusted code: the rules live here, not in Gaucho.
+// Every failure is a HostError; nothing here panics on what a caller passes or on what the disk holds.
+// Files:   every path is walked name by name from an open folder and no symlink is ever followed.
+// Process: a Mac Rattle program cannot start another one, so launch.c does, and this talks to it on descriptor 3.
+pub mod zhost {
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::linux;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum HostError {
+        BadPath,          // empty, absolute, or holding an empty name, ".", ".." or a zero byte
+        Link,             // a symlink stands where a file or folder was asked for
+        Missing,
+        NotAFolder,
+        NotAFile,         // a folder, pipe, socket or device
+        TooLarge,         // the file or the request is over the limit
+        Denied,
+        NoLauncher,       // the program was started without launch, or launch is gone
+        CannotStart(i32), // the fixed program did not start, with the system's error number
+        Deadline,
+        TooMuchOutput,
+        Killed(i32),      // the program died of this signal
+        System(i32),      // any other error number
+    }
+    use HostError::*;
+
+    // Linux's numbers: Rattle's library translates them on a Mac.
+    const READ: u32 = 0x8_0100; // close on exec, never a controlling terminal
+    const CREATE_NEW: u32 = 0o1 | 0o100 | 0o200;
+    const O_NONBLOCK: u32 = 0o4000; // opening a pipe must not wait for its other end
+    const O_DIRECTORY: u32 = 0o200000;
+    const O_NOFOLLOW: u32 = 0o400000;
+
+    fn failed(number: i32) -> HostError {
+        match number { 2 => Missing, 1 | 13 => Denied, 20 => NotAFolder, 21 => NotAFile, 40 => Link, n => System(n) }
+    }
+    fn io_failed(e: std::io::Error) -> HostError { failed(e.raw_os_error().unwrap_or(5)) }
+    fn answer(n: isize) -> Result<usize, HostError> { if n < 0 { Err(failed(-n as i32)) } else { Ok(n as usize) } }
+    fn number(folder: &OwnedFd) -> u32 { folder.as_raw_fd() as u32 }
+    fn ended(name: &str) -> Vec<u8> { let mut b = name.as_bytes().to_vec(); b.push(0u8); b }
+
+    fn open_at(folder: &OwnedFd, name: &str, flags: u32) -> Result<OwnedFd, HostError> {
+        let fd = answer(linux::openat(number(folder), ended(name).as_slice(), READ | flags, 0o666))?;
+        Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+    }
+
+    /// The names in a path, which are all plain.
+    fn names(path: &str) -> Result<Vec<&str>, HostError> {
+        let names: Vec<&str> = path.split('/').collect();
+        for n in names.iter() {
+            if n.is_empty() || *n == "." || *n == ".." || n.as_bytes().contains(&0u8) { return Err(BadPath); }
+        }
+        Ok(names)
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Place { Source, Output }
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Kind { File, Folder, Link, Other }
+
+    /// Reads and lists in two folders, and writes in the second.
+    pub struct Files { source: OwnedFd, output: OwnedFd }
+
+    impl Files {
+        /// Only the program's own start calls this, with folders its user named.
+        pub fn grant(source: &str, output: &str) -> Result<Files, HostError> {
+            let open = |path: &str| -> Result<OwnedFd, HostError> {
+                if path.is_empty() || path.as_bytes().contains(&0u8) { return Err(BadPath); }
+                let fd = answer(linux::openat(0xffff_ff9c, ended(path).as_slice(), READ | O_DIRECTORY, 0))?;
+                Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+            };
+            Ok(Files { source: open(source)?, output: open(output)? })
+        }
+
+        fn root(&self, place: Place) -> Result<OwnedFd, HostError> {
+            let folder = match place { Place::Source => &self.source, Place::Output => &self.output };
+            open_at(folder, ".", O_DIRECTORY)
+        }
+
+        /// The folder that holds the path's last name, and that name.
+        fn walk<'a>(&self, place: Place, path: &'a str, make: bool) -> Result<(OwnedFd, &'a str), HostError> {
+            let mut names = names(path)?;
+            let Some(last) = names.pop() else { return Err(BadPath) };
+            let mut at = self.root(place)?;
+            for name in names {
+                if make {
+                    let made = linux::mkdirat(number(&at), ended(name).as_slice(), 0o777);
+                    if made < 0 && made != -17 { return Err(failed(-made as i32)); }
+                }
+                at = open_at(&at, name, O_DIRECTORY | O_NOFOLLOW)?;
+            }
+            Ok((at, last))
+        }
+
+        /// An open file, for reading.
+        pub fn open(&self, place: Place, path: &str) -> Result<File, HostError> {
+            let (folder, name) = self.walk(place, path, false)?;
+            let file = File::from(open_at(&folder, name, O_NOFOLLOW | O_NONBLOCK)?);
+            if !file.metadata().map_err(io_failed)?.is_file() { return Err(NotAFile); }
+            Ok(file)
+        }
+
+        /// The whole file, if it has at most `most` bytes.
+        pub fn read(&self, place: Place, path: &str, most: u64) -> Result<Vec<u8>, HostError> {
+            let file = self.open(place, path)?;
+            let mut bytes = Vec::new();
+            file.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(io_failed)?;
+            if bytes.len() as u64 > most { Err(TooLarge) } else { Ok(bytes) }
+        }
+
+        /// The names in a folder, in byte order. "" is the place itself.
+        pub fn list(&self, place: Place, path: &str) -> Result<Vec<(String, Kind)>, HostError> {
+            let folder = if path.is_empty() { self.root(place)? } else {
+                let (above, name) = self.walk(place, path, false)?;
+                open_at(&above, name, O_DIRECTORY | O_NOFOLLOW)?
+            };
+            let mut found: Vec<(String, Kind)> = Vec::new();
+            let mut buffer = vec![0u8; 32768];
+            loop {
+                let size = answer(linux::getdents64(number(&folder), buffer.as_mut_slice(), 32768))?;
+                if size == 0 { break; }
+                let mut at = 0usize;
+                while at + 19 < size {
+                    let length = buffer[at + 16] as usize + 256 * buffer[at + 17] as usize;
+                    if length < 20 || at + length > size { return Err(System(5)); }
+                    let name: Vec<u8> = buffer[at + 19..at + length].iter().copied().take_while(|b| *b != 0u8).collect();
+                    let kind = match buffer[at + 18] { 4 => Kind::Folder, 8 => Kind::File, 10 => Kind::Link, _ => Kind::Other };
+                    at += length;
+                    let Ok(name) = String::from_utf8(name) else { return Err(BadPath) };
+                    if name != "." && name != ".." { found.push((name, kind)); }
+                }
+            }
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(found)
+        }
+
+        /// Puts the whole file in the output folder, making the folders above it. It appears complete or not at all.
+        /// It replaces what had the name, so a link there, symbolic or hard, never leads the write elsewhere.
+        pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), HostError> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let (folder, name) = self.walk(Place::Output, path, true)?;
+            let part = format!(".zen-part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let mut file = File::from(open_at(&folder, &part, CREATE_NEW | O_NOFOLLOW)?);
+            let mut done = file.write_all(bytes).map_err(io_failed);
+            if done.is_ok() {
+                let to = ended(name);
+                done = answer(linux::renameat(number(&folder), ended(&part).as_slice(), number(&folder), to.as_slice())).map(|_| ());
+            }
+            if done.is_err() { linux::unlinkat(number(&folder), ended(&part).as_slice(), 0); }
+            done
+        }
+    }
+
+    pub struct Done { pub code: i32, pub out: Vec<u8>, pub err: Vec<u8> }
+
+    /// Runs the one program that the launcher was started with. There is no way to name another.
+    pub struct Process { launcher: File }
+
+    fn word(b: &[u8], i: usize) -> u32 {
+        b[4 * i] as u32 | (b[4 * i + 1] as u32) << 8u32 | (b[4 * i + 2] as u32) << 16u32 | (b[4 * i + 3] as u32) << 24u32
+    }
+
+    impl Process {
+        /// Works once, and only under launch, which greets the program on descriptor 3.
+        pub fn grant() -> Result<Process, HostError> {
+            static TAKEN: AtomicBool = AtomicBool::new(false);
+            if TAKEN.swap(true, Ordering::SeqCst) { return Err(NoLauncher); }
+            let mut wait = [3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8]; // descriptor 3, readable
+            if linux::poll(&mut wait, 1, 1000) != 1 || wait[6] & 1u8 == 0u8 { return Err(NoLauncher); }
+            let mut hello = [0u8; 8];
+            if linux::read(3, &mut hello) != 8 || &hello != b"ZENHOST1" { return Err(NoLauncher); }
+            Ok(Process { launcher: unsafe { File::from_raw_fd(3) } })
+        }
+
+        /// A program that ends by itself is Done, whatever its code. The launcher may lower both limits.
+        pub fn run(&mut self, arguments: &[&str], deadline_ms: u32, most_output: u32) -> Result<Done, HostError> {
+            let mut text: Vec<u8> = Vec::new();
+            for a in arguments.iter() {
+                if a.as_bytes().contains(&0u8) { return Err(BadPath); }
+                text.extend_from_slice(a.as_bytes());
+                text.push(0u8);
+            }
+            if text.len() > 262144 || arguments.len() > 4096 { return Err(TooLarge); }
+            let mut request: Vec<u8> = Vec::new();
+            for n in [arguments.len() as u32, text.len() as u32, deadline_ms, most_output] { request.extend_from_slice(&n.to_le_bytes()); }
+            request.extend_from_slice(&text);
+            self.launcher.write_all(&request).map_err(|_| NoLauncher)?;
+            let mut head = [0u8; 16];
+            self.launcher.read_exact(&mut head).map_err(|_| NoLauncher)?;
+            let value = word(&head, 1) as i32;
+            let mut out = vec![0u8; word(&head, 2) as usize];
+            let mut err = vec![0u8; word(&head, 3) as usize];
+            self.launcher.read_exact(&mut out).map_err(|_| NoLauncher)?;
+            self.launcher.read_exact(&mut err).map_err(|_| NoLauncher)?;
+            match word(&head, 0) {
+                0 => Ok(Done { code: value, out, err }),
+                1 => Err(Killed(value)),
+                2 => Err(Deadline),
+                3 => Err(TooMuchOutput),
+                4 => Err(CannotStart(value)),
+                _ => Err(NoLauncher),
+            }
+        }
+    }
+}

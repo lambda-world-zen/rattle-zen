@@ -1,0 +1,6 @@
+-- expect: refused: expected Nat, found Text
+-- A Text value put in a map of Nat values.
+f : Map Nat Nat -> Map Nat Nat
+f m = mapPut m 1 "one"
+main : Unit ->{Console} Unit
+main = print "x"

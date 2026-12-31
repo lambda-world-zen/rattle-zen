@@ -1,0 +1,6 @@
+repository https://github.com/lambda-world-zen/rattle-zen
+commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
+tree-of rattle/compiler/cli and rattle/compiler/driver at that commit, which dispatch.patch applies to
+compiler x86 kit rattle, COMPILER f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+why the newest fork commits add a Windows target this kit's compiler refuses; 3237 is the revision the x86 kit, the Mac v2 kit and the stdlib cache are built from
+mac-port 4cd925fac39a2f61b481a79dcfb49e5321eafaea

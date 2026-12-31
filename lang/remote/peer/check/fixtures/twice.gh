@@ -1,0 +1,5 @@
+twice : Nat -> Nat
+twice x = step (step x)
+
+add : Nat -> Nat -> Nat
+add x y = x + y

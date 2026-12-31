@@ -1,0 +1,6 @@
+-- expect: refused: expected Nat, found Text
+-- A set of Nat joined with a set of Text.
+f : Set Nat -> Set Text -> Set Nat
+f a b = setUnion a b
+main : Unit ->{Console} Unit
+main = print "x"

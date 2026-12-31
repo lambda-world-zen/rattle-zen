@@ -1,0 +1,31 @@
+error: 1 hole to fill; a program with a hole is not built
+text.gh:6:9: ?h : Effect Text Text
+  bytes      106..108
+  abilities  none
+  inside     shown
+  fits  join      needs 1 more  library  (Effect Text (Effect Text Text) -> Effect Text Text)
+  fits  pure      needs 1 more  library  (Text -> Effect Text Text)
+  fits  raise     needs 1 more  library  (a -> Effect Text Text)
+  fits  andThen   needs 2 more  library  (Effect Text a -> Effect Text Text -> Effect Text Text)
+  fits  orElse    needs 2 more  library  (Effect Text Text -> Effect Text Text -> Effect Text Text)
+  fits  ap        needs 2 more  library  (Effect Text (a -> Text) -> Effect Text a -> Effect Text Text)
+  fits  bind      needs 2 more  library  (Effect Text a -> (a -> Effect Text Text) -> Effect Text Text)
+  fits  guarantee needs 2 more  library  (Effect Text Text -> Effect Text Unit -> Effect Text Text)
+  fits  map       needs 2 more  library  ((a -> Text) -> Effect Text a -> Effect Text Text)
+  fits  race      needs 2 more  library  (Effect Text Text -> Effect Text Text -> Effect Text Text)
+  fits  recover   needs 2 more  library  (Effect Text Text -> (a -> Effect Text Text) -> Effect Text Text)
+  fits  liftA2    needs 3 more  library  ((a -> b -> Text) -> Effect Text a -> Effect Text b -> Effect Text Text)
+  fits  both      needs 3 more  library  ((a -> b -> Text) -> Effect Text a -> Effect Text b -> Effect Text Text)
+  fill  map showNat fetch
+  fill  ap (pure showNat) fetch
+  fill  andThen fetch (map showNat fetch)
+  fill  bind (map showNat fetch) pure
+  fill  bind (map showNat fetch) raise
+  (searched up to cost 5: 15 found, 7729 rechecked by Gaucho, 131088 steps; 5 of 5 kept in place, 0 local(s) in the search)
+ --> text.gh:6:9
+  |
+6 | shown = ?h
+  |         ^
+
+found 1 error
+exit 1

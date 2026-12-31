@@ -1,0 +1,52 @@
+-- Text to tokens. start, word and number call each other in turn, one byte a step, on a bounded stack.
+export (lex)
+import diag (At(..), Diag(..))
+import syntax.token (Token(..), Placed(..), Tokens(..))
+
+code : Bytes -> Nat -> Nat
+code b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+between : Nat -> Nat -> Nat -> Bool
+between low high c = if c < low then False else if high < c then False else True
+
+piece : Bytes -> Nat -> Nat -> Text
+piece b from to = match bytesSlice b from to with
+  | None -> ""
+  | Some s -> match textFromBytes s with
+    | Ok t -> t
+    | Err e -> ""
+
+start : Bytes -> Nat -> Nat -> Nat -> Tokens -> Result Diag Tokens
+start b i line column done =
+  let c = code b i
+  (if c == 0 then finish (Next (Placed (At line column) End) Done) done
+  else if c == 10 then start b (i + 1) (line + 1) 1 done
+  else if c == 32 then start b (i + 1) line (column + 1) done
+  else if between 48 57 c then number b (i + 1) 1 line column (c - 48) done
+  else if between 97 122 c then word b i (i + 1) line column done
+  else if between 40 43 c then start b (i + 1) line (column + 1) (Next (Placed (At line column) (Sign (piece b i (i + 1)))) done)
+  else if c == 61 then start b (i + 1) line (column + 1) (Next (Placed (At line column) (Sign "=")) done)
+  else Err (Diag (At line column) ("unexpected character " ++ piece b i (i + 1))))
+
+number : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Diag Tokens
+number b i width line column n done =
+  let c = code b i
+  (if between 48 57 c then number b (i + 1) (width + 1) line column (n * 10 + (c - 48)) done
+  else start b i line (column + width) (Next (Placed (At line column) (Number n)) done))
+
+word : Bytes -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Diag Tokens
+word b from i line column done =
+  (if between 97 122 (code b i) then word b from (i + 1) line column done
+  else start b i line (column + (i - from)) (Next (Placed (At line column) (Word (piece b from i))) done))
+
+finish : Tokens -> Tokens -> Result Diag Tokens
+finish out done = match done with
+  | Done -> Ok out
+  | Next t rest -> finish (Next t out) rest
+
+lex : Text -> Result Diag Tokens
+lex source = start (textBytes source) 0 1 1 Done

@@ -1,0 +1,7 @@
+-- A v2 account passed where v1 is asked: refused, naming both versions.
+oldBalance : Old_Account -> Nat
+oldBalance a = match a with
+  | Old_Account.Account n -> n
+
+main : Unit ->{Console} Unit
+main = print (showNat (oldBalance (New_Account.Account 5 "x")))

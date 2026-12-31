@@ -1,0 +1,29 @@
+-- The same in a program that runs fibers.
+left : Nat -> Nat -> Nat
+left k n = if k < 1 then n else right (k - 1) (n + 1)
+
+right : Nat -> Nat -> Nat
+right k n = if k < 1 then n + 100 else left (k - 1) (n + 2)
+
+two : Nat -> Nat -> Text
+two a b = showNat a ++ " " ++ showNat b
+
+together : Io Text
+together = ioBoth two (ioPure (left 20000000 0)) (ioPure (left 20000001 0))
+
+data Chain = Stop | Link Nat Chain
+
+chain : Nat -> Chain -> Chain
+chain k c = if k < 1 then c else chain (k - 1) (Link k c)
+
+sum : Chain -> Nat -> Nat
+sum c n = match c with
+  | Stop -> n
+  | Link k rest -> sum rest (n + k)
+
+main : Unit ->{Console} Unit
+main =
+  print (showNat (sum (chain 1000000 Stop) 0))
+  match ioRun together with
+    | None -> print "stopped"
+    | Some line -> print line

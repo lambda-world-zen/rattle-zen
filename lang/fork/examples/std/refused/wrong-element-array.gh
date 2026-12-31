@@ -1,0 +1,8 @@
+-- expect: refused: expected Nat, found Text
+-- An element of an array of Nat taken as Text.
+f : Array Nat -> Text
+f xs = match arrayAt xs 0 with
+  | Some t -> t
+  | None -> ""
+main : Unit ->{Console} Unit
+main = print "x"

@@ -1,0 +1,3 @@
+export (wrong, absent)
+wrong : Nat -> Nat
+wrong n = n

@@ -1,0 +1,14 @@
+-- One function for every width: the first failure is the answer.
+average : Fixed n => n -> n -> n -> Result NumberError n
+average a b two = bind (checkedAdd a b) (\sum -> divide sum two)
+
+say : Fixed n => Result NumberError n -> Text
+say r = match r with
+  | Ok n -> showFixed n
+  | Err Overflow -> "too large"
+  | Err DivideByZero -> "divided by zero"
+  | Err ShiftTooLarge -> "shifted too far"
+  | Err OutOfRange -> "does not fit"
+
+main : Unit ->{Console} Unit
+main = let start = U8Of 1 in let v = print (say (average start start start)) in print (showFixed (wrappingAdd start start))

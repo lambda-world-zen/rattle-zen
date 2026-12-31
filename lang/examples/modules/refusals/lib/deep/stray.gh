@@ -1,0 +1,4 @@
+export (stray)
+
+stray : Nat
+stray = 4 ! 2

@@ -1,0 +1,8 @@
+export (upgrade, Moved(..))
+
+-- Old_Account.Account in this comment stays as written.
+data Moved = Moved New_Account
+
+upgrade : Old_Account -> Moved
+upgrade a = match a with
+  | Old_Account.Account n -> Moved (New_Account.Account n "moved")

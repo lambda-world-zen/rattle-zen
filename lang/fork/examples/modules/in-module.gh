@@ -1,0 +1,4 @@
+import lib.mistake (mistaken)
+import lib.box (box)
+main : Unit ->{Console} Unit
+main = print (mistaken (box 1))

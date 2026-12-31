@@ -1,0 +1,6 @@
+in-hole.gh:3:29 1 hole to fill; a program with a hole is not built
+in-hole.gh:3:29: ?b : Box
+  bytes      89..91
+  abilities  {Console}
+  inside     main
+  fits  box  needs 1 more  here     (Nat -> Box)

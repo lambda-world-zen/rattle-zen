@@ -1,0 +1,8 @@
+error: expected =, found *
+ --> missing-equals.gh:2:10
+  |
+2 | answer 6 * 7
+  |          ^
+
+found 1 error
+exit 1

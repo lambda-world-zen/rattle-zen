@@ -1,0 +1,5 @@
+-- A hole left in a module: the command names the module and says what would fit there.
+import lib.half (half)
+
+main : Unit ->{Console} Unit
+main = print (showNat (half 84))

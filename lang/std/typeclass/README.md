@@ -15,13 +15,14 @@ specialises every generic call for its types and lowers the program to plain Rat
 - **proof/** proves 24 laws with Rattle's prover, of the instances as written here: identity and composition, applicative
   identity and homomorphism, monad left and right identity and associativity, ap agreeing with bind, effect order, and
   recover after raise and after pure. `proof/specs/Lib.antt` is generated from `prelude.rz` by
-  `lang/compiler/hkt/model.py`, and the check refuses a stale copy. Four instances that type-check but break a law are
+  the native Gaucho checker and `lang-bench/native-laws/model.rs`. The generated comment retains the
+  original generator name for byte comparison. The translator is trusted. The check refuses a stale copy. Four instances that type-check but break a law are
   each refused by the prover.
 
 Checks: `lang/compiler/hkt/check.sh` (refusals and exact output, x86 or Apple silicon) and
 `sudo -n lang/std/typeclass/proof/check.sh` (the laws, Linux with the official prover).
 
 Limits: Effect here is a suspended computation with a typed error. Its laws are stated of what it gives when run. The
-fiber runtime will replace how it runs and must keep these laws. Builds use `--unproved`: the laws are proved of the
+worker pool and scheduler are outside this proof. Builds use `--unproved`: the laws are proved of the
 model the compiler writes, not of the generated Rattle code. Instances have no contexts yet (no `instance Show a =>
 Show (List a)`), and only the first class parameter chooses an instance.

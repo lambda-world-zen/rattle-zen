@@ -1,0 +1,11 @@
+sumFrom : (Nat -> Nat) -> Nat -> Nat -> Nat
+sumFrom read at acc = let b = read at in if b == 256 then acc else sumFrom read (at + 1) (acc + b)
+
+total : (Nat -> Nat) -> Nat -> Nat
+total read start = sumFrom read start 0
+
+two : (Nat -> Nat) -> (Nat -> Nat) -> Nat -> Nat -> Nat
+two a b k at = a at * k + b at
+
+forever : (Nat -> Nat) -> Nat -> Nat
+forever read n = let b = read 0 in if b == 256 then n else forever read (n + 1)

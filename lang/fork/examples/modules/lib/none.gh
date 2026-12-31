@@ -1,0 +1,2 @@
+secret : Nat
+secret = 7

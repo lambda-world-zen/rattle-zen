@@ -1,0 +1,10 @@
+-- expect: checked
+-- Control: wrapping answers a plain number, a handled Result is fine.
+f : U8 -> U8 -> U8
+f a b = u8WrappingAdd a b
+g : U8 -> Text
+g a = match toU32 a with
+  | Ok n -> showFixed n
+  | Err e -> "no"
+main : Unit ->{Console} Unit
+main = print "x"

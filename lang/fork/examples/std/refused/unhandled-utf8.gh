@@ -1,0 +1,8 @@
+-- expect: refused: does not cover Err (InvalidUtf8 _)
+-- A decode whose match handles InvalidCodePoint but not InvalidUtf8.
+f : Bytes -> Text
+f b = match textFromBytes b with
+  | Ok t -> t
+  | Err (InvalidCodePoint n) -> "no character"
+main : Unit ->{Console} Unit
+main = print "x"

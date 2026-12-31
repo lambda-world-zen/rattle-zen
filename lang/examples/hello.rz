@@ -1,5 +1,1 @@
-main : Unit ->{Console} Unit
-let greeting = "Hello, Miguel and Franco!"
-let answer = 40 + 2
-print greeting
-print answer
+hello.gh

@@ -1,0 +1,8 @@
+error: unknown binding anwser
+ --> small-unknown.gh:3:7
+  |
+3 | print anwser
+  |       ^^^^^^
+
+found 1 error
+exit 1

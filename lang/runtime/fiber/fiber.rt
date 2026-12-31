@@ -1,12 +1,13 @@
 // Rattle Zen fibers: many fibers on a few OS threads, with no unsafe code.
 // A fiber is a value of Io, a description of the work, run by a pool of workers. Each worker takes a fiber off
-// one queue, runs it step by step on an explicit stack of frames (so a million binds use heap, not the thread's
-// stack), and puts it back after a fixed budget of steps so that no fiber holds a worker for long. A fiber that
+// its own queue (or steals half of another's when its own is empty), runs it step by step on an explicit stack
+// of frames (so a million binds use heap, not the thread's stack), and puts it back after a fixed budget of steps so that no fiber holds a worker for long. A fiber that
 // awaits something not yet finished is parked in that thing's cell and costs no thread until it is woken.
 //
 // Cancellation is a request: the fiber sees it at its next step unless it is inside a release, which is masked.
 // It then gives up the rest of its work and runs every release it holds, innermost first, each as Io that may
 // itself await, and ends Canceled. A parked fiber that is cancelled is taken out of its cell and woken to do so.
+// cancel returns only once the fiber has ended, so its releases have all run.
 // race, both and timeout cancel what they forked and wait for that cleanup before going on, also when they are
 // themselves cancelled. Values are u64 in this first runtime; T98's type classes give the typed surface.
 use std::collections::VecDeque;
@@ -90,33 +91,120 @@ enum Frame { Then(Then), Release(Release, u64), Restore(u64) }
 struct Task { cur: Io, frames: Vec<Frame>, ctl: Arc<Control>, done: Arc<Cell>, mask: u32, unwinding: bool, woken_cancelled: bool }
 
 pub struct Rt {
-    queue: Mutex<VecDeque<Box<Task>>>, ready: Condvar, stop: AtomicBool,
+    // One run queue per worker. A worker pushes what it makes to its own queue and takes from its front; an idle
+    // worker steals the back half of the next non-empty queue. Threads outside the pool (main, the timer)
+    // push round-robin. Idle workers sleep on `idle` and are woken only when someone is asleep.
+    queues: Vec<Queue>, idle: Mutex<()>, ready: Condvar, sleepers: AtomicUsize, searching: AtomicUsize, next: AtomicUsize,
+    stop: AtomicBool,
     timers: Mutex<Vec<(Instant, Arc<Cell>)>>, tick: Condvar,
-    ids: AtomicUsize, pub live: AtomicUsize, pub peak: AtomicUsize, pub workers: usize,
+    pub peak: AtomicUsize, pub workers: usize,
 }
 
 const BUDGET: u32 = 1024;
+// Signal once at half a time slice of forks. Smaller queues are handled by
+// the owner, active thieves or the next timed search (1 ms sleep).
+const WAKE_BATCH: usize = 512;
+
+// A worker's run queue with its length readable without the lock, so thieves skip empty ones and never block on
+// a busy owner: they only try the lock.
+// Each worker also counts the fibers it started and ended, so no counter is shared by all workers.
+struct Queue { q: Mutex<VecDeque<Box<Task>>>, len: AtomicUsize, born: AtomicUsize, ended: AtomicUsize }
+
+thread_local! { static WORKER: std::cell::Cell<usize> = std::cell::Cell::new(usize::MAX); }
+fn me() -> usize { WORKER.with(|w| w.get()) }
+thread_local! { static HANDOFF: std::cell::Cell<usize> = std::cell::Cell::new(0); }
 
 impl Rt {
-    fn push(&self, t: Box<Task>) { self.queue.lock().unwrap().push_back(t); self.ready.notify_one(); }
-    fn pop(&self) -> Option<Box<Task>> {
-        let mut q = self.queue.lock().unwrap();
-        loop {
-            if let Some(t) = q.pop_front() { return Some(t); }
-            if self.stop.load(Ordering::SeqCst) { return None; }
-            q = self.ready.wait(q).unwrap();
+    fn push(&self, t: Box<Task>) {
+        let n = self.queues.len();
+        let w = me();
+        let i = if w < n { w } else { self.next.fetch_add(1, Ordering::Relaxed) % n };
+        let len = {
+            let mut q = self.queues[i].q.lock().unwrap();
+            q.push_back(t);
+            self.queues[i].len.store(q.len(), Ordering::Relaxed);
+            q.len()
+        };
+        // An external producer (including the timer) has no worker to
+        // drain its queue. Signal immediately. A worker with a burst of
+        // children can keep producing while a thief takes a batch.
+        if (w >= n || len == WAKE_BATCH) && self.searching.load(Ordering::SeqCst) == 0
+            && self.sleepers.load(Ordering::SeqCst) > 0 {
+            let _g = self.idle.lock().unwrap(); self.ready.notify_one();
         }
     }
+    fn take(&self, w: usize) -> Option<Box<Task>> {
+        if self.queues[w].len.load(Ordering::Relaxed) > 0 {
+            let mut q = self.queues[w].q.lock().unwrap();
+            let t = q.pop_front();
+            self.queues[w].len.store(q.len(), Ordering::Relaxed);
+            if t.is_some() { return t; }
+        }
+        let n = self.queues.len();
+        for d in 1..n {
+            let v = (w + d) % n;
+            if self.queues[v].len.load(Ordering::Relaxed) == 0 { continue; }
+            let mut stolen = {
+                let Ok(mut q) = self.queues[v].q.try_lock() else { continue; };
+                let len = q.len();
+                if len == 0 { continue; }
+                let back = q.split_off(len - (len + 1) / 2);
+                self.queues[v].len.store(q.len(), Ordering::Relaxed);
+                back
+            };
+            let first = stolen.pop_front();
+            if !stolen.is_empty() {
+                let mut q = self.queues[w].q.lock().unwrap();
+                q.append(&mut stolen);
+                self.queues[w].len.store(q.len(), Ordering::Relaxed);
+            }
+            return first;
+        }
+        None
+    }
+    fn pop(&self, w: usize) -> Option<Box<Task>> {
+        loop {
+            if let Some(t) = self.take(w) { return Some(t); }
+            // Look around for a short while before sleeping: waking a sleeper costs far more than a fiber step.
+            self.searching.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..4 {
+                if let Some(t) = self.take(w) { self.searching.fetch_sub(1, Ordering::SeqCst); return Some(t); }
+                if self.stop.load(Ordering::SeqCst) { break; }
+                std::thread::yield_now();
+            }
+            self.searching.fetch_sub(1, Ordering::SeqCst);
+            let g = self.idle.lock().unwrap();
+            self.sleepers.fetch_add(1, Ordering::SeqCst);
+            // Look once more after saying we sleep, so a push that saw no sleeper is not missed.
+            if let Some(t) = self.take(w) { self.sleepers.fetch_sub(1, Ordering::SeqCst); return Some(t); }
+            if self.stop.load(Ordering::SeqCst) { self.sleepers.fetch_sub(1, Ordering::SeqCst); return None; }
+            let _g = self.ready.wait_timeout(g, Duration::from_millis(1)).unwrap();
+            self.sleepers.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    /// Fibers started and not yet ended, summed over the workers.
+    pub fn live(&self) -> usize {
+        let (mut b, mut e) = (0usize, 0usize);
+        for q in &self.queues { b += q.born.load(Ordering::SeqCst); e += q.ended.load(Ordering::SeqCst); }
+        let live = b.saturating_sub(e);
+        self.peak.fetch_max(live, Ordering::Relaxed);
+        live
+    }
     fn spawn(&self, io: Io) -> Fiber {
-        let ctl = Arc::new(Control { id: self.ids.fetch_add(1, Ordering::Relaxed), cancel: AtomicBool::new(false), parked: Mutex::new(None) });
+        let n = self.queues.len();
+        let w = me().min(n - 1);
+        let born = self.queues[w].born.fetch_add(1, Ordering::Relaxed);
+        let ctl = Arc::new(Control { id: born * n + w, cancel: AtomicBool::new(false), parked: Mutex::new(None) });
         let done = Cell::new();
-        let now = self.live.fetch_add(1, Ordering::Relaxed) + 1;
-        self.peak.fetch_max(now, Ordering::Relaxed);
+        // The peak is sampled every 256 starts on a worker and whenever live() is asked, so no start touches a shared line.
+        if born % 256 == 0 { self.live(); }
         self.push(Box::new(Task { cur: io, frames: Vec::new(), ctl: ctl.clone(), done: done.clone(), mask: 0, unwinding: false, woken_cancelled: false }));
         Fiber { done, ctl }
     }
     /// Asks a fiber to stop. If it is parked where it can be cancelled, it is taken out and woken to clean up.
-    pub fn cancel(&self, f: &Fiber) {
+    pub fn cancel(&self, f: &Fiber) { if let Some(t) = self.take_parked(f) { self.push(t); } }
+    /// Marks a fiber cancelled and, if it is parked where it can be cancelled, takes it out of its cell.
+    fn take_parked(&self, f: &Fiber) -> Option<Box<Task>> {
         f.ctl.cancel.store(true, Ordering::SeqCst);
         let parked = f.ctl.parked.lock().unwrap().clone();
         if let Some(cell) = parked {
@@ -124,11 +212,13 @@ impl Rt {
                 let mut st = cell.st.lock().unwrap();
                 st.waiters.iter().position(|w| w.id == f.ctl.id).map(|i| st.waiters.swap_remove(i))
             };
-            if let Some(w) = w { let mut t = w.task; t.woken_cancelled = true; self.push(t); }
+            if let Some(w) = w { let mut t = w.task; t.woken_cancelled = true; return Some(t); }
         }
+        None
     }
     fn finish(self: &Arc<Self>, t: Box<Task>, o: Outcome) {
-        self.live.fetch_sub(1, Ordering::Relaxed);
+        let w = me().min(self.queues.len() - 1);
+        self.queues[w].ended.fetch_add(1, Ordering::Relaxed);
         t.done.complete(self, o);
     }
     fn run(self: &Arc<Self>, mut t: Box<Task>) {
@@ -139,7 +229,12 @@ impl Rt {
                 t.cur = Io::Pure(0);
             }
             budget -= 1;
-            if budget == 0 { self.push(t); return; }
+            if budget == 0 {
+                // Give the worker to others only when its own queue has some; a lone fiber keeps its core.
+                let w = me();
+                if w < self.queues.len() && self.queues[w].len.load(Ordering::Relaxed) == 0 { budget = BUDGET; }
+                else { self.push(t); return; }
+            }
             match std::mem::replace(&mut t.cur, Io::Pure(0)) {
                 Io::Pure(v) => match t.frames.pop() {
                     None => { let o = if t.unwinding { Outcome::Canceled } else { Outcome::Ok(v) }; self.finish(t, o); return; }
@@ -152,7 +247,17 @@ impl Rt {
                 Io::Delay(f) => t.cur = f(),
                 Io::WithRt(f) => t.cur = f(self),
                 Io::Fork(io, k) => { let f = self.spawn(*io); t.cur = k(f); }
-                Io::Cancel(f, next) => { self.cancel(&f); t.cur = *next; }
+                // Cancel waits for the fiber's releases to finish, as race and timeout do: a fiber already ended
+                // answers at once, and every cancel of the same fiber waits on the same end.
+                // The cancelled fiber's cleanup is run here at once (a few levels deep at most), so the usual cancel of a
+                // parked fiber ends before the await below and costs no park and no wake.
+                Io::Cancel(f, next) => {
+                    if let Some(c) = self.take_parked(&f) {
+                        let d = HANDOFF.with(|h| h.get());
+                        if d < 8 { HANDOFF.with(|h| h.set(d + 1)); self.run(c); HANDOFF.with(|h| h.set(d)); } else { self.push(c); }
+                    }
+                    t.cur = Io::Await(f.done.clone(), Box::new(move |_| *next));
+                }
                 Io::Bracket(acquire, used, release) => {
                     // Acquire and the registration of its release are one step: no cancellation between them.
                     let a = acquire();
@@ -179,21 +284,26 @@ pub struct Report { pub outcome: Outcome, pub peak_live: usize, pub workers: usi
 
 /// Runs main on `workers` OS threads plus one timer thread and returns when main has ended.
 pub fn run(workers: usize, main: impl FnOnce(&Arc<Rt>) -> Io) -> Report {
-    let rt = Arc::new(Rt { queue: Mutex::new(VecDeque::new()), ready: Condvar::new(), stop: AtomicBool::new(false),
-        timers: Mutex::new(Vec::new()), tick: Condvar::new(), ids: AtomicUsize::new(0),
-        live: AtomicUsize::new(0), peak: AtomicUsize::new(0), workers });
+    let workers = workers.max(1);
+    let rt = Arc::new(Rt { queues: (0..workers).map(|_| Queue { q: Mutex::new(VecDeque::new()), len: AtomicUsize::new(0), born: AtomicUsize::new(0), ended: AtomicUsize::new(0) }).collect(), idle: Mutex::new(()),
+        ready: Condvar::new(), sleepers: AtomicUsize::new(0), searching: AtomicUsize::new(0), next: AtomicUsize::new(0), stop: AtomicBool::new(false),
+        timers: Mutex::new(Vec::new()), tick: Condvar::new(),
+        peak: AtomicUsize::new(0), workers });
     let mut threads = Vec::new();
-    for _ in 0..workers { let r = rt.clone(); threads.push(std::thread::spawn(move || { while let Some(t) = r.pop() { r.run(t); } })); }
+    for w in 0..workers {
+        let r = rt.clone();
+        threads.push(std::thread::spawn(move || { WORKER.with(|c| c.set(w)); while let Some(t) = r.pop(w) { r.run(t); } }));
+    }
     let r = rt.clone();
     threads.push(std::thread::spawn(move || timer(r)));
     let m = rt.spawn(main(&rt));
     let outcome = m.done.wait_os();
     rt.stop.store(true, Ordering::SeqCst);
-    { let _q = rt.queue.lock().unwrap(); rt.ready.notify_all(); }
+    { let _q = rt.idle.lock().unwrap(); rt.ready.notify_all(); }
     { let _t = rt.timers.lock().unwrap(); rt.tick.notify_all(); }
     let n = threads.len();
     for t in threads { t.join().unwrap(); }
-    Report { outcome, peak_live: rt.peak.load(Ordering::Relaxed), workers, threads: n }
+    Report { outcome, peak_live: rt.peak.load(Ordering::Relaxed).max(1), workers, threads: n }
 }
 
 fn timer(rt: Arc<Rt>) {

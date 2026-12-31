@@ -1,0 +1,8 @@
+error: invalid expression
+ --> small-unclosed.gh:2:14
+  |
+2 | print (40 + 2
+  |              ^
+
+found 1 error
+exit 1

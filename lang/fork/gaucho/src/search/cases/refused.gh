@@ -1,0 +1,8 @@
+step : Nat
+step = ?h + 1
+
+wrong : Nat
+wrong = ?other + "x"
+
+main : Unit ->{Console} Unit
+main = print step

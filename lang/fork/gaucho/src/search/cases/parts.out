@@ -1,0 +1,34 @@
+3 holes to fill; a program with a hole is not built
+parts/shelf.gh:6:15: ?inside : Nat
+  bytes      173..180
+  abilities  none
+  inside     first
+  local      first : Crate
+  fits  opened    needs 1 more  here     (Crate -> Nat)
+  fill  opened first
+  (searched up to cost 5: 1 found, 1 rechecked by Gaucho, 10 steps; 1 of 1 kept in place, 1 local(s) in the search)
+parts.gh:9:11: ?label : Text
+  bytes      253..259
+  abilities  none
+  inside     label
+  local      b : Box
+  fits  showNat   needs 1 more  library  (Nat -> Text)
+  fill  showNat mod1_seven
+  fill  showNat (first b)
+  fill  showNat (opened b)
+  fill  showNat (first extra)
+  fill  showNat (opened extra)
+  (searched up to cost 5: 15 found, 15 rechecked by Gaucho, 140 steps; 5 of 5 kept in place, 1 local(s) in the search)
+parts.gh:12:22: ?b : Box
+  bytes      311..313
+  abilities  {Console}
+  inside     main
+  fits  extra     exact         here     (Box)
+  fits  box       needs 1 more  here     (Nat -> Box)
+  fill  extra
+  fill  box mod1_seven
+  fill  box (first extra)
+  fill  box (opened extra)
+  fill  box (first (box mod1_seven))
+  (searched up to cost 5: 10 found, 10 rechecked by Gaucho, 287 steps; 5 of 5 kept in place, 0 local(s) in the search)
+exit 2

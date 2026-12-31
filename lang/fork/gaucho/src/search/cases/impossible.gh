@@ -1,0 +1,11 @@
+-- No name in scope makes a Token, so no expression of that type exists at any cost.
+data Token = Token Nat
+
+spend : Token -> Nat
+spend t = 0
+
+minted : Token
+minted = ?t
+
+main : Unit ->{Console} Unit
+main = print 1

@@ -5,7 +5,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 here = Path(__file__).resolve().parent
-rz = here.parents[1] / 'rz'
+rz = here.parents[1] / 'gaucho'
 reject = {
     'print null': 'reserved',
     'let null = 1': 'reserved',

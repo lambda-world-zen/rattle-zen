@@ -1,0 +1,15 @@
+2 holes to fill; a program with a hole is not built
+refused.gh:2:8: ?h : Nat
+  bytes      18..20
+  abilities  none
+  inside     step
+  fits  wrong     exact         here     (Nat)
+  (no search: the rest of the program must check first)
+refused.gh:5:9: ?other : Nat
+  bytes      46..52
+  abilities  none
+  inside     wrong
+  fits  step      exact         here     (Nat)
+  (no search: the rest of the program must check first)
+refused.gh:5:18: +: expected Nat, found Text
+exit 2

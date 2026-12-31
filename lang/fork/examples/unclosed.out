@@ -1,0 +1,8 @@
+error: expected ), found EOF
+ --> unclosed.gh:4:1
+  |
+4 | 
+  | ^
+
+found 1 error
+exit 1

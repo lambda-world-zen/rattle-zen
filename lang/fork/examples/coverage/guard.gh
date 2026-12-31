@@ -1,0 +1,15 @@
+data Pair = Both Nat Nat
+
+reject : Nat ->{Console} Bool
+reject n =
+  print n
+  False
+
+pick : Nat -> Pair ->{Console} Nat
+pick n p = match p with
+  | Both n 1 | Both 2 n if reject n -> 0
+  | _ -> n
+
+main : Unit ->{Console} Unit
+main =
+  print (pick 42 (Both 2 1))

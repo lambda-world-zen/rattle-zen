@@ -1,0 +1,14 @@
+-- One program in three files, over two pinned versions of one library, lent a folder to read and one to write.
+import bank.move (upgrade, Moved(..))
+import bank.show (shown)
+
+saved : Files ->{Files} Text
+saved f = match upgrade (Old_Account.Account 42) with
+  | Moved a -> match writeFile f "account.txt" (shown a) with
+    | Err e -> "not saved"
+    | Ok u -> shown a
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\f -> saved f) with
+  | Err e -> print "no folder was lent"
+  | Ok line -> print line

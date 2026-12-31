@@ -1,0 +1,6 @@
+-- expect: accept
+readPort : Config ->{Config} Nat
+readPort cfg = setting cfg "port"
+
+main : Unit ->{Console, Grant} Unit
+main = print (showNat (withConfig "server" readPort))
