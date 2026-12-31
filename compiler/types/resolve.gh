@@ -3,6 +3,7 @@ import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
 import syntax.token (At(..), Refusal(..))
 import types.matrix (Pattern(..), Lit(..))
 import types.patterns (Index(..), Entry(..))
+import std.fold (length)
 
 data Binder = Binder Text At
 data Column = Column Text At
@@ -33,11 +34,6 @@ column (Plan n names cols problem) path ty ctor at =
       | Some _ -> Plan n names cols problem
       | None -> if first == ty then Plan n names cols None else Plan n names cols (Some (conflict first start ctor at))
 
-width : List Pat -> Nat -> Nat
-width ps n = match ps with
-  | Nil -> n
-  | Cons _ rest -> width rest (n + 1)
-
 resolvePattern : Index -> Plan -> Text -> Pat -> Result Refusal Resolved
 resolvePattern index (Plan n names cols problem) path (Pat at form) =
   let plan = Plan n names cols problem
@@ -56,7 +52,7 @@ resolvePattern index (Plan n names cols problem) path (Pat at form) =
     | PCon name ps -> match index with
       | Index _ _ entries -> match mapGet entries name with
         | None -> Err (Refusal at ("unknown constructor " ++ name))
-        | Some (Entry id ty want) -> resolveCtor index plan path at name ps id ty want (width ps 0)
+        | Some (Entry id ty want) -> resolveCtor index plan path at name ps id ty want (length ps)
 
 resolveCtor : Index -> Plan -> Text -> At -> Text -> List Pat -> Nat -> Text -> Nat -> Nat -> Result Refusal Resolved
 resolveCtor index plan path at name ps id ty want got =
