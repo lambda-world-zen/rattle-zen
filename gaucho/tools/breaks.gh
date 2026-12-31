@@ -1,23 +1,23 @@
 -- What a change breaks: gaucho breaks OLD.gh NEW.gh FILE.gh... compares what two versions of a module give to others and
 -- names every place in the files that uses what is gone or has another type, not only the first as the compiler does.
--- A native program lent two folders: the sources, and one with `request`, a path on each line: the module as others
--- import it, its old version, its new one, then the files. A type that only calls its variables by other names is the
--- same type. Functions and values are followed to where they are used; a data type or a class that changed is said,
--- with the files that import it.
-import std.fold (Foldable, Semigroup, Monoid, concat, foldl, length, any, between, isSome)
+-- A native program lent two folders: the sources, and one with `old.gh`, the old version, and `request`, a path on each
+-- line: the module as it is now, by the name others import it, then the files. A type that only calls its variables by
+-- other names is the same type. Functions and values are followed to where they are used. Of a data type or a class,
+-- the constructors or methods that changed are followed, also in patterns and where an instance writes the method.
+import std.fold (Foldable, Semigroup, Monoid, concat, foldl, foldr, length, any, between, find, isSome)
 import std.list (List(..), filter, lines, cut, reversed)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (Ty(..), TyForm(..), Constraint(..), Scheme(..), Ctor(..), Method(..), Decl(..))
+import syntax.tree (Ty(..), TyForm(..), Constraint(..), Scheme(..), Ctor(..), Method(..), Def(..), Decl(..))
 import syntax.header (Header(..), Import(..), header, body)
 import syntax.items (Item(..))
 import syntax.declarations (parseFile)
 import syntax.load (moduleAt)
-import codebase.uses (Use(..), usesOf)
+import store.uses (Use(..), usesOf)
 
 data Sheet = Sheet Text Text Header (List Decl)
 
-source : Files -> Text ->{Files} Result Text Sheet
-source files path = match readFile files Source path 200000000 with
+source : Files -> Place -> Text ->{Files} Result Text Sheet
+source files root path = match readFile files root path 200000000 with
   | Err e -> Err ("cannot read " ++ path)
   | Ok text -> match header 0 text with
     | Err (Refusal at why) -> Err (placed path at ++ why)
@@ -30,16 +30,16 @@ placed path (At _ line col) = path ++ ":" ++ showNat line ++ ":" ++ showNat col 
 
 -- ---------------------------------------------------------------- the two versions
 
--- What one name is to others: a value with its type, or a type or class with what it is made of.
-data Given = Value Scheme At | Made (List Text) (List (List Ty)) At
+-- What one name is to others: a value with its type, or a type or class with what it is made of and where that stands.
+data Given = Value Scheme At | Made (List Text) (List (List Ty)) (List At) At
 
 given : Text -> List Decl -> Option Given
 given name ds = match ds with
   | Nil -> None
   | Cons d rest -> match d with
     | DSig n t at -> if n == name then Some (Value t at) else given name rest
-    | DData n ps cs at -> if n == name then Some (Made (map (\(Ctor c _ _) -> c) cs) (map (\(Ctor _ ts _) -> ts) cs) at) else given name rest
-    | DClass n _ _ ms at -> if n == name then Some (Made (map (\(Method m _ _) -> m) ms) (map (\(Method _ (Scheme _ t) _) -> Cons t Nil) ms) at) else given name rest
+    | DData n ps cs at -> if n == name then Some (Made (map (\(Ctor c _ _) -> c) cs) (map (\(Ctor _ ts _) -> ts) cs) (map (\(Ctor _ _ a) -> a) cs) at) else given name rest
+    | DClass n _ _ ms at -> if n == name then Some (Made (map (\(Method m _ _) -> m) ms) (map (\(Method _ (Scheme _ t) _) -> Cons t Nil) ms) (map (\(Method _ _ a) -> a) ms) at) else given name rest
     | _ -> given name rest
 
 -- The names a module exports; without a list, everything it declares.
@@ -93,8 +93,8 @@ alike a b = match a with
   | Value (Scheme cs t) _ -> (match b with
     | Value (Scheme ds u) _ -> isSome (bind (sameTy t u (Pairs mapEmpty mapEmpty)) (\p -> constrained cs ds p))
     | _ -> False)
-  | Made names parts _ -> match b with
-    | Made others pieces _ -> if between " " names == between " " others then isSome (foldl (\p t -> bind p (\q -> t q)) (Some (Pairs mapEmpty mapEmpty)) (paired parts pieces)) else False
+  | Made names parts _ _ -> match b with
+    | Made others pieces _ _ -> if between " " names == between " " others then isSome (foldl (\p t -> bind p (\q -> t q)) (Some (Pairs mapEmpty mapEmpty)) (paired parts pieces)) else False
     | _ -> False
 
 paired : List (List Ty) -> List (List Ty) -> List (Pairs -> Option Pairs)
@@ -104,27 +104,66 @@ paired xs ys = match xs with
     | Nil -> Nil
     | Cons y rest -> Cons (\p -> allSame x y p) (paired more rest)
 
--- What became of a name: its line before, and its line now when it is still there.
-data Change = Change Text Bool Text (Option Text)
+-- What became of a name: the names to look for in the files, its line before, its line now when it is still there, and
+-- the constructors or methods it did not have.
+data Change = Change Text (List Text) Text (Option Text) (List Text)
+
+-- The names of a: those that are gone or made of something else in b. When each is alike and the whole is not, all.
+touched : Given -> Option Given -> List Text
+touched a b = match a with
+  | Made names parts _ _ -> (
+    let left = filter (\n -> stays n names parts b == False) names in
+    if length left == 0 then names else left)
+  | Value _ _ -> Nil
+
+stays : Text -> List Text -> List (List Ty) -> Option Given -> Bool
+stays n names parts b = match b with
+  | Some (Made others pieces _ _) -> isSome (bind (partOf n names parts) (\x -> bind (partOf n others pieces) (\y -> allSame x y (Pairs mapEmpty mapEmpty))))
+  | _ -> False
+
+partOf : Text -> List Text -> List a -> Option a
+partOf n names parts = match names with
+  | Nil -> None
+  | Cons m more -> match parts with
+    | Nil -> None
+    | Cons x rest -> if m == n then Some x else partOf n more rest
+
+-- What b has and a has not.
+newIn : Given -> Given -> List Text
+newIn a b = match a with
+  | Made names _ _ _ -> (match b with
+    | Made others _ _ _ -> filter (\o -> any (\n -> n == o) names == False) others
+    | _ -> Nil)
+  | _ -> Nil
 
 changes : Sheet -> Sheet -> List Change
 changes old new = match old with
   | Sheet _ text _ ds -> match new with
     | Sheet _ now _ es -> let still = exported new in foldl (\out n -> match given n ds with
       | None -> out
-      | Some a -> let was = Change n (isValue a) (lineOf text a) in if any (\m -> m == n) still then (match given n es with
-        | None -> Cons (was None) out
-        | Some b -> if alike a b then out else Cons (was (Some (lineOf now b))) out) else Cons (was None) out) Nil (reversed (exported old))
+      | Some a -> became n a (if any (\m -> m == n) still then given n es else None) text now out) Nil (reversed (exported old))
 
-isValue : Given -> Bool
-isValue g = match g with
-  | Value _ _ -> True
-  | Made _ _ _ -> False
+-- The name n, which was a and is b now, put in front of out when that is a change.
+became : Text -> Given -> Option Given -> Text -> Text -> List Change -> List Change
+became n a b text now out =
+  let names = sought n a b
+  match b with
+    | None -> Cons (Change n names (lineOf text names a) None Nil) out
+    | Some new -> if alike a new then out else Cons (Change n names (lineOf text names a) (Some (lineOf now names new)) (newIn a new)) out
 
-lineOf : Text -> Given -> Text
-lineOf text g = nth (lines text) (match g with
+-- A value is looked for by its own name.
+sought : Text -> Given -> Option Given -> List Text
+sought n a b = match a with
+  | Value _ _ -> Cons n Nil
+  | Made _ _ _ _ -> touched a b
+
+-- The line of what changed: a value's signature, or the first of the names that stands there, else the whole's.
+lineOf : Text -> List Text -> Given -> Text
+lineOf text names g = trimmed (nth (lines text) (match g with
   | Value _ (At _ line _) -> line
-  | Made _ _ (At _ line _) -> line)
+  | Made all _ ats (At _ line _) -> match bind (find (\n -> any (\m -> m == n) all) names) (\n -> partOf n all ats) with
+    | Some (At _ own _) -> own
+    | None -> line))
 
 nth : List Text -> Nat -> Text
 nth ls n = match ls with
@@ -133,55 +172,71 @@ nth ls n = match ls with
 
 -- ---------------------------------------------------------------- the files
 
--- What a file calls the module's name, when it imports it.
-called : Text -> Text -> Sheet -> Option Text
-called moduleName name (Sheet _ _ (Header _ imports _ _) _) = foldl (\found i -> match i with
-  | Import _ target items -> if target == moduleName then foldl (\f item -> match item with
-    | Item _ n _ alias -> if n == name then Some (match alias with
-      | None -> n
-      | Some other -> other) else f) found items else found) None imports
+-- What a file calls each of the names, when it imports the module: under its own name or, for a constructor or a method,
+-- with the type or class it belongs to.
+called : Text -> Change -> Sheet -> Set Text
+called moduleName (Change name names _ _ _) (Sheet _ _ (Header _ imports _ _) _) = foldl (\found i -> match i with
+  | Import _ target items -> if target == moduleName then foldl (\f item -> imported name names item f) found items else found) setEmpty imports
+
+imported : Text -> List Text -> Item -> Set Text -> Set Text
+imported name names (Item _ n whole alias) found = (
+  if (if whole then n == name else False) then foldl setPut found names
+  else if any (\m -> m == n) names then setPut found (match alias with
+    | None -> n
+    | Some other -> other) else found)
+
+-- What an instance writes is read as definitions, so that a method's name is found there too.
+opened : List Decl -> List Decl
+opened ds = foldr (\d rest -> match d with
+  | DInstance _ _ defs _ -> foldr (\def more -> Cons (DDef def) more) rest defs
+  | _ -> Cons d rest) Nil ds
 
 places : Text -> Change -> Sheet -> List Text
-places moduleName (Change name value _ _) file = match file with
-  | Sheet path text _ ds -> match called moduleName name file with
-    | None -> Nil
-    | Some n -> if value then map (\(Use _ _ (At f line col)) -> "  " ++ placed path (At f line col) ++ trimmed (nth (lines text) line)) (filter (\(Use _ u _) -> u == n) (usesOf (setPut setEmpty n) ds Nil)) else Cons ("  " ++ path ++ " imports it") Nil
+places moduleName change (Sheet path text h ds) =
+  let names = called moduleName change (Sheet path text h ds)
+  if setLength names == 0 then Nil else map (\(Use _ _ (At f line col)) -> "  " ++ placed path (At f line col) ++ trimmed (nth (lines text) line)) (filter (\(Use _ u _) -> setHas names u) (usesOf names (opened ds) Nil))
 
 trimmed : Text -> Text
 trimmed t = if cut t 0 1 == " " then trimmed (cut t 1 (textByteLength t)) else t
 
 told : Text -> List Sheet -> Change -> Text
-told moduleName files (Change name value was now) =
-  let c = Change name value was now
-  let at = foldl (\out f -> foldl (\all p -> Cons p all) out (places moduleName c f)) Nil files
+told moduleName files (Change name names was now more) =
+  let at = concat (map (places moduleName (Change name names was now more)) files)
   let head = (match now with
     | None -> name ++ " is gone\n  was  " ++ was
     | Some line -> name ++ " has changed\n  was  " ++ was ++ "\n  now  " ++ line)
+  let added = if length more == 0 then "" else "\n  new  " ++ between ", " more ++ ": a match that names every case, or an instance, needs it too"
   let many = length at
-  head ++ "\n" ++ (if many == 0 then "  nobody here uses it" else "  " ++ (if value then "used in " else "imported in ") ++ showNat many ++ (if many == 1 then " place\n" else " places\n") ++ between "\n" (reversed at))
+  head ++ added ++ "\n" ++ (if many == 0 then "  nobody here uses what changed" else "  used in " ++ showNat many ++ (if many == 1 then " place\n" else " places\n") ++ between "\n" at)
 
 -- ---------------------------------------------------------------- the request
 
 read : Files -> List Text -> List Sheet ->{Files} Result Text (List Sheet)
 read files paths done = match paths with
   | Nil -> Ok (reversed done)
-  | Cons p rest -> match source files p with
+  | Cons p rest -> match source files Source p with
     | Err why -> Err why
     | Ok s -> read files rest (Cons s done)
+
+-- The old version first, then the module as it is now and the files.
+sheets : Files -> List Text ->{Files} Result Text (List Sheet)
+sheets files paths = match source files Output "old.gh" with
+  | Err why -> Err why
+  | Ok old -> read files paths (Cons old Nil)
 
 answer : Text -> List Sheet -> Text
 answer path all_ = match all_ with
   | Cons old (Cons new files) -> (match changes old new with
     | Nil -> "nothing others use has changed"
     | Cons c more -> between "\n\n" (map (\x -> told (moduleAt "" path) files x) (Cons c more)))
-  | _ -> "a request is the module, its old version, its new one, then the files"
+  | _ -> "a request is the module, then the files"
 
 begin : Files ->{Files, Console} Unit
 begin files = match readFile files Output "request" 10000000 with
   | Err e -> print "the second folder has no request"
   | Ok t -> match lines t with
     | Nil -> print "the request is empty"
-    | Cons path rest -> match read files rest Nil with
+    | Cons path rest -> match sheets files (Cons path rest) with
       | Err why -> print ("error: " ++ why)
       | Ok all_ -> print (answer path all_)
 

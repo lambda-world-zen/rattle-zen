@@ -1,0 +1,83 @@
+-- Where a source names its own top-level functions: every place a definition's name stands as a head or is used in
+-- a body, unless a nearer name of the same spelling hides it there (a parameter, a let, a lambda, a pattern).
+-- A constructor asked for by name is found too, where it makes a value and in a pattern; nothing hides one.
+-- From these places a definition's text is rewritten with identities where names stood, and back.
+export (Use(..), usesOf, defined)
+import std.list (List(..), reversed)
+import syntax.token (At(..))
+import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..))
+
+-- The definition a place belongs to, the name that stands there, and the place.
+data Use = Use Text Text At
+
+-- The names a source defines as functions.
+defined : List Decl -> Set Text -> Set Text
+defined ds out = match ds with
+  | Nil -> out
+  | Cons (DDef (Def name ps body at)) rest -> defined rest (setPut out name)
+  | Cons other rest -> defined rest out
+
+bound : Pat -> Set Text -> Set Text
+bound p hidden = match p with
+  | Pat at form -> match form with
+    | PVar n -> setPut hidden n
+    | PAs n inner -> bound inner (setPut hidden n)
+    | PCon c inner -> boundAll inner hidden
+    | POr inner -> boundAll inner hidden
+    | _ -> hidden
+
+boundAll : List Pat -> Set Text -> Set Text
+boundAll ps hidden = match ps with
+  | Nil -> hidden
+  | Cons p rest -> boundAll rest (bound p hidden)
+
+-- The constructors of tops that stand in the patterns, put in front of out.
+stood : Text -> Set Text -> List Pat -> List Use -> List Use
+stood owner tops ps out = match ps with
+  | Nil -> out
+  | Cons (Pat at form) rest -> stood owner tops rest (match form with
+    | PCon c inner -> stood owner tops inner (if setHas tops c then Cons (Use owner c at) out else out)
+    | PAs _ inner -> stood owner tops (Cons inner Nil) out
+    | POr inner -> stood owner tops inner out
+    | _ -> out)
+
+-- The uses in e, of the names in tops that hidden does not hide, put in front of out.
+inside : Text -> Set Text -> Set Text -> Expr -> List Use -> List Use
+inside owner tops hidden e out = match e with
+  | Expr at form -> match form with
+    | EVar n -> if setHas tops n then (if setHas hidden n then out else Cons (Use owner n at) out) else out
+    | ECon c -> if setHas tops c then Cons (Use owner c at) out else out
+    | EApp f args -> each owner tops hidden args (inside owner tops hidden f out)
+    | EOp op a b -> inside owner tops hidden b (inside owner tops hidden a out)
+    | ELam n body -> inside owner tops (setPut hidden n) body out
+    | EPLam ps body -> inside owner tops (boundAll ps hidden) body (stood owner tops ps out)
+    | ELet n value body -> inside owner tops (setPut hidden n) body (inside owner tops hidden value out)
+    | EPLet p value body -> inside owner tops (bound p hidden) body (inside owner tops hidden value (stood owner tops (Cons p Nil) out))
+    | EIf c a b -> inside owner tops hidden b (inside owner tops hidden a (inside owner tops hidden c out))
+    | EMatch value arms -> armed owner tops hidden arms (inside owner tops hidden value out)
+    | ESeq a b -> inside owner tops hidden b (inside owner tops hidden a out)
+    | EStep p value body -> inside owner tops (bound p hidden) body (inside owner tops hidden value (stood owner tops (Cons p Nil) out))
+    | _ -> out
+
+each : Text -> Set Text -> Set Text -> List Expr -> List Use -> List Use
+each owner tops hidden es out = match es with
+  | Nil -> out
+  | Cons e rest -> each owner tops hidden rest (inside owner tops hidden e out)
+
+armed : Text -> Set Text -> Set Text -> List (Arm Expr) -> List Use -> List Use
+armed owner tops hidden arms out = match arms with
+  | Nil -> out
+  | Cons (Arm p guard body) rest -> armed owner tops hidden rest (arm owner tops (bound p hidden) guard body (stood owner tops (Cons p Nil) out))
+
+arm : Text -> Set Text -> Set Text -> Option Expr -> Expr -> List Use -> List Use
+arm owner tops under guard body out = match guard with
+  | None -> inside owner tops under body out
+  | Some g -> inside owner tops under body (inside owner tops under g out)
+
+-- Every use in the source, in the order of the source's declarations; a head counts as a use of its own name.
+usesOf : Set Text -> List Decl -> List Use -> List Use
+usesOf tops ds out = match ds with
+  | Nil -> reversed out
+  | Cons (DSig name scheme at) rest -> usesOf tops rest (if setHas tops name then Cons (Use name name at) out else out)
+  | Cons (DDef (Def name ps body at)) rest -> usesOf tops rest (inside name tops (boundAll ps setEmpty) body (stood name tops ps (Cons (Use name name at) out)))
+  | Cons other rest -> usesOf tops rest out
