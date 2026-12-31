@@ -1,0 +1,400 @@
+-- The linker: the compiler's ARM64 object files joined into one macOS program, unsigned.
+--   join : Loose -> Nat -> Result Text Bytes      the objects, the program's own first, and the SDK's version as macOS
+--                                                 writes it (major * 65536 + minor * 256)
+-- It knows what the compiler's writer makes (compiler/macho/objects) and refuses the rest in words: one section of code
+-- per object, global names, and three kinds of place to fill: a branch, the page of an address, its place in the page.
+-- A name no object defines is asked of libSystem; link.gh says which names may be. The same objects give the same bytes.
+--
+-- The file: a page for the header, with room left for the signature's command; the objects' code in the order given;
+-- twelve bytes of code per macOS call, which jump through a table the loader fills; that table, on pages of its own;
+-- then what the loader reads: how to fill the table, and the names.
+export (Loose(..), join)
+import syntax.tree (List(..))
+import syntax.chars (code)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, noBytes, byteOf, half)
+
+data Loose = NoLoose | Loose Text Bytes Loose
+
+-- ---------------------------------------------------------------- numbers and bytes
+
+over : Nat -> Nat -> Nat
+over n d = match u64FromNat n with
+  | Err e -> 0
+  | Ok a -> match u64FromNat d with
+    | Err e -> 0
+    | Ok b -> match u64Divide a b with
+      | Err e -> 0
+      | Ok q -> match u64ToNat q with
+        | Ok r -> r
+        | Err e -> 0
+
+rest : Nat -> Nat -> Nat
+rest n d = n - d * over n d
+
+up : Nat -> Nat -> Nat
+up n to = to * over (n + to - 1) to
+
+-- `count` bytes from `at`, lowest first; and a number in that many bytes.
+number : Bytes -> Nat -> Nat -> Nat
+number b at count = if count == 0 then 0 else code b at + 256 * number b (at + 1) (count - 1)
+
+put : Nat -> Nat -> Bytes
+put n count = if count == 0 then noBytes else (let high = over n 256 in bytesConcat (byteOf (n - 256 * high)) (put high (count - 1)))
+
+four : Nat -> Bytes
+four n = put n 4
+
+eight : Nat -> Bytes
+eight n = put n 8
+
+fours : List Nat -> Bytes
+fours ns = match ns with
+  | Nil -> noBytes
+  | Cons n more -> bytesConcat (four n) (fours more)
+
+zeros : Nat -> Bytes
+zeros n = if n == 0 then noBytes else if n == 1 then byteOf 0 else (let h = half n in let some = zeros h in let twice = bytesConcat some some in if n == h + h then twice else bytesConcat twice (byteOf 0))
+
+-- A text in exactly so many bytes, the rest zero.
+padded : Text -> Nat -> Bytes
+padded t size = bytesConcat (textBytes t) (zeros (size - textByteLength t))
+
+all : List Bytes -> Bytes
+all pieces = match pieces with
+  | Nil -> noBytes
+  | Cons b more -> bytesConcat b (all more)
+
+cut : Bytes -> Nat -> Nat -> Bytes
+cut b from to = match bytesSlice b from to with
+  | Some s -> s
+  | None -> noBytes
+
+-- The text from at up to its zero byte.
+nameAt : Bytes -> Nat -> Nat -> Text
+nameAt b at stop = match textFromBytes (cut b at (nameEnd b at stop)) with
+  | Ok t -> t
+  | Err e -> ""
+
+nameEnd : Bytes -> Nat -> Nat -> Nat
+nameEnd b at stop = if at < stop then (if code b at == 0 then at else nameEnd b (at + 1) stop) else at
+
+-- ---------------------------------------------------------------- an object, read
+
+-- Its name and bytes; where its code stands in the file and how long it is; its places to fill and how many; its
+-- symbols and how many; its strings and their end; and the address its code gets.
+data Part = Part Text Bytes Nat Nat Nat Nat Nat Nat Nat Nat Nat
+data Parts = NoPart | More Part Parts
+
+-- Where the one section's and the symbol table's descriptions stand; 0 when not met.
+data Met = Met Nat Nat | Wrong Text
+
+commands : Bytes -> Nat -> Nat -> Met -> Met
+commands b at left met = if left == 0 then met else match met with
+  | Wrong e -> met
+  | Met section table -> (
+    let size = number b (at + 4) 4 in
+    let kind = number b at 4 in
+    if size == 0 then Wrong "a command without a size"
+    else if kind == 25 then (if number b (at + 64) 4 == 1 then (if section == 0 then commands b (at + size) (left - 1) (Met (at + 72) table) else Wrong "more than one segment") else Wrong "not exactly one section")
+    else if kind == 2 then commands b (at + size) (left - 1) (Met section at)
+    else commands b (at + size) (left - 1) met)
+
+opened : Text -> Bytes -> Nat -> Result Text Part
+opened name b address = if bytesLength b < 32 then Err "too short for an object" else (
+  if number b 0 4 == 4277009103 then (if number b 4 4 == 16777228 then (if number b 12 4 == 1 then (match commands b 32 (number b 16 4) (Met 0 0) with
+    | Wrong e -> Err e
+    | Met section table -> if section == 0 then Err "no code" else if table == 0 then Err "no names" else described name b address section table) else Err "not an object file") else Err "not for ARM64") else Err "not a 64-bit Mach-O file")
+
+described : Text -> Bytes -> Nat -> Nat -> Nat -> Result Text Part
+described name b address section table = (
+  let size = number b (section + 40) 8 in
+  let from = number b (section + 48) 4 in
+  let places = number b (section + 56) 4 in
+  let count = number b (section + 60) 4 in
+  let symbols = number b (table + 8) 4 in
+  let names = number b (table + 12) 4 in
+  let strings = number b (table + 16) 4 in
+  let stop = strings + number b (table + 20) 4 in
+  let long = bytesLength b in
+  if nameAt b section (section + 16) == "__text" then (
+    if number b (section + 32) 8 == 0 then (
+      if 4 < number b (section + 52) 4 then Err "code aligned to more than 16 bytes"
+      else if long < from + size then Err "the code runs past the file"
+      else if long < places + 8 * count then Err "the places to fill run past the file"
+      else if long < symbols + 16 * names then Err "the names run past the file"
+      else if long < stop then Err "the strings run past the file"
+      else Ok (Part name b from size places count symbols names strings stop address))
+    else Err "code that does not start at 0")
+  else Err ("a section it does not know, " ++ nameAt b section (section + 16)))
+
+-- The objects one after the other, each at a multiple of 16.
+laid : Loose -> Nat -> Result Text Parts
+laid objects address = match objects with
+  | NoLoose -> Ok NoPart
+  | Loose name b more -> match opened name b address with
+    | Err e -> Err (name ++ ": " ++ e)
+    | Ok p -> match laid more (up (address + sizeOf p) 16) with
+      | Err e -> Err e
+      | Ok others -> Ok (More p others)
+
+sizeOf : Part -> Nat
+sizeOf p = match p with
+  | Part name b from size places count symbols names strings stop address -> size
+
+codeEnd : Parts -> Nat -> Nat
+codeEnd parts address = match parts with
+  | NoPart -> address
+  | More p more -> codeEnd more (up (address + sizeOf p) 16)
+
+-- ---------------------------------------------------------------- names
+
+-- Where each name stands, the defined names newest first, and the names asked for.
+data Known = Known (Map Text Nat) (List Text) (Map Text Nat)
+
+defining : Parts -> Known -> Result Text Known
+defining parts known = match parts with
+  | NoPart -> Ok known
+  | More p more -> match definingIn p 0 known with
+    | Err e -> Err e
+    | Ok next -> defining more next
+
+definingIn : Part -> Nat -> Known -> Result Text Known
+definingIn p i known = match p with
+  | Part name b from size places count symbols names strings stop address -> if i == names then Ok known else (
+    let at = symbols + 16 * i in
+    let kind = code b (at + 4) in
+    let n = nameAt b (strings + number b at 4) stop in
+    match known with
+      | Known where order asked -> (
+        if kind == 1 then definingIn p (i + 1) (Known where order (mapPut asked n 0))
+        else if kind == 15 then (
+          let value = number b (at + 8) 8 in
+          if value < size then (match mapGet where n with
+            | Some twice -> Err ("defined twice: " ++ n)
+            | None -> definingIn p (i + 1) (Known (mapPut where n (address + value)) (Cons n order) asked))
+          else Err (name ++ ": " ++ n ++ " stands outside the code"))
+        else Err (name ++ ": a kind of name it does not know, " ++ n)))
+
+-- The names no object defines, in order: macOS is asked for them.
+foreign : Array Text -> Nat -> Map Text Nat -> List Text
+foreign asked i where = match arrayAt asked i with
+  | None -> Nil
+  | Some n -> match mapGet where n with
+    | Some at -> foreign asked (i + 1) where
+    | None -> Cons n (foreign asked (i + 1) where)
+
+counted : List Text -> Nat -> Nat
+counted ns n = match ns with
+  | Nil -> n
+  | Cons x more -> counted more (n + 1)
+
+-- Each foreign name stands at its twelve bytes of code.
+jumping : List Text -> Nat -> Map Text Nat -> Map Text Nat
+jumping ns at where = match ns with
+  | Nil -> where
+  | Cons n more -> jumping more (at + 12) (mapPut where n at)
+
+-- ---------------------------------------------------------------- places filled
+
+-- The address each symbol of an object stands for, by its number.
+targets : Part -> Map Text Nat -> Nat -> Array Nat -> Array Nat
+targets p where i out = match p with
+  | Part name b from size places count symbols names strings stop address -> if i == names then out else (
+    match mapGet where (nameAt b (strings + number b (symbols + 16 * i) 4) stop) with
+      | Some at -> targets p where (i + 1) (arrayPush out at)
+      | None -> targets p where (i + 1) (arrayPush out 0))
+
+-- The file has the places last first; the i-th from the start of the code.
+placeAt : Part -> Nat -> Nat
+placeAt p i = match p with
+  | Part name b from size places count symbols names strings stop address -> if i == count then size else number b (places + 8 * (count - 1 - i)) 4
+
+filled : Part -> Map Text Nat -> Nat -> Result Text Bytes
+filled p where jumps = match p with
+  | Part name b from size places count symbols names strings stop address -> if count == 0 then Ok (cut b from (from + size)) else (
+    match span p (targets p where 0 arrayEmpty) jumps 0 count with
+      | Err e -> Err (name ++ ": " ++ e)
+      | Ok done -> Ok (bytesConcat (cut b from (from + placeAt p 0)) done))
+
+-- The code from the low-th place up to the high-th, by halves, so that no byte is copied more often than there are halvings.
+span : Part -> Array Nat -> Nat -> Nat -> Nat -> Result Text Bytes
+span p to jumps low high = if high == low + 1 then one p to jumps low else (
+  let middle = low + half (high - low) in
+  match span p to jumps low middle with
+    | Err e -> Err e
+    | Ok first -> match span p to jumps middle high with
+      | Err e -> Err e
+      | Ok second -> Ok (bytesConcat first second))
+
+one : Part -> Array Nat -> Nat -> Nat -> Result Text Bytes
+one p to jumps i = match p with
+  | Part name b from size places count symbols names strings stop address -> (
+    let at = placeAt p i in
+    let next = placeAt p (i + 1) in
+    let how = number b (places + 8 * (count - 1 - i) + 4) 4 in
+    if next < at + 4 then Err ("places to fill out of order at " ++ showNat at) else (
+      match arrayAt to (rest how 16777216) with
+        | None -> Err ("a place to fill names no symbol, at " ++ showNat at)
+        | Some target -> match word (over how 16777216) (number b (from + at) 4) (address + at) target jumps with
+          | Err e -> Err (e ++ ", at " ++ showNat at)
+          | Ok w -> Ok (bytesConcat (four w) (cut b (from + at + 4) (from + next)))))
+
+-- How a place is filled is told by its top byte: the kind, and that it is outside, four bytes long and, for the first
+-- two, counted from the place itself. 45: a branch. 61: a page. 76: the place in the page.
+word : Nat -> Nat -> Nat -> Nat -> Nat -> Result Text Nat
+word how w site target jumps = (
+  if how == 45 then branch w site target
+  else if how == 61 then (if target < jumps then page w site target else Err "the address of a macOS call")
+  else if how == 76 then (if target < jumps then inPage w target else Err "the address of a macOS call")
+  else Err ("a kind of place it does not know, " ++ showNat how))
+
+branch : Nat -> Nat -> Nat -> Result Text Nat
+branch w site target = if w == 2483027968 then jump w site target else if w == 335544320 then jump w site target else Err "a branch that is not empty"
+
+jump : Nat -> Nat -> Nat -> Result Text Nat
+jump w site target = if rest target 4 == 0 then (
+  if target < site then (let back = over (site - target) 4 in if 33554432 < back then Err "a branch too far" else Ok (w + 67108864 - back))
+  else (let on = over (target - site) 4 in if on < 33554432 then Ok (w + on) else Err "a branch too far")) else Err "a branch into the middle of an instruction"
+
+page : Nat -> Nat -> Nat -> Result Text Nat
+page w site target = if w < 2415919104 then Err "not an empty page instruction" else if 2415919135 < w then Err "not an empty page instruction" else Ok (w + pages (over site 4096) (over target 4096))
+
+-- The distance in pages, 21 bits: the two lowest at bit 29, the others at bit 5.
+pages : Nat -> Nat -> Nat
+pages from to = (
+  let far = if to < from then 2097152 + to - from else to - from in
+  let high = over far 4 in
+  536870912 * (far - 4 * high) + 32 * high)
+
+inPage : Nat -> Nat -> Result Text Nat
+inPage w target = if w < 2432696320 then Err "not an empty addition" else if 2432697343 < w then Err "not an empty addition" else Ok (w + 1024 * rest target 4096)
+
+codes : Parts -> Map Text Nat -> Nat -> Result Text Bytes
+codes parts where jumps = match parts with
+  | NoPart -> Ok noBytes
+  | More p more -> match filled p where jumps with
+    | Err e -> Err e
+    | Ok first -> match codes more where jumps with
+      | Err e -> Err e
+      | Ok others -> let long = bytesLength first in Ok (bytesConcat first (bytesConcat (zeros (up long 16 - long)) others))
+
+-- ---------------------------------------------------------------- calls of macOS
+
+-- For each: the page of its entry in the table, the entry, and a jump there (x16 is free between routines).
+stubs : Nat -> Nat -> Nat -> Bytes
+stubs n at entry = if n == 0 then noBytes else (
+  bytesConcat (fours (Cons (2415919120 + pages (over at 4096) (over entry 4096)) (Cons (4181721616 + 1024 * over (rest entry 4096) 8) (Cons 3592356352 Nil)))) (stubs (n - 1) (at + 12) (entry + 8)))
+
+-- The table as the loader wants it: each entry holds the number of its name and how far the next entry is.
+entries : Nat -> Nat -> Bytes
+entries i n = if i == n then noBytes else bytesConcat (eight (9223372036854775808 + i + (if i + 1 == n then 0 else 4503599627370496))) (entries (i + 1) n)
+
+-- What the loader reads to fill it: the third of four segments has one page of entries, at `table` in the program.
+data Asking = Asking Bytes Bytes
+
+asking : List Text -> Nat -> Bytes -> Bytes -> Asking
+asking ns at numbers texts = match ns with
+  | Nil -> Asking numbers texts
+  | Cons n more -> asking more (at + textByteLength n + 1) (bytesConcat numbers (four (1 + 512 * at))) (bytesConcat texts (padded n (textByteLength n + 1)))
+
+fixups : List Text -> Nat -> Nat -> Bytes
+fixups ns n table = match asking ns 1 noBytes (byteOf 0) with
+  | Asking numbers texts -> let body = all (Cons (fours (Cons 0 (Cons 32 (Cons 80 (Cons (80 + 4 * n) (Cons n (Cons 1 (Cons 0 (Cons 0 Nil)))))))))
+      (Cons (fours (Cons 4 (Cons 0 (Cons 0 (Cons 24 (Cons 0 (Cons 0 Nil)))))))
+      (Cons (all (Cons (four 24) (Cons (put 16384 2) (Cons (put 6 2) (Cons (eight table) (Cons (four 0) (Cons (put 1 2) (Cons (put 0 2) Nil))))))))
+      (Cons numbers (Cons texts Nil))))) in filledUp body 8
+
+filledUp : Bytes -> Nat -> Bytes
+filledUp b to = bytesConcat b (zeros (up (bytesLength b) to - bytesLength b))
+
+-- ---------------------------------------------------------------- the names, kept for whoever reads the program
+
+data Listing = Listing Buffer Buffer
+
+own : List Text -> Map Text Nat -> Listing -> Listing
+own ns where l = match ns with
+  | Nil -> l
+  | Cons n more -> own more where (listed n (bytesConcat (four 271) (eight (match mapGet where n with
+    | Some at -> at
+    | None -> 0))) l)
+
+-- 1: asked for outside; 256 in the last two bytes: of the first library.
+theirs : List Text -> Listing -> Listing
+theirs ns l = match ns with
+  | Nil -> l
+  | Cons n more -> theirs more (listed n (bytesConcat (four 16777217) (eight 0)) l)
+
+listed : Text -> Bytes -> Listing -> Listing
+listed n how l = match l with
+  | Listing symbols strings -> Listing (grown symbols (bytesConcat (four (held strings)) how)) (grown strings (padded n (textByteLength n + 1)))
+
+through : Nat -> Nat -> Bytes
+through i stop = if i < stop then bytesConcat (four i) (through (i + 1) stop) else noBytes
+
+-- The program's number (LC_UUID), which crash reports and the firewall tell programs apart by: four remainders of its
+-- code, so the same code has the same number wherever it was built.
+stamp : Bytes -> Bytes
+stamp b = all (Cons (four (remaining b 0 65599 7)) (Cons (four (remaining b 0 69069 11)) (Cons (four (remaining b 0 92821 13)) (Cons (four (remaining b 0 99991 17)) Nil))))
+
+remaining : Bytes -> Nat -> Nat -> Nat -> Nat
+remaining b at times sum = if at < bytesLength b then remaining b (at + 4) times (rest (sum * times + number b at 4) 4294967291) else sum
+
+-- ---------------------------------------------------------------- the file
+
+start : Nat
+start = 4294967296
+
+segment : Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes
+segment name at size from long may sections flags body = all (Cons (fours (Cons 25 (Cons (72 + 80 * sections) Nil))) (Cons (padded name 16) (Cons (eight at) (Cons (eight size) (Cons (eight from) (Cons (eight long)
+  (Cons (fours (Cons may (Cons may (Cons sections (Cons flags Nil))))) (Cons body Nil))))))))
+
+section : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+section name inside from size align flags first each = all (Cons (padded name 16) (Cons (padded inside 16) (Cons (eight (start + from)) (Cons (eight size) (Cons (fours (Cons from (Cons align (Cons 0 (Cons 0 (Cons flags (Cons first (Cons each (Cons 0 Nil))))))))) Nil)))))
+
+join : Loose -> Nat -> Result Text Bytes
+join objects sdk = match laid objects (start + 4096) with
+  | Err e -> Err e
+  | Ok parts -> match defining parts (Known mapEmpty Nil mapEmpty) with
+    | Err e -> Err e
+    | Ok (Known where order asked) -> (
+      let calls = foreign (mapKeys asked) 0 where in
+      let n = counted calls 0 in
+      match mapGet where "_main" with
+        | None -> Err "no _main"
+        | Some main -> if n == 0 then Err "it asks nothing of macOS" else if 2048 < n then Err "too many macOS calls" else (
+          let jumps = codeEnd parts (start + 4096) in
+          match codes parts (jumping calls jumps where) jumps with
+            | Err e -> Err e
+            | Ok text -> Ok (written text (jumps - start) (main - start) calls n sdk (own order where (Listing emptyBuffer (grown emptyBuffer (byteOf 0)))) (counted order 0))))
+
+written : Bytes -> Nat -> Nat -> List Text -> Nat -> Nat -> Listing -> Nat -> Bytes
+written text jumps main calls n sdk names defined = match theirs calls names with
+  | Listing symbolsHeld stringsHeld -> (
+    let table = up (jumps + 12 * n) 16384 in
+    let last = table + 16384 in
+    let fix = fixups calls n table in
+    let symbols = whole symbolsHeld in
+    let indirect = through defined (defined + n) in
+    let strings = filledUp (whole stringsHeld) 8 in
+    let symbolsAt = last + bytesLength fix in
+    let indirectAt = symbolsAt + bytesLength symbols in
+    let stringsAt = indirectAt + 8 * n in
+    let end = stringsAt + bytesLength strings in
+    let body = all (Cons (segment "__PAGEZERO" 0 start 0 0 0 0 0 noBytes)
+      (Cons (segment "__TEXT" start table 0 table 5 2 0 (bytesConcat (section "__text" "__TEXT" 4096 (jumps - 4096) 4 2147484672 0 0) (section "__stubs" "__TEXT" jumps (12 * n) 2 2147484680 0 12)))
+      (Cons (segment "__DATA_CONST" (start + table) 16384 table 16384 3 1 16 (section "__got" "__DATA_CONST" table (8 * n) 3 6 n 0))
+      (Cons (segment "__LINKEDIT" (start + last) (up (end - last) 16384) last (end - last) 1 0 0 noBytes)
+      (Cons (fours (Cons 2147483700 (Cons 16 (Cons last (Cons (bytesLength fix) Nil)))))
+      (Cons (fours (Cons 2 (Cons 24 (Cons symbolsAt (Cons (defined + n) (Cons stringsAt (Cons (bytesLength strings) Nil)))))))
+      (Cons (fours (Cons 11 (Cons 80 (Cons 0 (Cons 0 (Cons 0 (Cons defined (Cons defined (Cons n Nil)))))))))
+      (Cons (zeros 24) (Cons (fours (Cons indirectAt (Cons (2 * n) Nil))) (Cons (zeros 16)
+      (Cons (fours (Cons 14 (Cons 32 (Cons 12 Nil)))) (Cons (padded "/usr/lib/dyld" 20)
+      (Cons (fours (Cons 27 (Cons 24 Nil))) (Cons (stamp text)
+      (Cons (fours (Cons 50 (Cons 24 (Cons 1 (Cons 851968 (Cons sdk (Cons 0 Nil)))))))
+      (Cons (fours (Cons 2147483688 (Cons 24 Nil))) (Cons (eight main) (Cons (eight 0)
+      (Cons (fours (Cons 12 (Cons 56 (Cons 24 (Cons 2 (Cons 65536 (Cons 65536 Nil))))))) (Cons (padded "/usr/lib/libSystem.B.dylib" 32) Nil)))))))))))))))))))) in
+    let head = bytesConcat (fours (Cons 4277009103 (Cons 16777228 (Cons 0 (Cons 2 (Cons 12 (Cons (bytesLength body) (Cons 2097285 (Cons 0 Nil))))))))) body in
+    let code_ = bytesConcat text (stubs n (start + jumps) (start + table)) in
+    let front = bytesConcat (bytesConcat head (zeros (4096 - bytesLength head))) code_ in
+    let table_ = entries 0 n in
+    all (Cons front (Cons (zeros (table - bytesLength front)) (Cons table_ (Cons (zeros (16384 - 8 * n)) (Cons fix (Cons symbols (Cons indirect (Cons indirect (Cons strings Nil))))))))))

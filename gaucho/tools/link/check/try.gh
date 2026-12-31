@@ -1,0 +1,47 @@
+-- try SOURCE OUTPUT: joins SOURCE/program.o with the pieces of the runtime it needs (std.o, host.o, scheduler.o, when
+-- they are there) and writes OUTPUT/unsigned, or says why not. A file `twice` in SOURCE gives the program two times.
+import syntax.tree (List(..))
+import macho.read (Facts(..), Names(..), facts)
+import link.link (Piece(..), Pieces(..), chosen)
+import link.join (Loose(..), join)
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\f -> work f) with
+  | Ok t -> print t
+  | Err e -> print "not lent"
+
+most : Nat
+most = 200000000
+
+work : Files ->{Files} Text
+work f = match readPart f Source "program.o" 0 most with
+  | Err e -> "no program.o"
+  | Ok b -> match facts b with
+    | Err e -> "refused: " ++ e
+    | Ok program -> let names = chosen program (pieces f (Cons "std" (Cons "host" (Cons "scheduler" Nil)))) in match loose f names with
+      | Err e -> e
+      | Ok more -> match join (Loose "program.o" b (match readFile f Source "twice" 10 with
+        | Ok t -> Loose "again.o" b more
+        | Err e -> more)) 983296 with
+        | Err e -> "refused: " ++ e
+        | Ok whole -> match writeBytes f "unsigned" whole with
+          | Err e -> "cannot write"
+          | Ok u -> "joined"
+
+pieces : Files -> List Text ->{Files} Pieces
+pieces f names = match names with
+  | Nil -> NoPiece
+  | Cons n more -> match readPart f Source (n ++ ".o") 0 most with
+    | Err e -> pieces f more
+    | Ok b -> match facts b with
+      | Err e -> pieces f more
+      | Ok known -> Some1 (Piece n known) (pieces f more)
+
+loose : Files -> Names ->{Files} Result Text Loose
+loose f names = match names with
+  | NoName -> Ok NoLoose
+  | Name n more -> match readPart f Source (n ++ ".o") 0 most with
+    | Err e -> Err ("no " ++ n ++ ".o")
+    | Ok b -> match loose f more with
+      | Err e -> Err e
+      | Ok others -> Ok (Loose (n ++ ".o") b others)
