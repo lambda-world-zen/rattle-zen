@@ -2,11 +2,15 @@
 --   at node piece    hands a piece to a node and goes on at once, with a ticket for it
 --   await ticket     the piece's answer, or a plain failure: the node was cut, it refused, the piece was cancelled
 --   cancel ticket    gives the piece up; awaiting it afterwards answers Stopped
+-- A piece is pure, so whoever runs the program may ask for it again. What touches the world is a step, and is not:
+--   once node piece  hands a step over one time only, with a ticket of another kind
+--   settled ticket   how it ended, one of three: it happened, nothing happened, or it is not known. Await refuses such
+--                    a ticket, and a match without the third case is refused, so no program can forget it.
 -- The program is a value, so whoever runs it decides what a node is. alone runs it on one machine in order, with no
 -- clock; onFibers runs it on one machine with every piece on a fiber of its own, and waits for an answer only so
 -- long. A handler that reaches real nodes walks the same value (Cloud's constructors are exported for it): a node is
 -- a name the two owners agreed on, never one that was looked for.
-export (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
+export (Value(..), Piece(..), Failure(..), Handed(..), Step(..), Settled(..), Cloud(..), To(..), at, await, cancel, once, settled, handed, joined, spread, stepped, alone, onFibers, why, whether)
 import std.derive (isIn)
 import std.fold (Foldable, foldl, foldr, length)
 import std.list (List(..), item, traverse)
@@ -23,7 +27,13 @@ data Failure = Cut Text | Refused Text Text | Stopped | NotHanded
 
 data Handed = Handed Nat
 
-data Cloud a = Done a | At Text Piece (Handed -> Cloud a) | Await Handed (Result Failure Value -> Cloud a) | Cancel Handed (Unit -> Cloud a)
+-- A step that was handed out, and how it ended. NothingHappened: it never reached the node, or the node said no before
+-- it ran. NotKnown: it was sent and no answer came back, so it may have happened; the words say where and why.
+data Step = Step Nat
+
+data Settled = Happened Value | NothingHappened Failure | NotKnown Text
+
+data Cloud a = Done a | At Text Piece (Handed -> Cloud a) | Await Handed (Result Failure Value -> Cloud a) | Cancel Handed (Unit -> Cloud a) | Once Text Piece (Step -> Cloud a) | Settle Step (Settled -> Cloud a)
 
 instance Functor Cloud
   map g x = match x with
@@ -31,6 +41,8 @@ instance Functor Cloud
     | At node piece k -> At node piece (\h -> map g (k h))
     | Await h k -> Await h (\r -> map g (k r))
     | Cancel h k -> Cancel h (\u -> map g (k u))
+    | Once node piece k -> Once node piece (\s -> map g (k s))
+    | Settle s k -> Settle s (\r -> map g (k r))
 
 instance Applicative Cloud
   pure a = Done a
@@ -39,6 +51,8 @@ instance Applicative Cloud
     | At node piece k -> At node piece (\h -> ap (k h) x)
     | Await h k -> Await h (\r -> ap (k r) x)
     | Cancel h k -> Cancel h (\u -> ap (k u) x)
+    | Once node piece k -> Once node piece (\s -> ap (k s) x)
+    | Settle s k -> Settle s (\r -> ap (k r) x)
 
 instance Monad Cloud
   bind x next = match x with
@@ -46,6 +60,8 @@ instance Monad Cloud
     | At node piece k -> At node piece (\h -> bind (k h) next)
     | Await h k -> Await h (\r -> bind (k r) next)
     | Cancel h k -> Cancel h (\u -> bind (k u) next)
+    | Once node piece k -> Once node piece (\s -> bind (k s) next)
+    | Settle s k -> Settle s (\r -> bind (k r) next)
 
 at : Text -> Piece -> Cloud Handed
 at node piece = At node piece (\h -> Done h)
@@ -55,6 +71,12 @@ await h = Await h (\r -> Done r)
 
 cancel : Handed -> Cloud Unit
 cancel h = Cancel h (\u -> Done u)
+
+once : Text -> Piece -> Cloud Step
+once node piece = Once node piece (\s -> Done s)
+
+settled : Step -> Cloud Settled
+settled s = Settle s (\r -> Done r)
 
 -- A piece and the node it goes to.
 data To = To Text Piece
@@ -70,12 +92,32 @@ joined hs = traverse await hs
 spread : List To -> Cloud (List (Result Failure Value))
 spread tos = bind (handed tos) joined
 
+-- The same for steps.
+stepped : List To -> Cloud (List Settled)
+stepped tos = bind (traverse (\to -> match to with | To node piece -> once node piece) tos) (traverse settled)
+
 why : Failure -> Text
 why f = match f with
-  | Cut node -> node ++ " gave no answer"
+  | Cut node -> silent node
   | Refused node words -> node ++ " refused: " ++ words
   | Stopped -> "the piece was cancelled"
   | NotHanded -> "no piece was handed out under that ticket"
+
+silent : Text -> Text
+silent node = node ++ " gave no answer"
+
+-- A settled step in words, its value shown by the function given.
+whether : (Value -> Text) -> Settled -> Text
+whether shown r = match r with
+  | Happened v -> shown v
+  | NothingHappened f -> "nothing happened: " ++ why f
+  | NotKnown words -> "not known, it may have happened: " ++ words
+
+-- What a node that answers says of a step.
+over : Result Failure Value -> Settled
+over r = match r with
+  | Ok v -> Happened v
+  | Err f -> NothingHappened f
 
 -- The newest first; ticket n is the n-th handed out, from 0.
 ticket : Handed -> List a -> Option a
@@ -83,7 +125,7 @@ ticket h slots = match h with
   | Handed n -> if n < length slots then item (length slots - 1 - n) slots else None
 
 -- On one machine, in order, with no clock: down says which nodes are cut, work is what a node does with a piece.
--- A piece is worked out when it is awaited, so a cancelled one never is.
+-- A piece is worked out when it is awaited, so a cancelled one never is. A step to a cut node is not known.
 alone : (Text -> Bool) -> (Piece -> Result Failure Value) -> Cloud a -> a
 alone down work program = walked down work Nil Nil program
 
@@ -97,6 +139,11 @@ walked down work slots stopped program = match program with
       | None -> Err NotHanded
       | Some to -> match to with
         | To node piece -> if down node then Err (Cut node) else work piece))
+  | Once node piece k -> walked down work (Cons (To node piece) slots) stopped (k (Step (length slots)))
+  | Settle s k -> walked down work slots stopped (k (match s with
+    | Step n -> match ticket (Handed n) slots with
+      | None -> NothingHappened NotHanded
+      | Some (To node piece) -> if down node then NotKnown (silent node) else over (work piece)))
 
 -- A piece on its fiber and the node it was for.
 data Running = Running Text (Fiber (Result Failure Value))
@@ -110,7 +157,7 @@ onFibers patience down work program = flown patience down work Nil Nil program
 flown : Nat -> (Text -> Bool) -> (Piece -> Result Failure Value) -> List Running -> List Nat -> Cloud a -> Io a
 flown patience down work slots stopped program = match program with
   | Done a -> ioPure a
-  | At node piece k -> ioBind (ioStart (if down node then ioNever else ioBind (ioPure piece) (\p -> ioPure (work p)))) (\f -> flown patience down work (Cons (Running node f) slots) stopped (k (Handed (length slots))))
+  | At node piece k -> ioBind (begun down work node piece) (\f -> flown patience down work (Cons (Running node f) slots) stopped (k (Handed (length slots))))
   | Cancel h k -> (match h with
     | Handed n -> match ticket h slots with
       | None -> flown patience down work slots stopped (k ())
@@ -124,3 +171,13 @@ flown patience down work slots stopped program = match program with
           | Some ended -> flown patience down work slots stopped (k (match ended with
             | None -> Err Stopped
             | Some answer -> answer)))
+  | Once node piece k -> ioBind (begun down work node piece) (\f -> flown patience down work (Cons (Running node f) slots) stopped (k (Step (length slots))))
+  | Settle s k -> match s with
+    | Step n -> match ticket (Handed n) slots with
+      | None -> flown patience down work slots stopped (k (NothingHappened NotHanded))
+      | Some (Running node f) -> ioBind (ioTimeout patience (ioJoin f)) (\got -> flown patience down work slots stopped (k (match got with
+        | Some (Some answer) -> over answer
+        | _ -> NotKnown (silent node))))
+
+begun : (Text -> Bool) -> (Piece -> Result Failure Value) -> Text -> Piece -> Io (Fiber (Result Failure Value))
+begun down work node piece = ioStart (if down node then ioNever else ioBind (ioPure piece) (\p -> ioPure (work p)))

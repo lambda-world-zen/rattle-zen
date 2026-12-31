@@ -7,7 +7,7 @@
 -- at each such job (Wanting) and goes on with its answer (resume), so that whoever holds that grant runs it and this
 -- file holds only the connection. A receiver lent none answers "not built" (failure 2). A build kept from before is
 -- run with nothing asked for.
-export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program, Out, Answered(..), Aside, aside, takenUp, dropped, sent, outcome, Plain(..), plain, plainly, Ending(..), ending)
+export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program, Out, Answered(..), Aside, aside, takenUp, dropped, sent, outcome, NotOut(..), Plain(..), plain, plainly, Ending(..), ending)
 import std.fold (Semigroup, append)
 import std.bytes (byteAt, slice)
 import syntax.tree (List(..))
@@ -140,7 +140,7 @@ resume p a = match p with
       | Some done -> answer turn done (line ++ ", answered")
       | None -> answer turn (Failed 3 "the program's answer is not of its type") (line ++ ", no answer"))
     | Not code why -> answer turn (Failed code why) (line ++ ", " ++ why)
-    | _ -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
+    | _ -> answer turn (Failed 3 "this receiver's builder failed") "builder failed")
 
 answer : Turn -> Outcome -> Text ->{Net} Step
 answer turn outcome line = match turn with
@@ -270,15 +270,15 @@ plainly entry identity texts numbered input = let output = (if numbered then TNa
   | PlainText t -> Some (program entry identity texts TText output (VText t))
   | NotPlain -> None
 
--- How a call ended, for a caller outside the protocol: an answer, a refusal in the receiver's words, cancelled
--- there, or not known to have run.
-data Ending = Answer Plain | Refusal Text | Dropped | Unsure
+-- How a call ended, for a caller outside the protocol: an answer, a refusal in the receiver's words before anything
+-- ran, one that ran and failed, cancelled there, or not known to have run.
+data Ending = Answer Plain | Refusal Text | Faltered Text | Dropped | Unsure
 
 ending : Answered -> Ending
 ending a = match a with
   | Answered given o -> match o with
     | Done t v -> Answer (plain v)
-    | Failed code words -> Refusal words
+    | Failed code words -> if code == 3 then Faltered words else Refusal words
     | Cancelled -> Dropped
     | Unknown -> Unsure
 
@@ -307,27 +307,34 @@ data Answered = Answered Nat Outcome
 -- The whole call, said in one line, and the connection closed.
 ask : Link Greeted -> Program ->{Net} Text
 ask l p = match sent l p with
-  | Err why -> why
+  | Err (Before why) -> why
+  | Err (Perhaps why) -> why
   | Ok out -> match outcome out 0 with
     | Err why -> why
     | Ok (Answered n o) -> "sent " ++ showNat n ++ " objects; " ++ ended o
 
+-- Why no call is out: the connection went before the call was written, or while it was, and then it may have arrived.
+data NotOut = Before Text | Perhaps Text
+
 -- The first half: an id is asked for and the call goes out. Nothing is waited for after that, so a caller with
 -- several receivers sends to each before it reads from any. Where there is no call out the connection is closed.
-sent : Link Greeted -> Program ->{Net} Result Text Out
+sent : Link Greeted -> Program ->{Net} Result NotOut Out
 sent l p = match tell l Reserve with
-  | Unsent why -> Err why
+  | Unsent why -> Err (Before why)
   | Sent after -> match hear after with
-    | Ended why -> Err why
+    | Ended why -> Err (Before why)
     | Heard m next -> match m with
       | Reserved (Some id) -> asked next p id
-      | Reserved None -> Err (leave next "the receiver is full")
-      | _ -> Err (leave next "a frame a caller does not expect")
+      | Reserved None -> Err (Before (leave next "the receiver is full"))
+      | _ -> Err (Before (leave next "a frame a caller does not expect"))
 
-asked : Link Greeted -> Program -> Bytes ->{Net} Result Text Out
+-- A call that does not fit in a message was never written; any other failure to send is one on the way.
+asked : Link Greeted -> Program -> Bytes ->{Net} Result NotOut Out
 asked l p id = match p with
   | Program objects (Signature root signature input output) value -> match tell l (CallOf (Call id root signature (small 30000) arrayEmpty input value)) with
-    | Unsent why -> Err why
+    | Unsent why -> Err (match textSlice why 0 11 with
+      | Some "connection:" -> Perhaps why
+      | _ -> Before why)
     | Sent next -> Ok (Out next p id)
 
 -- The second half: the receiver is given what it lacks of this call's program, then its answer is read
