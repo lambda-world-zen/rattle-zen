@@ -1,0 +1,1 @@
+{"format":"gaucho-core-v1","data":[],"functions":[{"name":"main","type":["fn","Unit","Unit"],"constraints":[],"params":[],"body":[0,"Unit","app",[1,["fn","Nat","Unit"],"intrinsic","printNat"],[[2,"Nat","app",[3,"Nat","intrinsic","nullPointer"],[]]]]}]}

@@ -1,0 +1,1 @@
+{"format":"gaucho-core-v1","data":[["Box",[],[["Box",["Nat"]]]]],"functions":[{"name":"main","type":["fn","Unit","Unit"],"constraints":[],"params":[],"body":[0,"Unit","app",[1,["fn","Nat","Unit"],"intrinsic","printNat"],[[2,"Nat","match",[3,"Box","con","Box"],[["Box",[0],[4,"Nat","local",0]]],null]]]}]}
