@@ -80,7 +80,6 @@ isCap n = match n with
   | "Network" -> True
   | "Config" -> True
   | "Files" -> True
-  | "Process" -> True
   | "Input" -> True
   | "Net" -> True
   | _ -> False
@@ -234,7 +233,6 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "withNetwork" -> grant ctx state at builtin "Network" "a host and " args
   | "withConfig" -> grant ctx state at builtin "Config" "a name and " args
   | "withFiles" -> grant ctx state at builtin "Files" "" args
-  | "withProcess" -> grant ctx state at builtin "Process" "" args
   | "withInput" -> grant ctx state at builtin "Input" "" args
   | "withNet" -> grant ctx state at builtin "Net" "" args
   | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
@@ -248,8 +246,6 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "fileSize" -> arguments ctx state (Operation "Files" 3) args setEmpty
   | "listFolder" -> arguments ctx state (Operation "Files" 3) args setEmpty
   | "writeFile" | "writeBytes" | "writeProgram" -> arguments ctx state (Operation "Files" 3) args setEmpty
-  | "runProgram" -> arguments ctx state (Operation "Process" 4) args setEmpty
-  | "runProgramAt" -> arguments ctx state (Operation "Process" 5) args setEmpty
   | "fork" -> arguments ctx (need state (one "Fork")) Spawn args setEmpty
   | "await" -> arguments ctx (need state (one "Fork")) Discard args setEmpty
   | "print" -> arguments ctx (need state (one "Console")) Discard args setEmpty
@@ -311,12 +307,10 @@ declare own n = match n with
   | "fork" -> setPut own n
   | "await" -> setPut own n
   | "withFiles" -> setPut own n
-  | "withProcess" -> setPut own n
   | "readFile" -> setPut own n
   | "readPart" | "fileSize" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeProgram" -> setPut own n
-  | "runProgram" | "runProgramAt" -> setPut own n
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netSend" | "netReceive" | "netClose" -> setPut own n
   | _ -> own
 
