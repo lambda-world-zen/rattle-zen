@@ -2,11 +2,12 @@
 -- with std.world; recorded does the work and notes what was asked and what came back; replayed gives the same answers to
 -- the same questions, so the program takes the same way, also when it has been repaired meanwhile. A recording is a herd
 -- (std.herd), so herdBytes and herdFrom make a file of it. It holds what the program read and wrote, in the clear.
-export (Recorded(..), recorded, replayed, steps)
+export (Recorded(..), recorded, Kept(..), recordedIn, replayed, steps)
 import std.fold (Foldable, find)
-import std.herd (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet)
-import std.list (List(..))
-import std.world (World(..), File(..), Outcome(..))
+import std.bytes (slice)
+import std.herd (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdOver, herdBytes)
+import std.list (List(..), cut)
+import std.world (World(..), File(..), Outcome(..), onDisk)
 
 data Recorded a = Recorded a Herd
 
@@ -14,22 +15,51 @@ recorded : Files -> (Unit -> Nat) -> World a ->{Files} Recorded a
 recorded files clock w = noting files clock 1 herdEmpty w
 
 noting : Files -> (Unit -> Nat) -> Nat -> Herd -> World a ->{Files} Recorded a
-noting files clock n h w = match w with
-  | Finished a -> Recorded a h
+noting files clock n h w = match taken files clock n w with
+  | Ended a -> Recorded a h
+  | Took facts rest -> noting files clock (n + 1) (herdOver h facts) (rest ())
+
+-- The answer, and why the recording is not whole when it could not be written; the work itself goes on.
+data Kept a = Kept a (Option HostError)
+
+-- The recording is a file of the second folder, begun anew, and each step stands in it before the program goes on: one
+-- that is stopped by a mistake or from outside leaves every step until then. herdBegun reads it.
+recordedIn : Files -> Text -> (Unit -> Nat) -> World a ->{Files} Kept a
+recordedIn files name clock w = match writeBytes files name (herdBytes herdEmpty) with
+  | Err e -> Kept (onDisk files clock w) (Some e)
+  | Ok u -> keeping files name clock 1 w
+
+keeping : Files -> Text -> (Unit -> Nat) -> Nat -> World a ->{Files} Kept a
+keeping files name clock n w = match taken files clock n w with
+  | Ended a -> Kept a None
+  | Took facts rest -> (
+    let b = herdBytes facts in
+    match writeBehind files name (slice b (bytesLength (herdBytes herdEmpty)) (bytesLength b)) with
+      | Err e -> Kept (onDisk files clock (rest ())) (Some e)
+      | Ok u -> keeping files name clock (n + 1) (rest ()))
+
+-- One step done: what is to be noted of it, and the program after it, which is worked out only when it is asked for: a
+-- mistake there must find the step already noted.
+data Step a = Ended a | Took Herd (Unit -> World a)
+
+taken : Files -> (Unit -> Nat) -> Nat -> World a ->{Files} Step a
+taken files clock n w = match w with
+  | Finished a -> Ended a
   | Reading p name limit k -> (
+    let asked = herdPut (fact n "asked") (readWords p name limit) herdEmpty in
     let r = readFile files p name limit in
-    noting files clock (n + 1) (match r with
-      | Ok t -> herdPut (fact n "text") t (herdPut (fact n "asked") (readWords p name limit) h)
-      | Err e -> failed n e (herdPut (fact n "asked") (readWords p name limit) h)) (k r))
+    Took (match r with
+      | Ok t -> herdPut (fact n "text") t asked
+      | Err e -> failed n e asked) (\u -> k r))
   | Writing name t k -> (
+    let asked = herdPut (fact n "wrote") t (herdPut (fact n "asked") (writeWords name) herdEmpty) in
     let r = writeFile files name t in
-    let noted = herdPut (fact n "wrote") t (herdPut (fact n "asked") (writeWords name) h) in
-    noting files clock (n + 1) (match r with
-      | Ok u -> noted
-      | Err e -> failed n e noted) (k r))
+    Took (match r with
+      | Ok u -> asked
+      | Err e -> failed n e asked) (\u -> k r))
   | TimeNow k -> (
     let now = clock () in
-    noting files clock (n + 1) (herdPut (fact n "clock") now (herdPut (fact n "asked") clockWords h)) (k now))
+    Took (herdPut (fact n "clock") now (herdPut (fact n "asked") clockWords herdEmpty)) (\u -> k now))
 
 -- The same program or a repaired one, given the answers of the recording. What it writes is handed back, newest first,
 -- and reaches no disk. It is stopped at the first step where it asks for something else than was recorded.
@@ -39,13 +69,13 @@ replayed h w = answering h 1 Nil w
 answering : Herd -> Nat -> List File -> World a -> Result Text (Outcome a)
 answering h n writes w = match w with
   | Finished a -> Ok (Outcome a writes)
-  | Reading p name limit k -> bind (asks h n (readWords p name limit)) (\u -> answering h (n + 1) writes (k (match herdGet (fact n "text") h with
-    | Is t -> Ok t
-    | _ -> Err (failure h n))))
+  | Reading p name limit k -> bind (asks h n (readWords p name limit)) (\u -> match herdGet (fact n "text") h with
+    | Is t -> answering h (n + 1) writes (k (Ok t))
+    | _ -> if failedAt h n then answering h (n + 1) writes (k (Err (failure h n))) else Err ("the recording ends inside step " ++ showNat n))
   | Writing name t k -> bind (asks h n (writeWords name)) (\u -> answering h (n + 1) (Cons (File name t) writes) (k (if failedAt h n then Err (failure h n) else Ok ())))
   | TimeNow k -> bind (asks h n clockWords) (\u -> match herdGet (fact n "clock") h with
     | Is now -> answering h (n + 1) writes (k now)
-    | _ -> Err ("step " ++ showNat n ++ " of the recording has no time"))
+    | _ -> Err ("the recording ends inside step " ++ showNat n))
 
 asks : Herd -> Nat -> Text -> Result Text Unit
 asks h n now = match herdGet (fact n "asked") h with
@@ -72,8 +102,9 @@ came h n = if failedAt h n then errorWords (failure h n) else match herdGet (fac
 
 -- ---------------------------------------------------------------- what stands in a recording
 
+-- The number has nine digits, so that the facts of a later step stand behind those of an earlier one.
 fact : Nat -> Text -> Text
-fact n what = showNat n ++ " " ++ what
+fact n what = let digits = showNat n in cut "000000000" (textByteLength digits) 9 ++ digits ++ " " ++ what
 
 readWords : Place -> Text -> Nat -> Text
 readWords p name limit = "read " ++ name ++ " from the " ++ (match p with
