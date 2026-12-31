@@ -4,6 +4,7 @@
 # program too, and the program built. No Python, no Rust.
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
 #   gaucho explain WORD     the lesson an error names
+#   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
 #   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name. The kit is this file's folder, made by install.sh.
 set -euo pipefail
@@ -20,11 +21,23 @@ beside() { # FILE.gh: a plugin, named beside the program; it stands in the progr
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
+  echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 [[ $# -ge 2 ]] || usage
 if [[ $1 == explain ]]; then
   [[ $2 != *[!a-z-]* && -f $kit/learn/$2.md ]] || { echo "gaucho: there is no lesson called $2. There are:" >&2; (cd "$kit/learn" && for f in *.md; do echo "  ${f%.md}"; done) >&2; exit 66; }
   exec /bin/cat "$kit/learn/$2.md"
+fi
+if [[ $1 == breaks ]]; then # OLD.gh may stand anywhere; the others stand here or below, and NEW.gh is the module by its path
+  [[ $# -ge 4 ]] || usage
+  shift; for f; do [[ $f == *.gh && -f $f && $f != *$'\n'* ]] || { echo "gaucho: $f is not a .gh file here" >&2; exit 66; }; done
+  old=$1; shift; asked=(); for f; do f=${f#./}
+    [[ $f != /* && /$f/ != */../* ]] || { echo "gaucho: start it in the folder the imports start in, and name $f from there" >&2; exit 66; }; asked+=("$f"); done
+  work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
+  cp "$old" "$work/old.gh"; printf '%s\n' "${asked[@]}" > "$work/request"
+  said=$("$kit/breaks" "$(pwd -P)" "$work")
+  [[ $said != error:* ]] || { printf '%s\n' "$said" >&2; exit 1; }
+  printf '%s\n' "$said"; exit 0
 fi
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
