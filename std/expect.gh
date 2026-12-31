@@ -1,0 +1,60 @@
+-- Checks that say themselves what failed and where:
+--
+--   main = report (Cons (expect (total == 7)) (Cons (expect (length names < 4)) Nil))
+--
+--   FAIL sums.gh:12: total == 7
+--     left  6
+--     right 7
+--   1 of 2 failed
+--
+-- expect is given one thing, a Bool; the compiler adds the place, the words and the two sides (syntax/expect.gh). A check
+-- is a value: all are looked at, and one that fails stops none of the others. here is the file and line it stands on,
+-- for a function that wants to say who called it: moved here from to.
+export (Check, Seen, expect, expectSame, expectLess, here, failures, report)
+import std.fold (Foldable, length, between)
+import std.list (List(..), filter)
+
+data Check = Held | Failed Text
+
+-- How a side of a failed check is shown.
+class Seen (a : Type)
+  seen : a -> Text
+  alike : a -> a -> Bool
+
+instance Seen Nat
+  seen n = showNat n
+  alike a b = a == b
+
+instance Seen Text
+  seen t = "\"" ++ t ++ "\""
+  alike a b = a == b
+
+instance Seen Bool
+  seen b = if b then "True" else "False"
+  alike a b = a == b
+
+here : Text
+here = ""
+
+expect : Text -> Text -> Bool -> Check
+expect at words good = if good then Held else Failed (at ++ ": " ++ words)
+
+expectSame : Seen a => Text -> Text -> a -> a -> Check
+expectSame at words a b = if alike a b then Held else Failed (at ++ ": " ++ words ++ "\n  left  " ++ seen a ++ "\n  right " ++ seen b)
+
+expectLess : Text -> Text -> Nat -> Nat -> Check
+expectLess at words a b = if a < b then Held else Failed (at ++ ": " ++ words ++ "\n  left  " ++ seen a ++ "\n  right " ++ seen b)
+
+-- What each failed check says.
+failures : List Check -> List Text
+failures checks = map (\c -> match c with
+  | Failed why -> "FAIL " ++ why ++ "\n"
+  | Held -> "") (filter (\c -> match c with
+    | Failed _ -> True
+    | Held -> False) checks)
+
+report : List Check ->{Console} Unit
+report checks =
+  let bad = failures checks
+  let all = showNat (length checks)
+  print (if length bad == 0 then "all " ++ all ++ " as expected" else between "" bad ++ showNat (length bad) ++ " of " ++ all ++ " failed")
