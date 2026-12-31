@@ -8,6 +8,8 @@
 export (reused, refilled, looked)
 import syntax.tree (List(..))
 import std.fold (length)
+import std.list (traverse)
+import arm64.direct (inCode)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
 
 -- next: a number above every slot of the routine. A value is taken once on a way through the code, so next and its slot
@@ -85,23 +87,37 @@ marks c = match c with
   | Do 0 (Native "mask" _) _ -> True
   | _ -> False
 
--- A value that is matched for an answer and used again afterwards was kept before the match and taken in each arm: two
--- counts that cancel, since a value just kept has another holder and take frees nothing. Both go; each boxed field an
--- arm uses gets its holder, as in a match on what a routine only borrows.
+-- A value that a piece of code only looks at, and that is used again after it, was kept before the piece and given back
+-- in it: two counts that cancel, since who uses it afterwards holds it all the while. Both go. In a match on the value,
+-- which takes it in each arm, each boxed field an arm uses gets its holder, as in a match on what is only borrowed.
 looked : Code -> Code
 looked c = match c with
-  | Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) arms other) rest) -> (match (if s == t then seenArms s arms else None) with
-    | None -> Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) (lookedArms arms) (map looked other)) (looked rest))
-    | Some free -> match other with
-      | None -> Join v (Switch (Slot t) free None) (looked rest)
-      | Some o -> match undropped s o with
-        | None -> Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) (lookedArms arms) (Some (looked o))) (looked rest))
-        | Some more -> Join v (Switch (Slot t) free (Some (looked more))) (looked rest))
+  | Do 0 (Native "keep" (Cons (Slot s) Nil)) rest -> (
+    let more = looked rest in
+    match ahead s more with
+      | Some less -> less
+      | None -> Do 0 (Native "keep" (Cons (Slot s) Nil)) more)
   | Do s step rest -> Do s step (looked rest)
   | Join s first rest -> Join s (looked first) (looked rest)
   | Choose a yes no -> Choose a (looked yes) (looked no)
   | Switch a arms other -> Switch a (lookedArms arms) (map looked other)
   | _ -> c
+
+-- The code after a keep of slot s, with no holder of its own for s in the piece it begins with, other keeps aside.
+ahead : Nat -> Code -> Option Code
+ahead s c = match c with
+  | Do 0 (Native "keep" xs) rest -> map (\more -> Do 0 (Native "keep" xs) more) (ahead s rest)
+  | Join v first rest -> if s == v then None else map (\less -> Join v less rest) (lookedAt s first)
+  | _ -> None
+
+lookedAt : Nat -> Code -> Option Code
+lookedAt s c = match c with
+  | Switch (Slot t) arms other -> (match (if s == t then seenArms s arms else None) with
+    | None -> unheld s c
+    | Some free -> match other with
+      | None -> Some (Switch (Slot t) free None)
+      | Some o -> map (\less -> Switch (Slot t) free (Some less)) (unheld s o))
+  | _ -> unheld s c
 
 lookedArms : List (Case Code) -> List (Case Code)
 lookedArms arms = map (\arm -> match arm with | Case tag name xs body -> Case tag name xs (looked body)) arms
@@ -112,7 +128,7 @@ seenArms s arms = match arms with
   | Nil -> Some Nil
   | Cons (Case tag name xs (Do 0 (Native "take" (Cons (Slot t) (Cons (Number mask) Nil))) body)) rest -> if s == t then (match seenArms s rest with
     | None -> None
-    | Some more -> if 54 < length xs then None else match holders xs 2 mask (looked body) with
+    | Some more -> if 54 < length xs then None else match holders xs 2 mask body with
       | Left m held -> if m == 0 then Some (Cons (Case tag name xs held) more) else None) else None
   | _ -> None
 
@@ -128,11 +144,32 @@ holders xs bit mask c = match xs with
       | None -> more
       | Some f -> Do 0 (Native "keep" (Cons (Slot f) Nil)) more)
 
--- The code without the drop of this slot among the drops it begins with.
-undropped : Nat -> Code -> Option Code
-undropped s c = match c with
-  | Do 0 (Native "drop" (Cons (Slot t) Nil)) rest -> if s == t then Some rest else map (\more -> Do 0 (Native "drop" (Cons (Slot t) Nil)) more) (undropped s rest)
+-- The code without the drop that gives slot s back, on every way through it. None when some way hands s on instead, takes
+-- it apart, writes the slot again or still speaks of it after the drop.
+unheld : Nat -> Code -> Option Code
+unheld s c = match c with
+  | Do t step rest -> if gives s step then (if inCode s rest then None else Some rest) else if s == t then None else map (\more -> Do t step more) (unheld s rest)
+  | Join v first rest -> (
+    if s == v then None
+    else if inCode s rest then map (\more -> Join v first more) (unheld s rest)
+    else map (\less -> Join v less rest) (unheld s first))
+  | Choose a yes no -> (match unheld s yes with
+    | None -> None
+    | Some y -> map (\n -> Choose a y n) (unheld s no))
+  | Switch a arms other -> (match traverse (unheldArm s) arms with
+    | None -> None
+    | Some made -> match other with
+      | None -> Some (Switch a made None)
+      | Some o -> map (\less -> Switch a made (Some less)) (unheld s o))
   | _ -> None
+
+unheldArm : Nat -> Case Code -> Option (Case Code)
+unheldArm s (Case tag name xs body) = map (\less -> Case tag name xs less) (unheld s body)
+
+gives : Nat -> Step -> Bool
+gives s step = match step with
+  | Native "drop" (Cons (Slot t) Nil) -> s == t
+  | _ -> False
 
 -- Before anything is counted: whether an arm makes, on every way through it, another value of as many words as the one it
 -- took apart. A routine does better to own such a value, to write over it, than to look at it and make a new one.
