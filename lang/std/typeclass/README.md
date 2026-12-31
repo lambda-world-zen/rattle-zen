@@ -2,10 +2,10 @@
 
 `prelude.rz` declares Functor, Applicative, Monad and MonadError once, over type constructors of kind
 `Type -> Type`. It also gives instances for Option, Result e and Effect e, and generic helpers that work in any monad
-(`liftA2`, `andThen`, `join`, `orElse`). `lang/compiler/hkt/rzc.py` checks kinds first, then types and instances. It
-specialises every generic call for its types and lowers the program to plain Rattle.
+(`liftA2`, `andThen`, `join`, `orElse`). The compiler checks kinds first, then types and
+instances, and makes a copy of every generic function for the types it is called with.
 
-    python3 lang/compiler/hkt/rzc.py run lang/std/typeclass/examples/generic.rz
+    gaucho run lang/std/typeclass/examples/generic.rz
 
 - **examples/generic.rz** runs one generic program against Option, Result, Effect and a List defined in the program
   itself, with no compiler change. `generic.out` is its exact output.
