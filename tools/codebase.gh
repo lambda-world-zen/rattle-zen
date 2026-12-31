@@ -13,14 +13,15 @@
 -- function main never reaches, is said and not stored. A file the source imports is read from files/ in the request.
 -- A module is added on its own when the request names it in `module`: every public function of it is reached, as if
 -- a program used them all, and each one that has no comment above it is said.
-import std.list (List(..), reversed)
+import std.list (List(..), reversed, filter, takeWhile)
+import std.fold (append, concat, foldMap, any)
 import std.digest (sha256)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Decl(..), Def(..))
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, supply, moduleAt)
 import syntax.program (parseFiles)
-import syntax.chars (code, piece, inName, charEnd)
+import syntax.chars (code, piece, nameEnd, charEnd)
 import core.stage (libraryOf)
 import store.identity (Identity(..), identify)
 import store.text (Halves(..), lines, words, halves, joinedWith, trim, starts)
@@ -53,11 +54,6 @@ library files names out = match names with
     | Err why -> Err why
     | Ok text -> library files rest (Cons (SourceFile ("library/" ++ name ++ ".gh") text True) out)
 
-joined : List SourceFile -> List SourceFile -> List SourceFile
-joined xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (joined rest ys)
-
 -- The library's files and then the program's own: the one that was given and every file it imports, each read from
 -- files/ in the request.
 -- A module added on its own is handed over when the made-up program asks for it; alone is "" for a program.
@@ -70,13 +66,10 @@ fetched files offered text alone source loading = match loading with
     | Err e -> Err ("the source imports " ++ path ++ ", which was not given with it")
     | Ok t -> fetched files offered text alone source (supply pending (Some t)))
   | Stopped (Refusal at message) read -> Err message
-  | Loaded own -> Ok (joined (libraryOf offered text own) own)
+  | Loaded own -> Ok (append (libraryOf offered text own) own)
 
-count : List a -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> count rest (n + 1)
-
+-- The same as numbered of remote/verify.gh, which is no library module: taking it from there would build the whole
+-- of Remote's checker into the store program. Both should move beside libraryOf in core/stage.gh.
 numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
 numbered all i libraryOnly out = match all with
   | Nil -> out
@@ -97,11 +90,9 @@ placeOf d = match d with
   | DDef (Def name ps body at) -> at
 
 -- The declarations that stand in file number `own`.
-ours : Nat -> List Decl -> List Decl -> List Decl
-ours own ds out = match ds with
-  | Nil -> reversed out
-  | Cons d rest -> match placeOf d with
-    | At file line col -> ours own rest (if file == own then Cons d out else out)
+ours : Nat -> List Decl -> List Decl
+ours own ds = filter (\d -> match placeOf d with
+  | At file line col -> file == own) ds
 
 -- ---------------------------------------------------------------- names written as identities
 
@@ -129,9 +120,6 @@ byLine uses out = match uses with
 -- Where the character number `want` of a line starts, counted from 0.
 offset : Bytes -> Nat -> Nat -> Nat -> Nat
 offset b i seen want = if seen == want then i else if bytesLength b < i + 1 then i else offset b (charEnd b i) (seen + 1) want
-
-nameEnd : Bytes -> Nat -> Nat
-nameEnd b i = if bytesLength b < i + 1 then i else if inName (code b i) then nameEnd b (i + 1) else i
 
 -- A line with #ID where the spots' names stood; a name without an identity stays.
 marked : Bytes -> Nat -> List Spot -> Map Text Text -> Text
@@ -172,24 +160,21 @@ begins rest before name line out = if (if name == "" then False else name == bef
 loose : Text -> Bool
 loose l = if trim l == "" then True else starts l "--"
 
--- The comments and empty lines a stretch ends with belong to the next one; the empty ones go.
-tail : List Text -> List Text -> List Text
-tail backwards out = match backwards with
-  | Nil -> out
-  | Cons l rest -> if loose l then tail rest (if trim l == "" then out else Cons l out) else out
-
+-- A stretch without the comments and empty lines it ends with, in order. Not reversed (dropWhile ...): the library has no dropWhile, and this is the one
+-- place that would use it.
 body : List Text -> List Text
 body backwards = match backwards with
   | Nil -> Nil
   | Cons l rest -> if loose l then body rest else reversed backwards
 
 -- The stretches of a source, in order. `open` is the one being read, its lines backwards.
+-- The comments and empty lines a stretch ends with belong to the next one; the empty ones go.
 cut : List Text -> Nat -> Map Nat Text -> Text -> List Text -> Bool -> List Block -> List Block
 cut ls n starts name open begun out = match ls with
   | Nil -> reversed (if begun then Cons (Block name (body open)) out else out)
   | Cons l rest -> match mapGet starts n with
     | None -> cut rest (n + 1) starts name (Cons l open) begun out
-    | Some next -> cut rest (n + 1) starts next (Cons l (reversed (tail open Nil))) True (if begun then Cons (Block name (body open)) out else out)
+    | Some next -> cut rest (n + 1) starts next (Cons l (filter (\x -> if trim x == "" then False else True) (takeWhile loose open))) True (if begun then Cons (Block name (body open)) out else out)
 
 -- ---------------------------------------------------------------- the store
 
@@ -222,18 +207,14 @@ called ls id = match ls with
   | Nil -> None
   | Cons (Label n i) rest -> if i == id then Some n else called rest id
 
+-- Only the first label of the name goes, as pointed reads only the first: not a filter, which would take all.
 without : List Label -> Text -> List Label
 without ls name = match ls with
   | Nil -> Nil
   | Cons (Label n id) rest -> if n == name then rest else Cons (Label n id) (without rest name)
 
 relabelled : List Label -> Text -> Text -> List Label
-relabelled ls name id = joined2 (without ls name) (Cons (Label name id) Nil)
-
-joined2 : List Label -> List Label -> List Label
-joined2 xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (joined2 rest ys)
+relabelled ls name id = append (without ls name) (Cons (Label name id) Nil)
 
 -- The label keeps its place, so a function with several names is still shown under the one it had first.
 moved : List Label -> Text -> Text -> List Label
@@ -257,8 +238,8 @@ storedOne files name id text ls =
   let after = relabelled ls name id
   match kept files ("text/" ++ id) with
     | Some old -> (match before with
-      | Some was -> if was == id then said (name ++ " is unchanged") ls else changed files name was id (name ++ " now names " ++ short id ++ ", which was there" ++ also other ++ "; " ++ short was ++ " is kept") after
-      | None -> said (name ++ " is the same function" ++ also other ++ ": stored once, " ++ short id ++ (if old == text then "" else ", and the first words are kept")) after)
+      | Some was -> if was == id then said (name ++ " is unchanged") ls else changed files name was id (name ++ " now names " ++ short id ++ ", which was there" ++ foldMap (\n -> " as " ++ n) other ++ "; " ++ short was ++ " is kept") after
+      | None -> said (name ++ " is the same function" ++ foldMap (\n -> " as " ++ n) other ++ ": stored once, " ++ short id ++ (if old == text then "" else ", and the first words are kept")) after)
     | None -> match put files ("text/" ++ id) text with
       | Err why -> Err why
       | Ok u -> match before with
@@ -267,14 +248,9 @@ storedOne files name id text ls =
 
 -- A name that points at another function from now on: one more line of history, and the old object stays.
 changed : Files -> Text -> Text -> Text -> Text -> List Label ->{Files, Console} Result Text (List Label)
-changed files name was id line after = match put files "history" (orEmpty (kept files "history") ++ name ++ " " ++ was ++ " " ++ id ++ "\n") with
+changed files name was id line after = match put files "history" (concat (kept files "history") ++ name ++ " " ++ was ++ " " ++ id ++ "\n") with
   | Err why -> Err why
   | Ok u -> said line after
-
-also : Option Text -> Text
-also other = match other with
-  | None -> ""
-  | Some n -> " as " ++ n
 
 said : Text -> List Label ->{Console} Result Text (List Label)
 said line ls = let u = print line in Ok ls
@@ -284,12 +260,7 @@ storedShape files text shapes =
   let id = sha256 (textBytes text)
   match put files ("shape/" ++ id) text with
     | Err why -> Err why
-    | Ok u -> Ok (if has (lines shapes) id then shapes else shapes ++ id ++ "\n")
-
-has : List Text -> Text -> Bool
-has ls t = match ls with
-  | Nil -> False
-  | Cons l rest -> if l == t then True else has rest t
+    | Ok u -> Ok (if any (\l -> l == id) (lines shapes) then shapes else shapes ++ id ++ "\n")
 
 storedAll : Files -> Text -> List Block -> Map Text Text -> List Label -> Text ->{Files, Console} Result Text Text
 storedAll files given blocks ids ls shapes = match blocks with
@@ -309,11 +280,6 @@ shaped files given rest ids ls shapes text = match storedShape files text shapes
   | Err why -> Err why
   | Ok more -> storedAll files given rest ids ls more
 
-orEmpty : Option Text -> Text
-orEmpty t = match t with
-  | None -> ""
-  | Some text -> text
-
 added : Files -> List SourceFile -> Text -> Text -> Text ->{Files, Console} Result Text Text
 added files offered text alone source = match together files offered text alone source with
   | Err why -> Err why
@@ -325,7 +291,7 @@ added files offered text alone source = match together files offered text alone 
         | Err why -> Err why
         | Ok u -> match filedAll files all 0 ds (known all 0 ds setEmpty) (identities found mapEmpty) alone with
           | Err why -> Err why
-          | Ok said -> beside files found (orEmpty (kept files "shapes")) said
+          | Ok said -> beside files found (concat (kept files "shapes")) said
 
 -- The shapes of the program just added, under each function of it that is stored.
 beside : Files -> List Identity -> Text -> Text ->{Files} Result Text Text
@@ -358,7 +324,7 @@ uncommented name bare = match bare with
 known : List SourceFile -> Nat -> List Decl -> Set Text -> Set Text
 known all i ds out = match all with
   | Nil -> out
-  | Cons (SourceFile path text lib) rest -> known rest (i + 1) ds (if lib then out else defined (ours i ds Nil) out)
+  | Cons (SourceFile path text lib) rest -> known rest (i + 1) ds (if lib then out else defined (ours i ds) out)
 
 -- The compiler keeps the names of an imported file apart by writing mod, the file's number and _ before them: the
 -- name as its author wrote it.
@@ -380,7 +346,7 @@ afterDot b i from = if i < bytesLength b then afterDot b (i + 1) (if code b i ==
 filedAll : Files -> List SourceFile -> Nat -> List Decl -> Set Text -> Map Text Text -> Text ->{Files, Console} Result Text Text
 filedAll files all i ds names ids alone = match all with
   | Nil -> Ok "the store is written"
-  | Cons (SourceFile path text lib) rest -> if (if lib then True else if path == "program.gh" then (if alone == "" then False else True) else False) then filedAll files rest (i + 1) ds names ids alone else match filed files text (if path == "program.gh" then "" else moduleAt "" path ++ ".") (ours i ds Nil) names ids with
+  | Cons (SourceFile path text lib) rest -> if (if lib then True else if path == "program.gh" then (if alone == "" then False else True) else False) then filedAll files rest (i + 1) ds names ids alone else match filed files text (if path == "program.gh" then "" else moduleAt "" path ++ ".") (ours i ds) names ids with
     | Err why -> Err why
     | Ok done -> filedAll files rest (i + 1) ds names ids alone
 
@@ -388,10 +354,11 @@ filed : Files -> Text -> Text -> List Decl -> Set Text -> Map Text Text ->{Files
 filed files text given mine names ids =
   let spots = byLine (usesOf names mine Nil) mapEmpty
   let blocks = cut (markedAll (lines text) 1 spots ids Nil) 1 (starting mine "" mapEmpty) "" Nil False Nil
-  storedAll files given blocks ids (labels (orEmpty (kept files "names"))) (orEmpty (kept files "shapes"))
+  storedAll files given blocks ids (labels (concat (kept files "names"))) (concat (kept files "shapes"))
 
 -- ---------------------------------------------------------------- reading back
 
+-- No shared one: Remote's unhex reads pairs of digits and gives bytes, this counts digits.
 isHex : Nat -> Bool
 isHex c = if c < 48 then False else if c < 58 then True else if c < 97 then False else c < 103
 
@@ -421,10 +388,10 @@ viewed files asked = match halves asked "@" with
 
 seen : Files -> Text -> Nat ->{Files} Result Text Text
 seen files name k =
-  let ls = labels (orEmpty (kept files "names"))
+  let ls = labels (concat (kept files "names"))
   match pointed ls name with
     | None -> Err ("no function is called " ++ name)
-    | Some now -> match earlier (reversed (lines (orEmpty (kept files "history")))) now k with
+    | Some now -> match earlier (reversed (lines (concat (kept files "history")))) now k with
       | None -> Err (name ++ " has no version " ++ showNat k ++ " back")
       | Some id -> match kept files ("text/" ++ id) with
         | None -> Err ("the store has lost " ++ short id)
@@ -444,7 +411,7 @@ steps b i n = if i == bytesLength b then (if i == 0 then None else Some n) else 
 
 renamed : Files -> Text -> Text ->{Files} Result Text Text
 renamed files old new =
-  let ls = labels (orEmpty (kept files "names"))
+  let ls = labels (concat (kept files "names"))
   match pointed ls old with
     | None -> Err ("no function is called " ++ old)
     | Some id -> match pointed ls new with
@@ -463,7 +430,7 @@ reached b i out = if bytesLength b < i + 1 then out else if marks b i then reach
 gathered : Files -> List Text -> List Text -> List Text ->{Files} Result Text (List Text)
 gathered files todo seen out = match todo with
   | Nil -> Ok out
-  | Cons id rest -> if has seen id then gathered files rest seen out else match kept files ("text/" ++ id) with
+  | Cons id rest -> if any (\s -> s == id) seen then gathered files rest seen out else match kept files ("text/" ++ id) with
     | None -> Err ("the store has lost " ++ short id)
     | Some text -> gathered files (reached (textBytes text) 0 rest) (Cons id seen) (Cons text out)
 
@@ -488,7 +455,7 @@ texts ts cut entry root out = match ts with
 -- whose bytes are the same in every program that reaches it.
 wrote : Files -> Text -> Text -> Text ->{Files} Result Text Text
 wrote files cut entry name =
-  let ls = labels (orEmpty (kept files "names"))
+  let ls = labels (concat (kept files "names"))
   match pointed ls name with
     | None -> Err ("no function is called " ++ name)
     | Some root -> match gathered files (Cons root Nil) Nil Nil with
@@ -501,7 +468,7 @@ wrote files cut entry name =
 shapesWith : Files -> Text ->{Files} Text
 shapesWith files root = match kept files ("with/" ++ root) with
   | Some shapes -> shapes
-  | None -> orEmpty (kept files "shapes")
+  | None -> concat (kept files "shapes")
 
 -- ---------------------------------------------------------------- the request
 
