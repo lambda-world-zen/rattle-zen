@@ -11,7 +11,7 @@ import syntax.load (Load(..), load, supply)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import core.report (report)
 import core.print (showProgram)
-import arm64.flatten (flatten)
+import arm64.flatten (flatten, flattenProgram)
 import arm64.program (executable)
 import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
@@ -83,7 +83,7 @@ generated files verb path (Ready definitions unit linkedCore functions fused) = 
   else if verb == "core" then (match writeFile files "out/core" (showProgram unit functions fused) with
     | Err e -> Rejected "cannot write the core"
     | Ok u -> Accepted said)
-  else match flatten unit functions fused with
+  else match (if verb == "library" then flatten unit functions fused else if verb == "scheduler" then flatten unit functions fused else flattenProgram unit functions fused) with
     | Err e -> Rejected ("error: " ++ e)
     | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executable flat) with
       | Err e -> Rejected ("error: " ++ e)
