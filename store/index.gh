@@ -13,11 +13,6 @@ import syntax.tree (List(..))
 -- Rows of names.tsv by alias and type, and objects by identity.
 data Index = Index (Map Text Text) (Map Text Bytes)
 
-after : Result Text a -> (a -> Result Text b) -> Result Text b
-after read next = match read with
-  | Err e -> Err e
-  | Ok x -> next x
-
 -- From each alias's sources, joined.
 indexOf : Map Text Text -> Result Text Index
 indexOf units = unitsFrom units (mapKeys units) 0 (Index mapEmpty mapEmpty)
@@ -29,7 +24,7 @@ unitsFrom units aliases i out = match arrayAt aliases i with
     | None -> Ok out
     | Some source -> match typesOf source with
       | Err e -> Err (alias ++ ": " ++ e)
-      | Ok types -> after (typesFrom alias types (typeNames types) out) (\next -> unitsFrom units aliases (i + 1) next)
+      | Ok types -> bind (typesFrom alias types (typeNames types) out) (\next -> unitsFrom units aliases (i + 1) next)
 
 typesFrom : Text -> Types -> List Text -> Index -> Result Text Index
 typesFrom alias types names out = match names with
