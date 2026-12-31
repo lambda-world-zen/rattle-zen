@@ -1,8 +1,12 @@
--- From a program that arrived whole to an answer, through the one program a receiver may be lent (builder.sh, by the
--- launcher). The builder decides nothing. Here: the entry's identity by this receiver's own compiler must be the one
+-- From a program that arrived whole to an answer. No Gaucho program starts another: a job is asked on standard output
+-- of the receiver's outer layer (launch.sh), which has builder.sh do it, and is answered on standard input. A job is a
+-- line `job VERB MILLISECONDS MOST SIZE...` and then the fields of those sizes; an answer is three digits (the exit
+-- code, 900 past the deadline, 901 too much output), nine digits (a size) and what was printed. Checking and building
+-- stay outside this process, so that a program which breaks the checker cannot end the receiver.
+-- The outer layer decides nothing. Here: the entry's identity by this receiver's own compiler must be the one
 -- the root claims, and the call's signature the one its type gives, before anything is built or run. What is kept is
 -- kept by the root's fingerprint, and the builder keeps it apart for each compiler.
-export (Facts(..), Job(..), Answer(..), perform, signatureOf, agrees)
+export (Facts(..), Job(..), Answer(..), perform, exactly, decimal, signatureOf, agrees)
 import syntax.tree (List(..))
 import remote.bytes (byteAt, noBytes, one, cat, slice, sameBytes, hexOf)
 import remote.source (rechecked)
@@ -46,19 +50,61 @@ fits name t = match t with
   | TText -> name == "Text"
   | _ -> False
 
-perform : Process -> Job ->{Process} Answer
-perform p job = match job with
-  | Look root -> looked (runProgram p (Argument "kept" (Argument (hexOf root) NoArguments)) 10000 4096)
-  | Make root entry claimed text signature -> (match verdict entry claimed signature (runProgram p (Argument "verify" (Argument entry (Argument text NoArguments))) 60000 65536) with
-    | Known (Facts name params output) -> built (Facts name params output) (runProgram p (Argument "build" (Argument (hexOf root) (Argument (factText entry params output) (Argument (text ++ runner (hexOf (slice root 0 16)) entry params output) NoArguments)))) 120000 65536)
-    | other -> other)
-  | Run root facts value ms -> ranTo (runProgram p (Argument "run" (Argument (hexOf root) (Argument (hexOf (inputBytes value)) NoArguments))) ms 900000)
+-- What came back of a job: it ended with this code having printed this, or why not.
+data Ran = Ended Nat Text | TooBig | Late | TooLong | Lost
 
-looked : Result HostError Finished -> Answer
+perform : Input -> Job ->{Input, Console} Answer
+perform i job = match job with
+  | Look root -> looked (asked i "kept" (Cons (hexOf root) Nil) 10000 4096)
+  | Make root entry claimed text signature -> (match verdict entry claimed signature (asked i "verify" (Cons entry (Cons text Nil)) 60000 65536) with
+    | Known (Facts name params output) -> built (Facts name params output) (asked i "build" (Cons (hexOf root) (Cons (factText entry params output) (Cons (text ++ runner (hexOf (slice root 0 16)) entry params output) Nil))) 120000 65536)
+    | other -> other)
+  | Run root facts value ms -> ranTo (asked i "run" (Cons (hexOf root) (Cons (hexOf (inputBytes value)) Nil)) ms 900000)
+
+asked : Input -> Text -> List Text -> Nat -> Nat ->{Input, Console} Ran
+asked i verb fields ms most = if 262144 < weight fields then TooBig else answered i (print ("job " ++ verb ++ " " ++ showNat ms ++ " " ++ showNat most ++ sizes fields ++ "\n" ++ joined fields))
+
+answered : Input -> Unit ->{Input} Ran
+answered i u = match exactly i noBytes 12 with
+  | None -> Lost
+  | Some head -> match exactly i noBytes (decimal head 3 12 0) with
+    | None -> Lost
+    | Some said -> came (decimal head 0 3 0) said
+
+came : Nat -> Bytes -> Ran
+came code said = if code == 900 then Late else if code == 901 then TooLong else if 255 < code then Lost else (match textFromBytes said with
+  | Err e -> Lost
+  | Ok t -> Ended code t)
+
+-- Each field and the byte that ends it: what the outer layer hands on as a program's arguments.
+weight : List Text -> Nat
+weight fields = match fields with
+  | Nil -> 0
+  | Cons t rest -> textByteLength t + 1 + weight rest
+
+sizes : List Text -> Text
+sizes fields = match fields with
+  | Nil -> ""
+  | Cons t rest -> " " ++ showNat (textByteLength t) ++ sizes rest
+
+joined : List Text -> Text
+joined fields = match fields with
+  | Nil -> ""
+  | Cons t rest -> t ++ joined rest
+
+-- This many more bytes of standard input; nothing if it ends or stays silent for ten minutes first.
+exactly : Input -> Bytes -> Nat ->{Input} Option Bytes
+exactly i have want = if bytesLength have == want then Some have else (match readInput i (want - bytesLength have) 600000 with
+  | Err e -> None
+  | Ok b -> if bytesLength b == 0 then None else exactly i (cat have b) want)
+
+decimal : Bytes -> Nat -> Nat -> Nat -> Nat
+decimal b i end n = if i == end then n else decimal b (i + 1) end (n * 10 + (byteAt b i - 48))
+
+looked : Ran -> Answer
 looked r = match r with
-  | Err NotGranted -> NotLent
-  | Err e -> Not 2 "this receiver's builder did not answer"
-  | Ok (Finished code out err) -> if code == 0 then factsOf out else if code == 3 then NotKept else Not 2 "this receiver's builder failed"
+  | Ended code out -> if code == 0 then factsOf out else if code == 3 then NotKept else Not 2 "this receiver's builder failed"
+  | _ -> Not 2 "this receiver's builder did not answer"
 
 factText : Text -> List Text -> Text -> Text
 factText entry params output = entry ++ "\n" ++ spaced params ++ "\n" ++ output ++ "\n"
@@ -89,29 +135,29 @@ factsOf t = match linesOf t with
   | Cons entry (Cons params (Cons output Nil)) -> Known (Facts entry (parts (textBytes params) 32 0 0) output)
   | _ -> Not 2 "what this receiver kept of the program is unreadable"
 
-verdict : Text -> Text -> Bytes -> Result HostError Finished -> Answer
+verdict : Text -> Text -> Bytes -> Ran -> Answer
 verdict entry claimed signature r = match r with
-  | Err TooLarge -> Not 1 "refused: more source than this receiver takes"
-  | Err e -> Not 2 "this receiver could not check the program"
-  | Ok (Finished code out err) -> if code == 0 then (match linesOf out with
+  | TooBig -> Not 1 "refused: more source than this receiver takes"
+  | Ended code out -> if code == 0 then (match linesOf out with
     | Cons "verified" (Cons identity (Cons params (Cons output Nil))) -> (match rechecked entry identity claimed with
       | Err why -> Not 1 ("refused: " ++ why)
       | Ok u -> let types = parts (textBytes params) 32 0 0 in if sameBytes signature (signatureOf types output) then Known (Facts entry types output) else Not 1 ("refused: the call's signature is not " ++ entry ++ "'s"))
     | Cons "refused" (Cons why rest) -> Not 1 ("refused: " ++ why)
     | _ -> Not 2 "this receiver could not check the program") else Not 2 "this receiver could not check the program"
+  | _ -> Not 2 "this receiver could not check the program"
 
-built : Facts -> Result HostError Finished -> Answer
+built : Facts -> Ran -> Answer
 built facts r = match r with
-  | Ok (Finished 0 out err) -> Known facts
-  | Err PastDeadline -> Not 2 "building took too long"
+  | Ended 0 out -> Known facts
+  | Late -> Not 2 "building took too long"
   | _ -> Not 2 "this receiver could not build the program"
 
-ranTo : Result HostError Finished -> Answer
+ranTo : Ran -> Answer
 ranTo r = match r with
-  | Err PastDeadline -> Not 3 "the program ran past its deadline"
-  | Err TooMuchOutput -> Not 3 "the program's answer is too long"
-  | Err e -> Not 3 "the program ended without an answer"
-  | Ok (Finished code out err) -> if code == 0 then ending (textBytes out) else Not 3 "the program ended without an answer"
+  | Late -> Not 3 "the program ran past its deadline"
+  | TooLong -> Not 3 "the program's answer is too long"
+  | Ended code out -> if code == 0 then ending (textBytes out) else Not 3 "the program ended without an answer"
+  | _ -> Not 3 "the program ended without an answer"
 
 -- All it printed but the newline that ends it.
 ending : Bytes -> Answer
