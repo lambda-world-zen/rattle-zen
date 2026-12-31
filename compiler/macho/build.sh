@@ -38,6 +38,10 @@ stock() { # NAME VERB
   mv "$work/$1.o" "$kept/$1.o"
 }
 stage=$1; source=$2
+# The compiler's own sources import std.*: the library's modules stand beside them, laid here when the caller did not.
+if [[ -e $source/syntax/tree.gh && ! -e $source/std ]]; then
+  mkdir "$work/laid"; cp -R "$source/." "$work/laid/"; cp -R "$runtime/../std" "$work/laid/std"; source=$work/laid
+fi
 emitted "$stage" "$source" "$work/program.o"
 names() { nm "$1" "$2" | sort -u; }
 # A program that calls macOS alone needs none of the three.
@@ -73,7 +77,7 @@ allowed='abort|calloc|free|malloc|memcmp|memcpy|write'
 [[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|clock_gettime_nsec_np|dispatch_release|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
-grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
+grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table|reclaim|retake)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 sort -u "$work/own" "$work/defined" > "$work/known"; echo __mh_execute_header >> "$work/known"
 names -Uj "$bin" | grep -Fvx -f "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 [[ ! -s $work/bad ]] || { cat "$work/bad" >&2; exit 1; }

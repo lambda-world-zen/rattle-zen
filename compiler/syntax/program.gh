@@ -10,6 +10,7 @@ import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
 import syntax.rename (rename, ctorKey)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
+import std.list (onto)
 
 data Module = Module Nat Text Bool Header (List Decl)
 data Index = Index Text (Map Text Nat) Nat Bool
@@ -72,12 +73,7 @@ readAll files remaining index done = match index with
 flatten : List Module -> List Decl -> List Decl
 flatten modules out = match modules with
   | Nil -> out
-  | Cons (Module i path lib h ds) rest -> flatten rest (prepend (reversed ds) out)
-
-prepend : List Decl -> List Decl -> List Decl
-prepend ds out = match ds with
-  | Nil -> out
-  | Cons d rest -> prepend rest (Cons d out)
+  | Cons (Module i path lib h ds) rest -> flatten rest (onto (reversed ds) out)
 
 -- A caller supplying buffers directly may repeat a path. Imports refer to its first file.
 remember : Map Text Nat -> Text -> Nat -> Map Text Nat
@@ -117,7 +113,7 @@ resolve ctx ms opened todo scopes out = match ctx with
   | Context root pre used count -> match todo with
     | Nil -> Ok (reversed out)
     | Cons (Local (Module i path lib (Header ex ims lines start) ds) own) rest -> (
-      if lib then resolve ctx ms opened rest scopes (prepend ds out)
+      if lib then resolve ctx ms opened rest scopes (onto ds out)
       else match importsFor ms root scopes own ims with
         | Err e -> Err e
         | Ok ns -> match checkExports ms ns (match ex with | None -> Nil | Some xs -> xs) with
@@ -125,7 +121,7 @@ resolve ctx ms opened todo scopes out = match ctx with
           | Ok u -> (
             let visible = if setHas used i then hide pre count opened ns else ns in
             let next = if setHas used i then mapPut scopes path (Scope ex ns) else scopes in
-            resolve ctx ms opened rest next (prepend (rename visible ds) out)))
+            resolve ctx ms opened rest next (onto (rename visible ds) out)))
 
 hide : Text -> Nat -> List Text -> Map Text Text -> Map Text Text
 hide pre count names ns = match names with

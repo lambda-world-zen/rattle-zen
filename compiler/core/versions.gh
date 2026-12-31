@@ -8,6 +8,7 @@ import types.schemes (substitute)
 import core.tree (Core(..), Node(..), Branch(..), Body(..))
 import core.linked (Function(..))
 import core.fuse (Facts(..))
+import std.list (onto)
 
 data Versions = Versions Facts (List Function)
 
@@ -236,13 +237,8 @@ visit (Table facts src) todo (Work made (Queue seen fresh) graph) =
           | Err e -> Err e
           | Ok (Step (Work next queue updated) calls) -> visit table rest (Work next queue (mapPut updated i (Function name ids (Body ps slots root) calls)))
 
-prepend : List a -> List a -> List a
-prepend xs out = match xs with
-  | Nil -> out
-  | Cons x rest -> prepend rest (Cons x out)
-
 order : Nat -> Nat -> Set Nat -> Map Nat (List Nat) -> List Nat -> List Nat
-order i n seen groups out = if i == n then reversed out else let acc = if setHas seen i then Cons i out else out in order (i + 1) n seen groups (match mapGet groups i with | None -> acc | Some xs -> prepend (reversed xs) acc)
+order i n seen groups out = if i == n then reversed out else let acc = if setHas seen i then Cons i out else out in order (i + 1) n seen groups (match mapGet groups i with | None -> acc | Some xs -> onto (reversed xs) acc)
 
 places : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
 places xs n out = match xs with

@@ -2,15 +2,15 @@
 export (type, atype, atypes, atType, scheme, kind)
 import syntax.token (At(..), Refusal(..), Tokens(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
-import syntax.cursor (Parsed(..), Word(..), after, refused, here, beyond, sees, take, atName, word, upper, isUpper)
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, isUpper)
 
 atType : Tokens -> Bool
 atType ts = if atName ts then True else sees "(" ts
 
 type : Tokens -> Result Refusal (Parsed Ty)
-type ts = after (applied ts) (\(Parsed left rest) ->
-  if sees "->" rest then after (abilities (beyond rest)) (\(Parsed able more) ->
-    after (type more) (\(Parsed right end) -> Ok (Parsed (Ty (here rest) (TFun left right able)) end)))
+type ts = bind (applied ts) (\(Parsed left rest) ->
+  if sees "->" rest then bind (abilities (beyond rest)) (\(Parsed able more) ->
+    bind (type more) (\(Parsed right end) -> Ok (Parsed (Ty (here rest) (TFun left right able)) end)))
   else Ok (Parsed left rest))
 
 -- The abilities between braces after an arrow, when there are any.
@@ -18,8 +18,8 @@ abilities : Tokens -> Result Refusal (Parsed (Option Text))
 abilities ts = (
   if sees "{" ts then (
     if sees "}" (beyond ts) then refused (here (beyond ts)) "expected at least one ability"
-    else after (ability (beyond ts) Nil "") (\(Parsed names rest) ->
-      after (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (Some names) end))))
+    else bind (ability (beyond ts) Nil "") (\(Parsed names rest) ->
+      bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (Some names) end))))
   else Ok (Parsed None ts))
 
 ability : Tokens -> List Text -> Text -> Result Refusal (Parsed Text)
@@ -39,7 +39,7 @@ among s names = match names with
   | Cons n rest -> if n == s then True else among s rest
 
 applied : Tokens -> Result Refusal (Parsed Ty)
-applied ts = after (atype ts) (\(Parsed head rest) -> arguments head rest)
+applied ts = bind (atype ts) (\(Parsed head rest) -> arguments head rest)
 
 arguments : Ty -> Tokens -> Result Refusal (Parsed Ty)
 arguments head ts = (
@@ -52,8 +52,8 @@ atype : Tokens -> Result Refusal (Parsed Ty)
 atype ts = (
   if sees "(" ts then (
     if sees ")" (beyond ts) then Ok (Parsed (Ty (here ts) (TCon "Unit")) (beyond (beyond ts)))
-    else after (type (beyond ts)) (\(Parsed t rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed t end))))
-  else after (word ts) (\(Parsed (Word at s) rest) -> Ok (Parsed (Ty at (if isUpper s then TCon s else TVar s)) rest)))
+    else bind (type (beyond ts)) (\(Parsed t rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed t end))))
+  else bind (word ts) (\(Parsed (Word at s) rest) -> Ok (Parsed (Ty at (if isUpper s then TCon s else TVar s)) rest)))
 
 -- As many as there are, after those already read, which come last first.
 atypes : Tokens -> List Ty -> Result Refusal (Parsed (List Ty))
@@ -66,16 +66,16 @@ atypes ts done = (
 -- What stands before => are constraints. When it does not read as such, all of it is the type.
 scheme : Tokens -> Result Refusal (Parsed Scheme)
 scheme ts = match given ts with
-  | Err r -> after (type ts) (\(Parsed t rest) -> Ok (Parsed (Scheme Nil t) rest))
-  | Ok (Parsed cs more) -> after (type more) (\(Parsed t rest) -> Ok (Parsed (Scheme cs t) rest))
+  | Err r -> bind (type ts) (\(Parsed t rest) -> Ok (Parsed (Scheme Nil t) rest))
+  | Ok (Parsed cs more) -> bind (type more) (\(Parsed t rest) -> Ok (Parsed (Scheme cs t) rest))
 
 given : Tokens -> Result Refusal (Parsed (List Constraint))
-given ts = after (constraints ts) (\(Parsed cs rest) -> after (take "=>" rest) (\(Parsed _ more) -> Ok (Parsed cs more)))
+given ts = bind (constraints ts) (\(Parsed cs rest) -> bind (take "=>" rest) (\(Parsed _ more) -> Ok (Parsed cs more)))
 
 constraints : Tokens -> Result Refusal (Parsed (List Constraint))
 constraints ts = (
-  if sees "(" ts then after (separated (beyond ts) Nil) (\(Parsed cs rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed cs end)))
-  else after (constraint ts) (\(Parsed c rest) -> Ok (Parsed (Cons c Nil) rest)))
+  if sees "(" ts then bind (separated (beyond ts) Nil) (\(Parsed cs rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed cs end)))
+  else bind (constraint ts) (\(Parsed c rest) -> Ok (Parsed (Cons c Nil) rest)))
 
 separated : Tokens -> List Constraint -> Result Refusal (Parsed (List Constraint))
 separated ts done = match constraint ts with
@@ -83,18 +83,18 @@ separated ts done = match constraint ts with
   | Ok (Parsed c rest) -> if sees "," rest then separated (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
 
 constraint : Tokens -> Result Refusal (Parsed Constraint)
-constraint ts = after (upper ts) (\(Parsed (Word at class_) rest) ->
-  after (atype rest) (\(Parsed t more) ->
-  after (atypes more (Cons t Nil)) (\(Parsed args end) -> Ok (Parsed (Constraint class_ args at) end))))
+constraint ts = bind (upper ts) (\(Parsed (Word at class_) rest) ->
+  bind (atype rest) (\(Parsed t more) ->
+  bind (atypes more (Cons t Nil)) (\(Parsed args end) -> Ok (Parsed (Constraint class_ args at) end))))
 
 kind : Tokens -> Result Refusal (Parsed Kind)
-kind ts = after (akind ts) (\(Parsed k rest) ->
-  if sees "->" rest then after (kind (beyond rest)) (\(Parsed result end) -> Ok (Parsed (KArrow k result) end))
+kind ts = bind (akind ts) (\(Parsed k rest) ->
+  if sees "->" rest then bind (kind (beyond rest)) (\(Parsed result end) -> Ok (Parsed (KArrow k result) end))
   else Ok (Parsed k rest))
 
 akind : Tokens -> Result Refusal (Parsed Kind)
 akind ts = (
-  if sees "(" ts then after (kind (beyond ts)) (\(Parsed k rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed k end)))
-  else after (word ts) (\(Parsed (Word at s) rest) ->
+  if sees "(" ts then bind (kind (beyond ts)) (\(Parsed k rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed k end)))
+  else bind (word ts) (\(Parsed (Word at s) rest) ->
     if s == "Type" then Ok (Parsed KType rest)
     else refused at ("a kind is Type or k -> k, not " ++ s)))

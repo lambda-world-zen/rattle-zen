@@ -23,6 +23,8 @@ import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
 import macho.objects.macho (Written(..), write)
+import std.list (onto)
+import std.fold (length)
 
 data Job = Job Text Text
 
@@ -50,16 +52,6 @@ offered files names out = match names with
 append : List SourceFile -> List SourceFile -> List SourceFile
 append xs ys = match reversed xs with
   | back -> onto back ys
-
-onto : List SourceFile -> List SourceFile -> List SourceFile
-onto back ys = match back with
-  | Nil -> ys
-  | Cons x rest -> onto rest (Cons x ys)
-
-count : List SourceFile -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> count rest (n + 1)
 
 lineOf : Bytes -> Nat -> Nat
 lineOf b i = if code b i == 10 then i else if i < bytesLength b then lineOf b (i + 1) else i
@@ -105,7 +97,7 @@ judged files job text library found = match found with
   | Need path pending -> refused files ("error: cannot read " ++ path)
   | Stopped (Refusal (At file line col) message) own -> (
     let before = libraryOf library text own in
-    refused files (report (append before own) (Refusal (At (file + count before 0) line col) message)))
+    refused files (report (append before own) (Refusal (At (file + length before) line col) message)))
   | Loaded own -> (
     let all = append (libraryOf library text own) own in
     match compile all with

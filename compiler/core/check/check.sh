@@ -38,7 +38,7 @@ wrong superclass-skipped linked 'classes methods) next super rest$' 'classes met
 wrong choices-reversed linked 'mapPut out node (Cons e es)' 'mapPut out node es' & jobs+=($!)
 wrong recover-as-bind fuse 'let tag = if recovering then "Err" else "Ok"' 'let tag = "Ok"' & jobs+=($!)
 wrong raise-goes-on fuse 'body else skipped scene w (Place i at t) m$' 'body else bound scene w (Place i at t) slot x body' & jobs+=($!)
-wrong jump-short-of-arguments tails 'if n == count args 0 then Cons' 'if 0 < count args 0 then Cons' & jobs+=($!)
+wrong jump-short-of-arguments tails 'if n == length args then Cons' 'if 0 < length args then Cons' & jobs+=($!)
 bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
 echo "built in $SECONDS s"
 cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz' \) | sort)

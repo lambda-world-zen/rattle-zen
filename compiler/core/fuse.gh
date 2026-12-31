@@ -13,6 +13,8 @@ import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
 import core.linked (Function(..))
+import std.list (onto)
+import std.fold (length)
 
 -- Heads by node: a pure that is now Ok, a raise that is now Err, and a call whose answer is already the Result.
 -- Then, by match, the constructor that passes through a bind or a recover unchanged.
@@ -156,18 +158,13 @@ application : Scene -> Work -> Place -> Core -> List Core -> Result Text Out
 application scene w (Place i at t) h args =
   (if observes scene h then (match args with
     | Cons x Nil -> andThen (made scene w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
-    | _ -> Err (nameOf h ++ " called with " ++ showNat (count args 0) ++ " arguments"))
+    | _ -> Err (nameOf h ++ " called with " ++ showNat (length args) ++ " arguments"))
   else andThen (plain scene w h) (\(Out v f) -> andThen (many scene v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs))))))
 
 nameOf : Core -> Text
 nameOf (Core _ _ _ node) = match node with
   | NGlobal name -> name
   | _ -> "a function"
-
-count : List a -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> count rest (n + 1)
 
 many : Scene -> Work -> List Core -> List Core -> Result Text Outs
 many scene w xs out = match xs with
@@ -327,7 +324,7 @@ append xs s = match xs with
 
 children : Node Core -> List Core -> List Core
 children node rest = match node with
-  | NApp f xs -> Cons f (together xs rest)
+  | NApp f xs -> Cons f (onto xs rest)
   | NLam _ _ b -> Cons b rest
   | NLet _ a b -> Cons a (Cons b rest)
   | NSeq a b -> Cons a (Cons b rest)
@@ -335,11 +332,6 @@ children node rest = match node with
   | NIf c a b -> Cons c (Cons a (Cons b rest))
   | NMatch x bs -> Cons x (results bs rest)
   | _ -> rest
-
-together : List Core -> List Core -> List Core
-together xs rest = match xs with
-  | Nil -> rest
-  | Cons x more -> together more (Cons x rest)
 
 results : List (Branch Core) -> List Core -> List Core
 results bs rest = match bs with
@@ -379,7 +371,7 @@ emptyPlan u = Plan setEmpty setEmpty setEmpty mapEmpty
 
 rewritten : Scene -> Function -> Bool -> Result Text Optimised
 rewritten scene (Function name ids (Body params slots core) found) making =
-  let start = Work (highest (Cons core Nil) 0 + 1) (count slots 0) (reversed slots) (emptyPlan ())
+  let start = Work (highest (Cons core Nil) 0 + 1) (length slots) (reversed slots) (emptyPlan ())
   andThen (if making then made scene start core else plain scene start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
 
 fuseOne : Facts -> Map Nat Role -> Function -> Result Text Optimised
@@ -430,7 +422,7 @@ asks (Scene s roles found) (Plan oks errs calls pass) todo out =
         if (match called scene (Core hi at t hn) with
           | Some Both -> setHas calls hi == False
           | _ -> False) then Err (stored (nameOf (Core hi at t hn)))
-        else if observes scene (Core hi at t hn) then asks scene plan (together args rest) (match mapGet found hi with
+        else if observes scene (Core hi at t hn) then asks scene plan (onto args rest) (match mapGet found hi with
           | None -> out
           | Some f -> Cons f out)
         else if (if setHas calls hi then local hn else False) then Err (stored "a function value")
@@ -469,17 +461,12 @@ reach (Scene s roles none) all todo out = match todo with
       | Some (Err why) -> Err why
       | Some (Ok (Optimised (Function name ids (Body params slots core) found) plan)) -> match (if ran roles i then Ok (Asked Nil) else asks (Scene s roles found) plan (Cons core Nil) Nil) with
         | Err why -> Err why
-        | Ok (Asked more) -> reach (Scene s roles none) all (both more rest) (mapPut out i (Optimised (Function name ids (Body params slots core) found) plan))
+        | Ok (Asked more) -> reach (Scene s roles none) all (onto more rest) (mapPut out i (Optimised (Function name ids (Body params slots core) found) plan))
 
 ran : Map Nat Role -> Nat -> Bool
 ran roles i = match mapGet roles i with
   | Some Runs -> True
   | _ -> False
-
-both : List Nat -> List Nat -> List Nat
-both xs rest = match xs with
-  | Nil -> rest
-  | Cons x more -> both more (Cons x rest)
 
 -- Every function main needs once its Effects are fused, by its number in the linked list, or the first reason
 -- one of them cannot be. The caller then keeps the unfused program.

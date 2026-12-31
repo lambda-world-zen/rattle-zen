@@ -20,6 +20,7 @@ import types.check (CheckedUnit(..))
 import types.primitives (libraryPrimitive)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
+import std.fold (length)
 
 -- Signatures by name, methods with their class, classes, constructors with their type, types, how many instances.
 data Facts = Facts (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (Map Text Text) (Map Text Family) Nat
@@ -36,14 +37,9 @@ signatures cs out = match cs with
   | Nil -> out
   | Cons (Checked name _ poly _ _) rest -> signatures rest (mapPut out name poly)
 
-counted : List a -> Nat -> Nat
-counted xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> counted rest (n + 1)
-
 factsOf : CheckedUnit -> Facts
 factsOf (CheckedUnit (DataTable _ _ _ families ctors) (Instances _ _ _ ordered) polys (Program (Globals (ClassTable _ _ _ classes methods) _ _) (Bodies _ checked))) =
-  Facts (signatures checked polys) methods classes ctors families (counted ordered 0)
+  Facts (signatures checked polys) methods classes ctors families (length ordered)
 
 -- Class choices by node, in the order the checker lists them.
 proofsOf : List Wanted -> Map Nat (List Evidence) -> Map Nat (List Evidence)
@@ -97,7 +93,7 @@ builtin n = match n with
     | None -> False
 
 givenOf : Poly -> Nat
-givenOf (Poly _ given _ _) = counted given 0
+givenOf (Poly _ given _ _) = length given
 
 memberGiven : List Member -> Text -> Nat
 memberGiven ms n = match ms with
@@ -110,10 +106,10 @@ needs (Ctx (Facts sigs methods classes k f i) pass label console given proofs sl
   let cx = Ctx (Facts sigs methods classes k f i) pass label console given proofs slots
   match mapGet sigs n with
     | Some (Poly a gs t wants) -> (
-      if wants then (if console then Ok (counted gs 0) else match bad cx at (n ++ " needs the Console ability, which the signature does not give") with
+      if wants then (if console then Ok (length gs) else match bad cx at (n ++ " needs the Console ability, which the signature does not give") with
         | Err r -> Err r
         | Ok _ -> Ok 0)
-      else Ok (counted gs 0))
+      else Ok (length gs))
     | None -> match mapGet methods n with
       | Some cls -> (match mapGet classes cls with
         | None -> Ok 0
@@ -133,7 +129,7 @@ failed cx at what = match bad cx at what with
 global : Ctx -> At -> Bool -> Text -> List Evidence -> Result Refusal Unit
 global cx at head n es = match needs cx at head n with
   | Err r -> Err r
-  | Ok k -> let has = counted es 0 in (
+  | Ok k -> let has = length es in (
     if has == k then Ok ()
     else bad cx at (n ++ " needs " ++ showNat k ++ " dictionaries and carries " ++ showNat has))
 
@@ -195,7 +191,7 @@ variants (Ctx (Facts _ _ _ _ families _) _ _ _ _ _ _) d = match mapGet families 
 arity : List Variant -> Text -> Nat
 arity vs k = match vs with
   | Nil -> 0
-  | Cons (Variant v ts) rest -> if v == k then counted ts 0 else arity rest k
+  | Cons (Variant v ts) rest -> if v == k then length ts else arity rest k
 
 missing : List Variant -> List Text -> Option Text
 missing vs seen = match vs with
@@ -227,7 +223,7 @@ arms cx at scope bs (Arms seen owner total) = match bs with
 field : Ctx -> At -> Set Nat -> Text -> Text -> List (Option Nat) -> Core -> List (Branch Core) -> List Text -> Result Refusal Unit
 field cx at scope k d fs body rest seen = (
   if seenHas seen k then bad cx at (k ++ " is matched twice")
-  else let want = arity (variants cx d) k in let has = counted fs 0 in (
+  else let want = arity (variants cx d) k in let has = length fs in (
     if has == want then (match node cx (within scope fs) False body with
       | Err r -> Err r
       | Ok _ -> arms cx at scope rest (Arms (Cons k seen) (Some d) False))
@@ -241,7 +237,7 @@ params ps out = match ps with
 -- One body: its label, its scheme, the class choices by node.
 verifyBody : Facts -> Text -> Text -> Poly -> Map Nat (List Evidence) -> Body -> Result Refusal Unit
 verifyBody facts pass label (Poly _ given _ console) proofs (Body ps slots core) =
-  node (Ctx facts pass label console (counted given 0) proofs slots) (params ps setEmpty) False core
+  node (Ctx facts pass label console (length given) proofs slots) (params ps setEmpty) False core
 
 -- Every checked body, definitions and instance members alike, as written.
 verifyUnit : Text -> CheckedUnit -> Result Refusal Unit

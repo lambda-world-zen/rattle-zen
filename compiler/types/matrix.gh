@@ -5,6 +5,7 @@
 -- declaration order, which is the order witnesses are tried in.
 export (Ctor(..), Sigs(..), Lit(..), Pattern(..), Row(..), MatchError(..), Test(..), Bind(..), Case(..), Node(..), Decision(..), Step(..), Bound(..), Selected(..), Ran(..), useful, plain, check, same, select, compile, run, valueAt)
 import syntax.tree (List(..), reversed)
+import std.fold (append)
 
 -- A constructor's type and its number of fields.
 data Ctor = Ctor Nat Nat
@@ -27,16 +28,6 @@ data Key = KCon Nat | KLit Lit
 
 -- The first constructor seen, then the constructors and literals heading a column, each once, last first.
 data Heads = Heads (Option Nat) (List Nat) (List Lit)
-
-andThen : Result MatchError a -> (a -> Result MatchError b) -> Result MatchError b
-andThen r next = match r with
-  | Err e -> Err e
-  | Ok v -> next v
-
-append : List a -> List a -> List a
-append xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (append rest ys)
 
 count : List a -> Nat
 count xs = match xs with
@@ -163,11 +154,11 @@ specialised : Sigs -> List (List Pattern) -> Key -> Nat -> Result MatchError (Li
 specialised sigs rows key arity = match rows with
   | Nil -> Ok Nil
   | Cons r rest -> match r with
-    | Cons Wild tail -> andThen (specialised sigs rest key arity) (\out -> Ok (Cons (append (wilds arity) tail) out))
-    | Cons (Con c fields) tail -> andThen (ctorOf sigs c) (\(Ctor t want) ->
-      if count fields == want then andThen (specialised sigs rest key arity) (\out -> Ok (if keyCon key c then Cons (append fields tail) out else out))
+    | Cons Wild tail -> bind (specialised sigs rest key arity) (\out -> Ok (Cons (append (wilds arity) tail) out))
+    | Cons (Con c fields) tail -> bind (ctorOf sigs c) (\(Ctor t want) ->
+      if count fields == want then bind (specialised sigs rest key arity) (\out -> Ok (if keyCon key c then Cons (append fields tail) out else out))
       else Err (Arity c (count fields) want))
-    | Cons (Lit v) tail -> andThen (specialised sigs rest key arity) (\out -> Ok (if keyLit key v then Cons tail out else out))
+    | Cons (Lit v) tail -> bind (specialised sigs rest key arity) (\out -> Ok (if keyLit key v then Cons tail out else out))
     | _ -> specialised sigs rest key arity
 
 defaults : List (List Pattern) -> List (List Pattern)
@@ -187,7 +178,7 @@ gather : Sigs -> List (List Pattern) -> Option Nat -> List Nat -> List Lit -> Re
 gather sigs rows first cons lits = match rows with
   | Nil -> Ok (Heads first (reversed cons) (reversed lits))
   | Cons r rest -> match r with
-    | Cons (Con c fields) tail -> andThen (ctorOf sigs c) (\(Ctor ty a) ->
+    | Cons (Con c fields) tail -> bind (ctorOf sigs c) (\(Ctor ty a) ->
       if mixedCon sigs first lits ty then Err Mixed
       else gather sigs rest (firstOr first c) (if hasNat c cons then cons else Cons c cons) lits)
     | Cons (Lit v) tail -> if mixedLit first lits v then Err Mixed else gather sigs rest first cons (if hasLit v lits then lits else Cons v lits)
@@ -254,18 +245,18 @@ usefulness sigs rows q = match q with
     | _ -> Ok None
   | Cons first rest -> match first with
     | Or alts -> firstUseful sigs rows alts rest
-    | Con c fields -> andThen (ctorOf sigs c) (\(Ctor t want) ->
-      if count fields == want then andThen (specialise sigs rows (KCon c) want) (\inner ->
-        andThen (usefulness sigs inner (append fields rest)) (\w -> Ok (rebuildSome c want w)))
+    | Con c fields -> bind (ctorOf sigs c) (\(Ctor t want) ->
+      if count fields == want then bind (specialise sigs rows (KCon c) want) (\inner ->
+        bind (usefulness sigs inner (append fields rest)) (\w -> Ok (rebuildSome c want w)))
       else Err (Arity c (count fields) want))
-    | Lit v -> andThen (specialise sigs rows (KLit v) 0) (\inner ->
-      andThen (usefulness sigs inner rest) (\w -> Ok (prefixSome (Lit v) w)))
-    | _ -> andThen (heads sigs rows) (\(Heads f cons lits) -> wildUseful sigs rows rest f cons lits)
+    | Lit v -> bind (specialise sigs rows (KLit v) 0) (\inner ->
+      bind (usefulness sigs inner rest) (\w -> Ok (prefixSome (Lit v) w)))
+    | _ -> bind (heads sigs rows) (\(Heads f cons lits) -> wildUseful sigs rows rest f cons lits)
 
 firstUseful : Sigs -> List (List Pattern) -> List Pattern -> List Pattern -> Result MatchError (Option (List Pattern))
 firstUseful sigs rows alts rest = match alts with
   | Nil -> Ok None
-  | Cons a more -> andThen (usefulness sigs rows (Cons a rest)) (\w -> usefulOr sigs rows more rest w)
+  | Cons a more -> bind (usefulness sigs rows (Cons a rest)) (\w -> usefulOr sigs rows more rest w)
 
 usefulOr : Sigs -> List (List Pattern) -> List Pattern -> List Pattern -> Option (List Pattern) -> Result MatchError (Option (List Pattern))
 usefulOr sigs rows more rest w = match w with
@@ -275,7 +266,7 @@ usefulOr sigs rows more rest w = match w with
 wildUseful : Sigs -> List (List Pattern) -> List Pattern -> Option Nat -> List Nat -> List Lit -> Result MatchError (Option (List Pattern))
 wildUseful sigs rows rest first cons lits = match first with
   | Some f -> wildCons sigs rows rest cons (typeCtors sigs (tyOf sigs f))
-  | None -> andThen (usefulness sigs (defaults rows) rest) (\w -> Ok (prefixSome (litOrWild lits) w))
+  | None -> bind (usefulness sigs (defaults rows) rest) (\w -> Ok (prefixSome (litOrWild lits) w))
 
 litOrWild : List Lit -> Pattern
 litOrWild lits = match lits with
@@ -285,7 +276,7 @@ litOrWild lits = match lits with
 wildCons : Sigs -> List (List Pattern) -> List Pattern -> List Nat -> List Nat -> Result MatchError (Option (List Pattern))
 wildCons sigs rows rest cons all =
   -- Every constructor of the type is named: the wildcard is useful if one of them is.
-  if allIn all cons then eachCtor sigs rows rest all else andThen (usefulness sigs (defaults rows) rest) (\w -> Ok (prefixSome (absentOf sigs (firstAbsent all cons all)) w))
+  if allIn all cons then eachCtor sigs rows rest all else bind (usefulness sigs (defaults rows) rest) (\w -> Ok (prefixSome (absentOf sigs (firstAbsent all cons all)) w))
 
 absentOf : Sigs -> Nat -> Pattern
 absentOf sigs c = Con c (wilds (arityOf sigs c))
@@ -303,8 +294,8 @@ eachCtor sigs rows rest all = match all with
   | Cons c more -> eachWith sigs rows rest more c (arityOf sigs c)
 
 eachWith : Sigs -> List (List Pattern) -> List Pattern -> List Nat -> Nat -> Nat -> Result MatchError (Option (List Pattern))
-eachWith sigs rows rest more c a = andThen (specialise sigs rows (KCon c) a) (\inner ->
-  andThen (usefulness sigs inner (append (wilds a) rest)) (\w -> eachNext sigs rows rest more c a w))
+eachWith sigs rows rest more c a = bind (specialise sigs rows (KCon c) a) (\inner ->
+  bind (usefulness sigs inner (append (wilds a) rest)) (\w -> eachNext sigs rows rest more c a w))
 
 eachNext : Sigs -> List (List Pattern) -> List Pattern -> List Nat -> Nat -> Nat -> Option (List Pattern) -> Result MatchError (Option (List Pattern))
 eachNext sigs rows rest more c a w = match w with
@@ -336,13 +327,13 @@ plainLines rows = match rows with
 
 checkRows : Sigs -> List Row -> Nat -> List (List Pattern) -> Nat -> Result MatchError Unit
 checkRows sigs rows i seen width = match rows with
-  | Nil -> andThen (useful sigs seen (wilds width)) (\w -> missingOr w)
-  | Cons (Row pats guarded) rest -> andThen (useful sigs seen pats) (\w -> checkRow sigs pats guarded rest i seen width w)
+  | Nil -> bind (useful sigs seen (wilds width)) (\w -> missingOr w)
+  | Cons (Row pats guarded) rest -> bind (useful sigs seen pats) (\w -> checkRow sigs pats guarded rest i seen width w)
 
 checkRow : Sigs -> List Pattern -> Bool -> List Row -> Nat -> List (List Pattern) -> Nat -> Option (List Pattern) -> Result MatchError Unit
 checkRow sigs pats guarded rest i seen width w = match w with
   | None -> Err (Unreachable i)
-  | Some x -> andThen (altColumns sigs (count pats) pats i 0 seen) (\u ->
+  | Some x -> bind (altColumns sigs (count pats) pats i 0 seen) (\u ->
     checkRows sigs rest (i + 1) (if guarded then seen else append seen (Cons pats Nil)) width)
 
 missingOr : Option (List Pattern) -> Result MatchError Unit
@@ -353,7 +344,7 @@ missingOr w = match w with
 altColumns : Sigs -> Nat -> List Pattern -> Nat -> Nat -> List (List Pattern) -> Result MatchError Unit
 altColumns sigs width ps row col seen = match ps with
   | Nil -> Ok ()
-  | Cons p more -> andThen (altColumn sigs width p row col seen) (\u -> altColumns sigs width more row (col + 1) seen)
+  | Cons p more -> bind (altColumn sigs width p row col seen) (\u -> altColumns sigs width more row (col + 1) seen)
 
 altColumn : Sigs -> Nat -> Pattern -> Nat -> Nat -> List (List Pattern) -> Result MatchError Unit
 altColumn sigs width p row col seen = match p with
@@ -366,7 +357,7 @@ deadAlts sigs alts row col k width before = match alts with
   | Cons a more -> deadProbe sigs more row col k width before (append (wilds col) (Cons a (wilds (width - col - 1))))
 
 deadProbe : Sigs -> List Pattern -> Nat -> Nat -> Nat -> Nat -> List (List Pattern) -> List Pattern -> Result MatchError Unit
-deadProbe sigs more row col k width before probe = andThen (useful sigs before probe) (\w -> deadNext sigs more row col k width before probe w)
+deadProbe sigs more row col k width before probe = bind (useful sigs before probe) (\w -> deadNext sigs more row col k width before probe w)
 
 deadNext : Sigs -> List Pattern -> Nat -> Nat -> Nat -> Nat -> List (List Pattern) -> List Pattern -> Option (List Pattern) -> Result MatchError Unit
 deadNext sigs more row col k width before probe w = match w with
@@ -553,7 +544,7 @@ treePeeled : Sigs -> List (List Nat) -> List Line -> Nodes -> Result MatchError 
 treePeeled sigs occs lines st = match lines with
   | Nil -> Ok (add st Fail)
   | Cons (Line pats row g binds) more -> match firstNonWild pats 0 with
-    | None -> andThen (armNext sigs occs lines row g st) (\(Built st2 next) -> Ok (add st2 (ArmAt row binds g next)))
+    | None -> bind (armNext sigs occs lines row g st) (\(Built st2 next) -> Ok (add st2 (ArmAt row binds g next)))
     | Some col -> treeAt sigs occs (expandAt lines col occs) col st
 
 -- Overlapping alternatives in one arm share a single guard.
@@ -564,13 +555,13 @@ armNext sigs occs lines row g st = if g then tree sigs occs (dropRow lines row) 
 treeAt : Sigs -> List (List Nat) -> List Line -> Nat -> Nodes -> Result MatchError Built
 treeAt sigs occs lines col st = match lines with
   | Nil -> Ok (add st Fail)
-  | Cons (Line pats r g b) more -> if isWild (patAt pats col) then tree sigs occs lines st else andThen (columnHeads sigs lines col Nil Nil) (\(Columns cons lits) -> switchAt sigs occs lines col cons lits st)
+  | Cons (Line pats r g b) more -> if isWild (patAt pats col) then tree sigs occs lines st else bind (columnHeads sigs lines col Nil Nil) (\(Columns cons lits) -> switchAt sigs occs lines col cons lits st)
 
 columnHeads : Sigs -> List Line -> Nat -> List Nat -> List Lit -> Result MatchError Columns
 columnHeads sigs lines col cons lits = match lines with
   | Nil -> Ok (Columns (reversed cons) (reversed lits))
   | Cons (Line pats r g b) rest -> match patAt pats col with
-    | Con c fields -> andThen (ctorOf sigs c) (\(Ctor t want) ->
+    | Con c fields -> bind (ctorOf sigs c) (\(Ctor t want) ->
       if count fields == want then columnHeads sigs rest col (if hasNat c cons then cons else Cons c cons) lits
       else Err (Arity c (count fields) want))
     | Lit v -> columnHeads sigs rest col cons (if hasLit v lits then lits else Cons v lits)
@@ -581,7 +572,7 @@ switchAt sigs occs lines col cons lits st = match cons with
   | Cons first others -> match lits with
     | Cons l more -> Err Mixed
     | Nil -> conSwitch sigs (nthOcc occs col) (without col occs) lines col cons (typeCtors sigs (tyOf sigs first)) st
-  | Nil -> andThen (litCases sigs (nthOcc occs col) (without col occs) lines col lits Nil st) (\(Many st2 cases) ->
+  | Nil -> bind (litCases sigs (nthOcc occs col) (without col occs) lines col lits Nil st) (\(Many st2 cases) ->
     finish sigs (nthOcc occs col) (without col occs) lines col False cases st2)
 
 nthOcc : List (List Nat) -> Nat -> List Nat
@@ -591,14 +582,14 @@ nthOcc occs i = match nth occs i with
 
 -- Cases in declaration order, so the tree does not depend on the order arms were written.
 conSwitch : Sigs -> List Nat -> List (List Nat) -> List Line -> Nat -> List Nat -> List Nat -> Nodes -> Result MatchError Built
-conSwitch sigs at rest lines col cons all st = andThen (conCases sigs at rest lines col all cons Nil st) (\(Many st2 cases) ->
+conSwitch sigs at rest lines col cons all st = bind (conCases sigs at rest lines col all cons Nil st) (\(Many st2 cases) ->
   finish sigs at rest lines col (allIn all cons) cases st2)
 
 finish : Sigs -> List Nat -> List (List Nat) -> List Line -> Nat -> Bool -> List Case -> Nodes -> Result MatchError Built
-finish sigs at rest lines col complete cases st = andThen (defaultOf sigs rest lines col complete st) (\(Chosen st2 d) -> Ok (add st2 (Switch at cases d)))
+finish sigs at rest lines col complete cases st = bind (defaultOf sigs rest lines col complete st) (\(Chosen st2 d) -> Ok (add st2 (Switch at cases d)))
 
 defaultOf : Sigs -> List (List Nat) -> List Line -> Nat -> Bool -> Nodes -> Result MatchError Chosen
-defaultOf sigs rest lines col complete st = if complete then Ok (Chosen st None) else andThen (tree sigs rest (wildLines lines col) st) (\(Built st2 t) -> Ok (Chosen st2 (Some t)))
+defaultOf sigs rest lines col complete st = if complete then Ok (Chosen st None) else bind (tree sigs rest (wildLines lines col) st) (\(Built st2 t) -> Ok (Chosen st2 (Some t)))
 
 subs : List Nat -> Nat -> Nat -> List (List Nat)
 subs at k a = if k == a then Nil else Cons (sub at k) (subs at (k + 1) a)
@@ -609,7 +600,7 @@ conCases sigs at rest lines col all cons done st = match all with
   | Cons c more -> if hasNat c cons then conCase sigs at rest lines col more cons done st c (arityOf sigs c) else conCases sigs at rest lines col more cons done st
 
 conCase : Sigs -> List Nat -> List (List Nat) -> List Line -> Nat -> List Nat -> List Nat -> List Case -> Nodes -> Nat -> Nat -> Result MatchError Many
-conCase sigs at rest lines col more cons done st c a = andThen (tree sigs (append (subs at 0 a) rest) (conLines lines col c a) st) (\(Built st2 t) ->
+conCase sigs at rest lines col more cons done st c a = bind (tree sigs (append (subs at 0 a) rest) (conLines lines col c a) st) (\(Built st2 t) ->
   conCases sigs at rest lines col more cons (Cons (Case (TestCon c) t) done) st2)
 
 conLines : List Line -> Nat -> Nat -> Nat -> List Line
@@ -623,7 +614,7 @@ conLines lines col c a = match lines with
 litCases : Sigs -> List Nat -> List (List Nat) -> List Line -> Nat -> List Lit -> List Case -> Nodes -> Result MatchError Many
 litCases sigs at rest lines col lits done st = match lits with
   | Nil -> Ok (Many st (reversed done))
-  | Cons v more -> andThen (tree sigs rest (litLines lines col v) st) (\(Built st2 t) ->
+  | Cons v more -> bind (tree sigs rest (litLines lines col v) st) (\(Built st2 t) ->
     litCases sigs at rest lines col more (Cons (Case (TestLit v) t) done) st2)
 
 litLines : List Line -> Nat -> Lit -> List Line
@@ -641,7 +632,7 @@ wildLines lines col = match lines with
 
 -- The decision tree of rows already accepted by check. Each scrutinee is column i, occurrence [i].
 compile : Sigs -> List Row -> Result MatchError Decision
-compile sigs rows = andThen (tree sigs (columns 0 (widthOf rows)) (linesOf rows 0) (Nodes 0 Nil)) (\(Built st root) -> Ok (decided st root))
+compile sigs rows = bind (tree sigs (columns 0 (widthOf rows)) (linesOf rows 0) (Nodes 0 Nil)) (\(Built st root) -> Ok (decided st root))
 
 decided : Nodes -> Nat -> Decision
 decided st root = match st with

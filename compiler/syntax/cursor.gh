@@ -1,18 +1,12 @@
 -- Reading tokens one after another. A parser takes the tokens left and gives what it read with those still left,
 -- or the first refusal.
-export (Parsed(..), Word(..), after, refused, expected, here, beyond, sees, written, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, atAtom, word, lower, upper, isUpper, newlines)
+export (Parsed(..), Word(..), refused, expected, here, beyond, sees, written, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, atAtom, word, lower, upper, isUpper, newlines)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code)
 
 data Parsed a = Parsed a Tokens
 
 data Word = Word At Text
-
--- Go on with what was read, unless it was refused.
-after : Result Refusal (Parsed a) -> (Parsed a -> Result Refusal (Parsed b)) -> Result Refusal (Parsed b)
-after read next = match read with
-  | Err r -> Err r
-  | Ok parsed -> next parsed
 
 refused : At -> Text -> Result Refusal (Parsed a)
 refused at message = Err (Refusal at message)

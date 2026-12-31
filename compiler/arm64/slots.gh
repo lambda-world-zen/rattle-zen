@@ -6,17 +6,13 @@ import syntax.tree (List(..))
 import arm64.counts (silent)
 import arm64.steps (Routine(..), Code(..), Step(..), Case(..))
 import arm64.frame (Frame, frame)
+import std.fold (length)
 
 data Homes = Homes Frame Nat (Map Nat Nat)
 data Scan = Scan (Map Nat Nat) Nat
 
 countArgs : List a -> Nat
-countArgs xs = countFrom xs 0
-
-countFrom : List a -> Nat -> Nat
-countFrom xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> countFrom rest (n + 1)
+countArgs xs = length xs
 
 reserve : Nat -> Scan -> Scan
 reserve n (Scan table peak) = Scan table (if peak < n then n else peak)
