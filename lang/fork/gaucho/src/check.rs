@@ -744,16 +744,19 @@ const CAPTURE_BUILTINS: [&str; 6] = ["withNetwork", "withConfig", "status", "set
 
 /// Grants of the machine (lang/std/host/host.gh). Unlike the ones above, their abilities are tracked here, on
 /// every arrow, so no use can hide in a closure, and what leaves a grant is judged by its type.
-const HOST_TYPES: [&str; 2] = ["Files", "Process"];
-const HOST_BUILTINS: [&str; 6] = ["withFiles", "withProcess", "readFile", "listFolder", "writeFile", "runProgram"];
+const HOST_TYPES: [&str; 1] = ["Files"];
+const HOST_BUILTINS: [&str; 4] = ["withFiles", "readFile", "listFolder", "writeFile"];
+/// What lent a program another program to run, until 31 December 2026. A Gaucho program starts none: the names are
+/// refused where they are written, unless the program defines them itself.
+const STARTS: [&str; 3] = ["withProcess", "runProgram", "runProgramAt"];
 /// The abilities an arrow's row carries, in the order a written one is kept.
-const TRACKED: [&str; 4] = ["Console", "Files", "Grant", "Process"];
+const TRACKED: [&str; 3] = ["Console", "Files", "Grant"];
 
 /// Whether a program asks for the machine, and so is checked with lang/std/host/host.gh. The words count only as
 /// names, not in a comment or a text.
 pub fn wants_host(text: &str) -> bool {
     syntax::modules::body(text, 0).and_then(|body| syntax::lex_file(&body, 0)).is_ok_and(|toks| {
-        toks.iter().any(|t| matches!(t.kind, syntax::TokKind::Name) && (t.text == "withFiles" || t.text == "withProcess"))
+        toks.iter().any(|t| matches!(t.kind, syntax::TokKind::Name) && t.text == "withFiles")
     })
 }
 
@@ -769,9 +772,9 @@ pub fn library(files: &[(String, String)]) -> Vec<&'static str> {
 /// How many arguments a host primitive takes, all of which a call must give.
 pub fn host_arity(name: &str) -> Option<usize> {
     Some(match name {
-        "withFiles" | "withProcess" => 1,
+        "withFiles" => 1,
         "listFolder" | "writeFile" => 3,
-        "readFile" | "runProgram" => 4,
+        "readFile" => 4,
         _ => return None,
     })
 }
@@ -2650,8 +2653,7 @@ impl Checker {
         let (args, answer): (&[&str], &str) = match name {
             "readFile" => (&["Files", "Place", "Text", "Nat"], "Text"),
             "listFolder" => (&["Files", "Place", "Text"], "Entries"),
-            "writeFile" => (&["Files", "Text", "Text"], "Unit"),
-            _ => (&["Process", "Arguments", "Nat", "Nat"], "Finished"),
+            _ => (&["Files", "Text", "Text"], "Unit"),
         };
         let value = self.con(answer);
         let mut t = result(self, value);
@@ -3188,7 +3190,12 @@ fn read_files(files: &[(String, String, bool)]) -> Result<(syntax::Program, Vec<
                 return Err(Refused { loc: Loc::At(syntax::at_byte(text, s, i as u16)), message: message.to_string() });
             }
             let body = syntax::modules::body(text, i as u16).map_err(placed)?;
-            block_main(syntax::lex_file(&body, i as u16).map_err(placed)?)
+            let lexed = syntax::lex_file(&body, i as u16).map_err(placed)?;
+            if let Some(t) = lexed.iter().find(|t| matches!(t.kind, syntax::TokKind::Name) && STARTS.contains(&t.text.as_str()) && !syntax::declares(text, &t.text)) {
+                let message = format!("{} would start another program, and a Gaucho program starts no other program: what it needs is written in Gaucho", t.text);
+                return Err(Refused { loc: Loc::At(t.at), message });
+            }
+            block_main(lexed)
         };
         parser.restart(toks);
         parser.program().map_err(placed)?;

@@ -71,19 +71,16 @@ fn adapter(c: &Checker, io: bool) -> String {
             let mut all = D_Entries::NoEntries;\n\
             for (name, kind) in found.into_iter().rev() {{ all = D_Entries::Entry(name, zh_kind(kind), ZRec::new(all)); }}\n\
             all }})) }}\n\
-        fn zh_runProgram(_: (), words: D_Arguments, ms: usize, most: usize) -> {finished} {{\n\
-            let mut list = Vec::new(); let mut rest = words;\n\
-            loop {{ let next = match &rest {{ D_Arguments::Argument(w, more) => {{ list.push(w.clone()); more.get() }} D_Arguments::NoArguments => break }}; rest = next; }}\n\
-            zh_answer(zgrant::run(list, ms, most).map(|d| D_Finished::Finished(d.0, d.1, d.2))) }}\n",
+        ",
         errors = numbered("HostError", "e.1"),
         kinds = numbered("Kind", ""),
-        generic = answer("T"), text = answer("String"), unit = answer("()"), entries = answer("D_Entries"), finished = answer("D_Finished"),
+        generic = answer("T"), text = answer("String"), unit = answer("()"), entries = answer("D_Entries"),
     )
 }
 
-/// withFiles or withProcess around code already lowered with the capability in reach.
-fn lend(name: &str, body: &str, io: bool) -> String {
-    let (open, side) = (if name == "withFiles" { "files" } else { "process" }, if io { "D_Result::" } else { "" });
+/// withFiles around code already lowered with the capability in reach.
+fn lend(_name: &str, body: &str, io: bool) -> String {
+    let (open, side) = ("files", if io { "D_Result::" } else { "" });
     format!("match zgrant::{open}() {{ Err(e) => {side}Err(zh_failed(e)), Ok(()) => {side}Ok({body}) }}")
 }
 
@@ -1570,9 +1567,9 @@ fn peel(c: &Checker, f: &Function) -> (Vec<usize>, usize) {
     (slots, root)
 }
 
-/// Files and Process, unless the program has a data type of that name: values of them carry nothing.
+/// Files, unless the program has a data type of that name: its values carry nothing.
 fn capability(c: &Checker, name: &str) -> bool {
-    (name == "Files" || name == "Process") && host_data(c, name).is_empty()
+    name == "Files" && host_data(c, name).is_empty()
 }
 
 /// The written input types of a definition's signature.
@@ -2787,9 +2784,9 @@ pub mod tagged {
     pub fn used(graph: &[Function]) -> bool {
         super::uses_host(graph)
     }
-    /// withFiles or withProcess around code lowered with v{slot} as the capability.
-    pub fn lend(name: &str, body: &str, tags: &HashMap<String, (usize, usize)>) -> String {
-        let open = if name == "withFiles" { "files" } else { "process" };
+    /// withFiles around code lowered with v{slot} as the capability.
+    pub fn lend(_name: &str, body: &str, tags: &HashMap<String, (usize, usize)>) -> String {
+        let open = "files";
         format!(
             "(match zgrant::{open}() {{ Err(e) => zh_data({}usize, vec![zh_failed(e)]), Ok(()) => zh_data({}usize, vec![{body}]) }})",
             tags["Err"].0, tags["Ok"].0
@@ -2815,13 +2812,9 @@ pub mod tagged {
                 let mut all = zh_data({no_entries}usize, vec![]);\n\
                 for (name, kind) in found.into_iter().rev() {{ all = zh_data({entry}usize, vec![V::T(name), zh_kind(kind), all]); }}\n\
                 all }})) }}\n\
-            fn zh_runProgram(_: V, words: V, ms: V, most: V) -> V {{\n\
-                let mut list = Vec::new(); let mut rest = words;\n\
-                loop {{ let next = match &rest {{ V::D({argument}usize, f) => {{ list.push(f.0[0].clone().text()); f.0[1].clone() }} _ => break }}; rest = next; }}\n\
-                zh_answer(zgrant::run(list, ms.nat(), most.nat()).map(|d| zh_data({finished}usize, vec![V::N(d.0), V::T(d.1), V::T(d.2)]))) }}\n",
+            ",
             host = super::HOST, granted = super::GRANTED, none = tag("NotGranted"), ok = tag("Ok"), err = tag("Err"),
             output = tag("Output"), other = tag("OtherKind"), no_entries = tag("NoEntries"), entry = tag("Entry"),
-            argument = tag("Argument"), finished = tag("Finished"),
         )
     }
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Gaucho driver: gaucho lsp | gaucho package lock|verify|check|run|build [FILE.gh] [-o OUT] | gaucho run|build|emit|check [FILE.gh] [-o OUT]
-#   gaucho [package] run FILE.gh [--files SOURCE OUTPUT] [--program /PATH]
+#   gaucho [package] run FILE.gh [--files SOURCE OUTPUT]
 #
-# --files lends the program two folders, one to read and one to write; --program lends it that one program,
-# run in OUTPUT (or an empty folder) with no settings. A program that asks for what was not lent hears NotGranted.
+# --files lends the program two folders, one to read and one to write. A program that asks for what was not lent
+# hears NotGranted. No program is lent another program to run: a Gaucho program starts none.
 #
 # Every program goes to native Gaucho: the forked Rattle compiler checks it (no null, no unsafe, no ambient
 # environment, kinds, classes, patterns, captures), lowers it and builds a native arm64 program. No Python.
@@ -19,8 +19,8 @@ plain_name() {
   esac
 }
 
-# The folders and the program lent on the command line, for a file or a package's file; what is left goes to rest.
-lent=() program= rest=()
+# The folders lent on the command line, for a file or a package's file; what is left goes to rest.
+lent=() rest=()
 lend() { # COMMAND ARGUMENTS...
   local usage="usage: $1 FILE.gh"; shift
   while [[ $# -gt 0 ]]; do
@@ -28,9 +28,7 @@ lend() { # COMMAND ARGUMENTS...
       --files)
         [[ $# -ge 3 && -d ${2:-} && -d ${3:-} ]] || die "$usage --files SOURCE OUTPUT, both existing folders"
         lent=("$(cd "$2" && pwd -P)" "$(cd "$3" && pwd -P)"); shift 3 ;;
-      --program)
-        [[ $# -ge 2 && $2 = /* && -x $2 && ! -d $2 ]] || die "$usage --program /PATH, a program by its full path"
-        program=$2; shift 2 ;;
+      --program) die '--program is gone: a Gaucho program starts no other program' ;;
       *) break ;;
     esac
   done
@@ -48,7 +46,7 @@ case $action in
     fi
     case $#:${1:-}:${3:-} in
       1:lock:|1:verify:|2:check:|2:run:|2:build:|4:build:-o) ;;
-      *) die 'usage: gaucho package lock | verify | check FILE.gh | run FILE.gh [--files SOURCE OUTPUT] [--program /PATH] | build FILE.gh [-o OUT]' ;;
+      *) die 'usage: gaucho package lock | verify | check FILE.gh | run FILE.gh [--files SOURCE OUTPUT] | build FILE.gh [-o OUT]' ;;
     esac
     if [[ $1 = build ]]; then
       plain_name "${4:-app}"
@@ -120,10 +118,6 @@ fi
 start=$PWD
 launch() { # EXECUTABLE
   local run=("$1" ${lent[@]+"${lent[@]}"})
-  if [[ -n $program ]]; then
-    mkdir "$work/empty"
-    run=("$home/launch" "$program" "${lent[1]:-$work/empty}" "${run[@]}")
-  fi
   cd "$start"
   set +e
   env -i "${run[@]}" </dev/null

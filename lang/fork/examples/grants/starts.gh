@@ -1,0 +1,14 @@
+-- Asks to run a program it would be lent. Refused when it is checked: a Gaucho program starts no other program.
+ended : Result HostError Finished -> Text
+ended r = match r with
+  | Ok (Finished code out err) -> showNat code ++ ": " ++ out
+  | Err NotGranted -> "no program was lent"
+  | Err e -> "it did not finish"
+
+hello : Process ->{Process} Text
+hello p = ended (runProgram p (Argument "hello" (Argument "there" NoArguments)) 5000 1000)
+
+main : Unit ->{Grant, Console} Unit
+main = match withProcess (\p -> hello p) with
+  | Err e -> print "no program was lent"
+  | Ok line -> print line

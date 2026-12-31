@@ -128,11 +128,10 @@ struct Grant {
     named: Option<&'static str>,
 }
 
-const GRANTS: [Grant; 4] = [
+const GRANTS: [Grant; 3] = [
     Grant { open: "withNetwork", cap: "Network", ops: &[("status", 2)], named: Some("a host") },
     Grant { open: "withConfig", cap: "Config", ops: &[("setting", 2)], named: Some("a name") },
     Grant { open: "withFiles", cap: "Files", ops: &[("readFile", 4), ("listFolder", 3), ("writeFile", 3)], named: None },
-    Grant { open: "withProcess", cap: "Process", ops: &[("runProgram", 4)], named: None },
 ];
 
 /// Whether a type mentions any capability type.
