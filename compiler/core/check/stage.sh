@@ -16,12 +16,22 @@ cp "$lang/std/typeclass/prelude.rz" "$work/library/prelude.gh"; cp "$lang/std/ty
 cp "$lang/std/host/host.gh" "$lang/std/integers/integers.gh" "$lang/std/text/text.gh" "$work/library/"
 # The seed reads these with a second, smaller language of its own, or offers fills for a hole; stage one has one language.
 apart="hello.gh subset-signed.gh subset-null.gh subset-null-unsigned.gh refusals/hole.gh"
+# Names of an early design that the seed still gives and nothing ever carried out. One counts as retired once
+# names.want, the list of what a program is given, no longer has it: then every program here that uses it must be refused
+# for that very name, whatever the seed says of it, and is counted apart. Until then both must say the same.
+retired=; for n in withConfig setting withNetwork status; do awk -v n="$n" '$1 == n {found = 1} END {exit !found}' "$root/gaucho/tools/refusals/names.want" || retired+=" $n"; done
+uses() { # PROGRAM: the retired names it uses and does not define itself, comments and texts left out
+  local n; for n in $retired; do sed -E 's/"([^"\\]|\\.)*"//g; s/--.*//' "$1" | awk -v n="$n" '$0 ~ "^" n "[ \t]" {own = 1} {gsub(/[^A-Za-z0-9_]/, " "); for (i = 1; i <= NF; i++) if ($i == n) used = 1} END {exit !(used && !own)}' && printf '%s ' "$n"; done; true
+}
 one() { # FOLDER PROGRAM: both commands on one program of a folder, and whether they say the same
-  local d; d=$(mktemp -d "$work/one.XXXXXX"); mkdir "$d/out"; cp -R "$1" "$d/in"; cp -R "$work/library" "$d/in/library"
+  local d n old name=; d=$(mktemp -d "$work/one.XXXXXX"); mkdir "$d/out"; cp -R "$1" "$d/in"; cp -R "$work/library" "$d/in/library"
   printf 'core %s\n' "$2" > "$d/in/job"
   (cd "$d/in" && "$seed" check "$2") 2>&1 | sed -E "s#$release/release/native/rattle-aarch64-macos/library/gaucho/(prelude|concurrent).rz#library/\1.gh#; s#$release/release/native/rattle-aarch64-macos/library/gaucho/#library/#" > "$d/seed" || true
   env -i /usr/bin/perl -e 'alarm 100; exec @ARGV' "$stage" "$d/in" "$d/out" > "$d/stage" 2>&1 || true
-  if cmp -s "$d/seed" "$d/stage"; then echo "same $(cat "$d/out/verdict") $2$([[ ! -f $d/out/core ]] || echo ", core $(wc -c < "$d/out/core") bytes")" | tr -s ' '
+  old=$(uses "$1/$2"); for n in $old; do if grep -qE "unknown name $n\$" "$d/stage"; then name=$n; fi; done
+  if [[ -n $old && -n $name && $(cat "$d/out/verdict") == refused ]] && ! grep -q 'unknown name' "$d/seed"; then echo "retired $2: unknown name $name; the seed: $(grep -m1 . "$d/seed" | cut -c1-100)"
+  elif [[ -n $old ]]; then echo "DIFFERS $2 uses ${old% }, which no program is given any more, and is not refused for it"; head -4 "$d/stage"
+  elif cmp -s "$d/seed" "$d/stage"; then echo "same $(cat "$d/out/verdict") $2$([[ ! -f $d/out/core ]] || echo ", core $(wc -c < "$d/out/core") bytes")" | tr -s ' '
   elif [[ " $apart " == *" $2 "* ]]; then echo "apart $(cat "$d/out/verdict") $2"
   else echo "DIFFERS $2"; diff "$d/seed" "$d/stage" | head -12; fi
   rm -rf "$d"
@@ -41,6 +51,8 @@ while read -r folder file; do
 done < "$list"; wait
 for f in "$said"/*; do if grep -q ^DIFFERS "$f"; then cat "$f"; fi; done
 of() { cat "$said"/* | grep -c "^$1" || true; }
-echo "$(of same) of $((n - $(of apart))) the same: $(of 'same ok') accepted, $(of 'same refused') refused; $(of apart) apart: $(cat "$said"/* | grep ^apart | sort | cut -c7- | tr '\n' ';')"
+for r in $retired; do grep -qh "^retired .*: unknown name $r;" "$said"/* || echo "DIFFERS no program here was refused for $r" | tee "$said/none-$r"; done
+if [[ -n $retired ]]; then echo "$(of retired) programs use a name that is gone ($(echo $retired)), each refused for it and not compared:"; cat "$said"/* | grep '^retired' | sort | sed 's/^retired/ /'; fi
+echo "$(of same) of $((n - $(of apart) - $(of retired))) the same: $(of 'same ok') accepted, $(of 'same refused') refused; $(of apart) apart: $(cat "$said"/* | grep ^apart | sort | cut -c7- | tr '\n' ';')"
 grep -h 'main.gh' "$said"/* || true
 echo "$SECONDS s"; [[ $(of DIFFERS) == 0 ]]
