@@ -21,7 +21,7 @@ import syntax.tree (List(..))
 import core.lessons (told)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import arm64.flatten (flattenProgram)
-import arm64.program (executable)
+import arm64.program (executableOf)
 
 data Request = Request Text Text
 
@@ -59,7 +59,7 @@ object : List SourceFile -> Result Text Bytes
 object all = match compile all with
   | Err (Mistake r) -> Err (told all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
-  | Ok (Ready definitions unit linkedCore functions fused) -> bind (flattenProgram unit functions fused) (\flat -> bind (executable flat) (\routines -> bind (pack routines) (\obj -> match write obj with
+  | Ok (Ready definitions unit linkedCore functions fused) -> bind (flattenProgram unit functions fused) (\flat -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
     | Done hex -> Ok (unhex hex))))
 
