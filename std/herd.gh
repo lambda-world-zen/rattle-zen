@@ -2,7 +2,7 @@
 -- What is not known is not there. Taking a fact away is a fact of its own, so it reaches the other side too. A program
 -- reads the facts it knows by name; the others stay as they came and go on with the rest, so an older program that
 -- changes one fact and sends the herd back loses nothing.
-export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, Begun(..), herdBegun, herdShown, Herded(..), Herding(..), Facts(..), emptyHerded, fieldHerded, pairHerded, namedHerded, choiceHerded, adaptHerded, maybeHerded, toHerd, herdInto, fromHerd)
+export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, Begun(..), herdBegun, herdShown, Herded(..), Herding(..), Facts(..), emptyHerded, fieldHerded, pairHerded, namedHerded, choiceHerded, adaptHerded, maybeHerded, manyHerded, toHerd, herdInto, fromHerd)
 import std.fold (Semigroup, Monoid, Foldable, append, foldl, between)
 import std.list (List(..), reversed)
 import std.bytes (byteAt, sameBytes, slice)
@@ -219,6 +219,27 @@ maybeHerded (Herding put get) = Herding (\name x (Herd facts) -> match x with
     | _ -> Herd facts) (\name (Herd facts) -> match mapGet facts name with
   | Some (Known _) -> map (\y -> Some y) (get name (Herd facts))
   | _ -> Ok None)
+
+-- A list: each item a herd of its own, in their order.
+manyHerded : Herding a -> Herding (List a)
+manyHerded (Herding put get) = Herding (\name xs h -> herdPut name (Items (foldl (\out x -> append out (sized (herdBytes (put "" x herdEmpty)))) (textBytes "") xs)) h) (\name h -> match needed name h with
+  | Err why -> Err why
+  | Ok (Items b) -> match itemsFrom (get "") b 0 1 Nil with
+    | Err why -> Err (name ++ ", " ++ why)
+    | Ok xs -> Ok xs)
+
+data Items = Items Bytes
+
+instance Carried Items
+  carried (Items b) = append (textBytes "l") b
+  brought b = marked "l" b (\rest -> Some (Items rest))
+
+itemsFrom : (Herd -> Result Text a) -> Bytes -> Nat -> Nat -> List a -> Result Text (List a)
+itemsFrom get b i n out = if i == bytesLength b then Ok (reversed out) else match pieceAt b i with
+  | None -> Err ("item " ++ showNat n ++ ": it was cut")
+  | Some (Read piece end) -> match bind (herdFrom piece) get with
+    | Err why -> Err ("item " ++ showNat n ++ ": " ++ why)
+    | Ok x -> itemsFrom get b end (n + 1) (Cons x out)
 
 single : Carried a => Unit -> Herding a
 single u = Herding herdPut needed

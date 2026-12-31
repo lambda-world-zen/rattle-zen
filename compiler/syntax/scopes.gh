@@ -85,7 +85,7 @@ withDeriving : Text -> Text -> List Item -> Map Text Text -> Map Text Text -> Ma
 withDeriving n local exports source ns = match findItem ("adapt" ++ n) exports with
   | None -> ns
   | Some _ -> (
-    let helpers = Cons "empty" (Cons "field" (Cons "maybe" (Cons "pair" (Cons "named" (Cons "choice" (Cons "adapt" Nil)))))) in
+    let helpers = Cons "empty" (Cons "field" (Cons "maybe" (Cons "many" (Cons "pair" (Cons "named" (Cons "choice" (Cons "adapt" Nil))))))) in
     foldl (\out key -> lent source key key out) (foldl (\out part -> lent source (part ++ n) (part ++ local) out) ns helpers) (Cons (ctorKey "End") (Cons (ctorKey "Both") Nil)))
 
 lent : Map Text Text -> Text -> Text -> Map Text Text -> Map Text Text
