@@ -6,7 +6,7 @@ import syntax.tree (List(..), Def(..), Pat(..), PatForm(..), Form(..), Arm(..))
 import types.signed (Checked(..))
 import types.typed (Typed(..))
 import types.primitives (libraryPrimitive)
-import store.data (eight, byteOf, length, after)
+import store.data (eight, byteOf, length)
 
 data Part = Literal Bytes | Use Nat Text
 data Output = Output Nat (Array Part)
@@ -46,20 +46,20 @@ variable (Scope ctors locals) i name (Output n parts) =
       | Some _ -> ctor (Scope ctors locals) name (tag out "c")
       | None -> (if name == "print" then Ok (tag out "P") else if builtin name then Ok (string (tag out "B") name) else Ok (Output n (arrayPush (arrayPush parts (Literal (textBytes "G"))) (Use i name))))
 
-bind : Scope -> Text -> Output -> Bound
-bind (Scope ctors locals) name (Output n parts) = Bound (Scope ctors (mapPut locals name n)) (Output (n + 1) parts)
+bindName : Scope -> Text -> Output -> Bound
+bindName (Scope ctors locals) name (Output n parts) = Bound (Scope ctors (mapPut locals name n)) (Output (n + 1) parts)
 
 fields : Bool -> List Pat -> Bound -> Result Text Bound
 fields arm ps (Bound scope (Output n parts)) = match ps with
   | Nil -> Ok (Bound scope (Output n parts))
   | Cons (Pat _ form) rest -> match form with
-    | PWild | PVar "_" -> if arm then fields arm rest (Bound scope (number (Output n parts) 0)) else fields arm rest (bind scope "_" (number (Output n parts) n))
-    | PVar name -> fields arm rest (bind scope name (number (Output n parts) (if arm then n + 1 else n)))
+    | PWild | PVar "_" -> if arm then fields arm rest (Bound scope (number (Output n parts) 0)) else fields arm rest (bindName scope "_" (number (Output n parts) n))
+    | PVar name -> fields arm rest (bindName scope name (number (Output n parts) (if arm then n + 1 else n)))
     | _ -> Err "expected a flat field"
 
 branch : Scope -> Pat -> Output -> Result Text Bound
 branch scope p out = match p with
-  | Pat _ (PCon name ps) -> after (ctor scope name (tag out "p")) (\w -> fields True ps (Bound scope (number w (length ps))))
+  | Pat _ (PCon name ps) -> bind (ctor scope name (tag out "p")) (\w -> fields True ps (Bound scope (number w (length ps))))
   | _ -> fields True (Cons p Nil) (Bound scope (number (tag out "v") 1))
 
 arms : Scope -> List (Arm Typed) -> Output -> Result Text Output
@@ -67,13 +67,13 @@ arms scope xs out = match xs with
   | Nil -> Ok out
   | Cons (Arm p None body) rest -> match branch scope p out with
     | Err why -> Err why
-    | Ok (Bound local w) -> after (expr local body w) (\done -> arms scope rest done)
+    | Ok (Bound local w) -> bind (expr local body w) (\done -> arms scope rest done)
   | _ -> Err "expected a flat match"
 
 many : Scope -> List Typed -> Output -> Result Text Output
 many scope xs out = match xs with
   | Nil -> Ok out
-  | Cons x rest -> after (expr scope x out) (\w -> many scope rest w)
+  | Cons x rest -> bind (expr scope x out) (\w -> many scope rest w)
 
 inside : Bound -> Typed -> Result Text Output
 inside (Bound scope w) body = expr scope body w
@@ -82,7 +82,7 @@ inside (Bound scope w) body = expr scope body w
 letBody : Scope -> Text -> Typed -> Nat -> Output -> Result Text Output
 letBody scope name body pos (Output slot parts) = match arraySet parts pos (Literal (eight slot)) with
   | None -> Err "missing let slot"
-  | Some patched -> inside (bind scope name (Output slot patched)) body
+  | Some patched -> inside (bindName scope name (Output slot patched)) body
 
 expr : Scope -> Typed -> Output -> Result Text Output
 expr scope (Typed i _ _ form) (Output n parts) =
@@ -95,12 +95,12 @@ expr scope (Typed i _ _ form) (Output n parts) =
     | ECon name -> ctor scope name (tag out "c")
     | EVar name -> variable scope i name out
     | EApp h args -> many scope (Cons h args) (number (tag out "A") (length args))
-    | ELam name body -> inside (bind scope name (number (tag out "R") n)) body
+    | ELam name body -> inside (bindName scope name (number (tag out "R") n)) body
     | EIf c a b -> many scope (Cons c (Cons a (Cons b Nil))) (tag out "I")
     | EOp op a b -> many scope (Cons a (Cons b Nil)) (string (tag out "O") op)
     | ESeq a b -> many scope (Cons a (Cons b Nil)) (tag out "S")
-    | ELet name a b -> after (expr scope a (number (tag out "D") 0)) (\done -> letBody scope name b (arrayLength parts + 1) done)
-    | EMatch x xs -> after (expr scope x (number (tag out "m") (length xs))) (\done -> arms scope xs done)
+    | ELet name a b -> bind (expr scope a (number (tag out "D") 0)) (\done -> letBody scope name b (arrayLength parts + 1) done)
+    | EMatch x xs -> bind (expr scope x (number (tag out "m") (length xs))) (\done -> arms scope xs done)
     | _ -> Err "expected a normalized body"
 
 bodyParts : Map Text Bytes -> Checked -> Result Text (Array Part)

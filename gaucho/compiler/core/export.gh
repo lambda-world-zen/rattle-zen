@@ -94,6 +94,8 @@ ioName name = match name with
   | "ioAwait" -> True
   | "ioShared" -> True
   | "ioChange" -> True
+  | "ioReadPart" -> True
+  | "ioRunFiles" -> True
   | "ioRun" -> True
   | _ -> False
 

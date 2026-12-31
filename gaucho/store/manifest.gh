@@ -32,13 +32,8 @@ data Section = Outside | Package | Dependencies
 -- What has been read so far: name, version, dependencies, the section, and the sections seen.
 data Reading = Reading (Option Text) (Option Text) (Map Text Dep) Section (Set Text)
 
-after : Result Text a -> (a -> Result Text b) -> Result Text b
-after read next = match read with
-  | Err e -> Err e
-  | Ok x -> next x
-
 manifestOf : Text -> Result Text Manifest
-manifestOf text = after (rowsFrom (lines text) 1 (Reading None None mapEmpty Outside setEmpty)) (\read -> whole read)
+manifestOf text = bind (rowsFrom (lines text) 1 (Reading None None mapEmpty Outside setEmpty)) (\read -> whole read)
 
 whole : Reading -> Result Text Manifest
 whole read = match read with
@@ -51,7 +46,7 @@ whole read = match read with
 rowsFrom : List Text -> Nat -> Reading -> Result Text Reading
 rowsFrom rows n read = match rows with
   | Nil -> Ok read
-  | Cons raw rest -> after (row (trim raw) ("line " ++ showNat n) read) (\next -> rowsFrom rest (n + 1) next)
+  | Cons raw rest -> bind (row (trim raw) ("line " ++ showNat n) read) (\next -> rowsFrom rest (n + 1) next)
 
 row : Text -> Text -> Reading -> Result Text Reading
 row line at read = (
@@ -60,7 +55,7 @@ row line at read = (
   else match dropped line "[" with
     | Some rest -> (match halves rest "]" with
       | None -> Err (at ++ ": unclosed section")
-      | Some (Halves title tail) -> after (lineEnd tail at) (\u -> sectionRow (trim title) at read))
+      | Some (Halves title tail) -> bind (lineEnd tail at) (\u -> sectionRow (trim title) at read))
     | None -> match halves line "=" with
       | None -> Err (at ++ ": expected key = value")
       | Some (Halves key value) -> keyRow (trim key) value at read)
@@ -84,23 +79,23 @@ keyRow key value at read = match read with
   | Reading name version deps section seen -> match section with
     | Outside -> Err (at ++ ": '" ++ key ++ "' is outside any section")
     | Package -> (match key with
-      | "name" -> after (once name key value at) (\given -> Ok (Reading (Some given) version deps section seen))
-      | "version" -> after (once version key value at) (\given -> Ok (Reading name (Some given) deps section seen))
+      | "name" -> bind (once name key value at) (\given -> Ok (Reading (Some given) version deps section seen))
+      | "version" -> bind (once version key value at) (\given -> Ok (Reading name (Some given) deps section seen))
       | _ -> Err (unknownKey key at "name, version"))
     | Dependencies -> (
       if isName key then (match mapGet deps key with
         | Some before -> Err (at ++ ": dependency '" ++ key ++ "' given twice")
-        | None -> after (dependency key value at) (\dep -> Ok (Reading name version (mapPut deps key dep) section seen)))
+        | None -> bind (dependency key value at) (\dep -> Ok (Reading name version (mapPut deps key dep) section seen)))
       else Err (at ++ ": invalid dependency alias '" ++ key ++ "'"))
 
 once : Option Text -> Text -> Text -> Text -> Result Text Text
 once before key value at = match before with
   | Some old -> Err (at ++ ": '" ++ key ++ "' given twice")
-  | None -> after (quoted value at) (\read -> alone read at)
+  | None -> bind (quoted value at) (\read -> alone read at)
 
 alone : Halves -> Text -> Result Text Text
 alone read at = match read with
-  | Halves value rest -> after (lineEnd rest at) (\u -> Ok value)
+  | Halves value rest -> bind (lineEnd rest at) (\u -> Ok value)
 
 unknownKey : Text -> Text -> Text -> Text
 unknownKey key at known = (
@@ -146,15 +141,15 @@ isPlain b i = (
 dependency : Text -> Text -> Text -> Result Text Dep
 dependency key value at = match dropped (trimStart value) "{" with
   | None -> Err (at ++ ": dependency '" ++ key ++ "' must be { git = \"PATH\", commit = \"ID\", tree = \"ID\" }")
-  | Some body -> after (fields body at mapEmpty) (\given -> pinned key given at)
+  | Some body -> bind (fields body at mapEmpty) (\given -> pinned key given at)
 
 fields : Text -> Text -> Map Text Text -> Result Text (Map Text Text)
 fields text at given = let body = trimStart text in match dropped body "}" with
-  | Some rest -> after (lineEnd rest at) (\u -> Ok given)
+  | Some rest -> bind (lineEnd rest at) (\u -> Ok given)
   | None -> match halves body "=" with
     | None -> Err (at ++ ": unclosed dependency table")
     | Some (Halves before rest) -> let key = trim (withoutCommas (trim before)) in match key with
-      | "git" | "commit" | "tree" -> after (quoted rest at) (\read -> field key read at given)
+      | "git" | "commit" | "tree" -> bind (quoted rest at) (\read -> field key read at given)
       | _ -> Err (unknownKey key at "git, commit, tree")
 
 field : Text -> Halves -> Text -> Map Text Text -> Result Text (Map Text Text)
@@ -276,7 +271,7 @@ fileRows alias files paths i out = match arrayAt paths i with
 
 -- The package, when the lock is the one its sources give. A refusal names the first line that differs.
 lockHolds : Text -> Text -> Text -> Text -> Sourced -> Result Text Manifest
-lockHolds name text lockName locked sources = after (manifestOf text) (\manifest ->
+lockHolds name text lockName locked sources = bind (manifestOf text) (\manifest ->
   let fresh = sourceLock manifest sources in
   if fresh == locked then Ok manifest
   else Err ("lock " ++ lockName ++ " does not match " ++ name ++ " " ++ firstDifference (lines locked) (lines fresh) 1 ++ "; run lock again after checking the change"))
@@ -295,7 +290,7 @@ differs n was now = "at line " ++ showNat n ++ ": lock has " ++ was ++ ", source
 
 -- Each dependency's sources joined into one, in the order of their paths, once its lock holds.
 unitsOf : Text -> Text -> Text -> Text -> Sourced -> Result Text (Map Text Text)
-unitsOf name text lockName locked sources = after (lockHolds name text lockName locked sources) (\manifest -> match manifest with
+unitsOf name text lockName locked sources = bind (lockHolds name text lockName locked sources) (\manifest -> match manifest with
   | Manifest given version deps -> Ok (joinedUnits (byAlias sources mapEmpty) (mapKeys deps) 0 mapEmpty))
 
 joinedUnits : Map Text (Map Text Text) -> Array Text -> Nat -> Map Text Text -> Map Text Text

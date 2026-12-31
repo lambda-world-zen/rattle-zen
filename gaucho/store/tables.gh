@@ -7,7 +7,7 @@
 export (tables)
 import syntax.tree (List(..), Ty(..), TyForm(..), Constraint(..), Scheme(..), Method(..), Param(..), Decl(..))
 import syntax.chars (code, piece)
-import store.data (Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, after)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames)
 
 data Vars = Vars Writing (Map Text Nat)
 
@@ -38,7 +38,7 @@ used ids key w =
 instances : Map Text Bytes -> Array Text -> Nat -> Writing -> Result Text Writing
 instances ids keys pos w = match arrayAt keys pos with
   | None -> Ok w
-  | Some key -> after (used ids key w) (\next -> instances ids keys (pos + 1) next)
+  | Some key -> bind (used ids key w) (\next -> instances ids keys (pos + 1) next)
 
 signature : Map Text Bytes -> Ty -> Vars -> Result Text Vars
 signature ids (Ty _ form) (Vars w vars) = match form with
@@ -48,21 +48,21 @@ signature ids (Ty _ form) (Vars w vars) = match form with
   | TVar v -> (let tagged = put w (textBytes "V") in match mapGet vars v with
     | Some i -> Ok (Vars (put tagged (eight i)) vars)
     | None -> let i = mapLength vars in Ok (Vars (put tagged (eight i)) (mapPut vars v i)))
-  | TApp f a -> after (signature ids f (Vars (put w (textBytes "Y")) vars)) (\next -> signature ids a next)
+  | TApp f a -> bind (signature ids f (Vars (put w (textBytes "Y")) vars)) (\next -> signature ids a next)
   | TFun a b ab -> arrow ids a b (abilityNames ab) (Vars w vars)
 
 arrow : Map Text Bytes -> Ty -> Ty -> List Text -> Vars -> Result Text Vars
-arrow ids a b names (Vars w vars) = after (signature ids a (Vars (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars)) (\next -> signature ids b next)
+arrow ids a b names (Vars w vars) = bind (signature ids a (Vars (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars)) (\next -> signature ids b next)
 
 arguments : Map Text Bytes -> List Ty -> Vars -> Result Text Vars
 arguments ids args state = match args with
   | Nil -> Ok state
-  | Cons t more -> after (signature ids t state) (\next -> arguments ids more next)
+  | Cons t more -> bind (signature ids t state) (\next -> arguments ids more next)
 
 constraints : Map Text Bytes -> List Constraint -> Vars -> Result Text Vars
 constraints ids cs (Vars w vars) = match cs with
   | Nil -> Ok (Vars w vars)
-  | Cons (Constraint cls args _) more -> after (arguments ids args (Vars (put (slotted w cls) (eight (length args))) vars)) (\next -> constraints ids more next)
+  | Cons (Constraint cls args _) more -> bind (arguments ids args (Vars (put (slotted w cls) (eight (length args))) vars)) (\next -> constraints ids more next)
 
 scheme : Map Text Bytes -> Scheme -> Map Text Nat -> Writing -> Result Text Writing
 scheme ids (Scheme cs ty) vars w = match constraints ids cs (Vars (put w (eight (length cs))) vars) with
@@ -81,7 +81,7 @@ parameters ps vars = match ps with
 methods : Map Text Bytes -> List Param -> List Method -> Writing -> Result Text Writing
 methods ids ps ms w = match ms with
   | Nil -> Ok w
-  | Cons (Method _ s _) more -> after (scheme ids s (parameters ps mapEmpty) w) (\next -> methods ids ps more next)
+  | Cons (Method _ s _) more -> bind (scheme ids s (parameters ps mapEmpty) w) (\next -> methods ids ps more next)
 
 supers : List Text -> Writing -> Writing
 supers names w = match names with
@@ -100,8 +100,8 @@ classes ds ids pos w = match w with
   | Writing _ order _ -> match arrayAt order pos with
     | None -> Ok w
     | Some name -> match declared ds name with
-      | Some (DClass _ ps sups ms _) -> after (methods ids ps ms (put (supers sups (put (put (put w (textBytes "K")) (eight (length ps))) (eight (length sups)))) (eight (length ms)))) (\done -> classes ds ids (pos + 1) done)
+      | Some (DClass _ ps sups ms _) -> bind (methods ids ps ms (put (supers sups (put (put (put w (textBytes "K")) (eight (length ps))) (eight (length sups)))) (eight (length ms)))) (\done -> classes ds ids (pos + 1) done)
       | _ -> Err ("missing class " ++ name)
 
 tables : List Decl -> Map Text Bytes -> Array Text -> Writing -> Result Text Writing
-tables ds ids keys w = after (instances ids keys 0 w) (\next -> classes ds ids 0 next)
+tables ds ids keys w = bind (instances ids keys 0 w) (\next -> classes ds ids 0 next)

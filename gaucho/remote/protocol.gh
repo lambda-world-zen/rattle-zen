@@ -204,11 +204,6 @@ halved n = match u64ShiftRight (small n) 1 with
     | Err e -> 0
     | Ok v -> v
 
-after : Result Refusal a -> (a -> Result Refusal b) -> Result Refusal b
-after read next = match read with
-  | Err e -> Err e
-  | Ok x -> next x
-
 -- ---------- writing ----------
 
 tyBytes : Ty -> Bytes
@@ -236,7 +231,7 @@ countBytes : Nat -> Result Refusal Bytes
 countBytes n = if n < 65536 then Ok (two n) else Err (Limit "count")
 
 textOut : Text -> Result Refusal Bytes
-textOut s = after (lengthBytes (textByteLength s)) (\n -> Ok (plus n (textBytes s)))
+textOut s = bind (lengthBytes (textByteLength s)) (\n -> Ok (plus n (textBytes s)))
 
 valueBytes : Ty -> Value -> Result Refusal Bytes
 valueBytes t v = match t with
@@ -253,15 +248,15 @@ valueBytes t v = match t with
     | VText s -> textOut s
     | _ -> wrong)
   | TPair a b -> (match v with
-    | VPair x y -> after (valueBytes a x) (\first -> after (valueBytes b y) (\second -> Ok (plus first second)))
+    | VPair x y -> bind (valueBytes a x) (\first -> bind (valueBytes b y) (\second -> Ok (plus first second)))
     | _ -> wrong)
   | TOption a -> (match v with
     | VOption None -> Ok (byteOf 0)
-    | VOption (Some x) -> after (valueBytes a x) (\inner -> Ok (plus (byteOf 1) inner))
+    | VOption (Some x) -> bind (valueBytes a x) (\inner -> Ok (plus (byteOf 1) inner))
     | _ -> wrong)
   | TList a -> (match v with
     | VEnd -> Ok (four 0)
-    | VItem x more -> after (lengthBytes (itemCount v 0)) (\n -> listBytes a v n)
+    | VItem x more -> bind (lengthBytes (itemCount v 0)) (\n -> listBytes a v n)
     | _ -> wrong)
 
 -- How many elements a list has, added to n.
@@ -304,14 +299,14 @@ body limits m = match m with
   | Hello most -> Ok (plus (header 0) (four most))
   | CallOf (Call id root signature ms grants t input) -> (
     if grantsOf limits < arrayLength grants then Err (Limit "grants")
-    else after (valueBytes t input) (\v -> Ok (plus (header 1) (plus id (plus root (plus signature (plus (eight ms) (plus (byteOf (arrayLength grants)) (plus (grantsBytes grants 0 noBytes) (plus (tyBytes t) v))))))))))
+    else bind (valueBytes t input) (\v -> Ok (plus (header 1) (plus id (plus root (plus signature (plus (eight ms) (plus (byteOf (arrayLength grants)) (plus (grantsBytes grants 0 noBytes) (plus (tyBytes t) v))))))))))
   | ReplyOf (Reply id outcome) -> (match outcome with
-    | Done t v -> after (valueBytes t v) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 0) (plus (tyBytes t) b)))))
-    | Failed failure words -> after (textOut words) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 1) (plus (two failure) b)))))
+    | Done t v -> bind (valueBytes t v) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 0) (plus (tyBytes t) b)))))
+    | Failed failure words -> bind (textOut words) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 1) (plus (two failure) b)))))
     | Cancelled -> Ok (plus (header 2) (plus id (byteOf 2)))
     | Unknown -> Ok (plus (header 2) (plus id (byteOf 3))))
-  | NeedOf (Need id hashes) -> after (countBytes (arrayLength hashes)) (\n -> Ok (plus (header 3) (plus id (plus n (hashesBytes hashes 0 noBytes)))))
-  | ObjectsOf (Objects id objects) -> after (countBytes (arrayLength objects)) (\n -> after (objectsBytes objects 0 noBytes) (\b -> Ok (plus (header 4) (plus id (plus n b)))))
+  | NeedOf (Need id hashes) -> bind (countBytes (arrayLength hashes)) (\n -> Ok (plus (header 3) (plus id (plus n (hashesBytes hashes 0 noBytes)))))
+  | ObjectsOf (Objects id objects) -> bind (countBytes (arrayLength objects)) (\n -> bind (objectsBytes objects 0 noBytes) (\b -> Ok (plus (header 4) (plus id (plus n b)))))
   | Reserve -> Ok (header 5)
   | Reserved None -> Ok (plus (header 6) (byteOf 0))
   | Reserved (Some id) -> Ok (plus (header 6) (plus (byteOf 1) id))
@@ -320,7 +315,7 @@ body limits m = match m with
 -- The whole frame, its length first. Refuses what a receiver with these limits would refuse, so a sender never
 -- puts a doomed frame on the wire: reading our own frame applies every receiver bound once.
 encode : Limits -> Message -> Result Refusal Bytes
-encode limits m = after (body limits m) (\b -> after (decode limits b) (\read -> (
+encode limits m = bind (body limits m) (\b -> bind (decode limits b) (\read -> (
   if frameOf limits < bytesLength b then Err (Length (bytesLength b))
   else Ok (plus (four (bytesLength b)) b))))
 
@@ -348,16 +343,16 @@ take i n = match i with
   | In b at items -> if bytesLength b < at + n then Err Truncated else Ok (Got (slice b at (at + n)) (In b (at + n) items))
 
 oneByte : In -> Result Refusal (Got Nat)
-oneByte i = after (take i 1) (\g -> Ok (Got (code (val g) 0) (rest g)))
+oneByte i = bind (take i 1) (\g -> Ok (Got (code (val g) 0) (rest g)))
 
 twoBytes : In -> Result Refusal (Got Nat)
-twoBytes i = after (take i 2) (\g -> Ok (Got (number (val g) 0 2 0) (rest g)))
+twoBytes i = bind (take i 2) (\g -> Ok (Got (number (val g) 0 2 0) (rest g)))
 
 fourBytes : In -> Result Refusal (Got Nat)
-fourBytes i = after (take i 4) (\g -> Ok (Got (number (val g) 0 4 0) (rest g)))
+fourBytes i = bind (take i 4) (\g -> Ok (Got (number (val g) 0 4 0) (rest g)))
 
 eightBytes : In -> Result Refusal (Got U64)
-eightBytes i = after (take i 8) (\g -> Ok (Got (wide (val g) 0 8 (small 0)) (rest g)))
+eightBytes i = bind (take i 8) (\g -> Ok (Got (wide (val g) 0 8 (small 0)) (rest g)))
 
 -- n more list elements or text bytes, refused over the bound before any of them is read.
 counted : Limits -> In -> Nat -> Result Refusal In
@@ -365,7 +360,7 @@ counted limits i n = match i with
   | In b at items -> if itemsOf limits < items + n then Err (Limit "value items") else Ok (In b at (items + n))
 
 readText : Limits -> In -> Result Refusal (Got Text)
-readText limits i = after (fourBytes i) (\n -> after (counted limits (rest n) (val n)) (\j -> after (take j (val n)) (\s -> utf8 s)))
+readText limits i = bind (fourBytes i) (\n -> bind (counted limits (rest n) (val n)) (\j -> bind (take j (val n)) (\s -> utf8 s)))
 
 utf8 : Got Bytes -> Result Refusal (Got Text)
 utf8 s = match textFromBytes (val s) with
@@ -374,7 +369,7 @@ utf8 s = match textFromBytes (val s) with
 
 readType : Limits -> In -> Nat -> Result Refusal (Got Ty)
 readType limits i depth = (
-  if depth < depthOf limits then after (oneByte i) (\g -> tagged limits (rest g) depth (val g))
+  if depth < depthOf limits then bind (oneByte i) (\g -> tagged limits (rest g) depth (val g))
   else Err (Limit "type depth"))
 
 tagged : Limits -> In -> Nat -> Nat -> Result Refusal (Got Ty)
@@ -383,14 +378,14 @@ tagged limits i depth tag = (
   else if tag == 1 then Ok (Got TBool i)
   else if tag == 2 then Ok (Got TNat i)
   else if tag == 3 then Ok (Got TText i)
-  else if tag == 4 then after (readType limits i (depth + 1)) (\a -> after (readType limits (rest a) (depth + 1)) (\b -> Ok (Got (TPair (val a) (val b)) (rest b))))
-  else if tag == 5 then after (readType limits i (depth + 1)) (\a -> Ok (Got (TOption (val a)) (rest a)))
-  else if tag == 6 then after (readType limits i (depth + 1)) (\a -> Ok (Got (TList (val a)) (rest a)))
+  else if tag == 4 then bind (readType limits i (depth + 1)) (\a -> bind (readType limits (rest a) (depth + 1)) (\b -> Ok (Got (TPair (val a) (val b)) (rest b))))
+  else if tag == 5 then bind (readType limits i (depth + 1)) (\a -> Ok (Got (TOption (val a)) (rest a)))
+  else if tag == 6 then bind (readType limits i (depth + 1)) (\a -> Ok (Got (TList (val a)) (rest a)))
   else Err (Malformed "unknown type"))
 
 -- A type alone, with nothing after it.
 readTy : Limits -> Bytes -> Result Refusal Ty
-readTy limits b = after (readType limits (In b 0 0) 0) (\g -> if left (rest g) == 0 then Ok (val g) else Err (Malformed "trailing bytes"))
+readTy limits b = bind (readType limits (In b 0 0) 0) (\g -> if left (rest g) == 0 then Ok (val g) else Err (Malformed "trailing bytes"))
 
 isUnit : Ty -> Bool
 isUnit t = match t with
@@ -402,18 +397,18 @@ isUnit t = match t with
 readValue : Limits -> In -> Ty -> Result Refusal (Got Value)
 readValue limits i t = match t with
   | TUnit -> Ok (Got VUnit i)
-  | TBool -> after (oneByte i) (\g -> (
+  | TBool -> bind (oneByte i) (\g -> (
     if val g == 0 then Ok (Got (VBool False) (rest g))
     else if val g == 1 then Ok (Got (VBool True) (rest g))
     else Err (Malformed "bool is not 0 or 1")))
-  | TNat -> after (eightBytes i) (\g -> Ok (Got (VNat (val g)) (rest g)))
-  | TText -> after (readText limits i) (\g -> Ok (Got (VText (val g)) (rest g)))
-  | TPair a b -> after (readValue limits i a) (\x -> after (readValue limits (rest x) b) (\y -> Ok (Got (VPair (val x) (val y)) (rest y))))
-  | TOption a -> after (oneByte i) (\g -> (
+  | TNat -> bind (eightBytes i) (\g -> Ok (Got (VNat (val g)) (rest g)))
+  | TText -> bind (readText limits i) (\g -> Ok (Got (VText (val g)) (rest g)))
+  | TPair a b -> bind (readValue limits i a) (\x -> bind (readValue limits (rest x) b) (\y -> Ok (Got (VPair (val x) (val y)) (rest y))))
+  | TOption a -> bind (oneByte i) (\g -> (
     if val g == 0 then Ok (Got (VOption None) (rest g))
-    else if val g == 1 then after (readValue limits (rest g) a) (\x -> Ok (Got (VOption (Some (val x))) (rest x)))
+    else if val g == 1 then bind (readValue limits (rest g) a) (\x -> Ok (Got (VOption (Some (val x))) (rest x)))
     else Err (Malformed "option tag is not 0 or 1")))
-  | TList a -> after (fourBytes i) (\n -> after (counted limits (rest n) (val n)) (\j -> (
+  | TList a -> bind (fourBytes i) (\n -> bind (counted limits (rest n) (val n)) (\j -> (
     if isUnit a then elements limits j a (val n) VEnd
     else if left j < val n then Err Truncated
     else elements limits j a (val n) VEnd)))
@@ -439,20 +434,20 @@ readGrants i n out = (
     | Ok (Got g j) -> readGrants j (n - 1) (arrayPush out g))
 
 readGrant : In -> Result Refusal (Got Grant)
-readGrant i = after (oneByte i) (\kind -> (
-  if val kind == 1 then after (take (rest kind) 32) (\object -> after (fourBytes (rest object)) (\most -> after (eightBytes (rest most)) (\ms -> Ok (Got (Grant 1 (val object) (val most) (val ms)) (rest ms)))))
+readGrant i = bind (oneByte i) (\kind -> (
+  if val kind == 1 then bind (take (rest kind) 32) (\object -> bind (fourBytes (rest object)) (\most -> bind (eightBytes (rest most)) (\ms -> Ok (Got (Grant 1 (val object) (val most) (val ms)) (rest ms)))))
   else Err (Malformed "unknown grant kind")))
 
 readCall : Limits -> In -> Result Refusal (Got Message)
-readCall limits i = after (take i 16) (\id -> after (take (rest id) 32) (\root -> after (take (rest root) 32) (\signature -> after (eightBytes (rest signature)) (\ms -> after (oneByte (rest ms)) (\count -> (
+readCall limits i = bind (take i 16) (\id -> bind (take (rest id) 32) (\root -> bind (take (rest root) 32) (\signature -> bind (eightBytes (rest signature)) (\ms -> bind (oneByte (rest ms)) (\count -> (
   if grantsOf limits < val count then Err (Limit "grants")
-  else after (readGrants (rest count) (val count) arrayEmpty) (\grants -> after (readType limits (rest grants) 0) (\t -> after (readValue limits (rest t) (val t)) (\v ->
+  else bind (readGrants (rest count) (val count) arrayEmpty) (\grants -> bind (readType limits (rest grants) 0) (\t -> bind (readValue limits (rest t) (val t)) (\v ->
     Ok (Got (CallOf (Call (val id) (val root) (val signature) (val ms) (val grants) (val t) (val v))) (rest v)))))))))))
 
 readReply : Limits -> In -> Result Refusal (Got Message)
-readReply limits i = after (take i 16) (\id -> after (oneByte (rest id)) (\tag -> (
-  if val tag == 0 then after (readType limits (rest tag) 0) (\t -> after (readValue limits (rest t) (val t)) (\v -> Ok (Got (ReplyOf (Reply (val id) (Done (val t) (val v)))) (rest v))))
-  else if val tag == 1 then after (twoBytes (rest tag)) (\failure -> after (readText limits (rest failure)) (\words -> Ok (Got (ReplyOf (Reply (val id) (Failed (val failure) (val words)))) (rest words))))
+readReply limits i = bind (take i 16) (\id -> bind (oneByte (rest id)) (\tag -> (
+  if val tag == 0 then bind (readType limits (rest tag) 0) (\t -> bind (readValue limits (rest t) (val t)) (\v -> Ok (Got (ReplyOf (Reply (val id) (Done (val t) (val v)))) (rest v))))
+  else if val tag == 1 then bind (twoBytes (rest tag)) (\failure -> bind (readText limits (rest failure)) (\words -> Ok (Got (ReplyOf (Reply (val id) (Failed (val failure) (val words)))) (rest words))))
   else if val tag == 2 then Ok (Got (ReplyOf (Reply (val id) Cancelled)) (rest tag))
   else if val tag == 3 then Ok (Got (ReplyOf (Reply (val id) Unknown)) (rest tag))
   else Err (Malformed "unknown outcome"))))
@@ -474,10 +469,10 @@ readHashes i n last out = (
     | Ok (Got h j) -> if rising last h then readHashes j (n - 1) (Some h) (arrayPush out h) else Err (Malformed "need not strictly ascending"))
 
 readNeed : Limits -> In -> Result Refusal (Got Message)
-readNeed limits i = after (take i 16) (\id -> after (twoBytes (rest id)) (\count -> (
+readNeed limits i = bind (take i 16) (\id -> bind (twoBytes (rest id)) (\count -> (
   if val count == 0 then Err (Malformed "empty need")
   else if objectsOf limits < val count then Err (Limit "objects")
-  else after (readHashes (rest count) (val count) None arrayEmpty) (\hashes -> Ok (Got (NeedOf (Need (val id) (val hashes))) (rest hashes))))))
+  else bind (readHashes (rest count) (val count) None arrayEmpty) (\hashes -> Ok (Got (NeedOf (Need (val id) (val hashes))) (rest hashes))))))
 
 -- Each digest is verified before anything reads the object.
 readObjects : Limits -> In -> Nat -> Option Bytes -> Nat -> Array Object -> Result Refusal (Got (Array Object))
@@ -498,40 +493,40 @@ readObjects limits i n last total out = (
       else Err (Malformed "objects not strictly ascending")))
 
 readDependencies : Limits -> In -> Result Refusal (Got Message)
-readDependencies limits i = after (take i 16) (\id -> after (twoBytes (rest id)) (\count -> (
+readDependencies limits i = bind (take i 16) (\id -> bind (twoBytes (rest id)) (\count -> (
   if objectsOf limits < val count then Err (Limit "objects")
-  else after (readObjects limits (rest count) (val count) None 0 arrayEmpty) (\objects -> Ok (Got (ObjectsOf (Objects (val id) (val objects))) (rest objects))))))
+  else bind (readObjects limits (rest count) (val count) None 0 arrayEmpty) (\objects -> Ok (Got (ObjectsOf (Objects (val id) (val objects))) (rest objects))))))
 
 readReserved : In -> Result Refusal (Got Message)
-readReserved i = after (oneByte i) (\tag -> (
+readReserved i = bind (oneByte i) (\tag -> (
   if val tag == 0 then Ok (Got (Reserved None) (rest tag))
-  else if val tag == 1 then after (take (rest tag) 16) (\id -> Ok (Got (Reserved (Some (val id))) (rest id)))
+  else if val tag == 1 then bind (take (rest tag) 16) (\id -> Ok (Got (Reserved (Some (val id))) (rest id)))
   else Err (Malformed "unknown reservation")))
 
 payload : Limits -> In -> Nat -> Result Refusal (Got Message)
 payload limits i kind = (
-  if kind == 0 then after (fourBytes i) (\most -> Ok (Got (Hello (val most)) (rest most)))
+  if kind == 0 then bind (fourBytes i) (\most -> Ok (Got (Hello (val most)) (rest most)))
   else if kind == 1 then readCall limits i
   else if kind == 2 then readReply limits i
   else if kind == 3 then readNeed limits i
   else if kind == 4 then readDependencies limits i
   else if kind == 5 then Ok (Got Reserve i)
   else if kind == 6 then readReserved i
-  else if kind == 7 then after (take i 16) (\id -> Ok (Got (Cancel (val id)) (rest id)))
+  else if kind == 7 then bind (take i 16) (\id -> Ok (Got (Cancel (val id)) (rest id)))
   else Err (Malformed "unknown message kind"))
 
 versions : Limits -> In -> Result Refusal Message
-versions limits i = after (oneByte i) (\p -> after (oneByte (rest p)) (\c -> after (oneByte (rest c)) (\k -> (
+versions limits i = bind (oneByte i) (\p -> bind (oneByte (rest p)) (\c -> bind (oneByte (rest c)) (\k -> (
   if val p == 2 then (if val c == 1 then (if val k == 1 then kinded limits (rest k) else Err (Version (val p) (val c) (val k))) else Err (Version (val p) (val c) (val k)))
   else Err (Version (val p) (val c) (val k))))))
 
 kinded : Limits -> In -> Result Refusal Message
-kinded limits i = after (oneByte i) (\kind -> after (payload limits (rest kind) (val kind)) (\m -> (
+kinded limits i = bind (oneByte i) (\kind -> bind (payload limits (rest kind) (val kind)) (\m -> (
   if left (rest m) == 0 then Ok (val m) else Err (Malformed "trailing bytes"))))
 
 -- One frame body, without its length.
 decode : Limits -> Bytes -> Result Refusal Message
-decode limits b = after (take (In b 0 0) 4) (\magic -> (
+decode limits b = bind (take (In b 0 0) 4) (\magic -> (
   if sameBytes (val magic) (textBytes "GHRP") then versions limits (rest magic)
   else Err (Malformed "not a Gaucho Remote frame")))
 
@@ -543,7 +538,7 @@ readFrame limits b at = (
     if n < 8 then Err (Length n)
     else if frameOf limits < n then Err (Length n)
     else if bytesLength b < at + 4 + n then Err Truncated
-    else after (decode limits (slice b (at + 4) (at + 4 + n))) (\m -> Ok (Framed m (at + 4 + n)))))
+    else bind (decode limits (slice b (at + 4) (at + 4 + n))) (\m -> Ok (Framed m (at + 4 + n)))))
 
 -- ---------- what a frame must answer ----------
 

@@ -11,11 +11,8 @@ cp "$root/gaucho/editor/json.gh" "$src/editor/"
 cp -R "$root/lang-bench/score/parts" "$src/"
 cp "$root/gaucho/std/check/world.gh" "$src/main.gh"
 score=$root/lang-bench/score
-# Expose the recorder's definitions in this temporary module. Keep its entry
-# point in the reference executable, built directly from the original source.
 cp "$score/record.gh" "$src/record.gh"
 "$1" build "$src/record.gh" -o "$work/reference"
-{ echo 'export (Answer(..), names, making, readAll)'; sed '/^main :/,$d' "$score/record.gh"; } > "$src/record.gh"
 "$1" build "$src/main.gh" -o "$work/check"
 node "$score/check/answers.mjs" make "$work/cases"
 input="$work/cases/001 the saved record/in"

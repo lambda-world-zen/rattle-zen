@@ -193,7 +193,7 @@ joinFiber h = match pollFiber h with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action
 
 data Fn = FnCell
 
@@ -208,6 +208,20 @@ raw_pairAction kind f x y = unbound ()
 
 raw_settled : Option Action ->{Trusted} Action
 raw_settled x = unbound ()
+
+-- The layout of Err NotGranted.
+data Why = NotGranted | OtherWhy Nat
+data Refusal = Refusal Why
+
+raw_refused : Refusal ->{Trusted} Action
+raw_refused x = unbound ()
+
+-- What is asked of the machine, as runtime/host/host.gh reads it: the place, which is a word like a text, the path, from
+-- where and how many bytes.
+data Part = Part Text Text Nat Nat
+
+raw_askAction : Fn -> Part ->{Trusted} Action
+raw_askAction f x = unbound ()
 
 raw_answered : Option Action ->{Trusted} Option Nat
 raw_answered x = unbound ()
@@ -272,7 +286,9 @@ data Waiting = Quiet | Pending Nat Gate Waiting
 data Timers = NoTimers | Timer Nat Gate Later
 data Later = NoLater | Later Timers Later
 data Children = NoChildren | Child Ticket Children
-data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock
+-- The last is who does what a fiber asks of the machine, if this run was lent it. It is put there once the engine is
+-- pinned: a pinned closure cannot be opened, its count lies beside its mask.
+data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock (Slot (Option Fn))
 data Wake = OnStop | OnTimer Nat | OnTicket Ticket | OnPair Ticket Ticket
 
 -- No list of suspended work is scanned. A suspended continuation is poked by
@@ -302,7 +318,7 @@ watchBell : Ticket -> Parker ->{Trusted} Unit
 watchBell t bell = if watching t (\hs -> Bell bell hs) then () else raw_parkerWake bell
 
 addTimer : Engine -> Nat -> Gate ->{Trusted} Unit
-addTimer (Engine pool lock waiting bell children console) due p =
+addTimer (Engine pool lock waiting bell children console reader) due p =
   let held = raw_lockTake lock
   let saved = raw_slotSet waiting (Pending due p (raw_slotGet waiting))
   let free = raw_lockGive lock
@@ -368,7 +384,7 @@ earliest timers = match timers with
 -- started from a finaliser while the pool is draining.
 launchChild : Engine -> Action ->{Trusted} Ticket
 launchChild engine body = match engine with
-  | Engine pool lock waiting bell children console -> (
+  | Engine pool lock waiting bell children console reader -> (
     let child = beginAction engine body (raw_atomNew 0) 1 in
     let held = raw_lockTake lock in
     let saved = raw_slotSet children (Child child (raw_slotGet children)) in
@@ -388,7 +404,7 @@ stopAll todo = match todo with
   | Child h rest -> let sent = requestStop h in stopAll rest
 
 finishedRun : Engine -> Ticket ->{Trusted} Option (Option Action)
-finishedRun (Engine pool lock waiting bell children console) root = match answerOf root with
+finishedRun (Engine pool lock waiting bell children console reader) root = match answerOf root with
   | None -> None
   | Some x -> (
     let held = raw_lockTake lock in
@@ -402,7 +418,7 @@ finishedRun (Engine pool lock waiting bell children console) root = match answer
 -- shutdown, or a new timer.
 drive : Engine -> Ticket -> Timers ->{Trusted} Option Action
 drive engine root timers = match engine with
-  | Engine pool lock waiting bell children console -> match finishedRun engine root with
+  | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
       | Some x -> x
       | None -> (
         let held = raw_lockTake lock in
@@ -459,7 +475,7 @@ change (Cell lock slot) f =
 
 resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 resume engine h action frames mask = match engine with
-  | Engine pool lock waiting bell children console -> submit pool 0 (\u -> advance engine h action frames mask 1024)
+  | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> advance engine h action frames mask 1024)
 
 beginAction : Engine -> Action -> Atom -> Nat ->{Trusted} Ticket
 beginAction engine action win side =
@@ -525,14 +541,14 @@ sayCleanup frames = match frames with
   | _ -> frames
 
 flushCleanup : Engine -> Frames ->{Trusted} Frames
-flushCleanup (Engine pool lock waiting bell children console) frames =
+flushCleanup (Engine pool lock waiting bell children console reader) frames =
   let held = raw_lockTake console
   let rest = sayCleanup frames
   let free = raw_lockGive console
   rest
 
 writeLine : Engine -> Text ->{Trusted} Unit
-writeLine (Engine pool lock waiting bell children console) text =
+writeLine (Engine pool lock waiting bell children console reader) text =
   let held = raw_lockTake console
   let sent = raw_sayAction text
   raw_lockGive console
@@ -572,8 +588,16 @@ advance engine h action frames mask fuel =
       | Fill t answer -> advance engine h answer (Filling t frames) mask (fuel - 1)
       | Share first -> advance engine h first (Sharing frames) mask (fuel - 1)
       | Change cell f -> advance engine h (change cell f) frames mask (fuel - 1)
+      | Ask place path from count -> advance engine h (asked engine (Part place path from count)) frames mask (fuel - 1)
+      | Serve f body -> advance engine h body frames mask (fuel - 1)
       | Forever -> suspendWith engine h mask OnStop (\u -> if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
       | Ensure body fin -> unbound ()
+
+-- The read holds this worker for as long as it takes.
+asked : Engine -> Part ->{Trusted} Action
+asked (Engine pool lock waiting bell children console reader) question = match raw_slotGet reader with
+  | None -> raw_refused (Refusal NotGranted)
+  | Some f -> raw_askAction f question
 
 delayReady : Ticket -> Nat -> Bool -> Nat ->{Trusted} Bool
 delayReady h mask endless due = if cancelled h mask then True else if endless then False else (if raw_clockNs () < due then False else True)
@@ -585,15 +609,24 @@ delayAction engine h frames mask ms =
   suspendWith engine h mask (if endless then OnStop else OnTimer due) (\u -> if delayReady h mask endless due then let sent = resume engine h (Return 0) frames mask in True else False)
 
 watchRoot : Engine -> Ticket ->{Trusted} Unit
-watchRoot (Engine pool lock waiting bell children console) root = watchBell root bell
+watchRoot (Engine pool lock waiting bell children console reader) root = watchBell root bell
 
 launchIn : Engine ->{Trusted} Workers
-launchIn (Engine pool lock waiting bell children console) = launch pool arrayEmpty
+launchIn (Engine pool lock waiting bell children console reader) = launch pool arrayEmpty
 
 runAction : Action ->{Trusted} Option Nat
-runAction action =
-  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ())
+runAction action = match action with
+  | Serve f body -> runLent (Some f) body
+  | _ -> runLent None action
+
+lendReader : Engine -> Option Fn ->{Trusted} Unit
+lendReader (Engine pool lock waiting bell children console slot) reader = raw_slotSet slot reader
+
+runLent : Option Fn -> Action ->{Trusted} Option Nat
+runLent reader action =
+  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (raw_slotNew None)
   let pinned = raw_pin engine
+  let ready = lendReader engine reader
   let ws = launchIn engine
   let root = beginAction engine action (raw_atomNew 0) 1
   let rung = watchRoot engine root

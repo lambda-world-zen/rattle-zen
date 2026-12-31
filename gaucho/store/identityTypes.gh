@@ -4,7 +4,7 @@ export (schemeBytes)
 import syntax.tree (List(..), Ty(..), TyForm(..))
 import types.schemes (Poly(..), Predicate(..))
 import types.unify (TypeTerm(..))
-import store.data (Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder, after)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder)
 
 data Scope = Scope Writing (Map Nat Nat)
 
@@ -26,11 +26,11 @@ rowNames row acc = match row with
   | _ -> Err "open ability row in a scheme"
 
 pair : Map Text Bytes -> TypeTerm -> TypeTerm -> Option Ty -> Option Ty -> Scope -> Result Text Scope
-pair ids a b left right state = after (term ids a left state) (\next -> term ids b right next)
+pair ids a b left right state = bind (term ids a left state) (\next -> term ids b right next)
 
 arrow : Map Text Bytes -> TypeTerm -> TypeTerm -> TypeTerm -> Option Ty -> Option Ty -> Option Text -> Scope -> Result Text Scope
 arrow ids row a b left right ab (Scope w vars) =
-  after (rowNames row (includeNames (abilityNames ab) setEmpty)) (\names -> pair ids a b left right (Scope (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars))
+  bind (rowNames row (includeNames (abilityNames ab) setEmpty)) (\names -> pair ids a b left right (Scope (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars))
 
 term : Map Text Bytes -> TypeTerm -> Option Ty -> Scope -> Result Text Scope
 term ids t syn (Scope w vars) = match t with
@@ -53,12 +53,12 @@ term ids t syn (Scope w vars) = match t with
 arguments : Map Text Bytes -> List TypeTerm -> Scope -> Result Text Scope
 arguments ids args state = match args with
   | Nil -> Ok state
-  | Cons t more -> after (term ids t None state) (\next -> arguments ids more next)
+  | Cons t more -> bind (term ids t None state) (\next -> arguments ids more next)
 
 constraints : Map Text Bytes -> List Predicate -> Scope -> Result Text Scope
 constraints ids ps (Scope w vars) = match ps with
   | Nil -> Ok (Scope w vars)
-  | Cons (Predicate name args _) more -> after (arguments ids args (Scope (put (slotted w name) (eight (length args))) vars)) (\next -> constraints ids more next)
+  | Cons (Predicate name args _) more -> bind (arguments ids args (Scope (put (slotted w name) (eight (length args))) vars)) (\next -> constraints ids more next)
 
 schemeBytes : Map Text Bytes -> Poly -> Option Ty -> Writing -> Result Text Writing
 schemeBytes ids (Poly _ ps t _) syn w =

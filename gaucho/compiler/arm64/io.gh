@@ -27,6 +27,8 @@ ioShape name = match name with
   | "ioAwait" -> Some (Descriptor 9 1)
   | "ioShared" -> Some (Descriptor 14 1)
   | "ioChange" -> Some (Descriptor 15 2)
+  | "ioReadPart" -> Some (Descriptor 16 4)
+  | "ioServe" -> Some (Descriptor 17 2)
   | "ioRun" -> Some RunIo
   | _ -> None
 
