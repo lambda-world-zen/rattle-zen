@@ -1,3 +1,4 @@
+-- What leaves a program before machine code is made: labels in types, and the constructor of a type with a rule.
 -- Types with a rule: data Month = Month (1 to 12). To the checker such a type is a constructor around a Nat. Here its
 -- numbers are checked where they are written, and once every check has passed the constructor is taken away: from
 -- there on a Month is the number itself, so it costs nothing when the program runs.
@@ -5,7 +6,7 @@ export (Unwrapped(..), rulesOf, lawful, unwrapped)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..))
 import syntax.rename (lookupName)
-import types.unify (TypeTerm(..), Solution(..))
+import types.unify (TypeTerm(..), Solution(..), walk)
 import types.schemes (Poly(..))
 import types.signed (Bodies(..), Checked(..))
 import types.bodies (Program(..))
@@ -17,26 +18,37 @@ import std.list (List(..))
 -- The type, its lowest number, its highest, and the function that takes a number known only at run time.
 data Rule = Rule Text Nat Nat Text
 
--- The rules by constructor, and the types that have one.
-data Rules = Rules (Map Text Rule) (Set Text)
+-- What leaves the types before machine code is made: the types that are a number with a rule, and by type the places of
+-- the parameters that are labels.
+data Gone = Gone (Set Text) (Map Text (Set Nat))
+
+-- The rules by constructor.
+data Rules = Rules (Map Text Rule) Gone
 
 data Unwrapped = Unwrapped CheckedUnit (List Function)
 
 rulesOf : List Decl -> Rules
-rulesOf ds = ruling ds mapEmpty setEmpty
+rulesOf ds = ruling ds mapEmpty setEmpty mapEmpty setEmpty
 
-ruling : List Decl -> Map Text Rule -> Set Text -> Rules
-ruling ds rules types = match ds with
-  | Nil -> Rules rules types
-  | Cons (DRule s c low high _) (Cons _ (Cons (DSig maker _ _) rest)) -> ruling rest (mapPut rules c (Rule s low high maker)) (setPut types s)
-  | Cons _ rest -> ruling rest rules types
+ruling : List Decl -> Map Text Rule -> Set Text -> Map Text (Set Nat) -> Set Text -> Rules
+ruling ds rules types places labels = match ds with
+  | Nil -> Rules rules (Gone types places)
+  | Cons (DRule s c low high _) (Cons _ (Cons (DSig maker _ _) rest)) -> ruling rest (mapPut rules c (Rule s low high maker)) (setPut types s) places labels
+  | Cons (DLabels _ p _ _) rest -> ruling rest rules types places (setPut labels p)
+  | Cons (DData s ps _ _) rest -> ruling rest rules types (if setLength labels == 0 then places else mapPut places s (placesOf ps labels 0 setEmpty)) setEmpty
+  | Cons _ rest -> ruling rest rules types places labels
+
+placesOf : List Text -> Set Text -> Nat -> Set Nat -> Set Nat
+placesOf ps labels i out = match ps with
+  | Nil -> out
+  | Cons p rest -> placesOf rest labels (i + 1) (if setHas labels p then setPut out i else out)
 
 -- ---------------------------------------------------------------- the numbers as written
 
 -- The first number outside its rule, or a constructor given a number that is not written there.
 lawful : List Decl -> Option Refusal
 lawful ds = match rulesOf ds with
-  | Rules rules types -> if setLength types == 0 then None else declared rules ds
+  | Rules rules _ -> if mapLength rules == 0 then None else declared rules ds
 
 declared : Map Text Rule -> List Decl -> Option Refusal
 declared rules ds = match ds with
@@ -103,50 +115,60 @@ arm rules (Arm p guard body) = orElse (pattern rules p) (\u -> orElse (match gua
 -- ---------------------------------------------------------------- the constructor taken away
 
 unwrapped : Rules -> CheckedUnit -> List Function -> Unwrapped
-unwrapped (Rules rules types) (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs =
-  (if setLength types == 0 then Unwrapped (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs
+unwrapped (Rules rules (Gone types places)) (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs =
+  (if setLength types + mapLength places == 0 then Unwrapped (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs
   else (
-    let known = Solution n (solved types (mapKeys sub) 0 sub) in
-    let bodies = Bodies known (map (\c -> signature types c) checked) in
-    Unwrapped (CheckedUnit table dicts polys (Program globals bodies)) (map (\f -> function (Rules rules types) f) fs)))
+    let gone = Gone types places in
+    let before = Solution n sub in
+    let bodies = Bodies (Solution n (solved gone before (mapKeys sub) 0 sub)) (map (\c -> signature gone before c) checked) in
+    Unwrapped (CheckedUnit table dicts polys (Program globals bodies)) (map (\f -> function (Rules rules gone) before f) fs)))
 
-plain : Set Text -> TypeTerm -> TypeTerm
-plain types t = match t with
+plain : Gone -> Solution -> TypeTerm -> TypeTerm
+plain (Gone types places) s t = match t with
   | Con n -> if setHas types n then Con "Nat" else t
-  | Apply f a -> Apply (plain types f) (plain types a)
+  | Apply f a -> if labelAt places s f 0 then plain (Gone types places) s f else Apply (plain (Gone types places) s f) (plain (Gone types places) s a)
   | _ -> t
 
-solved : Set Text -> Array Nat -> Nat -> Map Nat TypeTerm -> Map Nat TypeTerm
-solved types keys i sub = match arrayAt keys i with
+-- Whether what this is applied to is a label: n arguments stand between it and the type's name.
+labelAt : Map Text (Set Nat) -> Solution -> TypeTerm -> Nat -> Bool
+labelAt places s f n = match walk s f with
+  | Con name -> (match mapGet places name with
+    | None -> False
+    | Some at -> setHas at n)
+  | Apply g _ -> labelAt places s g (n + 1)
+  | _ -> False
+
+solved : Gone -> Solution -> Array Nat -> Nat -> Map Nat TypeTerm -> Map Nat TypeTerm
+solved gone s keys i sub = match arrayAt keys i with
   | None -> sub
-  | Some k -> solved types keys (i + 1) (match mapGet sub k with
+  | Some k -> solved gone s keys (i + 1) (match mapGet sub k with
     | None -> sub
-    | Some t -> mapPut sub k (plain types t))
+    | Some t -> mapPut sub k (plain gone s t))
 
-signature : Set Text -> Checked -> Checked
-signature types (Checked name d (Poly vars given t console) tree pending) = Checked name d (Poly vars given (plain types t) console) tree pending
+signature : Gone -> Solution -> Checked -> Checked
+signature gone s (Checked name d (Poly vars given t console) tree pending) = Checked name d (Poly vars given (plain gone s t) console) tree pending
 
-function : Rules -> Function -> Function
-function rules (Function name ids (Body ps slots root) calls) = Function name ids (Body ps slots (core rules mapEmpty root)) calls
+function : Rules -> Solution -> Function -> Function
+function rules s (Function name ids (Body ps slots root) calls) = Function name ids (Body ps slots (core rules s mapEmpty root)) calls
 
 -- same: by slot, the slot it is another name for. Taking apart a Month held in a slot makes no second one.
-core : Rules -> Map Nat Nat -> Core -> Core
-core (Rules rules types) same (Core i at t node) =
-  let each = \x -> core (Rules rules types) same x
-  let kept = \n -> Core i at (plain types t) n
+core : Rules -> Solution -> Map Nat Nat -> Core -> Core
+core (Rules rules gone) s same (Core i at t node) =
+  let each = \x -> core (Rules rules gone) s same x
+  let kept = \n -> Core i at (plain gone s t) n
   match node with
-    | NLocal s -> kept (NLocal (lookupName same s))
+    | NLocal k -> kept (NLocal (lookupName same k))
     | NApp (Core j place u (NCon c)) (Cons x Nil) -> (match mapGet rules c with
       | Some _ -> each x
-      | None -> kept (NApp (Core j place (plain types u) (NCon c)) (Cons (each x) Nil)))
+      | None -> kept (NApp (Core j place (plain gone s u) (NCon c)) (Cons (each x) Nil)))
     | NApp f xs -> kept (NApp (each f) (map each xs))
-    | NLam s captures b -> kept (NLam s (once (map (\c -> lookupName same c) captures) setEmpty) (each b))
-    | NLet s a b -> kept (NLet s (each a) (each b))
+    | NLam k captures b -> kept (NLam k (distinct (map (\c -> lookupName same c) captures) setEmpty) (each b))
+    | NLet k a b -> kept (NLet k (each a) (each b))
     | NSeq a b -> kept (NSeq (each a) (each b))
     | NIf c a b -> kept (NIf (each c) (each a) (each b))
     | NOp op a b -> kept (NOp op (each a) (each b))
     | NMatch x bs -> (match taken rules x bs with
-      | Some (Named slot from body) -> core (Rules rules types) (mapPut same slot (lookupName same from)) body
+      | Some (Named slot from body) -> core (Rules rules gone) s (mapPut same slot (lookupName same from)) body
       | None -> kept (NMatch (each x) (map (\(Branch shape b) -> Branch (bare rules shape) (each b)) bs)))
     | other -> kept other
 
@@ -163,10 +185,10 @@ taken rules (Core _ _ _ node) bs = match node with
   | _ -> None
 
 -- A lambda holds each slot once, also when it used one under two names.
-once : List Nat -> Set Nat -> List Nat
-once xs seen = match xs with
+distinct : List Nat -> Set Nat -> List Nat
+distinct xs seen = match xs with
   | Nil -> Nil
-  | Cons x rest -> if setHas seen x then once rest seen else Cons x (once rest (setPut seen x))
+  | Cons x rest -> if setHas seen x then distinct rest seen else Cons x (distinct rest (setPut seen x))
 
 -- Taking a Month apart gives the number it is.
 bare : Map Text Rule -> Shape -> Shape

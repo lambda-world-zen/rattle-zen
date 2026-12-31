@@ -4,7 +4,8 @@ export (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, fromKi
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Kind(..), Ty(..), TyForm(..))
 
-data K = Star | Arrow K K | Unknown Nat
+-- Label: one of the labels of the parameter of this type.
+data K = Star | Arrow K K | Unknown Nat | Label Text
 data Kinds = Kinds Nat (Map Nat K)
 data Scope = Scope (Map Text K) (Map Text K)
 data Inferred = Inferred Kinds Scope K
@@ -31,6 +32,7 @@ walkKind state k = match k with
 showKind : Kinds -> K -> Text
 showKind state k = match walkKind state k with
   | Arrow a b -> kindArgument state a ++ " -> " ++ showKind state b
+  | Label owner -> "label of " ++ owner
   | _ -> "Type"
 
 kindArgument : Kinds -> K -> Text
@@ -41,7 +43,7 @@ kindArgument state k = match walkKind state k with
 occurs : Kinds -> Nat -> K -> Bool
 occurs state n k = match walkKind state k with
   | Unknown v -> n == v
-  | Star -> False
+  | Star | Label _ -> False
   | Arrow a b -> if occurs state n a then True else occurs state n b
 
 assign : Kinds -> Nat -> K -> Kinds
@@ -64,6 +66,10 @@ solveKind state left right =
       | Unknown m -> bindKind state m b
       | Star -> Some state
       | _ -> None
+    | Label owner -> match a with
+      | Unknown m -> bindKind state m b
+      | Label other -> if owner == other then Some state else None
+      | _ -> None
     | Arrow x y -> match a with
       | Unknown m -> bindKind state m b
       | Arrow u v -> match solveKind state v y with
@@ -74,13 +80,15 @@ solveKind state left right =
 requireKind : Kinds -> K -> K -> At -> Text -> Result Refusal Kinds
 requireKind state expected actual at what = match solveKind state expected actual with
   | Some updated -> Ok updated
-  | None -> Err (Refusal at (what ++ " has kind " ++ showKind state actual ++ " but is used as kind " ++ showKind state expected))
+  | None -> match walkKind state actual with
+    | Label owner -> Err (Refusal at (what ++ " is a label of " ++ owner ++ ", not a type"))
+    | _ -> Err (Refusal at (what ++ " has kind " ++ showKind state actual ++ " but is used as kind " ++ showKind state expected))
 
 defaultKind : Kinds -> K -> Kinds
 defaultKind state k = match walkKind state k with
   | Unknown n -> assign state n Star
   | Arrow a b -> defaultKind (defaultKind state a) b
-  | Star -> state
+  | Star | Label _ -> state
 
 showTy : Ty -> Text
 showTy (Ty at form) = match form with
@@ -111,12 +119,31 @@ kindOf state (Scope names locals) (Ty at form) =
       | Ok (Inferred s localScope fk) -> match kindOf s localScope a with
         | Err e -> Err e
         | Ok (Inferred t ctx ak) -> match freshKind t ctx with
-          | Inferred next _ k -> match requireKind next (Arrow ak k) fk at (showTy f) with
-            | Err e -> Err e
-            | Ok solved -> Ok (Inferred solved ctx k)
+          | Inferred next _ k -> match misfit next names fk ak a with
+            | Some why -> Err why
+            | None -> match requireKind next (Arrow ak k) fk at (showTy f) with
+              | Err e -> Err e
+              | Ok solved -> Ok (Inferred solved ctx k)
     | TFun a b _ -> match valueKind state scope at a with
       | Err e -> Err e
       | Ok (Inferred s localScope _) -> valueKind s localScope at b
+
+-- A label is asked for and something else is given.
+misfit : Kinds -> Map Text K -> K -> K -> Ty -> Option Refusal
+misfit state names fk ak (Ty at form) = match walkKind state fk with
+  | Arrow p _ -> match walkKind state p with
+    | Label owner -> match solveKind state (Label owner) ak with
+      | Some _ -> None
+      | None -> Some (Refusal at (owner ++ " takes a label here, " ++ listed names owner (mapKeys names) 0 "" ++ ", not " ++ showTy (Ty at form)))
+    | _ -> None
+  | _ -> None
+
+listed : Map Text K -> Text -> Array Text -> Nat -> Text -> Text
+listed names owner keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> listed names owner keys (i + 1) (match mapGet names n with
+    | Some (Label o) -> if o == owner then (if out == "" then n else out ++ " or " ++ n) else out
+    | _ -> out)
 
 valueKind : Kinds -> Scope -> At -> Ty -> Result Refusal Inferred
 valueKind state scope at ty = match kindOf state scope ty with
