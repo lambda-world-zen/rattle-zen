@@ -1,0 +1,145 @@
+-- Gaucho Remote as one native program, both sides of a session over a real connection (withNet): started with
+-- --listen PORT it is the receiver, with --connect 127.0.0.1:PORT the caller. A native program has no source of
+-- randomness and its keys are handed over out of band anyway, so both come on standard input (--input):
+--   a role byte (r receiver, c caller, x a caller that alters its first sealed frame on the way),
+--   its own 32-byte id, a count, that many paired peers (32-byte id, 32-byte shared key; a caller calls the first),
+--   then fresh 32-byte nonces: the caller uses one, the receiver one for each connection it serves.
+-- The handshake and the sealing are remote.auth's: an unknown caller, another addressee or other versions are
+-- refused there, and a frame altered, replayed or from another session is refused when it is opened.
+import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf)
+import remote.auth (Peers(..), Received(..), Called(..), Opened(..), receive, call, sessionKey, seal, open)
+
+data Setup = Setup Nat Bytes Peers Bytes
+
+eof : Text
+eof = "connection: failed to fill whole buffer"
+
+why : HostError -> Text
+why e = match e with
+  | NotGranted -> "not granted"
+  | BadPath -> "bad path"
+  | PastDeadline -> "past its deadline"
+  | SystemError n -> "system error " ++ showNat n
+  | _ -> "other"
+
+said : Result HostError Text -> Text
+said r = match r with
+  | Err e -> "refused: " ++ why e
+  | Ok t -> t
+
+shown : Bytes -> Text
+shown b = match textFromBytes b with
+  | Ok t -> t
+  | Err _ -> "(" ++ showNat (bytesLength b) ++ " bytes)"
+
+short : Bytes -> Text
+short id = match textSlice (hexOf id) 0 16 with
+  | Some t -> t
+  | None -> hexOf id
+
+-- Standard input, all of it, as hexadecimal: what the input grant hands back is text.
+gathered : Input -> Bytes ->{Input} Bytes
+gathered i have = match readInput i 4096 5000 with
+  | Err e -> have
+  | Ok b -> if bytesLength b == 0 then have else gathered i (cat have b)
+
+whole : Input ->{Input} Text
+whole i = hexOf (gathered i noBytes)
+
+nibble : Nat -> Nat
+nibble d = if d < 58 then d - 48 else d - 87
+
+unhex : Bytes -> Nat -> Bytes -> Bytes
+unhex t i have = if i + 1 < bytesLength t then unhex t (i + 2) (cat have (one (nibble (byteAt t i) * 16 + nibble (byteAt t (i + 1))))) else have
+
+pairs : Bytes -> Nat -> Nat -> Peers
+pairs raw at k = if k == 0 then NoPeers else Peer (slice raw at (at + 32)) (slice raw (at + 32) (at + 64)) (pairs raw (at + 64) (k - 1))
+
+setup : Bytes -> Setup
+setup raw = let k = byteAt raw 33 in Setup (byteAt raw 0) (slice raw 1 33) (pairs raw 34 k) (slice raw (34 + 64 * k) (bytesLength raw))
+
+keyFor : Peers -> Bytes -> Bytes
+keyFor ps id = match ps with
+  | NoPeers -> noBytes
+  | Peer i k rest -> if sameBytes i id then k else keyFor rest id
+
+-- What has not gone out yet of everything this side has written.
+sendNew : Connection -> Bytes -> Nat ->{Net} Bool
+sendNew c written sent = if bytesLength written == sent then True else (match netSend c (slice written sent (bytesLength written)) 5000 with
+  | Err e -> False
+  | Ok _ -> True)
+
+more : Connection -> Bytes ->{Net} Option Bytes
+more c have = match netReceive c 4096 5000 with
+  | Err e -> None
+  | Ok b -> if bytesLength b == 0 then None else Some (cat have b)
+
+-- The next sealed frame, reading on while what came is too short to judge.
+frame : Connection -> Bytes -> Nat -> Bytes ->{Net} Opened
+frame c key seq have = match open key seq 65536 have with
+  | Opened f -> Opened f
+  | Shut reason -> if reason == eof then (match more c have with
+    | None -> Shut "connection: the other side closed"
+    | Some b -> frame c key seq b) else (if bytesLength have == 0 then (match more c have with
+      | None -> Shut "connection: the other side closed"
+      | Some b -> frame c key seq b) else Shut reason)
+
+-- The receiver's side of one connection: the handshake, then one sealed frame answered with another.
+greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat ->{Net} Text
+greeted c me peers nb have sent = match receive me peers have nb with
+  | Received written caller -> if sendNew c written sent then answered c me peers caller (slice have 71 103) nb else "connection: could not answer"
+  | Refused written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
+      | None -> "refused: " ++ reason
+      | Some b -> greeted c me peers nb b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
+
+answered : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Bytes ->{Net} Text
+answered c me peers caller na nb =
+  let key = keyFor peers caller
+  match frame c (sessionKey key caller me na nb "c") 0 noBytes with
+    | Shut reason -> "session with " ++ short caller ++ ": " ++ reason
+    | Opened f -> match netSend c (seal (sessionKey key caller me na nb "r") 0 (cat (textBytes "answered: ") f)) 5000 with
+      | Err e -> "session with " ++ short caller ++ ": could not answer"
+      | Ok _ -> "session with " ++ short caller ++ ": opened \"" ++ shown f ++ "\""
+
+served : Net -> Setup -> Nat ->{Net} Text
+served n s k = match s with
+  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then "served " ++ showNat k ++ " connections" else (match netAccept n 30000 with
+    | Err e -> "accept: " ++ why e
+    | Ok c -> let line = greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 in let gone = netClose c in line ++ "\n" ++ served n s (k + 1))
+
+-- The caller's side: the handshake, one sealed frame, and the sealed answer.
+altered : Bytes -> Bytes
+altered b = cat (slice b 0 14) (cat (one ((byteAt b 14 + 1) - (byteAt b 14 + 1) / 256 * 256)) (slice b 15 (bytesLength b)))
+
+dialled : Connection -> Nat -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Text
+dialled c role me peers receiver na have sent = match call me peers receiver na have with
+  | Called written -> if sendNew c written sent then talked c role (keyFor peers receiver) me receiver na (slice have 1 33) else "connection: could not send"
+  | Failed written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
+      | None -> "refused: " ++ reason
+      | Some b -> dialled c role me peers receiver na b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
+
+talked : Connection -> Nat -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes ->{Net} Text
+talked c role key me receiver na nb =
+  let sealed = seal (sessionKey key me receiver na nb "c") 0 (textBytes "a sealed frame from the caller")
+  match netSend c (if role == 120 then altered sealed else sealed) 5000 with
+    | Err e -> "connection: could not send the frame"
+    | Ok _ -> match frame c (sessionKey key me receiver na nb "r") 0 noBytes with
+      | Shut reason -> "no answer: " ++ reason
+      | Opened f -> "sealed answer: " ++ shown f
+
+dial : Net -> Setup ->{Net} Text
+dial n s = match s with
+  | Setup role me peers nonces -> match peers with
+    | NoPeers -> "no receiver paired"
+    | Peer receiver key rest -> match netConnect n 5000 with
+      | Err e -> "connect: " ++ why e
+      | Ok c -> let line = dialled c role me peers receiver (slice nonces 0 32) noBytes 0 in let gone = netClose c in line
+
+role : Net -> Setup ->{Net} Text
+role n s = match s with
+  | Setup r me peers nonces -> if r == 114 then served n s 0 else dial n s
+
+main : Unit ->{Grant, Console} Unit
+main = match withInput whole with
+  | Err e -> print ("refused: " ++ why e)
+  | Ok hex -> let s = setup (unhex (textBytes hex) 0 noBytes) in print (said (withNet (\n -> role n s)))
