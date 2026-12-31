@@ -15,7 +15,8 @@ import core.chains (chained)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
 import arm64.std (keyed)
-import arm64.counts (counted, countAll)
+import arm64.counts (counted, countAll, reuseAll)
+import arm64.fields (columns)
 import arm64.tailcons (filling)
 import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
@@ -545,7 +546,7 @@ copies own unit fs result = match everywhere (factsOf unit) fs with
   | Ok (Some (Versions facts closed)) -> apart own unit closed (optimise facts closed)
 
 apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-apart own unit fs result = if own then flattened unit (map unlike fs) (map (\kept -> unlikeAll kept (mapKeys kept) 0) result) else flattened unit fs result
+apart own unit fs result = if own then flattened own unit (map unlike fs) (map (\kept -> unlikeAll kept (mapKeys kept) 0) result) else flattened own unit fs result
 
 -- One past the highest number: copies made while counting come after the program's own.
 past : Array Nat -> Nat -> Nat -> Nat
@@ -553,8 +554,8 @@ past keys i n = match arrayAt keys i with
   | None -> n
   | Some k -> past keys (i + 1) (if k < n then n else k + 1)
 
-flattened : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
+flattened : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+flattened own (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
   let builds = families table (mapKeys table) 0 mapEmpty
   let known = arities fs 0 mapEmpty
   let texts = names fs 0 mapEmpty
@@ -563,4 +564,4 @@ flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checke
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
     | Err e -> Err e
-    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in Ok (filling (Routines (past (mapKeys whole) 0 n) whole)))
+    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in let rs = Routines (past (mapKeys whole) 0 n) whole in Ok (filling (reuseAll (if own then columns rs else rs))))
