@@ -809,6 +809,8 @@ ioOpened f =
 
 -- The last use of a matched value, X1 the boxed fields read that go on. Alone: the other boxed fields are given back
 -- with it. Shared: the used ones get a holder of their own, then the value loses one.
+-- A count of 0 is a literal's or a pinned object's: all it leads to has count 0 too, so there is nothing to count. A
+-- pinned one also has its old count above its mask, and the walk below would go through those bits as if they were fields.
 ioTaken : Frame -> Machine
 ioTaken f =
   let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 2)
@@ -817,7 +819,7 @@ ioTaken f =
   let c3 = emit (Shifted Add (X 21) XZR (X 21) Lsr 8) c2
   let c4 = emit (Shifted Add (X 22) XZR (X 19) Lsl 0) c3
   let c5 = emit (Immediate Sub (X 11) (X 10) 1 0) c4
-  let c6 = IfZero (X 11) 1 c5
+  let c6 = IfZero (X 11) 1 (IfZero (X 10) 7 c5)
   let c7 = Mark 2 c6
   let c8 = IfZero (X 21) 3 c7
   let c9 = emit (Shifted Add (X 9) XZR (X 21) Lsl 63) c8
