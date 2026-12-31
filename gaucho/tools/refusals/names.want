@@ -138,13 +138,11 @@ setLength
 setMinus
 setPut
 setUnion
-setting
 shiftLeft
 shiftRight
 showFixed
 showNat
 sleep
-status
 textByteLength
 textBytes
 textCompare
@@ -227,11 +225,9 @@ u8WrappingMul
 u8WrappingSub
 with (a word of the language)
 withBehind
-withConfig
 withFiles
 withInput
 withNet
-withNetwork
 withProcess (refused, it would start another program)
 wrappingAdd
 wrappingMul

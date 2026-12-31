@@ -63,7 +63,7 @@ builtins names =
   let io = fallback (fallback (fallback (fallback names "Io" unary) "Fiber" unary) "Shared" unary) "Promise" unary
   let fixed = fallback (fallback (fallback (fallback io "U8" Star) "U32" Star) "U64" Star) "I64" Star
   let std = fallback (fallback (fallback (fallback fixed "Bytes" Star) "Array" unary) "Set" unary) "Map" (Arrow Star unary)
-  fallback (fallback (fallback (fallback std "Network" Star) "Config" Star) "Socket" Star) "Channel" (Arrow Star Star)
+  fallback (fallback std "Socket" Star) "Channel" (Arrow Star Star)
 
 hostName : Text -> List Decl -> Map Text K -> Result Refusal (Map Text K)
 hostName name ds names = match ds with

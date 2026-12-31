@@ -253,7 +253,6 @@ arrows s t n = match walk s t with
 operands : Solution -> Text -> TypeTerm -> Nat
 operands s name t = match name with
   | "await" | "print" | "fork" | "withFiles" | "withInput" | "withNet" -> 1
-  | "withConfig" | "withNetwork" -> 2
   | _ -> arrows s t 0
 
 typeName : Solution -> TypeTerm -> Text
