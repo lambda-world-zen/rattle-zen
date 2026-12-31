@@ -93,18 +93,30 @@ labelled k code after = match code with
   | Ins (BranchIf c (Plus n)) rest -> (match (if single after then None else planted (n - 4) k after) with
     | None -> labelled k rest (behind code after)
     | Some more -> labelled (k + 1) rest (When c k more))
+  | Ins (Branch (Plus n)) rest -> (match (if n == 8 then pastCall k after else None) with
+    | None -> labelled k rest (behind code after)
+    | Some more -> labelled (k + 1) rest (Go k more))
   | _ -> labelled k (earlier code) (behind code after)
+
+-- The call at hand, first to last, with label k behind it.
+pastCall : Nat -> Machine -> Option Machine
+pastCall k after = match after with
+  | Link name rest -> Some (Link name (Mark k rest))
+  | _ -> None
 
 single : Machine -> Bool
 single after = match after with
   | Link _ _ -> True
   | _ -> False
 
--- Code first to last with label k behind so many bytes of it; None when anything but plain instructions stands there.
+-- Code first to last with label k behind so many bytes of it; None when a call or an address stands there. A jump that
+-- has a label already is one instruction like any other.
 planted : Nat -> Nat -> Machine -> Option Machine
 planted bytes k code = if bytes == 0 then Some (Mark k code) else match code with
   | Ins i rest -> map (\more -> Ins i more) (planted (bytes - 4) k rest)
   | Mark j rest -> map (\more -> Mark j more) (planted bytes k rest)
+  | When c j rest -> map (\more -> When c j more) (planted (bytes - 4) k rest)
+  | Go j rest -> map (\more -> Go j more) (planted (bytes - 4) k rest)
   | _ -> None
 
 turnedBack : Machine -> Machine -> Machine
