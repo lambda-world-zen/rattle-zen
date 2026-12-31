@@ -7,6 +7,7 @@ import syntax.token (At(..), Refusal(..))
 import syntax.rename (ctorKey)
 import syntax.header (Import(..))
 import syntax.load (pathOf)
+import std.fold (foldl)
 
 data Scope = Scope (Option (List Item)) (Map Text Text)
 data Member = Member Text Text
@@ -79,6 +80,21 @@ includeParts ns at parts = match parts with
     | Err e -> Err e
     | Ok next -> includeParts next at rest
 
+-- A class that comes with its methods brings what deriving it calls (syntax.shapes), where this file has no such name.
+withDeriving : Text -> Text -> List Item -> Map Text Text -> Map Text Text -> Map Text Text
+withDeriving n local exports source ns = match findItem ("adapt" ++ n) exports with
+  | None -> ns
+  | Some _ -> (
+    let helpers = Cons "empty" (Cons "field" (Cons "maybe" (Cons "pair" (Cons "named" (Cons "choice" (Cons "adapt" Nil)))))) in
+    foldl (\out key -> lent source key key out) (foldl (\out part -> lent source (part ++ n) (part ++ local) out) ns helpers) (Cons (ctorKey "End") (Cons (ctorKey "Both") Nil)))
+
+lent : Map Text Text -> Text -> Text -> Map Text Text -> Map Text Text
+lent source from to ns = match mapGet ns to with
+  | Some _ -> ns
+  | None -> match mapGet source from with
+    | None -> ns
+    | Some target -> mapPut ns to target
+
 includeItems : Members -> Text -> List Item -> Map Text Text -> Map Text Text -> List Item -> Result Refusal (Map Text Text)
 includeItems ms modName exports source ns xs = match xs with
   | Nil -> Ok ns
@@ -94,7 +110,7 @@ includeItems ms modName exports source ns xs = match xs with
             | Err e -> Err e
             | Ok next -> match includeParts next at (if all then partsOf ms target else Nil) with
               | Err e -> Err e
-              | Ok complete -> includeItems ms modName exports source complete rest))
+              | Ok complete -> includeItems ms modName exports source (if all then withDeriving n local exports source complete else complete) rest))
 
 importsFor : Members -> Text -> Map Text Scope -> Map Text Text -> List Import -> Result Refusal (Map Text Text)
 importsFor ms root scopes ns imports = match imports with
