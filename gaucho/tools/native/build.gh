@@ -15,7 +15,7 @@ import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import core.report (report)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
-import arm64.flatten (flatten)
+import arm64.flatten (flattenProgram)
 import arm64.program (executable)
 
 data Request = Request Text Text
@@ -61,7 +61,7 @@ object : List SourceFile -> Result Text Bytes
 object all = match compile all with
   | Err (Mistake r) -> Err (report all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
-  | Ok (Ready definitions unit linkedCore functions fused) -> onward (flatten unit functions fused) (\flat -> onward (executable flat) (\routines -> onward (pack routines) (\obj -> match write obj with
+  | Ok (Ready definitions unit linkedCore functions fused) -> onward (flattenProgram unit functions fused) (\flat -> onward (executable flat) (\routines -> onward (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
     | Done hex -> Ok (unhex hex))))
 
