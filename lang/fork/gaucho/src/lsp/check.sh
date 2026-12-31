@@ -1,7 +1,7 @@
 #!/bin/bash
 # gaucho lsp, built with rustc from the compiler's own modules, driven by a scripted editor over a real
 # pipe on cases/chain.gh: diagnostics, a hole-fill code action applied, completion, a fill refused after an
-# edit, a cancel, a late result dropped; then programs of several files (modules.py). Then, when nvim is installed, the same in a real editor (editor.sh).
+# edit, a cancel, a late result dropped (session.sh); then programs of several files (modules.sh of gaucho/editor/check). Then, when nvim is installed, the same in a real editor (editor.sh).
 #   lsp/check.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -20,7 +20,7 @@ cp mod.rs edit.rs diagnostic.rs requests.rs wire.rs "$work/crate/lsp/"
 cp main.rs "$work/crate/main.rs"
 rustc --edition 2021 -O -D warnings "$work/crate/main.rs" -o "$work/gaucho-lsp"
 lib=$root/lang/std/typeclass/prelude.rz
-python3 -I client.py "$work/gaucho-lsp" ../search/cases/chain.gh "$lib"
+bash session.sh ../search/cases chain.gh "$work/gaucho-lsp" "$lib"
 std=$root/lang/std
-python3 -I modules.py "$work/gaucho-lsp" "$root/lang/fork/examples" "$lib" "$std/typeclass/concurrent.rz" "$std/host/host.gh" "$std/integers/integers.gh" "$std/text/text.gh"
+bash "$root/gaucho/editor/check/modules.sh" "$root/lang/fork/examples" "$work/gaucho-lsp" "$lib" "$std/typeclass/concurrent.rz" "$std/host/host.gh" "$std/integers/integers.gh" "$std/text/text.gh"
 if [[ $(uname -s)-$(uname -m) == Darwin-arm64 ]]; then bash "$root/lang/editor/demo/demo.sh" "$work/gaucho-lsp"; fi
