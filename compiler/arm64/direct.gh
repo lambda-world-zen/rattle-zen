@@ -101,8 +101,21 @@ pieced s t i j rest = match looked s rest with
         | None -> Some some
         | Some x -> inText x t i j some) with
         | None -> None
-        | Some after -> Some (Do s (Native "hasPiece" (Cons t (Cons i (Cons j Nil)))) (Choose (Slot s) after past)))
+        | Some after -> Some (asked s (Cons t (Cons i (Cons j Nil))) after past))
   | _ -> None
+
+-- Whether the text has the piece, and when the first thing done with it is to compare it, that too in one question: 0 when
+-- it is not there, 1 when it is another, 2 when it is the same. A text of the source in a slot only for that comparison, as
+-- a constant of the program is, goes into the question itself.
+asked : Nat -> List Atom -> Code -> Code -> Code
+asked s piece after past = match after with
+  | Do n (Native "isPiece" xs) rest -> Do s (Native "pieceIs" xs) (Choose (Slot s) (Do n (Native "-" (Cons (Slot s) (Cons (Number 1) Nil))) rest) past)
+  | Do m (Same (Words w)) (Do n (Native "isPiece" xs) rest) -> if inCode m rest then Do s (Native "hasPiece" piece) (Choose (Slot s) after past) else asked s piece (Do n (Native "isPiece" (put m (Words w) xs)) rest) past
+  | _ -> Do s (Native "hasPiece" piece) (Choose (Slot s) after past)
+
+-- The atoms with a in the place of slot m.
+put : Nat -> Atom -> List Atom -> List Atom
+put m a xs = map (\x -> if inAtoms m (Cons x Nil) then a else x) xs
 
 -- The code with every use of the piece x reading t from i to j. None when x is used in any other way, or after a step that
 -- has t too: that step may be the last to hold t, and could change it where it stands only if nobody reads it later.
