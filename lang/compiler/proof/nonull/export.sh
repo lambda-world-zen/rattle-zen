@@ -20,15 +20,27 @@ fi
 # placed inline and its matrix module beside it where the dialect looks for it.
 kit=${RATTLE_X86_KIT:-/mnt/data/zen-rattle/x86/rattle-x86_64-linux}
 std=${RATTLE_X86_STD:-/mnt/data/zen-rattle/x86-std}
-python3 -I - "$work" <<'PY'
-import pathlib, sys
-w = pathlib.Path(sys.argv[1])
-check = '\n'.join(l for l in (w / 'check.rs').read_text().splitlines() if l.strip() != '#[path = "matrix.rs"]')
-main = (w / 'main.rs').read_text()
-assert main.count('include!("check.rs");') == 1, 'export.rs must include check.rs once'
-main = main.replace('include!("check.rs");', check)
-(w / 'main.rt').write_text('#![dialect(Rust)]\n#![targets("x86_64-linux")]\n' + main)
-PY
+awk '
+  BEGIN { print "#![dialect(Rust)]"; print "#![targets(\"x86_64-linux\")]" }
+  NR == FNR {
+    if ($0 !~ /^[[:space:]]*#\[path = "matrix[.]rs"\][[:space:]]*$/) lines[++n] = $0
+    next
+  }
+  /^[[:space:]]*include!\("check[.]rs"\);[[:space:]]*$/ {
+    included++
+    sub(/include!.*/, "")
+    printf "%s", $0
+    for (i = 1; i <= n; i++) print lines[i]
+    next
+  }
+  { print }
+  END {
+    if (included != 1 || !n) {
+      print "export.rs must include check.rs once" > "/dev/stderr"
+      exit 1
+    }
+  }
+' "$work/check.rs" "$work/main.rs" > "$work/main.rt"
 mkdir "$work/check"
 cp "$work/matrix.rs" "$work/check/matrix.rt"
 crates=(); for c in core os access global alloc heap std; do crates+=("$c=$std/$c.rti"); done
