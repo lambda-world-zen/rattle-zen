@@ -34,40 +34,40 @@ discover fs i t defs = match position defs i t with
         | None -> Err "missing constraints"
         | Some cs -> match specialise signature t cs with
           | Err e -> Err e
-          | Ok env -> definition fs i t env f defs
+          | Ok bindings -> definition fs i t bindings f defs
 
 definition : Json -> Nat -> Json -> Bindings -> Json -> Globals -> Result Text Globals
-definition fs i t env f defs = match field f "params" with
+definition fs i t bindings f defs = match field f "params" with
   | Some (JArr params) -> match field f "body" with
-    | Some body -> visit fs env body (Definition (countGlobals defs) i t env params body defs)
+    | Some body -> visit fs bindings body (Definition (countGlobals defs) i t bindings params body defs)
     | None -> Err "missing body"
   | _ -> Err "missing parameters"
 
 visit : Json -> Bindings -> Json -> Globals -> Result Text Globals
-visit fs env node defs = match node with
+visit fs bindings node defs = match node with
   | JArr (JItem (JNum _) (JItem hint (JItem (JStr op) xs))) -> match op with
     | "global" -> match xs with
       | JItem index JEnd -> match natOf index with
         | None -> Err "bad target index"
-        | Some i -> match substitute hint env with
+        | Some i -> match substitute hint bindings with
           | Err e -> Err e
           | Ok t -> discover fs i t defs
       | _ -> Err "invalid global"
     | "app" -> match xs with
-      | JItem h (JItem (JArr args) JEnd) -> match visitAll fs env args defs with
+      | JItem h (JItem (JArr args) JEnd) -> match visitAll fs bindings args defs with
         | Err e -> Err e
-        | Ok next -> visit fs env h next
+        | Ok next -> visit fs bindings h next
       | _ -> Err "invalid application"
     | "match" -> match xs with
-      | JItem subject (JItem (JArr arms) (JItem JNull JEnd)) -> match visit fs env subject defs with
+      | JItem subject (JItem (JArr arms) (JItem JNull JEnd)) -> match visit fs bindings subject defs with
         | Err e -> Err e
-        | Ok next -> visitArms fs env arms next
+        | Ok next -> visitArms fs bindings arms next
       | _ -> Err "unsupported match or fused passthrough"
-    | "lam" -> afterSlot fs env xs defs
-    | "let" -> afterSlot fs env xs defs
-    | "op" -> afterSlot fs env xs defs
-    | "if" -> visitAll fs env xs defs
-    | "seq" -> visitAll fs env xs defs
+    | "lam" -> afterSlot fs bindings xs defs
+    | "let" -> afterSlot fs bindings xs defs
+    | "op" -> afterSlot fs bindings xs defs
+    | "if" -> visitAll fs bindings xs defs
+    | "seq" -> visitAll fs bindings xs defs
     | "nat" -> Ok defs
     | "unit" -> Ok defs
     | "text" -> Ok defs
@@ -79,24 +79,24 @@ visit fs env node defs = match node with
   | _ -> Err "invalid core node"
 
 afterSlot : Json -> Bindings -> Json -> Globals -> Result Text Globals
-afterSlot fs env xs defs = match xs with
-  | JItem _ tail -> visitAll fs env tail defs
+afterSlot fs bindings xs defs = match xs with
+  | JItem _ tail -> visitAll fs bindings tail defs
   | _ -> Err "missing operand"
 
 visitAll : Json -> Bindings -> Json -> Globals -> Result Text Globals
-visitAll fs env xs defs = match xs with
+visitAll fs bindings xs defs = match xs with
   | JEnd -> Ok defs
-  | JItem x tail -> match visit fs env x defs with
+  | JItem x tail -> match visit fs bindings x defs with
     | Err e -> Err e
-    | Ok next -> visitAll fs env tail next
+    | Ok next -> visitAll fs bindings tail next
   | _ -> Err "invalid operands"
 
 visitArms : Json -> Bindings -> Json -> Globals -> Result Text Globals
-visitArms fs env arms defs = match arms with
+visitArms fs bindings arms defs = match arms with
   | JEnd -> Ok defs
-  | JItem (JArr (JItem _ (JItem _ (JItem body JEnd)))) rest -> match visit fs env body defs with
+  | JItem (JArr (JItem _ (JItem _ (JItem body JEnd)))) rest -> match visit fs bindings body defs with
     | Err e -> Err e
-    | Ok next -> visitArms fs env rest next
+    | Ok next -> visitArms fs bindings rest next
   | _ -> Err "invalid arm"
 
 linked : Json -> Result Text Globals

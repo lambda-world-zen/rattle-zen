@@ -5,21 +5,21 @@ import editor.json (Json(..))
 import concrete (Bindings(..), substitute, unifyType)
 
 fieldTypes : Json -> Bindings -> Result Text Json
-fieldTypes fields env = match fields with
+fieldTypes fields bindings = match fields with
   | JEnd -> Ok JEnd
-  | JItem t ts -> match substitute t env with
+  | JItem t ts -> match substitute t bindings with
     | Err e -> Err e
-    | Ok x -> match fieldTypes ts env with
+    | Ok x -> match fieldTypes ts bindings with
       | Err e -> Err e
       | Ok xs -> Ok (JItem x xs)
   | _ -> Err "invalid constructor fields"
 
 instantiate : Json -> Bindings -> Result Text Json
-instantiate entries env = match entries with
+instantiate entries bindings = match entries with
   | JEnd -> Ok JEnd
-  | JItem (JArr (JItem (JStr tag) (JItem (JArr fields) JEnd))) rest -> match fieldTypes fields env with
+  | JItem (JArr (JItem (JStr tag) (JItem (JArr fields) JEnd))) rest -> match fieldTypes fields bindings with
     | Err e -> Err e
-    | Ok types -> match instantiate rest env with
+    | Ok types -> match instantiate rest bindings with
       | Err e -> Err e
       | Ok tail -> Ok (JItem (JArr (JItem (JStr tag) (JItem (JArr types) JEnd))) tail)
   | _ -> Err "bad variant"
@@ -34,7 +34,7 @@ findData decls name t = match decls with
   | JItem (JArr (JItem (JStr key) (JItem (JArr params) (JItem (JArr entries) JEnd)))) rest ->
     if key == name then (match unifyType (applyParams (JStr name) params) t EmptyTypes with
       | Err e -> Err e
-      | Ok env -> instantiate entries env)
+      | Ok bindings -> instantiate entries bindings)
     else findData rest name t
   | JEnd -> Err ("unknown type " ++ name)
   | _ -> Err "malformed declaration"

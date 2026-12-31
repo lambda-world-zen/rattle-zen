@@ -1,0 +1,89 @@
+-- Construct the model term and its typing witness together. The type of
+-- an application follows its translated head, since fusion can leave an
+-- older type hint behind in the linked program.
+export (Arguments(..), abstraction, application, binding, conditional, operation, construct)
+import editor.json (Json(..), written)
+import model (Table(..), Printed(..), modelType, declaration, typeList, dataIndex)
+import variants (variants)
+import values (Term(..), Numbering(..), primitive, binary)
+
+data Arguments = Arguments Json Text Text Numbering
+
+abstraction : Json -> Term -> Result Text Term
+abstraction arg body = match body with
+  | Term result x hx (Numbering table texts) -> match modelType arg table with
+    | Err e -> Err e
+    | Ok (Printed a next) -> match modelType result next with
+      | Err e -> Err e
+      | Ok (Printed b finalTable) -> (
+        let ty = JArr (JItem (JStr "fn") (JItem arg (JItem result JEnd))) in
+        Ok (Term ty ("(lam " ++ a ++ " " ++ x ++ ")") ("(" ++ b ++ ", refl, " ++ hx ++ ")") (Numbering finalTable texts)))
+
+application : Term -> Term -> Result Text Term
+application head arg = match head with
+  | Term (JArr (JItem (JStr "fn") (JItem expected (JItem result JEnd)))) f hf _ -> match arg with
+    | Term ty x hx (Numbering table texts) ->
+      if written expected == written ty then (match modelType ty table with
+        | Err e -> Err e
+        | Ok (Printed a next) -> Ok (Term result ("(app " ++ f ++ " " ++ x ++ ")") ("(" ++ a ++ ", " ++ hf ++ ", " ++ hx ++ ")") (Numbering next texts)))
+      else Err "wrong argument type"
+  | _ -> Err "application of a non-function"
+
+binding : Term -> Term -> Result Text Term
+binding value body = match value with
+  | Term ty x hx _ -> match body with
+    | Term result b hb (Numbering table texts) -> match modelType ty table with
+      | Err e -> Err e
+      | Ok (Printed a next) -> Ok (Term result ("(tlet " ++ x ++ " " ++ b ++ ")") ("(" ++ a ++ ", " ++ hx ++ ", " ++ hb ++ ")") (Numbering next texts))
+
+conditional : Bool -> Term -> Term -> Term -> Result Text Term
+conditional bound subject yes no = match subject with
+  | Term (JStr "Bool") s hs _ -> match yes with
+    | Term a x hx _ -> match no with
+      | Term b y hy state ->
+        if written a == written b then (
+          let sides = " " ++ x ++ " " ++ y ++ ")" in
+          let proofs = ", " ++ hx ++ ", " ++ hy ++ ")" in
+          if bound then Ok (Term a ("(tlet " ++ s ++ " (tif (var 0)" ++ sides ++ ")") ("(tbool, " ++ hs ++ ", (refl" ++ proofs ++ ")") state)
+          else Ok (Term a ("(tif " ++ s ++ sides) ("(" ++ hs ++ proofs) state))
+        else Err "branches disagree"
+  | _ -> Err "non-Boolean test"
+
+operation : Bool -> Text -> Arguments -> Result Text Term
+operation infixOp name args = match args with
+  | Arguments first xs hs state -> match operationName infixOp name first with
+    | Err e -> Err e
+    | Ok op -> match primitive op with
+      | Err e -> Err e
+      | Ok result -> Ok (Term result ("(prim " ++ op ++ " " ++ xs ++ ")") ("(refl, " ++ hs ++ ")") state)
+
+operationName : Bool -> Text -> Json -> Result Text Text
+operationName infixOp name first =
+  if infixOp then binary name first
+  else if name == "print" then (match first with
+    | JStr ty -> Ok ("print" ++ ty)
+    | _ -> Err "unsupported print")
+  else Ok name
+
+-- Field count is proved by HasAll. In particular the deliberately empty
+-- Box must reach the prover with its actual empty argument list.
+construct : Json -> Text -> Arguments -> Result Text Term
+construct ty tag args = match args with
+  | Arguments _ xs hs (Numbering table texts) -> match table with
+    | Table ds _ -> match variants ds ty with
+      | Err e -> Err e
+      | Ok cs -> match dataIndex ty table with
+        | None -> Err "unnumbered constructor type"
+        | Some i -> match declaration cs table with
+          | Err e -> Err e
+          | Ok (Printed decl next) -> constructorAt cs tag 0 ty ("(make " ++ showNat i ++ " ") decl (Arguments JNull xs hs (Numbering next texts))
+
+constructorAt : Json -> Text -> Nat -> Json -> Text -> Text -> Arguments -> Result Text Term
+constructorAt cs tag n ty prefix decl args = match cs with
+  | JItem (JArr (JItem (JStr name) (JItem (JArr fs) JEnd))) rest ->
+    if tag == name then (match args with
+      | Arguments _ xs hs (Numbering table texts) -> match typeList fs table with
+        | Err e -> Err e
+        | Ok (Printed types next) -> Ok (Term ty (prefix ++ showNat n ++ " " ++ xs ++ ")") ("(refl, " ++ decl ++ ", refl, " ++ types ++ ", refl, " ++ hs ++ ")") (Numbering next texts)))
+    else constructorAt rest tag (n + 1) ty prefix decl args
+  | _ -> Err ("unknown constructor " ++ tag)

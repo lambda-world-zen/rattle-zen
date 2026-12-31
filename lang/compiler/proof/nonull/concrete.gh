@@ -6,73 +6,73 @@ import editor.json (Json(..), written)
 data Bindings = EmptyTypes | BoundType Text Json Bindings
 
 lookupType : Text -> Bindings -> Result Text Json
-lookupType key env = match env with
+lookupType key bindings = match bindings with
   | EmptyTypes -> Err ("unbound variable " ++ key)
   | BoundType k t tail -> if key == k then Ok t else lookupType key tail
 
 substitute : Json -> Bindings -> Result Text Json
-substitute t env = match t with
+substitute t bindings = match t with
   | JStr name -> Ok t
-  | JArr (JItem (JStr "v") (JItem (JNum key) JEnd)) -> lookupType key env
+  | JArr (JItem (JStr "v") (JItem (JNum key) JEnd)) -> lookupType key bindings
   | JArr (JItem (JStr tag) (JItem a (JItem b JEnd))) -> match tag with
-    | "fn" -> appliedType tag a b env
-    | "app" -> appliedType tag a b env
+    | "fn" -> appliedType tag a b bindings
+    | "app" -> appliedType tag a b bindings
     | _ -> Err "unresolved type"
   | _ -> Err "invalid type"
 
 appliedType : Text -> Json -> Json -> Bindings -> Result Text Json
-appliedType tag a b env = match substitute a env with
+appliedType tag a b bindings = match substitute a bindings with
   | Err e -> Err e
-  | Ok x -> match substitute b env with
+  | Ok x -> match substitute b bindings with
     | Err e -> Err e
     | Ok y -> Ok (JArr (JItem (JStr tag) (JItem x (JItem y JEnd))))
 
 unifyType : Json -> Json -> Bindings -> Result Text Bindings
-unifyType pattern actual env = match pattern with
-  | JStr name -> if written pattern == written actual then Ok env else Err "incompatible type names"
-  | JArr (JItem (JStr "v") (JItem (JNum key) JEnd)) -> match lookupType key env with
-    | Err _ -> Ok (BoundType key actual env)
-    | Ok prior -> if written prior == written actual then Ok env else Err ("conflicting variable " ++ key)
+unifyType pattern actual bindings = match pattern with
+  | JStr name -> if written pattern == written actual then Ok bindings else Err "incompatible type names"
+  | JArr (JItem (JStr "v") (JItem (JNum key) JEnd)) -> match lookupType key bindings with
+    | Err _ -> Ok (BoundType key actual bindings)
+    | Ok prior -> if written prior == written actual then Ok bindings else Err ("conflicting variable " ++ key)
   | JArr (JItem (JStr tag) (JItem a (JItem b JEnd))) -> match actual with
-    | JArr (JItem (JStr op) (JItem x (JItem y JEnd))) -> if tag == op then unifyPair tag a b x y env else Err "different type operators"
+    | JArr (JItem (JStr op) (JItem x (JItem y JEnd))) -> if tag == op then unifyPair tag a b x y bindings else Err "different type operators"
     | _ -> Err "incompatible linked signature"
   | _ -> Err "invalid linked signature"
 
 unifyPair : Text -> Json -> Json -> Json -> Json -> Bindings -> Result Text Bindings
-unifyPair tag a b x y env = match tag with
-  | "fn" -> unifyChildren a b x y env
-  | "app" -> unifyChildren a b x y env
+unifyPair tag a b x y bindings = match tag with
+  | "fn" -> unifyChildren a b x y bindings
+  | "app" -> unifyChildren a b x y bindings
   | _ -> Err "unresolved signature"
 
 unifyChildren : Json -> Json -> Json -> Json -> Bindings -> Result Text Bindings
-unifyChildren a b x y env = match unifyType a x env with
+unifyChildren a b x y bindings = match unifyType a x bindings with
   | Err e -> Err e
   | Ok next -> unifyType b y next
 
 -- The error type may occur only in MonadError f e. Match the selected
 -- constructor first, then read the other parameters in its own scope.
 extraTypes : Json -> Json -> Bindings -> Bindings -> Result Text Bindings
-extraTypes given selected inst env = match given with
+extraTypes given selected inst bindings = match given with
   | JEnd -> match selected with
-    | JEnd -> Ok env
+    | JEnd -> Ok bindings
     | _ -> Err "extra instance argument"
   | JItem v vs -> match selected with
     | JItem t ts -> match substitute t inst with
       | Err e -> Err e
-      | Ok arg -> match unifyType v arg env with
+      | Ok arg -> match unifyType v arg bindings with
         | Err e -> Err e
         | Ok next -> extraTypes vs ts inst next
     | _ -> Err "missing instance argument"
   | _ -> Err "invalid constraint"
 
 resolveTypes : Json -> Bindings -> Result Text Bindings
-resolveTypes pairs env = match pairs with
-  | JEnd -> Ok env
-  | JItem (JArr (JItem (JArr (JItem f fs)) (JItem (JArr (JItem s ss)) JEnd))) rest -> match substitute f env with
+resolveTypes pairs bindings = match pairs with
+  | JEnd -> Ok bindings
+  | JItem (JArr (JItem (JArr (JItem f fs)) (JItem (JArr (JItem s ss)) JEnd))) rest -> match substitute f bindings with
     | Err e -> Err e
     | Ok known -> match unifyType s known EmptyTypes with
       | Err e -> Err e
-      | Ok inst -> match extraTypes fs ss inst env with
+      | Ok inst -> match extraTypes fs ss inst bindings with
         | Err e -> Err e
         | Ok next -> resolveTypes rest next
   | _ -> Err "invalid constraint pair"
@@ -80,6 +80,6 @@ resolveTypes pairs env = match pairs with
 specialise : Json -> Json -> Json -> Result Text Bindings
 specialise signature actual constraints = match unifyType signature actual EmptyTypes with
   | Err e -> Err e
-  | Ok env -> match constraints with
-    | JArr pairs -> resolveTypes pairs env
+  | Ok bindings -> match constraints with
+    | JArr pairs -> resolveTypes pairs bindings
     | _ -> Err "missing constraints"
