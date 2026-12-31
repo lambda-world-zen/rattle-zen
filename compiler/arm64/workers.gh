@@ -234,6 +234,19 @@ threadStart code =
   let made = success (invoke "_pthread_create" (move 0 21 (zero 1 (Address (X 2) "_raw_entry" kept))))
   move 0 21 made
 
+-- A thread lends the system 32 KB of its own stack for the moment there is no other left, as _main does (arm64/deep.gh):
+-- where they begin, how many, no flags. The routine called then is the whole process's, so a fiber's full stack is said too.
+lent : Machine -> Machine
+lent code =
+  let room = emit (Immediate Sub SP SP 32 0) (emit (Immediate Sub SP SP 8 12) code)
+  let start = emit (Memory Store Full (X 9) SP Plain (Plus 0)) (emit (Immediate Add (X 9) SP 32 0) room)
+  let size = emit (Memory Store Full (X 9) SP Plain (Plus 8)) (literal (X 9) 32768 start)
+  let flags = emit (Memory Store Full (X 9) SP Plain (Plus 16)) (zero 9 size)
+  invoke "_sigaltstack" (zero 1 (emit (Immediate Add (X 0) SP 0 0) flags))
+
+returned : Machine -> Machine
+returned code = emit (Immediate Add SP SP 8 12) (emit (Immediate Add SP SP 32 0) code)
+
 threadWait : Machine -> Machine
 threadWait code =
   let handle = invoke "_raw_cellSwap" (zero 1 (move 0 19 code))
@@ -348,7 +361,7 @@ ticketStop code =
 counted : Text -> Machine -> Machine
 counted name code = match name with
   | "_raw_cellSwap" -> swap code
-  | "_raw_entry" -> zero 0 (move 28 20 (invoke "_gh_rest" (invoke "_gh_apply" (zero 1 (ld 0 19 2064 (move 28 19 (move 20 28 code)))))))
+  | "_raw_entry" -> zero 0 (returned (move 28 20 (invoke "_gh_rest" (invoke "_gh_apply" (zero 1 (ld 0 19 2064 (move 28 19 (move 20 28 (lent code)))))))))
   | "_raw_pinWalk" -> pinWalk code
   | "_raw_atomNew" -> st 19 0 0 (invoke "_gh_new" (literal (X 0) 8 code))
   | "_raw_atomLoad" -> invoke "_atomLoad" (move 0 19 (seen 19 code))
