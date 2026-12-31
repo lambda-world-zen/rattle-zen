@@ -18,6 +18,7 @@ step "a mistake in the module: at its place there, at the import in the program"
 send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$(uri $lib)\"}}}"; said $ok
 step "the module closed unsaved: the program reads it from the disk again" clean "$M"
 start modules/lib/mistake.gh; said modules/lib/mistake.gh; step "a module that imports another finds it from the program's folder" one "$M" 5 "what mistaken promises and what it gives do not fit: Text and Nat"
+step "the whole wrong word is marked, not its first letter" grep -qF '"start":{"line":5,"character":13},"end":{"line":5,"character":17}' <<< "$M"
 start modules/missing-file.gh; said modules/missing-file.gh; step "an import of a file that is not there" only "$M" "there is no readable file"
 start modules/leaks-in.gh; said modules/leaks-in.gh; step "a name of the program is unknown to its module" only "$M" "lib/leaky.gh:"
 hole=$'import lib.box (Box, box, open as opened)\nmain : Unit ->{Console} Unit\nmain = print (opened ?b)\n'

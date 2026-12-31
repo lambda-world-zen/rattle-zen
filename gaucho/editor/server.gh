@@ -13,7 +13,7 @@ import syntax.load (Load(..), Pending, loadFrom, supply, folder, pathOf)
 import syntax.header (Header(..), Import(..), header)
 import core.stage (Failure(..), libraryOf, compile)
 import core.written (topNames, shown)
-import core.lessons (sentences)
+import core.lessons (sentences, whole as lengthAt)
 import types.holes (holeFills, holeReport)
 import editor.wire (Reader(..), Next(..), usual, newReader, fed, nextMessage, wireWords)
 import editor.json (Json(..), parseText, field, textOf, natOf, i64Of, items, written, quoted)
@@ -365,13 +365,23 @@ item (Mark range words) = "{\"range\":" ++ jsonRange range ++ ",\"severity\":1,\
 
 foundIn : List SourceFile -> Nat -> Option Refusal -> Text -> Option Found
 foundIn all user refused text = match refused with
-  | Some (Refusal at words) -> Some (Found (Some at) (sentences all words))
+  | Some (Refusal at words) -> Some (Found (Some at) (sentences all (Refusal at words)))
   | None -> verdict all user (textBytes text)
 
 markOf : List SourceFile -> Nat -> Text -> Option At -> Text -> Mark
 markOf all user text at words = match target at all with
-  | Ok (InSource file lib (Range (Position line col) to)) -> if file == user then Mark (Range (Position line col) to) words else Mark (importRange text (nameAt all file) lib) (nameAt all file ++ ":" ++ showNat (line + 1) ++ ":" ++ showNat (col + 1) ++ ": " ++ words)
+  | Ok (InSource file lib (Range (Position line col) to)) -> if file == user then Mark (Range (Position line col) (wholeTo text (Position line col) to)) words else Mark (importRange text (nameAt all file) lib) (nameAt all file ++ ":" ++ showNat (line + 1) ++ ":" ++ showNat (col + 1) ++ ": " ++ words)
   | other -> Mark nowhere words
+
+-- The end of the whole word, text or bracket that starts here, as gaucho check marks it.
+wholeTo : Text -> Position -> Position -> Position
+wholeTo text from to = match offset text from with
+  | Err _ -> to
+  | Ok start -> match offset text to with
+    | Err _ -> to
+    | Ok end -> match position text (start + lengthAt (textBytes text) start (end - start)) with
+      | Err _ -> to
+      | Ok further -> further
 
 nowhere : Range
 nowhere = Range (Position 0 0) (Position 0 0)
@@ -416,7 +426,7 @@ verdict files user text = match firstHole text with
 
 compiled : List SourceFile -> Option Found
 compiled files = match compile files with
-  | Err (Mistake (Refusal at words)) -> Some (Found (Some at) (sentences files words))
+  | Err (Mistake (Refusal at words)) -> Some (Found (Some at) (sentences files (Refusal at words)))
   | Err (Unlinked why) -> Some (Found None why)
   | Ok ready -> None
 

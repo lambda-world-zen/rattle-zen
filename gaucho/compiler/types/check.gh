@@ -1,4 +1,4 @@
-export (CheckedUnit(..), checkUnit, checkTypes, checkProgram)
+export (CheckedUnit(..), checkUnit, checkTypes, checkProgram, toBlame)
 import syntax.tree (List(..), Decl(..))
 import syntax.token (At(..), Refusal(..))
 import types.clauses (desugar)
@@ -7,6 +7,7 @@ import types.classes (loadClasses)
 import types.globals (Globals(..), loadGlobals)
 import types.instances (Instances, loadInstances)
 import types.infer (Context(..))
+import types.blame (blaming)
 import types.bodies (Program(..), checkBodies)
 import types.schemes (Poly(..))
 import types.primitives (libraryPrimitive, primitiveNames)
@@ -31,8 +32,8 @@ library (Cons name rest) acc = match libraryPrimitive name with
 
 -- File numbers come from the resolved syntax tree. Only the library
 -- can introduce host operations or signatures supplied by the runtime.
-inferUnit : Set Nat -> Set Nat -> List Decl -> Result Refusal CheckedUnit
-inferUnit std unsigned source = match desugar source with
+inferUnit : Map Text Poly -> Set Nat -> Set Nat -> List Decl -> Result Refusal CheckedUnit
+inferUnit known std unsigned source = match desugar source with
   | Err e -> Err e
   | Ok ds -> let host = hostLibrary std ds in match loadData host ds with
     | Err e -> Err e
@@ -42,18 +43,18 @@ inferUnit std unsigned source = match desugar source with
         | Err e -> Err e
         | Ok (Globals cs defs polys) -> match loadInstances table cs ds with
           | Err e -> Err e
-          | Ok dicts -> match checkBodies (Context table (Globals cs defs polys) host False (library primitiveNames mapEmpty)) dicts with
+          | Ok dicts -> match checkBodies (Context table (Globals cs defs polys) host False known) dicts with
             | Err e -> Err e
             | Ok program -> Ok (CheckedUnit table dicts polys program)
 
 checkTypes : Set Nat -> Set Nat -> List Decl -> Result Refusal Program
-checkTypes std unsigned source = match inferUnit std unsigned source with
+checkTypes std unsigned source = match inferUnit (library primitiveNames mapEmpty) std unsigned source with
   | Err e -> Err e
   | Ok (CheckedUnit _ _ _ program) -> Ok program
 
 -- Capture analysis needs the original patterns and lexical scopes.
 checkUnit : Set Nat -> Set Nat -> List Decl -> Result Refusal CheckedUnit
-checkUnit std unsigned source = match inferUnit std unsigned source with
+checkUnit std unsigned source = match inferUnit (library primitiveNames mapEmpty) std unsigned source with
   | Err e -> Err e
   | Ok unit -> match checkCaptures source with
     | Err e -> Err e
@@ -63,3 +64,10 @@ checkProgram : Set Nat -> Set Nat -> List Decl -> Result Refusal Program
 checkProgram std unsigned source = match checkUnit std unsigned source with
   | Err e -> Err e
   | Ok (CheckedUnit _ _ _ program) -> Ok program
+
+-- Where a refused program is wrong, for the person who reads it: the same refusal, or the part of the definition it
+-- should be laid on (types/blame.gh). checkUnit itself answers as it always did.
+toBlame : Set Nat -> Set Nat -> List Decl -> Refusal -> Refusal
+toBlame std unsigned source refusal = match inferUnit (blaming (library primitiveNames mapEmpty)) std unsigned source with
+  | Err better -> better
+  | Ok _ -> refusal

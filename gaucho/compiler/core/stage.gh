@@ -10,7 +10,7 @@ import syntax.spans (SourceFile(..))
 import syntax.header (header, body)
 import syntax.lexer (lexFile)
 import syntax.program (parseFiles)
-import types.check (CheckedUnit(..), checkUnit)
+import types.check (CheckedUnit(..), checkUnit, toBlame)
 import types.bodies (Program(..))
 import types.globals (Globals(..))
 import core.linked (Function(..), link)
@@ -110,7 +110,7 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
   | Kinds std infer -> match parseFiles files with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
-      | Err r -> Err (mistake files r)
+      | Err r -> Err (mistake files (toBlame std infer ds r))
       | Ok typed -> match (match lawful ds with | Some r -> Err r | None -> bind (verifyUnit "type checking" typed) (\_ -> usedOnce ds typed)) with
         | Err r -> Err (mistake files r)
         | Ok _ -> match link typed with

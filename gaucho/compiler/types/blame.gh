@@ -1,0 +1,201 @@
+-- Where a type mistake is. The checker reads a call from the inside out, so in a list with one wrong item it stumbles over
+-- the item after it. A definition that is refused is read once more here, the other way round: what the signature or the
+-- call around it asks for is handed down first, and the first part that does not fit it is the mistake. Nothing is
+-- accepted or refused here, and a program without a mistake never comes here.
+export (blamed, blames, blaming)
+import syntax.tree (List(..), reversed, Arm(..), Pat(..), Expr(..), Form(..))
+import syntax.token (At(..), Refusal(..))
+import std.list (firstAt)
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk)
+import types.diagnostics (unify)
+import types.typed (Work(..), Inferred(..), changeSolution, typeOf, placeOf)
+import types.datatypes (DataTable(..))
+import types.named (making)
+import types.schemes (Poly(..))
+import types.locals (closedLambda)
+import types.applications (Application(..), applyArgument)
+import types.infer (Context(..), Scope(..), Coverage(..), Branch(..), bindLocal, infer, patternScope, isPrint, waits)
+
+-- The checker is asked to look for the part to blame by a mark among the library's names that nobody can write, as the
+-- hole reporter marks its hole; without it every refusal is the one the frozen compiler gives.
+blaming : Map Text Poly -> Map Text Poly
+blaming known = mapPut known "{blame}" (Poly Nil Nil (Con "{blame}") False)
+
+blames : Context -> Bool
+blames (Context _ _ _ _ known) = match mapGet known "{blame}" with
+  | None -> False
+  | Some _ -> True
+
+-- What is asked of a part, and the words a refusal of it begins with.
+data Asked = Asked TypeTerm Text
+
+-- The refusal of a definition whose body was to give a type, at the part to blame. Any other refusal stays as it is, and
+-- so does one that was at the right place already.
+blamed : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm -> Text -> Refusal -> Refusal
+blamed ctx scope row work body t reason (Refusal at message) = if fitting message then (match part ctx scope row work body (Asked t reason) with
+  | Err (Refusal place other) -> if fitting other then (if kept message then (if same at place then Refusal at message else Refusal place other) else Refusal place other) else Refusal at message
+  | Ok _ -> Refusal at message) else Refusal at message
+
+fitting : Text -> Bool
+fitting message = match firstAt ", found " message 0 with
+  | None -> False
+  | Some _ -> True
+
+-- What says more than that an argument does not fit, such as which branch: kept when it is at the right place.
+kept : Text -> Bool
+kept message = match firstAt "argument: " message 0 with
+  | Some 0 -> False
+  | _ -> True
+
+same : At -> At -> Bool
+same (At file line column) (At other row place) = if file == other then (if line == row then column == place else False) else False
+
+part : Context -> Scope -> TypeTerm -> Work -> Expr -> Asked -> Result Refusal Work
+part ctx scope row work (Expr at form) asked = match form with
+  | EApp (Expr _ (EVar "`text")) _ -> whole ctx scope row work (Expr at form) asked
+  | EApp h args -> if isPrint scope h then inside ctx scope row work args (Expr at form) asked else call ctx scope row work at h args asked
+  | EIf cond yes no -> (match part ctx scope row work cond (Asked (Con "Bool") "condition: ") with
+    | Err e -> Err e
+    | Ok next -> match part ctx scope row next yes asked with
+      | Err e -> Err e
+      | Ok more -> part ctx scope row more no (others work asked "both branches have one type: "))
+  | EMatch x arms -> (match read ctx scope row work x with
+    | Err e -> Err e
+    | Ok (Inferred next y) -> branches ctx scope row next (typeOf y) (Coverage False "" setEmpty) arms asked (others work asked "every arm has one type: "))
+  | ELet name value body -> (match read ctx scope row work value with
+    | Err e -> Err e
+    | Ok (Inferred next v) -> part ctx (named scope name value (typeOf v)) row next body asked)
+  | ESeq a b -> (match part ctx scope row work a (Asked (Con "Unit") "a step before the last one: ") with
+    | Err e -> Err e
+    | Ok next -> part ctx scope row next b asked)
+  | ELam name body -> function ctx scope work at name body asked
+  | EOp op a b -> operands ctx scope row work at op a b asked
+  | EMake c gs -> (match ctx with
+    | Context table _ _ _ _ -> match making table at c gs with
+      | Err e -> Err e
+      | Ok made -> part ctx scope row work made asked)
+  | EStep _ value _ -> inside ctx scope row work (Cons value Nil) (Expr at form) asked
+  | EField x _ -> inside ctx scope row work (Cons x Nil) (Expr at form) asked
+  | _ -> whole ctx scope row work (Expr at form) asked
+
+-- The parts by themselves, then the whole.
+inside : Context -> Scope -> TypeTerm -> Work -> List Expr -> Expr -> Asked -> Result Refusal Work
+inside ctx scope row work parts expr asked = match after ctx scope row work parts with
+  | Err e -> Err e
+  | Ok _ -> whole ctx scope row work expr asked
+
+-- An expression the checker reads by itself, held to what is asked.
+whole : Context -> Scope -> TypeTerm -> Work -> Expr -> Asked -> Result Refusal Work
+whole ctx scope row work expr asked = match infer ctx scope row work expr with
+  | Err e -> Err e
+  | Ok (Inferred next x) -> held next (typeOf x) (placeOf x) asked
+
+held : Work -> TypeTerm -> At -> Asked -> Result Refusal Work
+held (Work s n pending) given at (Asked t reason) = match unify s t given at reason with
+  | Err e -> Err e
+  | Ok done -> Ok (Work done n pending)
+
+-- A part of which nothing is asked: a mistake inside it first, then its type.
+read : Context -> Scope -> TypeTerm -> Work -> Expr -> Result Refusal Inferred
+read ctx scope row work expr = match after ctx scope row work (Cons expr Nil) with
+  | Err e -> Err e
+  | Ok _ -> infer ctx scope row work expr
+
+-- Each of these by itself, with nothing asked.
+after : Context -> Scope -> TypeTerm -> Work -> List Expr -> Result Refusal Unit
+after ctx scope row work exprs = match exprs with
+  | Nil -> Ok ()
+  | Cons expr rest -> match fresh work with
+    | Opened next own -> match part ctx scope row next expr (Asked own "") with
+      | Err e -> Err e
+      | Ok _ -> after ctx scope row work rest
+
+data Opened = Opened Work TypeTerm
+
+fresh : Work -> Opened
+fresh (Work s n pending) = match newMeta s with
+  | Fresh next own -> Opened (Work next n pending) own
+
+-- Where nothing is known yet, the first branch says what the others are held to.
+others : Work -> Asked -> Text -> Asked
+others (Work s _ _) (Asked t reason) between = match walk s t with
+  | Meta _ -> Asked t between
+  | _ -> Asked t reason
+
+named : Scope -> Text -> Expr -> TypeTerm -> Scope
+named (Scope mono copies names) name value t = if closedLambda names name value then Scope (mapCut mono name) (mapPut copies name value) (setPut names name) else bindLocal (Scope mono copies names) name t
+
+branches : Context -> Scope -> TypeTerm -> Work -> TypeTerm -> Coverage -> List (Arm Expr) -> Asked -> Asked -> Result Refusal Work
+branches ctx scope row work t covered arms asked next = match arms with
+  | Nil -> Ok work
+  | Cons (Arm pat _ body) rest -> match ctx with
+    | Context table _ _ _ _ -> match work with
+      | Work state _ _ -> match patternScope table scope state t covered pat with
+        | Err e -> Err e
+        | Ok (Branch inner s more) -> match part ctx inner row (changeSolution work s) body asked with
+          | Err e -> Err e
+          | Ok done -> branches ctx scope row done t more rest next next
+
+function : Context -> Scope -> Work -> At -> Text -> Expr -> Asked -> Result Refusal Work
+function ctx scope work at name body asked = match fresh work with
+  | Opened w0 arg -> match fresh w0 with
+    | Opened w1 result -> match fresh w1 with
+      | Opened w2 inner -> match held w2 (functionType arg result inner) at asked with
+        | Err e -> Err e
+        | Ok next -> part ctx (bindLocal scope name arg) inner next body (Asked result "argument: ")
+
+operands : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Expr -> Expr -> Asked -> Result Refusal Work
+operands ctx scope row work at op a b asked =
+  let input = Con (if op == "++" then "Text" else "Nat")
+  let answer = if op == "==" then Con "Bool" else if op == "<" then Con "Bool" else input
+  match (if op == "==" then fresh work else Opened work input) with
+    | Opened first side -> match part ctx scope row first a (Asked side (op ++ ": ")) with
+      | Err e -> Err e
+      | Ok next -> match part ctx scope row next b (Asked side (op ++ ": ")) with
+        | Err e -> Err e
+        | Ok done -> held done answer at asked
+
+-- What a call gives is held to what is asked before its arguments are read, so they are held to it too. When it cannot
+-- fit whatever they are, a mistake inside an argument still comes first.
+data Owed = Owed Expr Asked
+
+call : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr -> Asked -> Result Refusal Work
+call ctx scope row work at h args asked = match read ctx scope row work h with
+  | Err e -> Err e
+  | Ok (Inferred next head) -> match spine next row (typeOf head) args Nil with
+    | Short ready owed e -> first ctx scope row ready owed e
+    | Spine ready result owed -> match held ready result at asked with
+      | Ok fitted -> given ctx scope row fitted owed Nil
+      | Err e -> first ctx scope row ready owed e
+
+-- A mistake inside one of these comes before the other one.
+first : Context -> Scope -> TypeTerm -> Work -> List Owed -> Refusal -> Result Refusal Work
+first ctx scope row work owed other = match given ctx scope row work owed Nil with
+  | Err inside -> Err inside
+  | Ok _ -> Err other
+
+-- What a call gives and what its arguments owe, or the arguments before the one that is too many.
+data Spine = Spine Work TypeTerm (List Owed) | Short Work (List Owed) Refusal
+
+spine : Work -> TypeTerm -> TypeTerm -> List Expr -> List Owed -> Spine
+spine work row t args acc = match args with
+  | Nil -> Spine work t (reversed acc)
+  | Cons (Expr at form) rest -> match fresh work with
+    | Opened (Work s n pending) own -> match applyArgument s row t own at with
+      | Err e -> Short work (reversed acc) e
+      | Ok (Application next result _) -> spine (Work next n pending) row result rest (Cons (Owed (Expr at form) (Asked own "argument: ")) acc)
+
+-- A function written on the spot that reads a field comes after the other arguments, as in the checker.
+given : Context -> Scope -> TypeTerm -> Work -> List Owed -> List Owed -> Result Refusal Work
+given ctx scope row work owed later = match owed with
+  | Nil -> last ctx scope row work (reversed later)
+  | Cons (Owed expr asked) rest -> if waits expr then given ctx scope row work rest (Cons (Owed expr asked) later) else match part ctx scope row work expr asked with
+    | Err e -> Err e
+    | Ok next -> given ctx scope row next rest later
+
+last : Context -> Scope -> TypeTerm -> Work -> List Owed -> Result Refusal Work
+last ctx scope row work owed = match owed with
+  | Nil -> Ok work
+  | Cons (Owed expr asked) rest -> match part ctx scope row work expr asked with
+    | Err e -> Err e
+    | Ok next -> last ctx scope row next rest
