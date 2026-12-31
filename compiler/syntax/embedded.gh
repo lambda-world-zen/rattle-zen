@@ -1,0 +1,131 @@
+-- A file's content taken into the program while it is compiled:
+--   import "page.html" as page : Text
+-- names it, as Text or as Bytes. The file stands in the program's folder and is read with its modules, never by the
+-- program that runs. The loader writes a small module with the content in it, so what follows, checker, names and
+-- identities, sees one more module and learns nothing new: another content is another function.
+export (Taken(..), taken, asModule, takenPath, isTaken, contentOf)
+import syntax.token (At(..), Refusal(..))
+import syntax.chars (code, piece, inName, isDigit)
+import syntax.items (capital)
+
+-- The place of its name, the file, the name it gets here, and Text or Bytes.
+data Taken = Taken At Text Text Text
+
+-- An import's line from i to e, None when what follows import is no text in quotes.
+taken : Nat -> Nat -> Bytes -> Nat -> Nat -> Option (Result Refusal Taken)
+taken file line b i e =
+  let q = blank b (i + 6) e
+  if code b q == 34 then Some (read (At file line (q + 1 - i)) b (q + 1) e) else None
+
+blank : Bytes -> Nat -> Nat -> Nat
+blank b i e = if i < e then (if code b i == 32 then blank b (i + 1) e else if code b i == 9 then blank b (i + 1) e else i) else i
+
+read : At -> Bytes -> Nat -> Nat -> Result Refusal Taken
+read at b i e =
+  let close = quoteEnd b i e
+  let word = blank b (close + 1) e
+  let name = blank b (word + 2) e
+  let colon = blank b (wordEnd b name e) e
+  let kind = blank b (colon + 1) e
+  let end = wordEnd b kind e
+  let form = Err (Refusal at "a file is taken in with a line such as import \"page.html\" as page : Text, or : Bytes")
+  (if close == e then form
+  else if piece b word (word + 2) == "as" then (
+    if (if name == word + 2 then True else names (piece b name (wordEnd b name e)) == False) then form
+    else if code b colon == 58 then (
+      if (if kind == end then True else ended b (blank b end e) e == False) then form
+      else named at (piece b i close) (piece b name (wordEnd b name e)) (piece b kind end))
+    else form)
+  else form)
+
+named : At -> Text -> Text -> Text -> Result Refusal Taken
+named at path name kind = (
+  if inside (textBytes path) 0 0 == False then Err (Refusal at (path ++ " is not in the program's folder: a file that is taken in stands there, or in a folder inside it"))
+  else if (if kind == "Text" then True else kind == "Bytes") then Ok (Taken at path name kind)
+  else Err (Refusal at ("a file is taken in as Text or as Bytes, not as " ++ kind)))
+
+quoteEnd : Bytes -> Nat -> Nat -> Nat
+quoteEnd b i e = if i < e then (if code b i == 34 then i else quoteEnd b (i + 1) e) else e
+
+wordEnd : Bytes -> Nat -> Nat -> Nat
+wordEnd b i e = if i < e then (if inName (code b i) then wordEnd b (i + 1) e else i) else i
+
+-- Whether a value may be called so.
+names : Text -> Bool
+names t = if t == "" then False else if capital t then False else isDigit (code (textBytes t) 0) == False
+
+ended : Bytes -> Nat -> Nat -> Bool
+ended b i e = if i == e then True else if code b i == 45 then code b (i + 1) == 45 else False
+
+-- Whether every part between slashes is a name: none is empty, . or .., so the path begins and stays in the folder.
+inside : Bytes -> Nat -> Nat -> Bool
+inside b start i = (
+  if i == bytesLength b then nameOf (piece b start i)
+  else if code b i == 47 then (if nameOf (piece b start i) then inside b (i + 1) (i + 1) else False)
+  else inside b start (i + 1))
+
+nameOf : Text -> Bool
+nameOf part = if part == "" then False else if part == "." then False else if part == ".." then False else True
+
+-- What the loader calls the module: the file in quotes, which no module's name has, and what it is taken in as.
+asModule : Text -> Text -> Text
+asModule path kind = "\"" ++ path ++ "\" " ++ kind
+
+isTaken : Text -> Bool
+isTaken name = code (textBytes name) 0 == 34
+
+kindOf : Text -> Text
+kindOf name = let b = textBytes name in piece b (quoteEnd b 1 (bytesLength b) + 2) (bytesLength b)
+
+takenPath : Text -> Text
+takenPath name = let b = textBytes name in piece b 1 (quoteEnd b 1 (bytesLength b))
+
+-- The module: its one name is content. Bytes that a text in quotes cannot hold are written as letters, two for each.
+contentOf : Text -> Bytes -> Result Text Text
+contentOf name b = match kindOf name with
+  | "Text" -> (match textFromBytes b with
+    | Err e -> Err (takenPath name ++ " is no text: take it in as Bytes")
+    | Ok t -> Ok ("export (content)\ncontent : Text\ncontent = " ++ (if quotable b 0 then quoted b else "match textFromBytes (" ++ spelled b ++ ") with\n  | Ok t -> t\n  | Err e -> \"\"\n" ++ spelling)))
+  | _ -> Ok ("export (content)\ncontent : Bytes\ncontent = " ++ (match textFromBytes b with
+    | Ok t -> if quotable b 0 then "textBytes " ++ quoted b else spelled b ++ "\n" ++ spelling
+    | Err e -> spelled b ++ "\n" ++ spelling))
+
+-- A carriage return ends a line of a source, so no text in quotes holds one.
+quotable : Bytes -> Nat -> Bool
+quotable b i = if i == bytesLength b then True else if code b i == 13 then False else quotable b (i + 1)
+
+quoted : Bytes -> Text
+quoted b = "\"" ++ marked b 0 0 "" ++ "\"\n"
+
+marked : Bytes -> Nat -> Nat -> Text -> Text
+marked b from i out = (
+  if i == bytesLength b then out ++ piece b from i
+  else let c = code b i in
+    if c == 10 then marked b (i + 1) (i + 1) (out ++ piece b from i ++ "\\n")
+    else if (if c == 34 then True else c == 92) then marked b i (i + 1) (out ++ piece b from i ++ "\\")
+    else marked b from (i + 1) out)
+
+spelled : Bytes -> Text
+spelled b = "spelled (textBytes \"" ++ letters b 0 (bytesLength b) ++ "\") 0 " ++ showNat (bytesLength b)
+
+letters : Bytes -> Nat -> Nat -> Text
+letters b at count = (
+  if count == 0 then ""
+  else if count == 1 then let high = half (half (half (half (code b at)))) in piece alphabet high (high + 1) ++ piece alphabet (code b at - 16 * high) (code b at - 16 * high + 1)
+  else let some = half count in letters b at some ++ letters b (at + some) (count - some))
+
+alphabet : Bytes
+alphabet = textBytes "abcdefghijklmnop"
+
+half : Nat -> Nat
+half n = match u64FromNat n with
+  | Err e -> 0
+  | Ok w -> match u64ShiftRight w 1 with
+    | Err e -> 0
+    | Ok h -> match u64ToNat h with
+      | Ok k -> k
+      | Err e -> 0
+
+-- How the module reads the letters again.
+spelling : Text
+spelling = "spelled : Bytes -> Nat -> Nat -> Bytes\nspelled b at count = (\n  if count == 0 then textBytes \"\"\n  else if count == 1 then (match u8FromNat (letter b (at + at) * 16 + letter b (at + at + 1)) with\n    | Ok u -> bytesOne u\n    | Err e -> textBytes \"\")\n  else let some = half count in bytesConcat (spelled b at some) (spelled b (at + some) (count - some)))\n\nletter : Bytes -> Nat -> Nat\nletter b i = match bytesAt b i with\n  | None -> 0\n  | Some u -> match u8ToNat u with\n    | Ok n -> n - 97\n    | Err e -> 0\n\nhalf : Nat -> Nat\nhalf n = match u64FromNat n with\n  | Err e -> 0\n  | Ok w -> match u64ShiftRight w 1 with\n    | Err e -> 0\n    | Ok h -> match u64ToNat h with\n      | Ok k -> k\n      | Err e -> 0\n"

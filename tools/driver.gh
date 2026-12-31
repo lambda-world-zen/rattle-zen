@@ -7,8 +7,8 @@ import syntax.token (At(..), Refusal(..))
 import std.fold (Semigroup, Foldable, append, length)
 import std.list (List(..), lines, split, cut, firstAt)
 import syntax.spans (SourceFile(..))
-import syntax.load (Load(..), load, supply)
-import carried (carried)
+import syntax.load (Load(..), load, supply, takes, give)
+import carried (carried, takenIn)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import core.report (report)
 import core.print (showProgram)
@@ -43,7 +43,7 @@ asked t = match lines t with
 -- Imports are read from Source; a module of std that is not there is the kit's. The trusted library is the kit's only.
 gathered : Files -> Text -> Load ->{Files} Load
 gathered files program step = match step with
-  | Need path pending -> gathered files program (supply pending (match readFile files Source path most with
+  | Need path pending -> gathered files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
     | Ok t -> Some t
     | Err Missing -> (match carried program path with
       | None -> None
