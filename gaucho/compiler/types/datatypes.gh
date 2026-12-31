@@ -2,7 +2,7 @@ export (DataTable(..), Family(..), Variant(..), loadData)
 import types.marks (fieldKey, seesKey)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
-import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy)
+import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy, walkKind)
 import types.schemes (Variables(..), Converted(..), convert)
 import types.unify (TypeTerm(..))
 import std.fold (between)
@@ -43,11 +43,13 @@ labelKinds owner at labels names = match labels with
     | Some _ -> Err (Refusal at ("type " ++ l ++ " is defined twice"))
     | None -> labelKinds owner at rest (mapPut names l (Label owner))
 
--- The parameters that stand for a label, each as TYPE PARAMETER.
+-- The parameters that stand for a label, each as TYPE PARAMETER; those that stand for a size also as size TYPE PARAMETER.
 labelled : List Decl -> Set Text -> Set Text
 labelled ds out = match ds with
   | Nil -> out
-  | Cons (DLabels owner p _ _) rest -> labelled rest (setPut out (owner ++ " " ++ p))
+  | Cons (DLabels owner p ls _) rest -> let more = setPut out (owner ++ " " ++ p) in labelled rest (match ls with
+    | Nil -> setPut more ("size " ++ owner ++ " " ++ p)
+    | _ -> more)
   | Cons _ rest -> labelled rest out
 
 fallback : Map Text K -> Text -> K -> Map Text K
@@ -85,7 +87,7 @@ parameters marks name at xs (Params state (Scope names locals) (Variables n term
   | Nil -> Ok (Params state (Scope names locals) (Variables n terms (reversed own)) ks)
   | Cons p rest -> match mapGet locals p with
     | Some _ -> Err (Refusal at (name ++ " names a parameter twice"))
-    | None -> match (if setHas marks (name ++ " " ++ p) then Inferred state (Scope names locals) (Label name) else freshKind state (Scope names locals)) with
+    | None -> match (if setHas marks ("size " ++ name ++ " " ++ p) then Inferred state (Scope names locals) Size else if setHas marks (name ++ " " ++ p) then Inferred state (Scope names locals) (Label name) else freshKind state (Scope names locals)) with
       | Inferred s _ k -> let t = Rigid n p in parameters marks name at rest (Params s (Scope names (mapPut locals p k)) (Variables (n + 1) (mapPut terms p t) (Cons t own)) (Cons k ks))
 
 fieldVars : Map Text K -> At -> Set Text -> Ty -> Result Refusal (Set Text)
@@ -141,14 +143,27 @@ checkUsed marks at name xs used = match xs with
   | Nil -> Ok ()
   | Cons p rest -> if (if setHas used p then True else setHas marks (name ++ " " ++ p)) then checkUsed marks at name rest used else Err (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is not used by any constructor"))
 
+-- A label or a size leaves the types before machine code is made, so the type says which parameters are one.
+unsaid : Set Text -> At -> Text -> List Text -> Kinds -> Map Text K -> Option Refusal
+unsaid marks at name xs state locals = match xs with
+  | Nil -> None
+  | Cons p rest -> match (if setHas marks (name ++ " " ++ p) then None else mapGet locals p) with
+    | None -> unsaid marks at name rest state locals
+    | Some k -> match walkKind state k with
+      | Size -> Some (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is a size: write (" ++ p ++ " : Size)"))
+      | Label owner -> Some (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is a label of " ++ owner ++ ", and only " ++ owner ++ " may take one"))
+      | _ -> unsaid marks at name rest state locals
+
 families : Set Text -> List Decl -> DataTable -> Result Refusal DataTable
 families marks ds (DataTable state n names table owners) = match ds with
   | Nil -> Ok (DataTable state n names table owners)
   | Cons (DData name ps cs at) rest -> match parameters marks name at ps (Params state (Scope names mapEmpty) (Variables n mapEmpty Nil) Nil) with
     | Err e -> Err e
-    | Ok (Params s scope (Variables next terms own) ks) -> match variants name owners scope (Variables next terms own) cs (Variants s setEmpty Nil owners) with
+    | Ok (Params s (Scope all locals) (Variables next terms own) ks) -> match variants name owners (Scope all locals) (Variables next terms own) cs (Variants s setEmpty Nil owners) with
       | Err e -> Err e
-      | Ok (Variants t seen vs updated) -> match mapGet names name with
+      | Ok (Variants t seen vs updated) -> match unsaid marks at name ps t locals with
+       | Some why -> Err why
+       | None -> match mapGet names name with
         | None -> Err (Refusal at ("unknown type " ++ name))
         | Some k -> match familyKind t ks Star at name k with
           | Err e -> Err e

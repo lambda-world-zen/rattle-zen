@@ -1,6 +1,6 @@
 export (render, showType, rowLabels, unify)
 import syntax.token (At(..), Refusal(..))
-import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve)
+import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve, sized, simplest)
 
 rowLabels : TypeTerm -> Set Text
 rowLabels row = match row with
@@ -31,6 +31,7 @@ render t top = match t with
   | Con name -> name
   | Rigid _ name -> name
   | Apply (Apply (Apply (Con "->") row) a) b -> wrapType top (render a (if isArrow a then False else True) ++ " " ++ arrowText row ++ " " ++ render b True)
+  | Apply (Apply (Con "+") a) b -> wrapType top (render a True ++ " + " ++ render b True)
   | Apply f a -> wrapType top (render f True ++ " " ++ render a False)
 
 showType : Solution -> TypeTerm -> Text
@@ -43,7 +44,7 @@ metaHead t = match t with
   | _ -> False
 
 mismatch : TypeTerm -> TypeTerm -> Text
-mismatch a b = "expected " ++ render a True ++ ", found " ++ render b True
+mismatch a b = if (if sized a then True else sized b) then "expected size " ++ render (simplest a) True ++ ", found size " ++ render (simplest b) True else "expected " ++ render a True ++ ", found " ++ render b True
 
 badApp : TypeTerm -> TypeTerm -> Text
 badApp app other = if metaHead app then "expected a value inside a type constructor (such as Option Nat), found " ++ render other True else mismatch app other
@@ -83,7 +84,12 @@ explain bound left right =
       | None -> Err ("a type would contain itself: " ++ render a True ++ " and " ++ render b True)
     | _ -> match b with
       | Meta _ -> explain bound b a
-      | _ -> if isArrow a then explainFun bound a b else explainOther bound a b
+      | _ -> if (if sized a then True else sized b) then explainSizes bound a b else if isArrow a then explainFun bound a b else explainOther bound a b
+
+explainSizes : Solution -> TypeTerm -> TypeTerm -> Result Text Solution
+explainSizes bound a b = match solve bound a b with
+  | Some next -> Ok next
+  | None -> Err (mismatch (resolve bound a) (resolve bound b))
 
 explainOther : Solution -> TypeTerm -> TypeTerm -> Result Text Solution
 explainOther bound a b = match a with
