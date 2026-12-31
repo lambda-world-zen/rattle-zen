@@ -31,6 +31,12 @@ preference name = match split "/" name with
 -- reference-counted operations even when its key is a plain number.
 operation : Text -> Use
 operation name = match name with
+  | "setEmpty/u" -> Starts "hsetEmpty/u"
+  | "setHas Nat/u" -> ReadsKey "hsetHas Nat/u"
+  | "setPut Nat/u" -> Changes "hsetPut Nat/u"
+  | "setCut Nat/u" -> Changes "hsetCut Nat/u"
+  | "setLength/u" -> Counts "hsetLength/u"
+  | "setKeys/u" -> Walks
   | "mapEmpty/uu" -> Starts "hashEmpty/uu"
   | "mapEmpty/ub" -> Starts "hashEmpty/ub"
   | "mapGet Nat/uu" -> ReadsKey "hashGet Nat/uu"
@@ -54,8 +60,8 @@ storage need escapes walks reads writes = if escapes then Tree "a use needs the 
   | Writes -> Hashed "frequent changes requested"
   | Infer -> if reads then Hashed "numeric lookups without ordered walks" else if writes then Hashed "numeric changes without ordered walks" else Tree "no numeric access found"
 
--- A root is a local mapEmpty. A change shares that root even when both
--- versions stay live. A map passed outside the routine keeps its ABI.
+-- A root is a local empty map or set. A change shares that root even when both
+-- versions stay live. A collection passed outside the routine keeps its ABI.
 data Uses = Uses (Map Nat (Both Nat Nat)) (Map Nat Storage) (Map Nat (Both Need Text))
 
 mark : Uses -> Nat -> Use -> Uses
@@ -97,10 +103,10 @@ observe s step u = match step with
           let start = mapPut roots s (Both s 0) in
           let noted = mapPut hints s (Both need plain) in
           match plain with
-            | "setEmpty/u" | "setEmpty/b" -> Uses roots (mapPut plans s (Tree "the set uses its standard ordering")) noted
+            | "setEmpty/b" -> Uses roots (mapPut plans s (Tree "the set uses its standard ordering")) noted
             | "mapEmpty/bu" | "mapEmpty/bb" -> Uses roots (mapPut plans s (Tree "keys need their original ordering")) noted
-            | "mapEmpty/uu" | "mapEmpty/ub" -> (match need with
-              | Infer -> Uses start plans hints
+            | "mapEmpty/uu" | "mapEmpty/ub" | "setEmpty/u" -> (match need with
+              | Infer -> Uses start plans (if plain == "setEmpty/u" then noted else hints)
               | _ -> Uses start (mapPut plans s (storage need False False False False)) noted)
             | _ -> u)))
     | Cons (Slot x) rest -> (
@@ -108,7 +114,7 @@ observe s step u = match step with
       let others = foldl escape u rest in
       let seen = match use with | Counts _ -> others | _ -> mark others x use in
       match use with
-        | Changes _ -> alias seen s x (match name with | "mapPut Nat/uu" | "mapPut Nat/ub" -> 1 | _ -> 0)
+        | Changes _ -> alias seen s x (match name with | "mapPut Nat/uu" | "mapPut Nat/ub" | "setPut Nat/u" -> 1 | _ -> 0)
         | _ -> seen)
     | _ -> foldl escape u args)
   | Enter a args -> foldl escape (escape u a) args
@@ -206,6 +212,7 @@ chooseAll routines keys i lines = match arrayAt keys i with
               | None -> Tree "fewer than 24 successive puts"
               | Some False -> Hashed "at least 16 lookups on one version"
               | Some True -> (match mapGet hints root with
+                | Some (Both Infer _) -> plan
                 | Some (Both need _) -> storage need False False False False
                 | None -> plan)))) mapEmpty candidates in
           let more = foldEntries (\out root plan -> (
