@@ -1,11 +1,12 @@
 -- Private, word-sized worker ABI. A thread and a slot each occupy one
 -- aligned cell. A parker holds a binary pending flag and a semaphore.
-export (workerRoutines, actionRoutines)
+export (workerRoutines, actionRoutines, countedRoutines)
 import syntax.tree (List(..))
 import arm64.atomics (atomicRoutines)
-import arm64.frame (Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
+import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Offset(..), Shift(..), Condition(..), Transfer(..), Size(..), Mode(..))
 import macho.pack (Named(..))
+import macho.objects.macho (Words(..), Relocs(..))
 
 move : Nat -> Nat -> Machine -> Machine
 move dst src code = emit (Shifted Add (X dst) XZR (X src) Lsl 0) code
@@ -135,3 +136,269 @@ actionRoutines = match frame 3 2 with
   | Ok f -> match bindings f with
     | Err why -> Err why
     | Ok workers -> build f (Cons "_ioWord" (Cons "_applyAction" (Cons "_sayAction" Nil))) workers
+
+-- The counted form (tools/gaucho-io-memory/io.c's scheduler half, routine for routine): the scheduler of a program
+-- that gives memory back. An operation borrows what it is given and answers with a count of its own. Objects come
+-- from _gh_new, are held by _gh_keep and let go by _gh_drop; count and mask live in the 16 bytes before an object.
+-- Arguments arrive in x19 to x22, x23 and x24 are spare, x9 to x12 scratch between calls.
+
+ld : Nat -> Nat -> Nat -> Machine -> Machine
+ld dst base off code = emit (Memory Load Full (X dst) (X base) Plain (Plus off)) code
+
+st : Nat -> Nat -> Nat -> Machine -> Machine
+st src base off code = emit (Memory Store Full (X src) (X base) Plain (Plus off)) code
+
+addi : Nat -> Nat -> Nat -> Machine -> Machine
+addi dst src n code = emit (Immediate Add (X dst) (X src) n 0) code
+
+subi : Nat -> Nat -> Nat -> Machine -> Machine
+subi dst src n code = emit (Immediate Sub (X dst) (X src) n 0) code
+
+minus : Nat -> Nat -> Nat -> Machine -> Machine
+minus dst a b code = emit (Shifted Subs (X dst) (X a) (X b) Lsl 0) code
+
+left : Nat -> Nat -> Nat -> Machine -> Machine
+left dst src n code = emit (Shifted Add (X dst) XZR (X src) Lsl n) code
+
+right : Nat -> Nat -> Nat -> Machine -> Machine
+right dst src n code = emit (Shifted Add (X dst) XZR (X src) Lsr n) code
+
+-- dmb ishld / ret: what a holder who finds itself alone needs before it reads on.
+fence : Named
+fence = Named "_raw_fence" (Encoded (Word 3573758399 (Word 3596551104 WEnd)) REnd)
+
+-- A constructor without fields and with tag 0, as a literal: count 0, no mask, tag 0. Read, never written.
+nothing : Named
+nothing = Named "_raw_nothing" (Encoded (Word 0 (Word 0 (Word 0 (Word 0 (Word 0 (Word 0 WEnd)))))) REnd)
+
+nothingIn : Nat -> Machine -> Machine
+nothingIn r code = addi r r 16 (Address (X r) "_raw_nothing" code)
+
+-- The object in x<r> is looked at: one given back already stops the program, and the only holder fences.
+-- A literal's count is 0 and stands at a multiple of 4, so the load is a plain one.
+seen : Nat -> Machine -> Machine
+seen r code =
+  let count = ld 9 9 0 (subi 9 r 16 code)
+  let dead = minus 10 9 10 (literal (X 10) 15987178197214944733 count)
+  let stopped = invoke "_abort" (emit (Cbnz (X 10) (Plus 8)) dead)
+  let one = minus 10 9 10 (literal (X 10) 1 stopped)
+  invoke "_raw_fence" (emit (Cbnz (X 10) (Plus 8)) one)
+
+-- The lock word at x<b> + off is taken, yielding while another has it. Label k.
+grab : Nat -> Nat -> Nat -> Machine -> Machine
+grab b off k code =
+  let tried = invoke "_atomCas" (literal (X 2) 1 (zero 1 (addi 0 b off (Mark k code))))
+  Go k (invoke "_sched_yield" (emit (Cbnz (X 0) (Plus 12)) tried))
+
+give : Nat -> Nat -> Machine -> Machine
+give b off code = invoke "_atomStore" (zero 1 (addi 0 b off code))
+
+-- x<out> = what the Return object in x<r> holds, with a count of its own when its mask says it is boxed. Label k.
+taken : Nat -> Nat -> Nat -> Machine -> Machine
+taken r out k code =
+  let value = ld out r 8 (seen r code)
+  let held = right 9 9 63 (left 9 9 54 (ld 9 9 0 (subi 9 r 8 value)))
+  Mark k (invoke "_gh_keep" (move 0 out (IfZero (X 9) k held)))
+
+-- x0 = a new two-word object: tag, the word in x<x>, masked by x<mask> (2 when that word is boxed).
+madeOf : Nat -> Nat -> Nat -> Machine -> Machine
+madeOf tag x mask code =
+  let fresh = invoke "_gh_new" (literal (X 0) 16 code)
+  invoke "_gh_mask" (move 1 mask (st x 0 8 (st 9 0 0 (literal (X 9) tag fresh))))
+
+-- A cell of two words: what it holds, kept, and a lock. Slots and gates.
+holder : Machine -> Machine
+holder code =
+  let fresh = move 21 0 (invoke "_gh_new" (literal (X 0) 16 code))
+  let kept = st 0 21 0 (invoke "_gh_keep" (move 0 19 fresh))
+  invoke "_gh_mask" (literal (X 1) 1 (move 0 21 (st 9 21 8 (zero 9 kept))))
+
+slotGet : Machine -> Machine
+slotGet code =
+  let held = invoke "_gh_keep" (move 0 21 (ld 21 19 0 (grab 19 8 1 (seen 19 code))))
+  move 0 21 (give 19 8 held)
+
+slotSwap : Machine -> Machine
+slotSwap code =
+  let locked = grab 19 8 1 (seen 19 (invoke "_gh_keep" (move 0 20 code)))
+  move 0 21 (give 19 8 (st 20 19 0 (ld 21 19 0 locked)))
+
+lockTake : Machine -> Machine
+lockTake code = zero 0 (grab 19 0 1 (seen 19 code))
+
+threadStart : Machine -> Machine
+threadStart code =
+  let handle = move 21 0 (invoke "_gh_new" (literal (X 0) 8 code))
+  let kept = move 3 0 (invoke "_gh_keep" (move 0 19 handle))
+  let made = success (invoke "_pthread_create" (move 0 21 (zero 1 (Address (X 2) "_raw_entry" kept))))
+  move 0 21 made
+
+threadWait : Machine -> Machine
+threadWait code =
+  let handle = invoke "_raw_cellSwap" (zero 1 (move 0 19 code))
+  let joined = success (invoke "_pthread_join" (zero 1 (IfZero (X 0) 1 handle)))
+  zero 0 (Mark 1 joined)
+
+parkerNew : Machine -> Machine
+parkerNew code =
+  let fresh = st 9 19 0 (zero 9 (move 19 0 (invoke "_gh_new" (literal (X 0) 17 code))))
+  let sem = st 0 19 8 (checked (invoke "_dispatch_semaphore_create" (zero 0 fresh)))
+  move 0 19 (st 9 10 0 (subi 10 19 8 (literal (X 9) 252 sem)))
+
+applyAction : Machine -> Machine
+applyAction code =
+  let value = taken 20 21 1 code
+  invoke "_appApply" (move 1 21 (invoke "_gh_keep" (move 0 19 value)))
+
+-- boxed, the function, the two answers.
+pairAction : Machine -> Machine
+pairAction code =
+  let first = move 23 0 (invoke "_raw_applyAction" (move 1 21 (move 0 20 code)))
+  let both = move 23 0 (invoke "_appApply" (move 1 24 (move 0 23 (taken 22 24 1 first))))
+  let mask = emit (Csel (X 24) (X 9) XZR (Cond 1)) (emit (Shifted Subs XZR (X 19) XZR Lsl 0) (literal (X 9) 2 both))
+  madeOf 0 23 24 mask
+
+answered : Machine -> Machine
+answered code =
+  let some = ld 20 19 8 (IfZero (X 9) 1 (ld 9 19 0 (seen 19 code)))
+  let value = taken 20 21 2 some
+  let mask = left 22 9 1 (right 9 9 63 (left 9 9 54 (ld 9 9 0 (subi 9 20 8 value))))
+  let none = Mark 1 (Go 3 (madeOf 1 21 22 mask))
+  Mark 3 (st 9 0 0 (zero 9 (invoke "_gh_new" (literal (X 0) 8 none))))
+
+settled : Machine -> Machine
+settled code = madeOf 0 21 22 (literal (X 22) 2 (move 21 0 (invoke "_raw_answered" (move 0 19 code))))
+
+childAction : Machine -> Machine
+childAction code = madeOf 0 21 22 (literal (X 22) 2 (move 21 0 (invoke "_gh_keep" (move 0 19 code))))
+
+-- x19 the object, x20 whether to pin. The count of a pinned object waits in the top 24 bits of its second word.
+pinWalk : Machine -> Machine
+pinWalk code =
+  let read = ld 21 10 0 (subi 10 19 8 (ld 9 9 0 (subi 9 19 16 (seen 19 code))))
+  let on = IfZero (X 9) 9 (IfZero (X 20) 1 read)
+  let saved = st 11 10 0 (emit (Shifted Add (X 11) (X 21) (X 11) Lsl 0) (left 11 9 40 on))
+  let cleared = Go 2 (invoke "_atomStore" (zero 1 (subi 0 19 16 saved)))
+  let off = Go 9 (emit (Cbz (X 9) (Plus 8)) (Mark 1 cleared))
+  let was = IfZero (X 11) 9 (right 11 21 40 off)
+  let plain = st 12 10 0 (right 12 12 24 (left 12 21 24 was))
+  let back = invoke "_atomStore" (move 1 11 (subi 0 19 16 plain))
+  let low = right 21 21 24 (left 21 21 24 (Mark 2 back))
+  let many = IfZero (X 9) 3 (left 9 21 63 low)
+  let each = Mark 4 (zero 22 (ld 23 19 0 many))
+  let more = Go 9 (emit (BranchIf (Cond 3) (Plus 8)) (minus 9 22 23 each))
+  let item = ld 0 10 0 (emit (Shifted Add (X 10) (X 19) (X 9) Lsl 3) (addi 9 22 2 more))
+  let next = Go 4 (addi 22 22 1 (invoke "_raw_pinWalk" (move 1 20 item)))
+  let fields = Mark 5 (zero 22 (right 23 21 8 (Mark 3 next)))
+  let boxed = IfZero (X 9) 6 (left 9 23 63 (IfZero (X 23) 9 fields))
+  let field = invoke "_raw_pinWalk" (move 1 20 (ld 0 10 0 (emit (Shifted Add (X 10) (X 19) (X 22) Lsl 3) boxed)))
+  zero 0 (Mark 9 (Go 5 (right 23 23 1 (addi 22 22 1 (Mark 6 field)))))
+
+gatePoke : Machine -> Machine
+gatePoke code =
+  let first = invoke "_atomLoad" (move 0 19 (nothingIn 23 (seen 19 code)))
+  let locked = zero 22 (ld 21 19 0 (grab 19 8 7 (IfZero (X 9) 9 (minus 9 0 23 first))))
+  let said = invoke "_gh_apply" (zero 1 (invoke "_gh_keep" (move 0 21 (IfZero (X 9) 2 (minus 9 21 23 locked)))))
+  let spent = move 22 21 (invoke "_atomStore" (move 1 23 (move 0 19 (IfZero (X 0) 2 said))))
+  let open = IfZero (X 22) 9 (give 19 8 (Mark 2 spent))
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 22 open)))
+
+-- A ticket: 0 its answer, 1 its watchers, 2 the gate of its suspension, 3 the winner's cell, 4 its side, 5 asked to
+-- stop, 6 a lock. Its answer is written once, so it is read without the lock.
+ticketNew : Machine -> Machine
+ticketNew code =
+  let fresh = nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 56 code)))
+  let empty = st 9 21 16 (st 9 21 8 (st 9 21 0 fresh))
+  let won = st 20 21 32 (st 0 21 24 (invoke "_gh_keep" (move 0 19 empty)))
+  invoke "_gh_mask" (literal (X 1) 15 (move 0 21 (st 9 21 48 (st 9 21 40 (zero 9 won)))))
+
+ticketSettle : Machine -> Machine
+ticketSettle code =
+  let won = invoke "_atomCas" (ld 2 19 32 (zero 1 (move 0 21 (seen 21 (ld 21 19 24 code)))))
+  invoke "_atomStore" (move 0 19 (move 1 0 (invoke "_gh_keep" (move 0 20 won))))
+
+ticketPark : Machine -> Machine
+ticketPark code =
+  let locked = grab 19 48 1 (invoke "_gh_keep" (move 0 20 code))
+  let swapped = give 19 48 (st 20 19 16 (ld 21 19 16 locked))
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 (IfZero (X 9) 9 (minus 9 21 9 (nothingIn 9 swapped))))))
+
+ticketStop : Machine -> Machine
+ticketStop code =
+  let asked = invoke "_atomStore" (literal (X 1) 1 (addi 0 19 40 (seen 19 code)))
+  let gate = give 19 48 (move 21 0 (invoke "_gh_keep" (ld 0 19 16 (grab 19 48 1 asked))))
+  let poked = invoke "_raw_gatePoke" (move 0 21 (IfZero (X 9) 9 (minus 9 21 9 (nothingIn 9 gate))))
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 poked)))
+
+counted : Text -> Machine -> Machine
+counted name code = match name with
+  | "_raw_cellSwap" -> swap code
+  | "_raw_entry" -> zero 0 (invoke "_gh_rest" (invoke "_gh_apply" (zero 1 (move 0 19 code))))
+  | "_raw_pinWalk" -> pinWalk code
+  | "_raw_atomNew" -> st 19 0 0 (invoke "_gh_new" (literal (X 0) 8 code))
+  | "_raw_atomLoad" -> invoke "_atomLoad" (move 0 19 (seen 19 code))
+  | "_raw_atomStore" -> invoke "_atomStore" (move 1 20 (move 0 19 (seen 19 code)))
+  | "_raw_atomCas" -> invoke "_atomCas" (move 2 21 (move 1 20 (move 0 19 (seen 19 code))))
+  | "_raw_atomAdd" -> invoke "_atomAdd" (move 1 20 (move 0 19 (seen 19 code)))
+  | "_raw_atomSub" -> invoke "_atomSub" (move 1 20 (move 0 19 code))
+  | "_raw_lockNew" -> st 9 0 0 (zero 9 (invoke "_gh_new" (literal (X 0) 8 code)))
+  | "_raw_lockTry" -> invoke "_atomCas" (literal (X 2) 1 (zero 1 (move 0 19 (seen 19 code))))
+  | "_raw_lockTake" -> lockTake code
+  | "_raw_lockGive" -> invoke "_atomStore" (zero 1 (move 0 19 (seen 19 code)))
+  | "_raw_slotNew" -> holder code
+  | "_raw_slotGet" -> slotGet code
+  | "_raw_slotSwap" -> slotSwap code
+  | "_raw_slotSet" -> zero 0 (invoke "_gh_drop" (invoke "_raw_slotSwap" (move 1 20 (move 0 19 code))))
+  | "_raw_threadStart" -> threadStart code
+  | "_raw_threadWait" -> threadWait code
+  | "_raw_threadYield" -> zero 0 (invoke "_sched_yield" code)
+  | "_raw_clockNs" -> clock code
+  | "_raw_parkerNew" -> parkerNew code
+  | "_raw_parkerWake" -> wake (seen 19 code)
+  | "_raw_parkerWait" -> park code
+  | "_raw_sayAction" -> zero 0 (invoke "_gtext_say" (move 0 19 code))
+  | "_raw_applyAction" -> applyAction code
+  | "_raw_pairAction" -> pairAction code
+  | "_raw_answered" -> answered code
+  | "_raw_settled" -> settled code
+  | "_raw_childAction" -> childAction code
+  | "_raw_pin" -> zero 0 (invoke "_raw_pinWalk" (literal (X 1) 1 (move 0 19 code)))
+  | "_raw_unpin" -> zero 0 (invoke "_raw_pinWalk" (zero 1 (move 0 19 code)))
+  | "_raw_gateNew" -> holder code
+  | "_raw_gatePoke" -> gatePoke code
+  | "_raw_ticketNew" -> ticketNew code
+  | "_raw_ticketTake" -> zero 0 (grab 19 48 1 (seen 19 code))
+  | "_raw_ticketGive" -> give 19 48 code
+  | "_raw_ticketAnswer" -> invoke "_gh_keep" (invoke "_atomLoad" (move 0 19 (seen 19 code)))
+  | "_raw_ticketSettle" -> ticketSettle code
+  | "_raw_ticketWatchers" -> invoke "_gh_keep" (ld 0 19 8 code)
+  | "_raw_ticketWatched" -> move 0 21 (st 0 19 8 (invoke "_gh_keep" (move 0 20 (ld 21 19 8 code))))
+  | "_raw_ticketPark" -> ticketPark code
+  | "_raw_ticketStop" -> ticketStop code
+  | "_raw_ticketStopped" -> invoke "_atomLoad" (addi 0 19 40 code)
+  | _ -> Invalid "unknown counted operation"
+
+countedNames : List Text
+countedNames =
+  let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" Nil)))))))))
+  let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
+  let actions = Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" gates)))))
+  let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
+  let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
+  let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotSet" threads)))
+  let locks = Cons "_raw_lockNew" (Cons "_raw_lockTry" (Cons "_raw_lockTake" (Cons "_raw_lockGive" slots)))
+  let atoms = Cons "_raw_atomNew" (Cons "_raw_atomLoad" (Cons "_raw_atomStore" (Cons "_raw_atomCas" (Cons "_raw_atomAdd" (Cons "_raw_atomSub" locks)))))
+  Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" atoms))
+
+countedBuild : Frame -> List Text -> List Named -> Result Text (List Named)
+countedBuild f names out = match names with
+  | Nil -> Ok out
+  | Cons name rest -> match finish (leave f (counted name (enter f 4))) with
+    | Err e -> Err e
+    | Ok routine -> countedBuild f rest (Cons (Named name routine) out)
+
+-- Every operation of the counted scheduler, with the atomics, the fence and the empty constructor they lean on.
+countedRoutines : Result Text (List Named)
+countedRoutines = match frame 6 4 with
+  | Err e -> Err e
+  | Ok f -> countedBuild f countedNames (Cons fence (Cons nothing atomicRoutines))
