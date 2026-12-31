@@ -1,0 +1,271 @@
+-- JSON as the editor protocol sends it, read and written in Gaucho. A message body (gaucho/editor/wire.gh gives the
+-- bytes) becomes a Json value; replies are written back as text.
+--
+-- A list holds its items as two more constructors of Json (JItem value rest, ending in JEnd), and an object its
+-- fields the same way (JField key value rest), since a type inside its own list does not build with the frozen seed.
+-- Numbers are kept as their text; natOf and i64Of read them when a whole number is wanted.
+export (Json(..), Got(..), readJson, parseText, field, textOf, natOf, i64Of, isNull, items, written, quoted)
+import syntax.chars (code, piece, isDigit)
+
+data Json = JNull | JTrue | JFalse | JNum Text | JStr Text | JArr Json | JObj Json | JEnd | JItem Json Json | JField Text Json Json
+
+-- A value and the byte after it.
+data Got = Got Json Nat
+
+-- The whole text as one value, nothing but white space after it.
+parseText : Text -> Result Text Json
+parseText t = readJson (textBytes t)
+
+readJson : Bytes -> Result Text Json
+readJson b = let n = bytesLength b in match value b n (blank b n 0) 0 with
+  | Err e -> Err e
+  | Ok (Got v i) -> if blank b n i == n then Ok v else Err ("json: something after the value at byte " ++ showNat (blank b n i))
+
+blank : Bytes -> Nat -> Nat -> Nat
+blank b n i = (
+  if i < n then (let c = code b i in if c == 32 then blank b n (i + 1) else if c == 10 then blank b n (i + 1) else if c == 13 then blank b n (i + 1) else if c == 9 then blank b n (i + 1) else i)
+  else i)
+
+-- Nesting deeper than this is refused rather than followed.
+deepest : Nat
+deepest = 64
+
+value : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+value b n i depth = (
+  if n == i then Err "json: the text ends where a value should be"
+  else if deepest < depth then Err "json: nested too deep"
+  else let c = code b i in
+  if c == 123 then object b n (blank b n (i + 1)) depth
+  else if c == 91 then array b n (blank b n (i + 1)) depth
+  else if c == 34 then (match str b n (i + 1) (i + 1) "" with
+    | Err e -> Err e
+    | Ok (Got s j) -> Ok (Got s j))
+  else if c == 116 then word b n i "true" JTrue
+  else if c == 102 then word b n i "false" JFalse
+  else if c == 110 then word b n i "null" JNull
+  else if c == 45 then number b n i
+  else if isDigit c then number b n i
+  else Err ("json: unexpected byte at " ++ showNat i))
+
+word : Bytes -> Nat -> Nat -> Text -> Json -> Result Text Got
+word b n i w v = let k = bytesLength (textBytes w) in (
+  if piece b i (i + k) == w then Ok (Got v (i + k)) else Err ("json: unknown word at byte " ++ showNat i))
+
+number : Bytes -> Nat -> Nat -> Result Text Got
+number b n i = let e = numberEnd b n (i + 1) in (
+  if e == i + 1 then (if code b i == 45 then Err ("json: a lone minus at byte " ++ showNat i) else Ok (Got (JNum (piece b i e)) e))
+  else Ok (Got (JNum (piece b i e)) e))
+
+numberEnd : Bytes -> Nat -> Nat -> Nat
+numberEnd b n i = (
+  if i < n then (let c = code b i in if isDigit c then numberEnd b n (i + 1) else if c == 46 then numberEnd b n (i + 1) else if c == 101 then numberEnd b n (i + 1) else if c == 69 then numberEnd b n (i + 1) else if c == 43 then numberEnd b n (i + 1) else if c == 45 then numberEnd b n (i + 1) else i)
+  else i)
+
+-- A string from the byte after its opening quote; from is where the plain run began, out what came before it.
+str : Bytes -> Nat -> Nat -> Nat -> Text -> Result Text Got
+str b n from i out = (
+  if n == i then Err "json: a string is not closed"
+  else let c = code b i in
+  if c == 34 then Ok (Got (JStr (out ++ piece b from i)) (i + 1))
+  else if c == 92 then escaped b n i (out ++ piece b from i)
+  else if c < 32 then Err ("json: a control character inside a string at byte " ++ showNat i)
+  else str b n from (i + 1) out)
+
+escaped : Bytes -> Nat -> Nat -> Text -> Result Text Got
+escaped b n i out = match code b (i + 1) with
+  | 34 -> str b n (i + 2) (i + 2) (out ++ "\"")
+  | 92 -> str b n (i + 2) (i + 2) (out ++ "\\")
+  | 47 -> str b n (i + 2) (i + 2) (out ++ "/")
+  | 98 -> str b n (i + 2) (i + 2) (out ++ utf8 8)
+  | 102 -> str b n (i + 2) (i + 2) (out ++ utf8 12)
+  | 110 -> str b n (i + 2) (i + 2) (out ++ "\n")
+  | 114 -> str b n (i + 2) (i + 2) (out ++ utf8 13)
+  | 116 -> str b n (i + 2) (i + 2) (out ++ "\t")
+  | 117 -> unit b n i out
+  | _ -> Err ("json: an unknown escape at byte " ++ showNat i)
+
+-- \uXXXX, and a pair of them for a character beyond the first plane.
+unit : Bytes -> Nat -> Nat -> Text -> Result Text Got
+unit b n i out = match hex4 b n (i + 2) with
+  | None -> Err ("json: a bad \\u escape at byte " ++ showNat i)
+  | Some u -> (
+    if u < 55296 then str b n (i + 6) (i + 6) (out ++ utf8 u)
+    else if 57343 < u then str b n (i + 6) (i + 6) (out ++ utf8 u)
+    else if 56319 < u then Err ("json: a lone low surrogate at byte " ++ showNat i)
+    else if code b (i + 6) == 92 then (if code b (i + 7) == 117 then (match hex4 b n (i + 8) with
+      | None -> Err ("json: a bad \\u escape at byte " ++ showNat (i + 6))
+      | Some lo -> if lo < 56320 then Err ("json: a high surrogate without its pair at byte " ++ showNat i) else if 57343 < lo then Err ("json: a high surrogate without its pair at byte " ++ showNat i)
+        else str b n (i + 12) (i + 12) (out ++ utf8 (65536 + (u - 55296) * 1024 + (lo - 56320))))
+      else Err ("json: a high surrogate without its pair at byte " ++ showNat i))
+    else Err ("json: a high surrogate without its pair at byte " ++ showNat i))
+
+hex4 : Bytes -> Nat -> Nat -> Option Nat
+hex4 b n i = if n < i + 4 then None else match hexDigit (code b i) with
+  | None -> None
+  | Some a -> match hexDigit (code b (i + 1)) with
+    | None -> None
+    | Some c -> match hexDigit (code b (i + 2)) with
+      | None -> None
+      | Some d -> match hexDigit (code b (i + 3)) with
+        | None -> None
+        | Some e -> Some (((a * 16 + c) * 16 + d) * 16 + e)
+
+hexDigit : Nat -> Option Nat
+hexDigit c = (
+  if isDigit c then Some (c - 48)
+  else if 96 < c then (if c < 103 then Some (c - 87) else None)
+  else if 64 < c then (if c < 71 then Some (c - 55) else None)
+  else None)
+
+shr : Nat -> Nat -> Nat
+shr x k = match u64FromNat x with
+  | Err e -> 0
+  | Ok w -> match u64ShiftRight w k with
+    | Err e -> 0
+    | Ok v -> match u64ToNat v with
+      | Ok m -> m
+      | Err e -> 0
+
+low6 : Nat -> Nat
+low6 x = x - shr x 6 * 64
+
+byte : Nat -> Bytes
+byte x = match u8FromNat x with
+  | Ok u -> bytesOne u
+  | Err e -> textBytes ""
+
+-- The text of one character given its code point.
+utf8 : Nat -> Text
+utf8 cp = match textFromBytes (utf8Bytes cp) with
+  | Ok t -> t
+  | Err e -> ""
+
+utf8Bytes : Nat -> Bytes
+utf8Bytes cp = (
+  if cp < 128 then byte cp
+  else if cp < 2048 then bytesConcat (byte (192 + shr cp 6)) (byte (128 + low6 cp))
+  else if cp < 65536 then bytesConcat (byte (224 + shr cp 12)) (bytesConcat (byte (128 + low6 (shr cp 6))) (byte (128 + low6 cp)))
+  else bytesConcat (byte (240 + shr cp 18)) (bytesConcat (byte (128 + low6 (shr cp 12))) (bytesConcat (byte (128 + low6 (shr cp 6))) (byte (128 + low6 cp)))))
+
+array : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+array b n i depth = if code b i == 93 then Ok (Got (JArr JEnd) (i + 1)) else match elements b n i depth with
+  | Err e -> Err e
+  | Ok (Got list j) -> Ok (Got (JArr list) j)
+
+elements : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+elements b n i depth = match value b n i (depth + 1) with
+  | Err e -> Err e
+  | Ok (Got v j) -> let k = blank b n j in (
+    if code b k == 44 then (match elements b n (blank b n (k + 1)) depth with
+      | Err e -> Err e
+      | Ok (Got rest m) -> Ok (Got (JItem v rest) m))
+    else if code b k == 93 then Ok (Got (JItem v JEnd) (k + 1))
+    else Err ("json: expected , or ] at byte " ++ showNat k))
+
+object : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+object b n i depth = if code b i == 125 then Ok (Got (JObj JEnd) (i + 1)) else match fields b n i depth with
+  | Err e -> Err e
+  | Ok (Got list j) -> Ok (Got (JObj list) j)
+
+fields : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+fields b n i depth = (
+  if code b i == 34 then (match str b n (i + 1) (i + 1) "" with
+    | Err e -> Err e
+    | Ok (Got k j) -> let c = blank b n j in (
+      if code b c == 58 then (match value b n (blank b n (c + 1)) (depth + 1) with
+        | Err e -> Err e
+        | Ok (Got v m) -> let s = blank b n m in (
+          if code b s == 44 then (match fields b n (blank b n (s + 1)) depth with
+            | Err e -> Err e
+            | Ok (Got rest r) -> Ok (Got (JField (textOf k) v rest) r))
+          else if code b s == 125 then Ok (Got (JField (textOf k) v JEnd) (s + 1))
+          else Err ("json: expected , or } at byte " ++ showNat s)))
+      else Err ("json: expected : at byte " ++ showNat c)))
+  else Err ("json: expected a key at byte " ++ showNat i))
+
+-- ---------------------------------------------------------------- reading values
+
+-- The value of a key of an object; the first such key wins.
+field : Json -> Text -> Option Json
+field j key = match j with
+  | JObj list -> look list key
+  | _ -> None
+
+look : Json -> Text -> Option Json
+look list key = match list with
+  | JField k v rest -> if k == key then Some v else look rest key
+  | _ -> None
+
+textOf : Json -> Text
+textOf j = match j with
+  | JStr s -> s
+  | _ -> ""
+
+isNull : Json -> Bool
+isNull j = match j with
+  | JNull -> True
+  | _ -> False
+
+-- A whole number at least 0, as JSON writes it.
+natOf : Json -> Option Nat
+natOf j = match j with
+  | JNum t -> let b = textBytes t in (if bytesLength b == 0 then None else digits b (bytesLength b) 0 0)
+  | _ -> None
+
+digits : Bytes -> Nat -> Nat -> Nat -> Option Nat
+digits b n i acc = if i == n then Some acc else (let c = code b i in if isDigit c then digits b n (i + 1) (acc * 10 + (c - 48)) else None)
+
+i64Of : Json -> Option I64
+i64Of j = match natOf j with
+  | None -> None
+  | Some k -> match i64FromNat k with
+    | Ok v -> Some v
+    | Err e -> None
+
+-- The items of a list, first first.
+items : Json -> Json
+items j = match j with
+  | JArr list -> list
+  | _ -> JEnd
+
+-- ---------------------------------------------------------------- writing
+
+written : Json -> Text
+written j = match j with
+  | JNull -> "null"
+  | JTrue -> "true"
+  | JFalse -> "false"
+  | JNum t -> t
+  | JStr s -> quoted s
+  | JArr list -> "[" ++ writtenItems list "" ++ "]"
+  | JObj list -> "{" ++ writtenFields list "" ++ "}"
+  | _ -> "null"
+
+writtenItems : Json -> Text -> Text
+writtenItems list sep = match list with
+  | JItem v rest -> sep ++ written v ++ writtenItems rest ","
+  | _ -> ""
+
+writtenFields : Json -> Text -> Text
+writtenFields list sep = match list with
+  | JField k v rest -> sep ++ quoted k ++ ":" ++ written v ++ writtenFields rest ","
+  | _ -> ""
+
+-- A text as a JSON string: quote, backslash and control characters escaped.
+quoted : Text -> Text
+quoted t = let b = textBytes t in "\"" ++ outward b (bytesLength b) 0 0 "" ++ "\""
+
+outward : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+outward b n from i out = (
+  if i < n then (let c = code b i in
+    if c == 34 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\\"")
+    else if c == 92 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\\\")
+    else if c == 10 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\n")
+    else if c == 13 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\r")
+    else if c == 9 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\t")
+    else if c < 32 then outward b n (i + 1) (i + 1) (out ++ piece b from i ++ "\\u00" ++ hexChar (shr c 4) ++ hexChar (c - shr c 4 * 16))
+    else outward b n from (i + 1) out)
+  else out ++ piece b from n)
+
+hexChar : Nat -> Text
+hexChar d = if d < 10 then showNat d else utf8 (87 + d)
