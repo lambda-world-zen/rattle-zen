@@ -17,7 +17,7 @@ import core.print (showProgram)
 import core.export (fusedExport)
 import core.fuse (factsOf, optimiseBody)
 
-import arm64.flatten (flatten)
+import arm64.flatten (flatten, flattenProgram)
 import arm64.program (executable)
 import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
@@ -76,7 +76,7 @@ accepted files (Job verb path) (Ready definitions unit linked functions fused) =
   else if verb == "export" then (match fusedExport unit linked (optimiseBody (factsOf unit) linked) with
     | Err why -> refused files ("error: " ++ why)
     | Ok text -> written files "export" (text ++ "\n") said)
-  else if if verb == "object" then True else if verb == "library" then True else verb == "scheduler" then (match flatten unit functions fused with
+  else if if verb == "object" then True else if verb == "library" then True else verb == "scheduler" then (match (if verb == "object" then flattenProgram unit functions fused else flatten unit functions fused) with
     | Err why -> refused files ("error: " ++ why)
     | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executable flat) with
       | Err why -> refused files ("error: " ++ why)

@@ -98,6 +98,8 @@ distanceBase i = figure "0000100002000030000400005000070000900013000170002500033
 distanceMore : Nat -> Nat
 distanceMore i = figure "000000000101020203030404050506060707080809091010111112121313" 2 i
 
+-- The loops hand a failure on by hand: through bind the next round would not be the last thing done, and the stack
+-- would grow with the data.
 unpacked : Bytes -> Nat -> Nat -> Codes -> Buffer -> Result Text Part
 unpacked b at k codes out = match codes with
   | Codes literals distances -> match symbolAt b at k literals with
@@ -147,35 +149,17 @@ fixedCodes u = bothCodes (bytesConcat (bytesConcat (repeated 8 144) (repeated 9 
 
 -- The lengths of the literal codes, then those of the distances.
 bothCodes : Bytes -> Nat -> Result Text Codes
-bothCodes lengths literals = match codeFrom lengths 0 literals with
-  | Err e -> Err e
-  | Ok one -> match codeFrom lengths literals (bytesLength lengths) with
-    | Err e -> Err e
-    | Ok other -> Ok (Codes one other)
+bothCodes lengths literals = liftA2 (\one other -> Codes one other) (codeFrom lengths 0 literals) (codeFrom lengths literals (bytesLength lengths))
 
 data Header = Header Codes Nat Nat
 
 ownCodes : Bytes -> Nat -> Nat -> Result Text Header
-ownCodes b at k = match number b at k 5 with
-  | Err e -> Err e
-  | Ok (Got l at1 k1) -> match number b at1 k1 5 with
-    | Err e -> Err e
-    | Ok (Got d at2 k2) -> match number b at2 k2 4 with
-      | Err e -> Err e
-      | Ok (Got c at3 k3) -> (
-        if 29 < l then Err "bad dynamic block counts"
-        else if 29 < d then Err "bad dynamic block counts"
-        else match small b at3 k3 (c + 4) noBytes with
-          | Err e -> Err e
-          | Ok (Small given at4 k4) -> match codeFrom (inOrder given 0 noBytes) 0 19 with
-            | Err e -> Err e
-            | Ok lengthCode -> match lengthsFrom b at4 k4 lengthCode (l + d + 258) noBytes with
-              | Err e -> Err e
-              | Ok (Small lengths at5 k5) -> (
-                if code lengths 256 == 0 then Err "no end-of-block code"
-                else match bothCodes lengths (l + 257) with
-                  | Err e -> Err e
-                  | Ok codes -> Ok (Header codes at5 k5)))
+ownCodes b at k = bind (number b at k 5) (\(Got l at1 k1) -> bind (number b at1 k1 5) (\(Got d at2 k2) -> bind (number b at2 k2 4) (\(Got c at3 k3) -> (
+  if 29 < l then Err "bad dynamic block counts"
+  else if 29 < d then Err "bad dynamic block counts"
+  else bind (small b at3 k3 (c + 4) noBytes) (\(Small given at4 k4) -> bind (codeFrom (inOrder given 0 noBytes) 0 19) (\lengthCode -> bind (lengthsFrom b at4 k4 lengthCode (l + d + 258) noBytes) (\(Small lengths at5 k5) -> (
+    if code lengths 256 == 0 then Err "no end-of-block code"
+    else map (\codes -> Header codes at5 k5) (bothCodes lengths (l + 257))))))))))
 
 data Small = Small Bytes Nat Nat
 
@@ -225,12 +209,8 @@ blocks b at k out = match number b at k 1 with
 block : Bytes -> Nat -> Nat -> Nat -> Buffer -> Result Text Part
 block b at k form out = match form with
   | 0 -> stored b (ended at k) out
-  | 1 -> (match fixedCodes () with
-    | Err e -> Err e
-    | Ok codes -> unpacked b at k codes out)
-  | 2 -> (match ownCodes b at k with
-    | Err e -> Err e
-    | Ok (Header codes next j) -> unpacked b next j codes out)
+  | 1 -> bind (fixedCodes ()) (\codes -> unpacked b at k codes out)
+  | 2 -> bind (ownCodes b at k) (\(Header codes next j) -> unpacked b next j codes out)
   | _ -> Err "invalid block type"
 
 -- The first byte not begun.
@@ -249,14 +229,12 @@ stored b at out = (
 -- A zlib stream that starts at `at`: its header, the blocks, and the Adler-32 of what they hold.
 unzlib : Bytes -> Nat -> Result Text Bytes
 unzlib b at = (
-  if isStream b at then (match blocks b (at + 2) 0 emptyBuffer with
-    | Err e -> Err e
-    | Ok (Part out next j) -> (
-      let sum = ended next j in
-      let bytes = whole out in
-      if bytesLength b < sum + 4 then Err "zlib checksum missing"
-      else if adler bytes 0 1 0 (code b (sum + 2) * 256 + code b (sum + 3)) (code b sum * 256 + code b (sum + 1)) then Ok bytes
-      else Err "zlib checksum differs"))
+  if isStream b at then bind (blocks b (at + 2) 0 emptyBuffer) (\(Part out next j) -> (
+    let sum = ended next j in
+    let bytes = whole out in
+    if bytesLength b < sum + 4 then Err "zlib checksum missing"
+    else if adler bytes 0 1 0 (code b (sum + 2) * 256 + code b (sum + 3)) (code b sum * 256 + code b (sum + 1)) then Ok bytes
+    else Err "zlib checksum differs"))
   else Err "not a zlib stream")
 
 isStream : Bytes -> Nat -> Bool

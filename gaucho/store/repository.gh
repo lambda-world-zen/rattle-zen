@@ -10,6 +10,9 @@ import store.text (Halves(..), halves)
 import syntax.chars (code, piece, isDigit)
 import syntax.tree (List(..))
 
+-- A function that reads files hands a failure on by hand: what bind runs next may not hold the grant. Only its last
+-- steps, which read nothing more, go through bind and map. So do no loops: see store.inflate.
+
 -- Where its objects are, the folders there, and its packs.
 data Repository = Repository Text (Set Text) (List Pack)
 
@@ -43,9 +46,7 @@ openAt files objects = let folders = (match listFolder files Source objects with
     | Err e -> setEmpty
     | Ok entries -> namesOf entries setEmpty) in match listFolder files Source (objects ++ "/pack") with
   | Err e -> Ok (Repository objects folders Nil)
-  | Ok entries -> match packsOf files (objects ++ "/pack/") (setKeys (stems entries setEmpty)) 0 with
-    | Err e -> Err e
-    | Ok packs -> Ok (Repository objects folders packs)
+  | Ok entries -> map (\packs -> Repository objects folders packs) (packsOf files (objects ++ "/pack/") (setKeys (stems entries setEmpty)) 0)
 
 namesOf : Entries -> Set Text -> Set Text
 namesOf entries out = match entries with
@@ -66,9 +67,7 @@ packsOf files folder names i = match arrayAt names i with
   | None -> Ok Nil
   | Some name -> match openPack files folder name with
     | Err e -> Err e
-    | Ok pack -> match packsOf files folder names (i + 1) with
-      | Err e -> Err e
-      | Ok rest -> Ok (Cons pack rest)
+    | Ok pack -> map (\rest -> Cons pack rest) (packsOf files folder names (i + 1))
 
 openPack : Files -> Text -> Text ->{Files} Result Text Pack
 openPack files folder name = match readRange files (folder ++ name ++ ".idx") 0 kept with
@@ -154,11 +153,7 @@ looseIn : Files -> Text -> Text ->{Files} Result Text (Option Thing)
 looseIn files objects id = match readAll files (objects ++ "/" ++ piece (textBytes id) 0 2 ++ "/" ++ piece (textBytes id) 2 40) with
   | Err e -> Err e
   | Ok None -> Ok None
-  | Ok (Some raw) -> match unzlib raw 0 with
-    | Err e -> Err e
-    | Ok all -> match framed all (zeroFrom all 0) with
-      | Err e -> Err e
-      | Ok thing -> Ok (Some thing)
+  | Ok (Some raw) -> bind (unzlib raw 0) (\all -> map (\thing -> Some thing) (framed all (zeroFrom all 0)))
 
 zeroFrom : Bytes -> Nat -> Nat
 zeroFrom b i = if i < bytesLength b then (if code b i == 0 then i else zeroFrom b (i + 1)) else i
@@ -264,9 +259,7 @@ packed files repository pack at depth = match pack with
         match lengthOf b 0 (size - 20 - at) 16 (c - (if c < 128 then sort else sort + 8) * 16) with
           | Err e -> Err e
           | Ok (Got length next j) -> match sort with
-            | 1 | 2 | 3 | 4 -> (match body files path size at b next length with
-              | Err e -> Err e
-              | Ok bytes -> Ok (Thing sort bytes))
+            | 1 | 2 | 3 | 4 -> map (\bytes -> Thing sort bytes) (body files path size at b next length)
             | 6 -> (match backFrom b next (size - at) with
               | Err e -> Err e
               | Ok (Got back after i) -> (
@@ -274,16 +267,12 @@ packed files repository pack at depth = match pack with
                 else if at < back then Err "delta base outside the pack"
                 else match body files path size at b after length with
                   | Err e -> Err e
-                  | Ok delta -> match packed files repository pack (at - back) (depth + 1) with
-                    | Err e -> Err e
-                    | Ok base -> changed base delta))
+                  | Ok delta -> bind (packed files repository pack (at - back) (depth + 1)) (\base -> changed base delta)))
             | 7 -> (
               if size - at < next + 20 then Err "bad delta base"
               else match body files path size at b (next + 20) length with
                 | Err e -> Err e
-                | Ok delta -> match named files repository (slice b next (next + 20)) depth with
-                  | Err e -> Err e
-                  | Ok base -> changed base delta)
+                | Ok delta -> bind (named files repository (slice b next (next + 20)) depth) (\base -> changed base delta))
             | _ -> Err ("unknown object type " ++ showNat sort ++ " in pack")))
 
 -- Bits 4 to 6.
@@ -351,15 +340,9 @@ endsEarly why = if why == early then True else why == "zlib checksum missing"
 -- A delta: the length of its base and of its result, then copies from the base and bytes of its own.
 changed : Thing -> Bytes -> Result Text Thing
 changed thing delta = match thing with
-  | Thing sort base -> match varied delta 0 1 0 with
-    | Err e -> Err e
-    | Ok (Got from at j) -> match varied delta at 1 0 with
-      | Err e -> Err e
-      | Ok (Got to next i) -> (
-        if from == bytesLength base then (match steps base delta next emptyBuffer with
-          | Err e -> Err e
-          | Ok out -> if bytesLength out == to then Ok (Thing sort out) else Err "delta result has the wrong size")
-        else Err "delta base has the wrong size")
+  | Thing sort base -> bind (varied delta 0 1 0) (\(Got from at j) -> bind (varied delta at 1 0) (\(Got to next i) -> (
+    if from == bytesLength base then bind (steps base delta next emptyBuffer) (\out -> if bytesLength out == to then Ok (Thing sort out) else Err "delta result has the wrong size")
+    else Err "delta base has the wrong size")))
 
 varied : Bytes -> Nat -> Nat -> Nat -> Result Text Got
 varied d at weight sum = (
