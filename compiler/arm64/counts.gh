@@ -10,8 +10,9 @@ import arm64.text (textRoutine)
 import arm64.direct (Direct(..), direct)
 import syntax.chars (code, piece)
 
--- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), and the names of the program's functions.
-data Know = Know (Map Nat Text) (Map Nat Text)
+-- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), the names of the program's functions, and
+-- which arguments each routine only borrows, by position.
+data Know = Know (Map Nat Text) (Map Nat Text) (Map Nat (Set Nat))
 
 -- Counted code and the boxed slots it uses up.
 data Used = Used Code (Set Nat)
@@ -32,7 +33,7 @@ silent step = match step with
   | _ -> False
 
 boxed : Know -> Nat -> Bool
-boxed (Know kinds _) s = match mapGet kinds s with
+boxed (Know kinds _ _) s = match mapGet kinds s with
   | Some k -> if k == "b" then True else k == "B"
   | None -> False
 
@@ -92,7 +93,7 @@ raw k f = let name = calledName k f in if name == "rawLend" then False else matc
 
 -- Without the number of a copy.
 calledName : Know -> Nat -> Text
-calledName (Know _ names) f = match mapGet names f with
+calledName (Know _ names _) f = match mapGet names f with
   | None -> ""
   | Some name -> plainName (textBytes name) 0 name
 
@@ -100,9 +101,9 @@ plainName : Bytes -> Nat -> Text -> Text
 plainName b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else plainName b (i + 1) name
 
 holdsBoxed : Know -> Atom -> Bool
-holdsBoxed (Know kinds _) a = match a with
+holdsBoxed (Know kinds _ _) a = match a with
   | Slot s -> (match mapGet kinds s with
-    | Some k -> k == "B"
+    | Some k -> if k == "B" then True else k == "L"
     | None -> False)
   | _ -> False
 
@@ -172,7 +173,35 @@ after k s step (Used rest need) =
   let next = unused k s (Used rest need)
   let held = setCut need s
   let mine = uses k (given step) setEmpty
-  if borrows k step then Used (cleared k step (Do s step (lent k s step (drops (setKeys (setMinus mine held)) 0 next)))) (setUnion held mine) else Used (keeps k (given step) held (Do s step (masked k s step next))) (setUnion held mine)
+  let lentHere = lentTo k step
+  if 0 < setLength lentHere then lendCall k s step lentHere held next else if borrows k step then Used (cleared k step (Do s step (lent k s step (drops (setKeys (setMinus mine held)) 0 next)))) (setUnion held mine) else Used (keeps k (given step) held (Do s step (masked k s step next))) (setUnion held mine)
+
+-- The positions of a direct call whose routine borrows them.
+lentTo : Know -> Step -> Set Nat
+lentTo (Know _ _ lends) step = match step with
+  | Call f _ -> (match mapGet lends f with
+    | Some ps -> ps
+    | None -> setEmpty)
+  | _ -> setEmpty
+
+-- A call to a routine that borrows some of its arguments: what it owns is counted as usual, what it borrows stays the
+-- caller's, held through the call (a slot given both ways is kept for the owning place) and given back after it.
+lendCall : Know -> Nat -> Step -> Set Nat -> Set Nat -> Code -> Used
+lendCall k s step ps held next =
+  lendParts k s step held next (split (given step) ps 0 Nil Nil)
+
+lendParts : Know -> Nat -> Step -> Set Nat -> Code -> Parts -> Used
+lendParts k s step held next (Parts owned borrowed) =
+  let lentSlots = uses k borrowed setEmpty
+  let ownedSlots = uses k owned setEmpty
+  Used (keeps k owned (setUnion held lentSlots) (Do s step (masked k s step (drops (setKeys (setMinus lentSlots held)) 0 next)))) (setUnion held (setUnion ownedSlots lentSlots))
+
+data Parts = Parts (List Atom) (List Atom)
+
+split : List Atom -> Set Nat -> Nat -> List Atom -> List Atom -> Parts
+split xs ps j owned borrowed = match xs with
+  | Nil -> Parts owned borrowed
+  | Cons x rest -> if setHas ps j then split rest ps (j + 1) owned (Cons x borrowed) else split rest ps (j + 1) (Cons x owned) borrowed
 
 keepAll : Array Nat -> Nat -> Code -> Code
 keepAll xs i c = match arrayAt xs i with
@@ -248,7 +277,7 @@ letters k xs out = match xs with
 -- The routine counted; its name ends in what each of its slots holds, for its closures.
 counted : Map Nat Text -> Map Nat Text -> Routine -> Routine
 counted kinds names (Routine name params body) = match direct body kinds with
-  | Direct short held -> countedShort (Know held names) (Routine name params short)
+  | Direct short held -> countedShort (Know held names mapEmpty) (Routine name params short)
 
 countedShort : Know -> Routine -> Routine
 countedShort k (Routine name params body) =
@@ -260,23 +289,41 @@ paramsOf k xs out = match xs with
   | Nil -> out
   | Cons s rest -> paramsOf k rest (if boxed k s then setPut out s else out)
 
+-- ---------------------------------------------------------------- borrowing
+-- A routine reached only by direct calls (never made a closure) borrows a boxed argument it only looks at: matches it,
+-- compares, measures or hands it, or a field matched out of it, to another place that only looks. Its caller keeps
+-- the argument, holds it through the call and gives it back after; the routine neither keeps nor drops it nor the
+-- fields it matches out of it. Worked out for the whole program at once, from every boxed position assumed borrowed
+-- down to the positions that hold. A tail call that would hand an owned value to a borrowing place makes that place
+-- owning, so the last act of a routine stays a jump and loops keep a flat stack.
+
+data Kill = Kill Nat Nat
+data Seen = Seen (Set Nat) (List Kill)
+
+-- The routines before they are counted, and what their slots hold, by their numbers.
+data Ready = Ready (Map Nat (Map Nat Text)) (Map Nat Routine)
+
 -- Every routine of the program counted, its slots' kinds by its number. An argument its body never reads has no kind of
 -- its own there: its callers say what it holds, and then it is given back like any other.
 countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
-countAll all callers names made = countFrom all callers names (mapKeys all) 0 made
+countAll all callers names whole = match readied callers (mapKeys all) 0 (Ready all whole) with
+  | Ready kindsOf made -> (
+    let keys = mapKeys kindsOf in
+    let closed = closedAll made (mapKeys made) 0 setEmpty in
+    let lends = settle kindsOf names made keys (candidates kindsOf made closed keys 0 mapEmpty) 0 in
+    countEach kindsOf names lends made keys 0)
 
-countFrom : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Array Nat -> Nat -> Map Nat Routine -> Map Nat Routine
-countFrom all callers names keys i made = match arrayAt keys i with
-  | None -> made
+readied : Map Nat Text -> Array Nat -> Nat -> Ready -> Ready
+readied callers keys i (Ready all made) = match arrayAt keys i with
+  | None -> Ready all made
   | Some n -> match mapGet all n with
-    | None -> countFrom all callers names keys (i + 1) made
+    | None -> readied callers keys (i + 1) (Ready all made)
     | Some kinds -> match mapGet made n with
-      | None -> countFrom all callers names keys (i + 1) made
-      | Some (Routine name params body) -> (
-        let whole = (match mapGet callers n with
-          | None -> kinds
-          | Some ks -> completed params ks 0 kinds) in
-        countFrom all callers names keys (i + 1) (mapPut made n (counted whole names (Routine name params body))))
+      | None -> readied callers keys (i + 1) (Ready all made)
+      | Some (Routine name params body) -> match direct body (match mapGet callers n with
+        | None -> kinds
+        | Some ks -> completed params ks 0 kinds) with
+        | Direct short held -> readied callers keys (i + 1) (Ready (mapPut all n held) (mapPut made n (Routine name params short)))
 
 completed : List Nat -> Text -> Nat -> Map Nat Text -> Map Nat Text
 completed params ks i kinds = match params with
@@ -287,3 +334,293 @@ completed params ks i kinds = match params with
       | None -> kinds
       | Some "v" -> kinds
       | Some k -> mapPut kinds s k)
+
+countEach : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat (Set Nat) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Routine
+countEach kindsOf names lends made keys i = match arrayAt keys i with
+  | None -> made
+  | Some n -> match mapGet made n with
+    | None -> countEach kindsOf names lends made keys (i + 1)
+    | Some (Routine name params body) -> (
+      let kinds = (match mapGet kindsOf n with
+        | Some ks -> ks
+        | None -> mapEmpty) in
+      let own = (match mapGet lends n with
+        | Some ps -> unboxing params ps body kinds
+        | None -> kinds) in
+      countEach kindsOf names lends (mapPut made n (countedShort (Know own names lends) (Routine name params body))) keys (i + 1))
+
+-- The routine's kinds with its borrowed arguments, and every slot matched out of or standing for them, as not boxed.
+unboxing : List Nat -> Set Nat -> Code -> Map Nat Text -> Map Nat Text
+unboxing params ps body kinds = unboxAll (mapKeys (derived body (roots params ps 0 mapEmpty))) 0 kinds
+
+-- A borrowed buffer of boxed elements is L: not the routine's to count, but what is written over in it is given back.
+unboxAll : Array Nat -> Nat -> Map Nat Text -> Map Nat Text
+unboxAll xs i kinds = match arrayAt xs i with
+  | None -> kinds
+  | Some s -> unboxAll xs (i + 1) (mapPut kinds s (match mapGet kinds s with
+    | Some "B" -> "L"
+    | _ -> "u"))
+
+roots : List Nat -> Set Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+roots params ps j out = match params with
+  | Nil -> out
+  | Cons s rest -> roots rest ps (j + 1) (if setHas ps j then mapPut out s s else out)
+
+-- Every slot that stands for a borrowed argument: the argument, a copy of it, a field matched out of either.
+derived : Code -> Map Nat Nat -> Map Nat Nat
+derived c lds = match c with
+  | Give _ -> lds
+  | Do s step rest -> derived rest (aliased lds s step)
+  | Join _ first rest -> derived rest (derived first lds)
+  | Jump _ _ -> lds
+  | Leap _ _ -> lds
+  | Choose _ yes no -> derived no (derived yes lds)
+  | Switch a arms other -> (
+    let inArms = derivedArms arms a lds in
+    match other with
+      | None -> inArms
+      | Some o -> derived o inArms)
+
+derivedArms : List (Case Code) -> Atom -> Map Nat Nat -> Map Nat Nat
+derivedArms arms a lds = match arms with
+  | Nil -> lds
+  | Cons (Case _ _ xs body) rest -> derivedArms rest a (derived body (fieldsFrom a xs lds))
+
+aliased : Map Nat Nat -> Nat -> Step -> Map Nat Nat
+aliased lds s step = match step with
+  | Same (Slot x) -> (match mapGet lds x with
+    | Some r -> mapPut lds s r
+    | None -> lds)
+  | _ -> lds
+
+fieldsFrom : Atom -> List (Option Nat) -> Map Nat Nat -> Map Nat Nat
+fieldsFrom a xs lds = match a with
+  | Slot x -> (match mapGet lds x with
+    | Some r -> fieldSlots xs r lds
+    | None -> lds)
+  | _ -> lds
+
+fieldSlots : List (Option Nat) -> Nat -> Map Nat Nat -> Map Nat Nat
+fieldSlots xs r lds = match xs with
+  | Nil -> lds
+  | Cons (Some s) rest -> fieldSlots rest r (mapPut lds s r)
+  | Cons None rest -> fieldSlots rest r lds
+
+-- Routines made into closures can be entered from anywhere: they own what they are given.
+closedAll : Map Nat Routine -> Array Nat -> Nat -> Set Nat -> Set Nat
+closedAll made keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> match mapGet made n with
+    | Some (Routine _ _ body) -> closedAll made keys (i + 1) (closedIn body out)
+    | None -> closedAll made keys (i + 1) out
+
+closedIn : Code -> Set Nat -> Set Nat
+closedIn c out = match c with
+  | Give _ -> out
+  | Do _ step rest -> closedIn rest (match step with
+    | Close n _ -> setPut out n
+    | _ -> out)
+  | Join _ first rest -> closedIn rest (closedIn first out)
+  | Jump _ _ -> out
+  | Leap _ _ -> out
+  | Choose _ yes no -> closedIn no (closedIn yes out)
+  | Switch _ arms other -> (
+    let inArms = closedArms arms out in
+    match other with
+      | None -> inArms
+      | Some o -> closedIn o inArms)
+
+closedArms : List (Case Code) -> Set Nat -> Set Nat
+closedArms arms out = match arms with
+  | Nil -> out
+  | Cons (Case _ _ _ body) rest -> closedArms rest (closedIn body out)
+
+-- At first every boxed argument of a routine that is never a closure.
+candidates : Map Nat (Map Nat Text) -> Map Nat Routine -> Set Nat -> Array Nat -> Nat -> Map Nat (Set Nat) -> Map Nat (Set Nat)
+candidates kindsOf made closed keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> if setHas closed n then candidates kindsOf made closed keys (i + 1) out else match mapGet made n with
+    | None -> candidates kindsOf made closed keys (i + 1) out
+    | Some (Routine name params _) -> (
+      let kinds = (match mapGet kindsOf n with
+        | Some ks -> ks
+        | None -> mapEmpty) in
+      let ps = (if entry name then setEmpty else plainBoxed kinds params 0 setEmpty) in
+      candidates kindsOf made closed keys (i + 1) (if 0 < setLength ps then mapPut out n ps else out))
+
+-- A built-in of the library or of the host is called by compiled programs, which give it what they hand over: it keeps owning.
+-- So is a machine routine (raw), which stands in for its body and has its own rule above.
+entry : Text -> Bool
+entry name = if starts name "std_" 4 then True else if starts name "host_" 5 then True else if starts name "runAction" 9 then True else starts name "raw" 3
+
+starts : Text -> Text -> Nat -> Bool
+starts name word n = match textSlice name 0 n with
+  | Some head -> head == word
+  | None -> False
+
+plainBoxed : Map Nat Text -> List Nat -> Nat -> Set Nat -> Set Nat
+plainBoxed kinds params j out = match params with
+  | Nil -> out
+  | Cons s rest -> plainBoxed kinds rest (j + 1) (match mapGet kinds s with
+    | Some "b" -> setPut out j
+    | _ -> out)
+
+total : Map Nat (Set Nat) -> Array Nat -> Nat -> Nat -> Nat
+total lends keys i n = match arrayAt keys i with
+  | None -> n
+  | Some f -> total lends keys (i + 1) (n + (match mapGet lends f with
+    | Some ps -> setLength ps
+    | None -> 0))
+
+settle : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Routine -> Array Nat -> Map Nat (Set Nat) -> Nat -> Map Nat (Set Nat)
+settle kindsOf names made keys lends rounds =
+  let next = round kindsOf names made lends keys 0 lends
+  if total next keys 0 0 == total lends keys 0 0 then next else settle kindsOf names made keys next (rounds + 1)
+
+-- One look at every routine with the borrowed places as they stand; what misuses a place makes it owning.
+round : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Routine -> Map Nat (Set Nat) -> Array Nat -> Nat -> Map Nat (Set Nat) -> Map Nat (Set Nat)
+round kindsOf names made lends keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> match mapGet made n with
+    | None -> round kindsOf names made lends keys (i + 1) out
+    | Some (Routine _ params body) -> (
+      let kinds = (match mapGet kindsOf n with
+        | Some ks -> ks
+        | None -> mapEmpty) in
+      let k = Know kinds names lends in
+      let mine = (match mapGet lends n with
+        | Some ps -> ps
+        | None -> setEmpty) in
+      let lds = derived body (roots params mine 0 mapEmpty) in
+      match look k lds body (clash lds (defined body lds (ownParams params mine 0 setEmpty)) (Seen setEmpty Nil)) with
+        | Seen bad kills -> round kindsOf names made lends keys (i + 1) (killAll kills (unlend n params bad 0 out)))
+
+unlend : Nat -> List Nat -> Set Nat -> Nat -> Map Nat (Set Nat) -> Map Nat (Set Nat)
+unlend n params bad j out = match params with
+  | Nil -> out
+  | Cons s rest -> unlend n rest bad (j + 1) (if setHas bad s then cut n j out else out)
+
+cut : Nat -> Nat -> Map Nat (Set Nat) -> Map Nat (Set Nat)
+cut f j out = match mapGet out f with
+  | Some ps -> mapPut out f (setCut ps j)
+  | None -> out
+
+killAll : List Kill -> Map Nat (Set Nat) -> Map Nat (Set Nat)
+killAll ks out = match ks with
+  | Nil -> out
+  | Cons (Kill f j) rest -> killAll rest (cut f j out)
+
+misuse : Map Nat Nat -> List Atom -> Seen -> Seen
+misuse lds xs seen = match xs with
+  | Nil -> seen
+  | Cons (Slot s) rest -> misuse lds rest (match mapGet lds s with
+    | Some r -> (match seen with
+      | Seen bad ks -> Seen (setPut bad r) ks)
+    | None -> seen)
+  | Cons _ rest -> misuse lds rest seen
+
+look : Know -> Map Nat Nat -> Code -> Seen -> Seen
+look k lds c seen = match c with
+  | Give a -> misuse lds (Cons a Nil) seen
+  | Do _ step rest -> look k lds rest (lookStep k lds step seen)
+  | Join _ first rest -> look k lds rest (look k lds first seen)
+  | Jump f xs -> handed k lds f xs 0 True seen
+  | Leap a xs -> misuse lds (Cons a xs) seen
+  | Choose _ yes no -> look k lds no (look k lds yes seen)
+  | Switch _ arms other -> (
+    let inArms = lookArms k lds arms seen in
+    match other with
+      | None -> inArms
+      | Some o -> look k lds o inArms)
+
+lookArms : Know -> Map Nat Nat -> List (Case Code) -> Seen -> Seen
+lookArms k lds arms seen = match arms with
+  | Nil -> seen
+  | Cons (Case _ _ _ body) rest -> lookArms k lds rest (look k lds body seen)
+
+lookStep : Know -> Map Nat Nat -> Step -> Seen -> Seen
+lookStep k lds step seen = match step with
+  | Same _ -> seen
+  | Call f xs -> if raw k f then (match calledName k f with
+    | "rawStore" | "rawOver" -> misuse lds (thirdOf xs) seen
+    | _ -> seen) else handed k lds f xs 0 False seen
+  | Native _ xs -> if borrows k step then seen else misuse lds xs seen
+  | _ -> misuse lds (given step) seen
+
+thirdOf : List Atom -> List Atom
+thirdOf xs = match xs with
+  | Cons _ (Cons _ (Cons x _)) -> Cons x Nil
+  | _ -> Nil
+
+-- A direct call: a borrowed value may go only to a place that borrows. A tail call may not hand an owned value to one, nor
+-- may any call hand one a slot the caller does not count (of a kind it does not know): the routine keeps owning it.
+killed : Nat -> Nat -> Seen -> Seen
+killed f j seen = match seen with
+  | Seen bad ks -> Seen bad (Cons (Kill f j) ks)
+
+handed : Know -> Map Nat Nat -> Nat -> List Atom -> Nat -> Bool -> Seen -> Seen
+handed k lds f xs j tail seen = match xs with
+  | Nil -> seen
+  | Cons x rest -> handed k lds f rest (j + 1) tail (placed k lds f x j tail seen)
+
+placed : Know -> Map Nat Nat -> Nat -> Atom -> Nat -> Bool -> Seen -> Seen
+placed (Know kinds names lends) lds f x j tail seen =
+  let lending = (match mapGet lends f with
+    | Some ps -> setHas ps j
+    | None -> False)
+  match x with
+    | Slot s -> (match mapGet lds s with
+      | Some _ -> if lending then seen else misuse lds (Cons x Nil) seen
+      | None -> if lending then (if tail then killed f j seen else if boxed (Know kinds names lends) s then seen else killed f j seen) else seen)
+    | _ -> seen
+
+-- A slot that stands for a borrowed argument in one place and is set to something else in another (code the optimiser
+-- copied, a slot reused) cannot be told apart by its number: the argument it stands for is not borrowed.
+ownParams : List Nat -> Set Nat -> Nat -> Set Nat -> Set Nat
+ownParams params ps j out = match params with
+  | Nil -> out
+  | Cons s rest -> ownParams rest ps (j + 1) (if setHas ps j then out else setPut out s)
+
+defined : Code -> Map Nat Nat -> Set Nat -> Set Nat
+defined c lds out = match c with
+  | Give _ -> out
+  | Do s step rest -> defined rest lds (match step with
+    | Same (Slot x) -> (match mapGet lds x with
+      | Some _ -> out
+      | None -> setPut out s)
+    | _ -> setPut out s)
+  | Join s first rest -> defined rest lds (defined first lds (setPut out s))
+  | Jump _ _ -> out
+  | Leap _ _ -> out
+  | Choose _ yes no -> defined no lds (defined yes lds out)
+  | Switch a arms other -> (
+    let inArms = definedArms arms (fromLent a lds) lds out in
+    match other with
+      | None -> inArms
+      | Some o -> defined o lds inArms)
+
+fromLent : Atom -> Map Nat Nat -> Bool
+fromLent a lds = match a with
+  | Slot x -> (match mapGet lds x with
+    | Some _ -> True
+    | None -> False)
+  | _ -> False
+
+definedArms : List (Case Code) -> Bool -> Map Nat Nat -> Set Nat -> Set Nat
+definedArms arms lentHere lds out = match arms with
+  | Nil -> out
+  | Cons (Case _ _ xs body) rest -> definedArms rest lentHere lds (defined body lds (if lentHere then out else optionSlots xs out))
+
+optionSlots : List (Option Nat) -> Set Nat -> Set Nat
+optionSlots xs out = match xs with
+  | Nil -> out
+  | Cons (Some s) rest -> optionSlots rest (setPut out s)
+  | Cons None rest -> optionSlots rest out
+
+clash : Map Nat Nat -> Set Nat -> Seen -> Seen
+clash lds other seen = clashAll lds (mapKeys lds) 0 other seen
+
+clashAll : Map Nat Nat -> Array Nat -> Nat -> Set Nat -> Seen -> Seen
+clashAll lds keys i other seen = match arrayAt keys i with
+  | None -> seen
+  | Some s -> clashAll lds keys (i + 1) other (if setHas other s then misuse lds (Cons (Slot s) Nil) seen else seen)
