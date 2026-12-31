@@ -1,10 +1,10 @@
 -- A small function is copied in where it is called, before anything is counted: a call saves and gives back registers,
 -- which for a function of a few steps costs more than its work. Small means few steps, no call of another routine and no
 -- jump, so a copy never contains a call that could be copied in again without end. What becomes small once its own
--- calls are copied in is copied in the next time round. The arguments are slots or constants, worked out once before
+-- calls are copied in is copied in the next time round. A function that is called in one place only may be larger: its
+-- copy takes the place of the original. The arguments are slots or constants, worked out once before
 -- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
 export (Whole(..), inlined, filled, completed, entry, highest, highestOf)
-import std.fold (foldEntries, isSome)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 
@@ -19,14 +19,15 @@ data Arms = Arms (List (Case Code)) Room
 -- What the slots of each routine hold, and the routines, by number.
 data Whole = Whole (Map Nat (Map Nat Text)) (Map Nat Routine)
 
+-- once: the routines that are called in one place only.
 -- The kinds and the routines, by number, with small functions copied in, three times round.
-inlined : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Whole
-inlined names callers all made = again names 3 (filled callers (mapKeys made) 0 (Whole all made))
+inlined : Set Nat -> Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Whole
+inlined once names callers all made = again once names 3 (filled callers (mapKeys made) 0 (Whole all made))
 
-again : Map Nat Text -> Nat -> Whole -> Whole
-again names rounds (Whole all made) = if rounds == 0 then Whole all made else (
-  let small = smallOnes names all made (mapKeys made) 0 mapEmpty in
-  again names (rounds - 1) (everyOne small (mapKeys made) 0 (Whole all made)))
+again : Set Nat -> Map Nat Text -> Nat -> Whole -> Whole
+again once names rounds (Whole all made) = if rounds == 0 then Whole all made else (
+  let small = smallOnes once names all made (mapKeys made) 0 mapEmpty in
+  again once names (rounds - 1) (everyOne small (mapKeys made) 0 (Whole all made)))
 
 -- A built-in of the library or of the host is called by compiled programs, which give it what they hand over: it keeps owning.
 -- So is a machine routine (raw), which stands in for its body and has its own rule in counts.gh.
@@ -62,37 +63,38 @@ completed params ks i kinds = match params with
 
 -- ---------------------------------------------------------------- which are small
 
-smallOnes : Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Small -> Map Nat Small
-smallOnes names all made keys i out = match arrayAt keys i with
+smallOnes : Set Nat -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Small -> Map Nat Small
+smallOnes once names all made keys i out = match arrayAt keys i with
   | None -> out
-  | Some n -> smallOnes names all made keys (i + 1) (match mapGet made n with
+  | Some n -> smallOnes once names all made keys (i + 1) (match mapGet made n with
     | None -> out
     | Some (Routine name params body) -> if n == 0 then out else if entry name then out else match mapGet all n with
       | None -> out
       | Some kinds -> (
-        let size = steps names body 0 in
-        if 12 < size then out else mapPut out n (Small params body kinds (highest body (highestOf params 0)) size)))
+        let most = (if setHas once n then 32 else 12) in
+        let size = steps most names body 0 in
+        if most < size then out else mapPut out n (Small params body kinds (highest body (highestOf params 0)) size)))
 
--- How many slots the code fills, a branch counting as one more; past 12 when it is not small. A machine routine (raw)
+-- How many slots the code fills, a branch counting as one more; past the most when it is not small. A machine routine (raw)
 -- is a few steps of the runtime and may be called.
-steps : Map Nat Text -> Code -> Nat -> Nat
-steps names c n = if 12 < n then n else match c with
+steps : Nat -> Map Nat Text -> Code -> Nat -> Nat
+steps most names c n = if most < n then n else match c with
   | Give _ -> n
-  | Do _ step rest -> if calls names step then 13 else steps names rest (n + 1)
-  | Join _ first rest -> steps names rest (steps names first (n + 1))
-  | Jump _ _ -> 13
-  | Leap _ _ -> 13
-  | Choose _ yes no -> steps names no (steps names yes (n + 1))
+  | Do _ step rest -> if calls names step then most + 1 else steps most names rest (n + 1)
+  | Join _ first rest -> steps most names rest (steps most names first (n + 1))
+  | Jump _ _ -> most + 1
+  | Leap _ _ -> most + 1
+  | Choose _ yes no -> steps most names no (steps most names yes (n + 1))
   | Switch _ arms other -> (
-    let inArms = armSteps names arms (n + 1) in
+    let inArms = armSteps most names arms (n + 1) in
     match other with
       | None -> inArms
-      | Some o -> steps names o inArms)
+      | Some o -> steps most names o inArms)
 
-armSteps : Map Nat Text -> List (Case Code) -> Nat -> Nat
-armSteps names arms n = match arms with
+armSteps : Nat -> Map Nat Text -> List (Case Code) -> Nat -> Nat
+armSteps most names arms n = match arms with
   | Nil -> n
-  | Cons (Case _ _ xs body) rest -> armSteps names rest (steps names body (fieldsIn xs n))
+  | Cons (Case _ _ xs body) rest -> armSteps most names rest (steps most names body (fieldsIn xs n))
 
 fieldsIn : List (Option Nat) -> Nat -> Nat
 fieldsIn xs n = match xs with
@@ -210,7 +212,7 @@ chosen small dest step (Room next kinds full) = match step with
       | None -> None
       | Some args -> (
         let table = answered dest body own kinds args in
-        Some (Grown (copied next table body) (Room (next + top + 1) (foldEntries (\out s k -> if isSome (mapGet table s) then out else mapPut out (next + s) k) kinds own) (full + size)))))
+        Some (Grown (copied next table body) (Room (next + top + 1) (taken own (mapKeys own) 0 table next kinds) (full + size)))))
   | _ -> None
 
 -- What stands for each argument. None when the call hands another number of them, or a slot the caller does not know
@@ -250,6 +252,15 @@ sameKind x p own kinds = match x with
       | None -> k == "u"
       | Some o -> o == k)
   | _ -> True
+
+taken : Map Nat Text -> Array Nat -> Nat -> Map Nat Atom -> Nat -> Map Nat Text -> Map Nat Text
+taken own keys i table next kinds = match arrayAt keys i with
+  | None -> kinds
+  | Some s -> taken own keys (i + 1) table next (match mapGet table s with
+    | Some _ -> kinds
+    | None -> match mapGet own s with
+      | None -> kinds
+      | Some k -> mapPut kinds (next + s) k)
 
 straight : Code -> Bool
 straight c = match c with

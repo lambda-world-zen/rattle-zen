@@ -46,6 +46,8 @@ primitive name c = match operation name with
   -- The builder and walk have proved the index in bounds. Both skip
   -- the two header words of rawBuffer. No boxed value is stored.
   | ".columnRead" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
+  -- A place in the block, which is less than its length: the sum cannot be too large.
+  | ".columnPlus" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
   | ".columnStore" -> Ins (Memory Store Full (X 2) (X 9) Plain (Plus 16)) (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
   -- An array is an object of its length and its buffer, whose items stand behind two words (runtime/library.gh, Vec).
   | "arrayLength/u" | "arrayLength/b" -> fetch (X 0) (X 0) 1 c
@@ -66,6 +68,10 @@ primitive name c = match operation name with
   | "+" -> bounded name (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)
   | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
   | "*" -> bounded name (Cbz (X 9) (Plus 8)) (Ins (Madd (X 0) (X 0) (X 1) XZR) (Ins (Umulh (X 9) (X 0) (X 1)) c))
+  -- The second when the first is true, else the third (arm64/select.gh).
+  | "select" -> Ins (Csel (X 0) (X 1) (X 2) (Cond 1)) (Ins (Immediate Subs XZR (X 0) 0 0) c)
+  | "select < Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 3)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
+  | "select == Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 0)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
   | "== Nat" | "== Bool" -> compareWords 0 c
   | "< Nat" -> compareWords 3 c
   | _ -> match textSlice name 0 12 with
