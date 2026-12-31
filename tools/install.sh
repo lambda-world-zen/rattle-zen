@@ -11,7 +11,7 @@ work=$(mktemp -d "$kit/.work.XXXXXX"); work=$(cd "$work" && pwd -P); ready=0; tr
 mkdir "$kit/library" "$kit/pieces"; cp "$one" "$kit/compiler"; cp "$gaucho"/std/{prelude,concurrent,host,integers,text}.gh "$kit/library/"
 mkdir "$kit/library/std"; for f in "$gaucho"/std/*.gh; do ! grep -q '^export ' "$f" || cp "$f" "$kit/library/std/"; done # what a program imports as std.NAME
 cp -R "$gaucho/learn" "$kit/learn" # what gaucho explain prints
-mkdir "$work/src"; cp -R "$gaucho/compiler"/{syntax,core,types,arm64,macho} "$gaucho/store" "$gaucho/sign" "$gaucho/std" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools"/{driver,carried}.gh "$work/src/"
+mkdir "$work/src"; cp -R "$gaucho/compiler"/{syntax,core,types,arm64,macho} "$gaucho/store" "$gaucho/sign" "$gaucho/std" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools"/{driver,carried,testcache}.gh "$work/src/"
 cp -R "$kit/library" "$work/src/library"; echo 'object driver.gh' > "$work/src/job"
 bash "$gaucho/compiler/macho/build.sh" "$kit/compiler" "$work/src" "$work/driver" > "$work/log" 2>&1 || { tail -c 3000 "$work/log" >&2; exit 1; }
 rm -rf "$kit/compiler.objects"

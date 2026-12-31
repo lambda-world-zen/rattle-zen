@@ -74,12 +74,54 @@ drive() {
   printf '%s %s\n' "$1" "$2" > "$work/request"
   "$kit/driver" "$folder" "$work" && [[ -f $work/done ]]
 }
+# Keep the cache outside the source grant. Publish a checksum and the complete
+# verdict together, after a normal exit. An unreadable entry is a miss.
+digest() {
+  local result
+  result=$(shasum -a 256 < "$1") || return 1
+  printf '%s' "${result%% *}"
+}
+cached_result() {
+  local sum
+  [[ -f $entry ]] || return 1
+  IFS= read -r sum < "$entry" || return 1
+  tail -n +2 "$entry" > "$work/actual" || return 1
+  [[ -s $work/actual && $sum == "$key $(digest "$work/actual")" ]]
+}
+save_result() {
+  local temp hash
+  hash=$(digest "$work/actual") || return 1
+  temp=$(mktemp "$cache/.pending.XXXXXXXX") || return 1
+  { printf '%s %s\n' "$key" "$hash" && cat "$work/actual"; } > "$temp" &&
+    mv -f "$temp" "$entry" || rm -f "$temp"
+}
+named_result() {
+  sed -e "1s|^ok @test@|ok $row:$number $testname|" \
+      -e "1s|^FAIL @test@|FAIL $row:$number $testname|" \
+      -e "s|^@again@ |gaucho test --replay $row $number |" "$work/actual" || return 1
+  grep -q '^ok @test@' "$work/actual" && ! grep -q '^FAIL ' "$work/actual"
+}
+test_group() {
+  local row=$1 number testname failed=0 cache= compiler= selection=
+  rm -f "$work/names" "$work/done"
+  drive testList "$row" || return 1
+  [[ -s $work/names ]] || return 1
+  if [[ -n ${HOME:-} ]]; then
+    cache="$HOME/Library/Caches/gaucho/verdicts-v1"
+    (umask 077; mkdir -p "$cache") && compiler=$(digest "$kit/driver") || cache=
+  fi
+  while read -r number testname; do
+    selection=" $number fresh"
+    test_case "$row" || failed=1
+  done < "$work/names"
+  return "$failed"
+}
 test_case() {
   local row=$1 status=0 pid timer
   local args=()
   rm -rf "$work"/{case,written,program,done,actual}
   mkdir -p "$work/case/lent" "$work/written"
-  local named=no
+  local named=no entry= key= programHash=
   if [[ $row == "examples "* ]]; then
     local module
     module=${row#examples }
@@ -95,11 +137,20 @@ test_case() {
   elif [[ $row == *.gh && $row != *" "* ]]; then
     [[ $row =~ ^[a-zA-Z0-9_./-]+$ && $row != /* ]] || { echo "expected a relative test path"; return 1; }
     named=yes
+    if [[ -z $selection ]]; then test_group "$row"; return; fi
     drive named "$row$selection" || return 1
+    if [[ $selection == *" fresh" ]]; then
+      if [[ -n $cache ]] && programHash=$(digest "$work/program"); then
+        key="$compiler-$programHash"
+        entry="$cache/$key"
+        if cached_result; then named_result; return; fi
+      fi
+    fi
   else
     drive test "$row" || return 1
     [[ $row != *" "*" "* ]] || args=(case/lent written)
   fi
+  [[ -z ${GAUCHO_TEST_TRACE:-} ]] || echo "running ${testname:-$row}" >&2
   chmod 755 "$work/program"
   (cd "$work" && ulimit -f 31250 && exec env -i ./program ${args[@]+"${args[@]}"}) </dev/null >"$work/actual" 2>"$work/errors" &
   pid=$!
@@ -111,7 +162,10 @@ test_case() {
   if ((status > 128)); then echo "the program: it was stopped by signal $((status-128))"; return 1; fi
   if ((status)); then cat "$work/actual"; echo "the program ended with $status"; return 1; fi
   rm "$work/done"
-  if [[ $named == yes ]]; then
+  if [[ $selection == *" fresh" ]]; then
+    if [[ -n $entry && -s $work/actual ]] && grep -Eq '^(ok @test@|FAIL )' "$work/actual"; then save_result || :; fi
+    named_result
+  elif [[ $named == yes ]]; then
     cat "$work/actual"
     [[ -s $work/actual ]] && ! grep -q '^FAIL ' "$work/actual"
   else
