@@ -6,8 +6,8 @@
 --   a small number stands in the instruction that uses it,
 --   where two ways meet, a copy of what both worked out is made on each way, where it mostly goes,
 --   a comparison that is only asked for once jumps by itself, with no 1 or 0 made of it.
--- What is not known here counts as read: a call reads every register that may hold an argument, a jump back every
--- place of a slot. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
+-- What is not known here counts as read: a call reads every register that may hold an argument, x0 to x8, a jump back every
+-- place of a slot. No routine takes anything in x9 to x18, where the back end works things out. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
 -- where that cannot be done is left as it is.
 export (neat, plain, loops, highestMark, earlier, behind, turnedBack, opposite)
 import syntax.tree (List(..))
@@ -44,12 +44,13 @@ joined a b = if setLength a == 0 then b else if setLength b == 0 then a else set
 size : Live -> Nat
 size (Live high low) = setLength high + setLength low
 
--- What is read before a call: of the registers below x19, all that it may read.
+-- What is read before a call: of the registers below x19, all that it may read. No value waits in one of them
+-- over a call that comes back.
 reached : Live -> Live -> Live
 reached (Live high _) (Live _ low) = Live high low
 
 -- What is read from each label on, and three sets made once: what a jump back to the start needs, what a call may read
--- (x0 to x18), and every register.
+-- (x0 to x8), and every register.
 data Labels = Labels (Map Nat Live) Live Live Live
 
 -- That code, what is read from its beginning on, and the labels.
@@ -190,7 +191,7 @@ again code tail first = match gone code first with
     | None -> turned tail Empty
 
 gone : Machine -> Live -> State
-gone code start = back code (State End nothing (Labels mapEmpty start (between 0 18 nothing) (between 0 30 nothing)))
+gone code start = back code (State End nothing (Labels mapEmpty start (between 0 8 nothing) (between 0 30 nothing)))
 
 -- x19 to x30: the places of slots, and what a caller keeps.
 places : Live
@@ -345,10 +346,10 @@ past i tail live = match over i with
     | End -> live
 
 before : Instruction -> Live -> Labels -> Live
-before i live (Labels _ _ given all) = match i with
+before i live (Labels _ _ given _) = match i with
   | Ret _ -> plus places 0
-  | Br _ -> all
-  | Blr _ -> reached live given
+  | Br r -> also r (reached places given)
+  | Blr r -> also r (reached live given)
   | _ -> reads i (match writes i with
     | Some d -> less live d
     | None -> live)
