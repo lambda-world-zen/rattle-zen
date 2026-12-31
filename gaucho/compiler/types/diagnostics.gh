@@ -1,4 +1,5 @@
 export (render, showType, rowLabels, unify)
+import std.fold (between)
 import syntax.token (At(..), Refusal(..))
 import std.list (List(..), firstAt, cut)
 import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve, sized, simplest)
@@ -8,15 +9,10 @@ rowLabels row = match row with
   | Apply (Con name) tail -> setPut (rowLabels tail) name
   | _ -> setEmpty
 
-joinLabels : Array Text -> Nat -> Text
-joinLabels names i = match arrayAt names i with
-  | None -> ""
-  | Some name -> (if i == 0 then "" else ", ") ++ name ++ joinLabels names (i + 1)
-
 arrowText : TypeTerm -> Text
 arrowText row =
   let names = rowLabels row
-  if setLength names == 0 then "->" else "->{" ++ joinLabels (setKeys names) 0 ++ "}"
+  if setLength names == 0 then "->" else "->{" ++ between ", " (setKeys names) ++ "}"
 
 wrapType : Bool -> Text -> Text
 wrapType top body = if top then body else "(" ++ body ++ ")"
@@ -57,7 +53,7 @@ badApp : TypeTerm -> TypeTerm -> Text
 badApp app other = if metaHead app then "expected a value inside a type constructor (such as Option Nat), found " ++ render other True else mismatch app other
 
 missing : Set Text -> TypeTerm -> Text
-missing names wanted = "this function uses " ++ joinLabels (setKeys names) 0 ++ ", but " ++ render wanted True ++ " does not say so"
+missing names wanted = "this function uses " ++ between ", " (setKeys names) ++ ", but " ++ render wanted True ++ " does not say so"
 
 -- Replay a failed equation in source order with a private substitution.
 -- Reporting the first difference must leave inference unchanged.

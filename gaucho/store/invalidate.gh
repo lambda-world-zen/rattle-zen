@@ -2,6 +2,8 @@
 -- A snapshot has one row for each definition: its key, its own fingerprint, and the keys it calls, in order. Keys
 -- stay the same from one snapshot to the next. A call may name a definition that is not there.
 export (Graph, graph, affected)
+import std.fold (foldEntries, isSome)
+import std.list (toList)
 import std.digest (isHex)
 import store.text (lines, words, joinedWith)
 import syntax.tree (List(..))
@@ -38,32 +40,20 @@ affected : Graph -> Graph -> Map Text Text
 affected before after = match before with
   | Graph old -> match after with
     | Graph new -> (
-      let edits = added old new (mapKeys new) 0 (edited old new (mapKeys old) 0 mapEmpty) in
-      let users = callers new (mapKeys new) 0 (callers old (mapKeys old) 0 mapEmpty) in
-      spread users (listed (mapKeys edits) 0) edits)
+      let edits = foldEntries (added old) (foldEntries (edited new) mapEmpty old) new in
+      let users = foldEntries callers (foldEntries callers mapEmpty old) new in
+      spread users (toList (mapKeys edits)) edits)
 
-edited : Map Text Definition -> Map Text Definition -> Array Text -> Nat -> Map Text Text -> Map Text Text
-edited old new keys i out = match arrayAt keys i with
-  | None -> out
-  | Some key -> match mapGet old key with
-    | None -> out
-    | Some (Definition was calls) -> match mapGet new key with
-      | None -> edited old new keys (i + 1) (mapPut out key "removed")
-      | Some (Definition now later) -> edited old new keys (i + 1) (if was == now then out else mapPut out key "changed")
+edited : Map Text Definition -> Map Text Text -> Text -> Definition -> Map Text Text
+edited new out key (Definition was calls) = match mapGet new key with
+  | None -> mapPut out key "removed"
+  | Some (Definition now later) -> if was == now then out else mapPut out key "changed"
 
-added : Map Text Definition -> Map Text Definition -> Array Text -> Nat -> Map Text Text -> Map Text Text
-added old new keys i out = match arrayAt keys i with
-  | None -> out
-  | Some key -> match mapGet old key with
-    | None -> added old new keys (i + 1) (mapPut out key "added")
-    | Some d -> added old new keys (i + 1) out
+added : Map Text Definition -> Map Text Text -> Text -> Definition -> Map Text Text
+added old out key d = if isSome (mapGet old key) then out else mapPut out key "added"
 
-callers : Map Text Definition -> Array Text -> Nat -> Map Text (List Text) -> Map Text (List Text)
-callers defs keys i out = match arrayAt keys i with
-  | None -> out
-  | Some key -> match mapGet defs key with
-    | None -> out
-    | Some (Definition print calls) -> callers defs keys (i + 1) (called key calls out)
+callers : Map Text (List Text) -> Text -> Definition -> Map Text (List Text)
+callers out key (Definition print calls) = called key calls out
 
 called : Text -> List Text -> Map Text (List Text) -> Map Text (List Text)
 called key calls out = match calls with
@@ -74,11 +64,6 @@ usersOf : Map Text (List Text) -> Text -> List Text
 usersOf users key = match mapGet users key with
   | None -> Nil
   | Some keys -> keys
-
-listed : Array Text -> Nat -> List Text
-listed keys i = match arrayAt keys i with
-  | None -> Nil
-  | Some key -> Cons key (listed keys (i + 1))
 
 spread : Map Text (List Text) -> List Text -> Map Text Text -> Map Text Text
 spread users pending out = match pending with

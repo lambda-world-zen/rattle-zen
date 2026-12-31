@@ -5,7 +5,7 @@
 --               written over foldl, so that a container can answer at once or stop early; they must agree with
 --               length t == foldl (\n x -> n + 1) 0 t      and      find p t == the first x of foldr Cons Nil t with p x
 -- Everything else here is written once over those. Look here before writing a function that walks something.
-export (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, Sum(..), isSome)
+export (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, foldEntries, Sum(..), isSome)
 
 class Semigroup (a : Type)
   append : a -> a -> a
@@ -40,6 +40,12 @@ between gap xs = match foldl (\m x -> match m with
   | None -> empty ()
   | Some m -> m
 
+-- What a map holds, gone through in the order of its keys.
+foldEntries : (b -> k -> v -> b) -> b -> Map k v -> b
+foldEntries f z m = foldl (\out k -> match mapGet m k with
+  | None -> out
+  | Some v -> f out k v) z (mapKeys m)
+
 isSome : Option a -> Bool
 isSome o = match o with
   | None -> False
@@ -58,6 +64,29 @@ instance Foldable Option
   find p o = match o with
     | None -> None
     | Some x -> if p x then Some x else None
+
+-- An array is gone through by its places, so nothing is made on the way, and it knows its length.
+instance Foldable Array
+  foldl f z xs = foldFrom f z xs 0
+  foldr f z xs = foldBack f z xs (arrayLength xs)
+  length xs = arrayLength xs
+  find p xs = findFrom p xs 0
+
+foldFrom : (b -> a -> b) -> b -> Array a -> Nat -> b
+foldFrom f z xs i = match arrayAt xs i with
+  | None -> z
+  | Some x -> foldFrom f (f z x) xs (i + 1)
+
+-- The items before place n, the last of them first.
+foldBack : (a -> b -> b) -> b -> Array a -> Nat -> b
+foldBack f z xs n = if n == 0 then z else match arrayAt xs (n - 1) with
+  | None -> z
+  | Some x -> foldBack f (f x z) xs (n - 1)
+
+findFrom : (a -> Bool) -> Array a -> Nat -> Option a
+findFrom p xs i = match arrayAt xs i with
+  | None -> None
+  | Some x -> if p x then Some x else findFrom p xs (i + 1)
 
 instance Semigroup Text
   append a b = a ++ b

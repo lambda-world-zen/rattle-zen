@@ -1,6 +1,7 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
 export (Versions(..), concrete, everywhere, nodeType, nodes, standing)
+import std.fold (foldEntries)
 import core.places (places)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
@@ -265,10 +266,5 @@ emit facts graph xs index out = match xs with
       | Err e -> Err e
       | Ok links -> emit facts graph rest index (Cons (Function name ids body links) out)
 
-extend : Map Text TypeTerm -> Array Text -> Nat -> Map Text TypeTerm -> Map Text TypeTerm
-extend extra keys i out = match arrayAt keys i with
-  | None -> out
-  | Some name -> extend extra keys (i + 1) (match mapGet extra name with | None -> out | Some t -> mapPut out name t)
-
 finish : Facts -> Map Nat Function -> List Nat -> Map Text TypeTerm -> Result Text Versions
-finish (Facts s types lib) graph xs extra = emit (Facts s (extend extra (mapKeys extra) 0 types) lib) graph xs (places xs 0 mapEmpty) Nil
+finish (Facts s types lib) graph xs extra = emit (Facts s (foldEntries mapPut types extra) lib) graph xs (places xs 0 mapEmpty) Nil

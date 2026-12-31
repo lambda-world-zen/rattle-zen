@@ -1,6 +1,7 @@
 -- A kind variable belongs to one checker. Local names are scoped separately
 -- so two signatures can both use f without sharing its inferred kind.
 export (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, fromKind, kindOf, requireKind, showKind, showTy, numeral, solveKind, defaultKind, walkKind)
+import std.fold (foldEntries)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Kind(..), Ty(..), TyForm(..))
 import syntax.chars (code)
@@ -151,7 +152,7 @@ misfit state names f fk ak (Ty at form) = match walkKind state fk with
   | Arrow p _ -> match walkKind state p with
     | Label owner -> match solveKind state (Label owner) ak with
       | Some _ -> None
-      | None -> Some (Refusal at (owner ++ " takes a label here, " ++ listed names owner (mapKeys names) 0 "" ++ ", not " ++ showTy (Ty at form)))
+      | None -> Some (Refusal at (owner ++ " takes a label here, " ++ foldEntries (listed owner) "" names ++ ", not " ++ showTy (Ty at form)))
     | Size -> match solveKind state Size ak with
       | Some _ -> None
       | None -> Some (Refusal at ((if adds f then "a sum of sizes" else showTy f) ++ " takes a size here, such as 32, not " ++ showTy (Ty at form)))
@@ -164,12 +165,10 @@ adds f = match f with
   | Ty _ (TApp g _) -> adds g
   | _ -> False
 
-listed : Map Text K -> Text -> Array Text -> Nat -> Text -> Text
-listed names owner keys i out = match arrayAt keys i with
-  | None -> out
-  | Some n -> listed names owner keys (i + 1) (match mapGet names n with
-    | Some (Label o) -> if o == owner then (if out == "" then n else out ++ " or " ++ n) else out
-    | _ -> out)
+listed : Text -> Text -> Text -> K -> Text
+listed owner out n k = match k with
+  | Label o -> if o == owner then (if out == "" then n else out ++ " or " ++ n) else out
+  | _ -> out
 
 valueKind : Kinds -> Scope -> At -> Ty -> Result Refusal Inferred
 valueKind state scope at ty = match kindOf state scope ty with

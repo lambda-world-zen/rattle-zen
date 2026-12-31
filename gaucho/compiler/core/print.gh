@@ -1,5 +1,6 @@
 -- A linked program as text: what each function is called with its instances, and the marks fusion leaves on a body.
 export (labels, label, marked, showProgram)
+import std.fold (foldEntries)
 import syntax.tree (List(..))
 import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.check (CheckedUnit(..))
@@ -74,12 +75,8 @@ plain ls known fs i out = match fs with
   | Nil -> out
   | Cons (Function name ids (Body params slots core) found) rest -> plain ls known rest (i + 1) (function ls known i (Function name ids (Body params slots core) found) core out)
 
-fused : Map Nat Text -> Map Nat Nat -> Map Nat Optimised -> Array Nat -> Nat -> Pieces -> Pieces
-fused ls known kept keys k out = match arrayAt keys k with
-  | None -> out
-  | Some i -> match mapGet kept i with
-    | None -> fused ls known kept keys (k + 1) out
-    | Some (Optimised (Function name ids (Body params slots core) found) plan) -> fused ls known kept keys (k + 1) (function ls known i (Function name ids (Body params slots core) found) (marked plan core) out)
+fused : Map Nat Text -> Map Nat Nat -> Pieces -> Nat -> Optimised -> Pieces
+fused ls known out i (Optimised (Function name ids (Body params slots core) found) plan) = function ls known i (Function name ids (Body params slots core) found) (marked plan core) out
 
 -- Every function main needs, fused, or as linked with the reason it was not fused.
 showProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Text
@@ -87,5 +84,5 @@ showProgram unit fs result =
   let ls = labels unit fs
   let known = arities fs 0 mapEmpty
   match result with
-    | Ok kept -> joined (fused ls known kept (mapKeys kept) 0 Empty) ""
+    | Ok kept -> joined (foldEntries (fused ls known) Empty kept) ""
     | Err why -> joined (plain ls known fs 0 (added ("-- Effects kept as values: " ++ why ++ "\n") Empty)) ""

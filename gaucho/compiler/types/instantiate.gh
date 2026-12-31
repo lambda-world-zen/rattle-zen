@@ -1,4 +1,5 @@
 export (Bindings(..), freshen, Use(..), instantiate, opened, usesIn)
+import std.fold (foldl)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import types.schemes (Poly(..), Predicate(..), substitute, substituteArgs)
@@ -32,17 +33,12 @@ closed row = match row with
   | Con "pure" -> True
   | _ -> False
 
-openRow : Array Text -> Nat -> TypeTerm -> TypeTerm
-openRow names i tail = match arrayAt names i with
-  | None -> tail
-  | Some name -> openRow names (i + 1) (Apply (Con name) tail)
-
 -- Only the definition's own arrows open. Callback requirements stay fixed.
 opened : Solution -> TypeTerm -> Fresh
 opened state t = match t with
   | Apply (Apply (Apply (Con "->") row) a) b -> match newMeta state with
     | Fresh next tail -> match opened next b with
-      | Fresh final out -> Fresh final (functionType a out (if closed row then openRow (setKeys (rowLabels row)) 0 tail else row))
+      | Fresh final out -> Fresh final (functionType a out (if closed row then foldl (\open name -> Apply (Con name) open) tail (setKeys (rowLabels row)) else row))
   | _ -> Fresh state t
 
 usesIn : TypeTerm -> Set Text

@@ -13,6 +13,7 @@
 --
 -- The sources are handed in by whoever read the pinned trees; each is known by Git's own id for its bytes.
 export (Dep(..), Manifest(..), Sourced(..), manifestOf, sourceLock, lockHolds, unitsOf, blobId)
+import std.fold (foldl, foldEntries)
 import std.bytes (allFrom)
 import std.digest (sha1, isHex)
 import store.text (Halves(..), lines, trim, trimStart, starts, dropped, halves, contains)
@@ -232,14 +233,10 @@ sourceLock : Manifest -> Sourced -> Text
 sourceLock manifest sources = match manifest with
   | Manifest name version deps -> (
     let aliases = mapKeys deps in
-    sourceRows (byAlias sources mapEmpty) aliases 0 (depRows deps aliases 0 ("gaucho-source-lock 1\npackage " ++ name ++ " " ++ version ++ "\n")))
+    foldl (sourceRows (byAlias sources mapEmpty)) (foldEntries depRows ("gaucho-source-lock 1\npackage " ++ name ++ " " ++ version ++ "\n") deps) aliases)
 
-depRows : Map Text Dep -> Array Text -> Nat -> Text -> Text
-depRows deps aliases i out = match arrayAt aliases i with
-  | None -> out
-  | Some alias -> match mapGet deps alias with
-    | None -> out
-    | Some (Dep git commit tree) -> depRows deps aliases (i + 1) (out ++ "dependency " ++ alias ++ " " ++ commit ++ " " ++ tree ++ " " ++ git ++ "\n")
+depRows : Text -> Text -> Dep -> Text
+depRows out alias (Dep git commit tree) = out ++ "dependency " ++ alias ++ " " ++ commit ++ " " ++ tree ++ " " ++ git ++ "\n"
 
 -- Alias, then path, to text.
 byAlias : Sourced -> Map Text (Map Text Text) -> Map Text (Map Text Text)
@@ -252,17 +249,11 @@ filesOf by alias = match mapGet by alias with
   | Some files -> files
   | None -> mapEmpty
 
-sourceRows : Map Text (Map Text Text) -> Array Text -> Nat -> Text -> Text
-sourceRows by aliases i out = match arrayAt aliases i with
-  | None -> out
-  | Some alias -> let files = filesOf by alias in sourceRows by aliases (i + 1) (fileRows alias files (mapKeys files) 0 out)
+sourceRows : Map Text (Map Text Text) -> Text -> Text -> Text
+sourceRows by out alias = foldEntries (fileRows alias) out (filesOf by alias)
 
-fileRows : Text -> Map Text Text -> Array Text -> Nat -> Text -> Text
-fileRows alias files paths i out = match arrayAt paths i with
-  | None -> out
-  | Some path -> match mapGet files path with
-    | None -> out
-    | Some text -> fileRows alias files paths (i + 1) (out ++ "source " ++ alias ++ " " ++ blobId text ++ " " ++ showNat (textByteLength text) ++ " " ++ path ++ "\n")
+fileRows : Text -> Text -> Text -> Text -> Text
+fileRows alias out path text = out ++ "source " ++ alias ++ " " ++ blobId text ++ " " ++ showNat (textByteLength text) ++ " " ++ path ++ "\n"
 
 -- The package, when the lock is the one its sources give. A refusal names the first line that differs.
 lockHolds : Text -> Text -> Text -> Text -> Sourced -> Result Text Manifest
@@ -286,18 +277,10 @@ differs n was now = "at line " ++ showNat n ++ ": lock has " ++ was ++ ", source
 -- Each dependency's sources joined into one, in the order of their paths, once its lock holds.
 unitsOf : Text -> Text -> Text -> Text -> Sourced -> Result Text (Map Text Text)
 unitsOf name text lockName locked sources = bind (lockHolds name text lockName locked sources) (\manifest -> match manifest with
-  | Manifest given version deps -> Ok (joinedUnits (byAlias sources mapEmpty) (mapKeys deps) 0 mapEmpty))
+  | Manifest given version deps -> Ok (foldl (joinedUnits (byAlias sources mapEmpty)) mapEmpty (mapKeys deps)))
 
-joinedUnits : Map Text (Map Text Text) -> Array Text -> Nat -> Map Text Text -> Map Text Text
-joinedUnits by aliases i out = match arrayAt aliases i with
-  | None -> out
-  | Some alias -> let files = filesOf by alias in let paths = mapKeys files in (
-    if arrayLength paths == 0 then joinedUnits by aliases (i + 1) out
-    else joinedUnits by aliases (i + 1) (mapPut out alias (unit files paths 0 "")))
+joinedUnits : Map Text (Map Text Text) -> Map Text Text -> Text -> Map Text Text
+joinedUnits by out alias =
+  let files = filesOf by alias
+  (if mapLength files == 0 then out else mapPut out alias (foldEntries (\text _ more -> text ++ more ++ "\n") "" files))
 
-unit : Map Text Text -> Array Text -> Nat -> Text -> Text
-unit files paths i out = match arrayAt paths i with
-  | None -> out
-  | Some path -> match mapGet files path with
-    | None -> out
-    | Some text -> unit files paths (i + 1) (out ++ text ++ "\n")

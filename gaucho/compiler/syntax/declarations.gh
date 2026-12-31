@@ -87,7 +87,7 @@ dataType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
   let ds = onto labels (Cons decl named) in
   if deriving d then bind (parent (beyond d) Nil) (\(Parsed classes end) ->
     bind (newline end) (\(Parsed _ rest) ->
-    bind (derive decl classes) (\instances -> Ok (Parsed (onto (reversed ds) instances) rest))))
+    bind (derive decl named classes) (\instances -> Ok (Parsed (onto (reversed ds) instances) rest))))
   else bind (newline d) (\(Parsed _ rest) -> Ok (Parsed ds rest))))))
 
 data Params = Params (List Text) (List Decl)

@@ -2,10 +2,11 @@
 -- What is not known is not there. Taking a fact away is a fact of its own, so it reaches the other side too. A program
 -- reads the facts it knows by name; the others stay as they came and go on with the rest, so an older program that
 -- changes one fact and sends the herd back loses nothing.
-export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, Begun(..), herdBegun, herdShown)
+export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, Begun(..), herdBegun, herdShown, Herded(..), Herding(..), Facts(..), emptyHerded, fieldHerded, pairHerded, namedHerded, choiceHerded, adaptHerded, maybeHerded, toHerd, herdInto, fromHerd)
 import std.fold (Semigroup, Monoid, Foldable, append, foldl, between)
 import std.list (List(..), reversed)
 import std.bytes (byteAt, sameBytes, slice)
+import std.shape (End(..), Both(..))
 
 -- By name: the bytes of a value, or that it was taken away.
 data Fact = Known Bytes | Away
@@ -181,3 +182,116 @@ after : Text -> Text -> Bool
 after a b = match textCompare a b with
   | Less -> True
   | _ -> False
+
+-- ---------------------------------------------------------------- a type with named fields, by deriving Herded
+
+-- data Customer = Customer { name : Text, phone : Option Text } deriving Herded
+
+-- How a value goes into a herd under a name, and comes out. A record under a name is a herd of its own; under no name it
+-- is the whole herd.
+data Herding a = Herding (Text -> a -> Herd -> Herd) (Text -> Herd -> Result Text a)
+
+-- The facts of one constructor, or of several: then the fact Kind, which no field can be called, says which.
+data Facts a = Facts Text (a -> Herd -> Herd) (Herd -> Result Text a)
+
+class Herded (a : Type)
+  shapeHerded : Unit -> Herding a
+
+instance Herded Text
+  shapeHerded u = single ()
+
+instance Herded Nat
+  shapeHerded u = single ()
+
+instance Herded Bytes
+  shapeHerded u = single ()
+
+instance Herded Bool
+  shapeHerded u = single ()
+
+-- A value that may be missing. None is left out; where the herd did say something it is taken away, so that the other
+-- side learns of it.
+maybeHerded : Herding a -> Herding (Option a)
+maybeHerded (Herding put get) = Herding (\name x (Herd facts) -> match x with
+  | Some y -> put name y (Herd facts)
+  | None -> match mapGet facts name with
+    | Some (Known _) -> herdAway name (Herd facts)
+    | _ -> Herd facts) (\name (Herd facts) -> match mapGet facts name with
+  | Some (Known _) -> map (\y -> Some y) (get name (Herd facts))
+  | _ -> Ok None)
+
+single : Carried a => Unit -> Herding a
+single u = Herding herdPut needed
+
+needed : Carried a => Text -> Herd -> Result Text a
+needed name h = match herdGet name h with
+  | Is x -> Ok x
+  | TakenAway -> Err (name ++ " was taken away")
+  | Otherwise -> Err (name ++ " is of another type")
+  | Unsaid -> Err ("there is no " ++ name ++ (match herdNear name h with
+    | Some other -> ", but there is " ++ other
+    | None -> ""))
+
+emptyHerded : Unit -> Facts End
+emptyHerded u = Facts "" (\x h -> h) (\h -> Ok End)
+
+fieldHerded : Text -> Herding a -> Facts a
+fieldHerded name (Herding put get) = Facts name (put name) (get name)
+
+pairHerded : Facts a -> Facts b -> Facts (Both a b)
+pairHerded (Facts _ putA getA) (Facts _ putB getB) = Facts "" (\(Both a b) h -> putB b (putA a h)) (\h -> match getA h with
+  | Err why -> Err why
+  | Ok a -> map (\b -> Both a b) (getB h))
+
+namedHerded : Text -> Facts a -> Facts a
+namedHerded name (Facts _ put get) = Facts name put get
+
+choiceHerded : Facts a -> Facts b -> Facts (Result a b)
+choiceHerded (Facts one putA getA) (Facts other putB getB) = Facts "" (\x h -> match x with
+  | Err a -> putA a (herdPut "Kind" one h)
+  | Ok b -> putB b (if other == "" then h else herdPut "Kind" other h)) (\h -> match needed "Kind" h with
+  | Err why -> Err why
+  | Ok kind -> (
+    if kind == one then map (\a -> Err a) (getA h)
+    else if (if other == "" then True else other == kind) then map (\b -> Ok b) (getB h)
+    else Err ("Kind is " ++ kind ++ ", which is not known here")))
+
+adaptHerded : (a -> b) -> (b -> a) -> Facts b -> Herding a
+adaptHerded into back (Facts _ put get) = Herding (\name x h -> (
+  if name == "" then put (into x) h
+  else inside name (put (into x) (match within name h with
+    | Ok inner -> inner
+    | Err why -> herdEmpty)) h)) (\name h -> map back (
+  if name == "" then get h
+  else match within name h with
+    | Err why -> Err why
+    | Ok inner -> match get inner with
+      | Err why -> Err (name ++ ": " ++ why)
+      | Ok y -> Ok y))
+
+-- A herd as one fact of another.
+data Inner = Inner Bytes
+
+instance Carried Inner
+  carried (Inner b) = append (textBytes "h") b
+  brought b = marked "h" b (\rest -> Some (Inner rest))
+
+inside : Text -> Herd -> Herd -> Herd
+inside name inner h = herdPut name (Inner (herdBytes inner)) h
+
+within : Text -> Herd -> Result Text Herd
+within name h = match needed name h with
+  | Err why -> Err why
+  | Ok (Inner b) -> herdFrom b
+
+toHerd : Herded a => a -> Herd
+toHerd x = herdInto x herdEmpty
+
+-- The value written over the herd it came from: what this program does not know stays as it was.
+herdInto : Herded a => a -> Herd -> Herd
+herdInto x h = match shapeHerded () with
+  | Herding put _ -> put "" x h
+
+fromHerd : Herded a => Herd -> Result Text a
+fromHerd h = match shapeHerded () with
+  | Herding _ get -> get "" h

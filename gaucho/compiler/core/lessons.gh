@@ -140,14 +140,9 @@ dotted t from = match firstAt "/" t from with
 nearest : List SourceFile -> Text -> Nat -> Option Text
 nearest files name edits = if textByteLength name < 3 then None else match files with
   | Nil -> None
-  | Cons (SourceFile _ source lib) more -> match (if lib then None else among (setKeys (topNames source)) 0 (textBytes name) edits) with
+  | Cons (SourceFile _ source lib) more -> match (if lib then None else find (\other -> reach (textBytes name) 0 (textBytes other) 0 edits) (setKeys (topNames source))) with
     | Some other -> Some other
     | None -> nearest more name edits
-
-among : Array Text -> Nat -> Bytes -> Nat -> Option Text
-among names i name edits = match arrayAt names i with
-  | None -> None
-  | Some other -> if reach name 0 (textBytes other) 0 edits then Some other else among names (i + 1) name edits
 
 -- Whether so many letters changed, added or left out make one name of the other.
 reach : Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool

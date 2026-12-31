@@ -1,4 +1,5 @@
 export (checkGrowth)
+import std.fold (foldEntries)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import types.unify (Solution, TypeTerm(..), walk)
@@ -24,23 +25,9 @@ collect s g dst at nested t = match walk s t with
   | Apply a b -> collect s (collect s g dst at True b) dst at True a
   | _ -> g
 
-arguments : Solution -> Graph -> At -> Map Nat TypeTerm -> Array Nat -> Nat -> Graph
-arguments s g at args keys i = match arrayAt keys i with
-  | None -> g
-  | Some dst -> match mapGet args dst with
-    | None -> arguments s g at args keys (i + 1)
-    | Some t -> arguments s (collect s g dst at False t) at args keys (i + 1)
-
-uses : Solution -> Graph -> Map Nat Specialization -> Array Nat -> Nat -> Graph
-uses s g specs keys i = match arrayAt keys i with
-  | None -> g
-  | Some node -> match mapGet specs node with
-    | None -> uses s g specs keys (i + 1)
-    | Some (Specialization at args) -> uses s (arguments s g at args (mapKeys args) 0) specs keys (i + 1)
-
 build : Solution -> Graph -> List Checked -> Graph
 build s g Nil = g
-build s g (Cons (Checked _ _ _ _ (Pending _ _ _ _ _ specs)) rest) = build s (uses s g specs (mapKeys specs) 0) rest
+build s g (Cons (Checked _ _ _ _ (Pending _ _ _ _ _ specs)) rest) = build s (foldEntries (\h _ (Specialization at args) -> foldEntries (\i dst t -> collect s i dst at False t) h args) g specs) rest
 
 push : List Nat -> List Nat -> List Nat
 push Nil todo = todo

@@ -5,7 +5,7 @@
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
 export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, abilityNames, inOrder)
 import std.list (position)
-import std.fold (Foldable, length)
+import std.fold (Foldable, length, foldEntries)
 import std.bytes (byteOf)
 import std.digest (sha256, sha256Bytes)
 import store.text (joinedWith, lines)
@@ -381,15 +381,8 @@ learned found rows known = match found with
 
 settled : Map Text Known -> Result Text Text
 settled known =
-  let source = sourceOf known (mapKeys known) 0 ""
+  let source = foldEntries (\out _ (Known b row) -> out ++ row) "" known
   bind (typesOf source) (\types -> unchanged types known (mapKeys known) 0 source)
-
-sourceOf : Map Text Known -> Array Text -> Nat -> Text -> Text
-sourceOf known keys i out = match arrayAt keys i with
-  | None -> out
-  | Some hash -> match mapGet known hash with
-    | None -> out
-    | Some (Known b row) -> sourceOf known keys (i + 1) (out ++ row)
 
 -- Two types of one object that say the same would become one, and the object another. That is refused.
 unchanged : Types -> Map Text Known -> Array Text -> Nat -> Text -> Result Text Text

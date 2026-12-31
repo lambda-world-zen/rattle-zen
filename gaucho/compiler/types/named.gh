@@ -1,6 +1,7 @@
 -- What named fields stand for, once the type is known: the match or the constructor a person would write. The order of
 -- the values is kept: when they are written in another order than the fields, each is worked out first, in a let.
 export (reading, changing, making, without)
+import std.derive (isIn)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.facts (factName, mayLack)
@@ -20,9 +21,6 @@ shapeOf owners c = Shape c (match mapGet owners (fieldKey c) with
   | None -> Nil
   | Some names -> split " " names)
 
-has : Text -> List Text -> Bool
-has n names = any (\m -> m == n) names
-
 -- The constructors of the type, when each has all these fields; else why not.
 shapes : DataTable -> Solution -> TypeTerm -> At -> List (Given Expr) -> Result Refusal (List Shape)
 shapes (DataTable _ _ _ table owners) s t at names = match headOf s t with
@@ -33,7 +31,7 @@ shapes (DataTable _ _ _ table owners) s t at names = match headOf s t with
       let found = map (\v -> match v with | Variant c _ -> shapeOf owners c) variants in
       match find (\v -> match v with | Shape c fs -> hidden owners at c fs) found with
         | Some (Shape c _) -> Err (Refusal at ("the fields of " ++ head ++ " cannot be used here: this file cannot name its constructor " ++ c))
-        | None -> match find (\g -> match g with | Given n _ _ -> all (\v -> match v with | Shape _ fs -> has n fs) found == False) names with
+        | None -> match find (\g -> match g with | Given n _ _ -> all (\v -> match v with | Shape _ fs -> isIn n fs) found == False) names with
           | None -> Ok found
           | Some (Given n spot _) -> Err (Refusal spot (lacking head n found)))
 
@@ -45,7 +43,7 @@ hidden owners (At file _ _) c fs = match fs with
     | Some _ -> False
 
 lacking : Text -> Text -> List Shape -> Text
-lacking head n found = match filter (\v -> match v with | Shape _ fs -> has n fs) found with
+lacking head n found = match filter (\v -> match v with | Shape _ fs -> isIn n fs) found with
   | Cons _ _ -> "not every constructor of " ++ head ++ " has a field called " ++ n ++ ": use a match"
   | Nil -> match found with
     | Cons (Shape _ Nil) Nil -> head ++ " has no fields with names"
@@ -58,7 +56,7 @@ without (DataTable _ _ _ table owners) head asked = let n = factName asked in ma
   | None -> head ++ " has no fields with names, and " ++ n ++ " is asked for"
   | Some (Family _ variants) -> (
     let found = map (\v -> match v with | Variant c _ -> shapeOf owners c) variants in
-    if (if mayLack asked then any (\v -> match v with | Shape _ fs -> has n fs) found else all (\v -> match v with | Shape _ fs -> has n fs) found) then (if length found == 1 then "the fields of " ++ head ++ " are kept to its own file, and " ++ n ++ " is asked for" else n ++ " is not of one type in every constructor of " ++ head)
+    if (if mayLack asked then any (\v -> match v with | Shape _ fs -> isIn n fs) found else all (\v -> match v with | Shape _ fs -> isIn n fs) found) then (if length found == 1 then "the fields of " ++ head ++ " are kept to its own file, and " ++ n ++ " is asked for" else n ++ " is not of one type in every constructor of " ++ head)
     else lacking head n found ++ (if mayLack asked then ": one of these is almost " ++ n ++ ". Call it " ++ n ++ " if it is meant, or give it another name" else ""))
 
 -- No name a person writes starts with a quote.
@@ -100,7 +98,7 @@ own x fs given (Expr at form) =
   let go = \e -> own x fs given e
   match form with
     | EField (Expr p (EVar m)) n -> (match x with
-      | Expr _ (EVar k) -> if (if k == m then has n fs else False) then Expr at (EVar (if named n given then before n else place n)) else Expr at form
+      | Expr _ (EVar k) -> if (if k == m then isIn n fs else False) then Expr at (EVar (if named n given then before n else place n)) else Expr at form
       | _ -> Expr at form)
     | EField e n -> Expr at (EField (go e) n)
     | EApp f es -> Expr at (EApp (go f) (map go es))
@@ -116,7 +114,7 @@ making (DataTable _ _ _ _ owners) at c given = match twice given Nil with
     | Shape _ Nil -> Err (Refusal at (match mapGet owners c with
       | None -> "unknown constructor " ++ c
       | Some _ -> c ++ " has no fields with names"))
-    | Shape _ fs -> match find (\g -> match g with | Given n _ _ -> has n fs == False) given with
+    | Shape _ fs -> match find (\g -> match g with | Given n _ _ -> isIn n fs == False) given with
       | Some (Given n spot _) -> Err (Refusal spot (c ++ " has no field called " ++ n ++ ", it has " ++ between ", " fs))
       | None -> match filter (\f -> named f given == False) fs with
         | Nil -> Ok (ordered at fs given (\get -> built at c fs get))
@@ -131,14 +129,14 @@ named f given = any (\g -> match g with | Given n _ _ -> n == f) given
 twice : List (Given Expr) -> List Text -> Option Refusal
 twice given seen = match given with
   | Nil -> None
-  | Cons (Given n at _) rest -> if has n seen then Some (Refusal at ("the field " ++ n ++ " is given twice")) else twice rest (Cons n seen)
+  | Cons (Given n at _) rest -> if isIn n seen then Some (Refusal at ("the field " ++ n ++ " is given twice")) else twice rest (Cons n seen)
 
 -- The values where the fields want them. When values that do something are written in another order than the fields, each
 -- is worked out first, in a let.
 ordered : At -> List Text -> List (Given Expr) -> ((Text -> Expr) -> Expr) -> Expr
 ordered at fs given build = (
   let names = map (\g -> match g with | Given n _ _ -> n) (filter (\g -> match g with | Given _ _ e -> still e == False) given) in
-  if same names (filter (\f -> has f names) fs) then build (\f -> valued at f given)
+  if same names (filter (\f -> isIn f names) fs) then build (\f -> valued at f given)
   else lets at given (build (\f -> var at f)))
 
 -- A name or a value as it stands: when it is read makes no difference.
