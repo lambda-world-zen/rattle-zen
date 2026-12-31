@@ -21,6 +21,7 @@ import core.again (verifyFused)
 import core.written (topNames, shown)
 import core.once (usedOnce)
 import core.choices (choices)
+import core.constants (constants)
 import core.ruled (Unwrapped(..), rulesOf, lawful, unwrapped)
 
 -- How many definitions are the program's own, what the checker settled, what main reaches as written (the proofs
@@ -118,9 +119,13 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
             | Err why -> Err (Unlinked (shown files why))
             | Ok (Versions facts copies) -> let fused = optimise facts copies in match verified unit fused with
               | Err r -> Err (mistake files r)
-              | Ok _ -> Ok (match choices files unit copies with
-                | None -> Ready (definitions std unit) unit fs copies fused
-                | Some better -> Ready (definitions std unit) unit fs better (optimise facts better))
+              | Ok _ -> match constants unit copies with
+                | Err r -> Err (mistake files r)
+                | Ok settled -> (
+                  let now = match settled with | None -> copies | Some new -> new in
+                  Ok (match choices files unit now with
+                    | None -> Ready (definitions std unit) unit fs now (match settled with | None -> fused | Some _ -> optimise facts now)
+                    | Some better -> Ready (definitions std unit) unit fs better (optimise facts better)))
 
 verified : CheckedUnit -> Result Text (Map Nat Optimised) -> Result Refusal Unit
 verified unit fused = match fused with
