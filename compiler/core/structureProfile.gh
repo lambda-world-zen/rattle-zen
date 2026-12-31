@@ -1,0 +1,87 @@
+-- The record of a run, for choosing a map's or a set's structure by what really happened: for each map or set that is
+-- made and used inside one routine, how often it was made and how many puts, look-ups, cuts and walks in order ran on
+-- it. A place is named as `gaucho structures` names it, "main map 6". The record is text, a heading and a line a place:
+--   gaucho structures record 1
+--   main map 6: steps 12 made 1000 puts 24000 lookups 500000 cuts 0 walks 0
+-- `steps` is how many map steps the place has in the code: a record whose places or steps are not those of the program
+-- was made from another version and is refused. The choice is only the cost side: whether a map may change at all
+-- (it is handed to nobody, its keys are not walked) stays with core.structures.
+export (Counts(..), heading, recordLine, record, fresh, choice)
+import std.list (List(..), split, lines)
+import std.bytes (byteAt)
+import std.fold (foldM, foldEntries)
+import std.shape (Both(..))
+
+-- Steps in the code; then, in the run: made, puts, look-ups, cuts, walks in order.
+data Counts = Counts Nat Nat Nat Nat Nat Nat
+
+heading : Text
+heading = "gaucho structures record 1"
+
+recordLine : Text -> Counts -> Text
+recordLine place (Counts steps made puts lookups cuts walks) = place ++ ": steps " ++ showNat steps ++ " made " ++ showNat made ++ " puts " ++ showNat puts ++ " lookups " ++ showNat lookups ++ " cuts " ++ showNat cuts ++ " walks " ++ showNat walks
+
+-- The places of a record with their counts, or what is wrong with it, in words.
+record : Text -> Result Text (Map Text Counts)
+record t = match lines t with
+  | Nil -> Err "the record of the run is empty"
+  | Cons first rest -> if first == heading then foldM (\out line -> entry out line) mapEmpty rest else Err ("this is no record of a run: its first line is not `" ++ heading ++ "`")
+
+entry : Map Text Counts -> Text -> Result Text (Map Text Counts)
+entry out line = if line == "" then Ok out else match split ": " line with
+  | Cons place (Cons rest Nil) -> (match counted (split " " rest) with
+    | None -> Err ("the record's line for " ++ place ++ " does not give its six counts: " ++ rest)
+    | Some c -> (match mapGet out place with
+      | Some _ -> Err ("the record names " ++ place ++ " twice")
+      | None -> Ok (mapPut out place c)))
+  | _ -> Err ("the record has a line that names no place: " ++ line)
+
+counted : List Text -> Option Counts
+counted ws = match ws with
+  | Cons "steps" (Cons a (Cons "made" (Cons b (Cons "puts" (Cons c (Cons "lookups" (Cons d (Cons "cuts" (Cons e (Cons "walks" (Cons f Nil))))))))))) -> bind (number a) (\s -> bind (number b) (\m -> bind (number c) (\p -> bind (number d) (\l -> bind (number e) (\x -> bind (number f) (\w -> Some (Counts s m p l x w)))))))
+  | _ -> None
+
+-- A count as it is written, digits only, small enough to add to.
+number : Text -> Option Nat
+number t = if t == "" then None else digits (textBytes t) 0 0
+
+digits : Bytes -> Nat -> Nat -> Option Nat
+digits bs i n = if i == bytesLength bs then Some n else (
+  let c = byteAt bs i in
+  if c < 48 then None else if 57 < c then None else if 1000000000000000000 < n then None else digits bs (i + 1) (n * 10 + (c - 48)))
+
+-- The record again when it fits the program, whose places are given with their steps in the code; else why it is
+-- stale. A place of the program the record does not name was not in the recorded version either, so that is stale too.
+fresh : Map Text Nat -> Map Text Counts -> Result Text (Map Text Counts)
+fresh places rec = match foldEntries (\r place c -> known places r place c) (Ok rec) rec with
+  | Err e -> Err e
+  | Ok _ -> foldEntries (\r place steps -> named rec r place) (Ok rec) places
+
+known : Map Text Nat -> Result Text (Map Text Counts) -> Text -> Counts -> Result Text (Map Text Counts)
+known places r place (Counts steps _ _ _ _ _) = match r with
+  | Err e -> Err e
+  | Ok rec -> (match mapGet places place with
+    | None -> Err (stale ++ "it names " ++ place ++ ", which this program does not have")
+    | Some here -> if here == steps then Ok rec else Err (stale ++ place ++ " has " ++ showNat here ++ " map steps in this program and " ++ showNat steps ++ " in the record"))
+
+named : Map Text Counts -> Result Text (Map Text Counts) -> Text -> Result Text (Map Text Counts)
+named rec r place = match r with
+  | Err e -> Err e
+  | Ok _ -> (match mapGet rec place with
+    | None -> Err (stale ++ "this program has " ++ place ++ ", which the record does not name")
+    | Some _ -> r)
+
+stale : Text
+stale = "the record of the run was made from another version of this program: "
+
+-- What the run says of one place: True for a hash table, False for the tree, with the reason; None when the place
+-- was never reached in the run, which says nothing. The cutoffs are those measured for the code alone, 16 look-ups
+-- or 24 puts a map, counted over the maps the run really made.
+choice : Counts -> Option (Both Bool Text)
+choice (Counts _ made puts lookups _ walks) = (
+  if made == 0 then None
+  else if 0 < walks then Some (Both False ("the recorded run walked its keys in order " ++ showNat walks ++ " times"))
+  else if lookups < 16 * made then (
+    if puts < 24 * made then Some (Both False ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat puts ++ " puts and " ++ showNat lookups ++ " look-ups in all, fewer than 24 puts and 16 look-ups each"))
+    else Some (Both True ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat puts ++ " puts in all, 24 or more each")))
+  else Some (Both True ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat lookups ++ " look-ups in all, 16 or more each")))
