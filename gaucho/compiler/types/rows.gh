@@ -5,6 +5,7 @@ import types.matrix (Row(..))
 import types.patterns (Index(..))
 import types.resolve (Binder(..), Plan(..), emptyPlan, resolveFields, ResolvedList(..))
 import types.witness (checkCoverage)
+import std.fold (length)
 
 data Rows = Rows Plan (List Row)
 
@@ -82,15 +83,10 @@ collect index source guards plan acc = match source with
       | Nil -> collect index rest Nil next (Cons (Row qs False) acc)
       | Cons g gs -> collect index rest gs next (Cons (Row qs g) acc)
 
-columns : List Pat -> Nat -> Nat
-columns ps n = match ps with
-  | Nil -> n
-  | Cons _ rest -> columns rest (n + 1)
-
 rowWidth : List (List Pat) -> Nat
 rowWidth source = match source with
   | Nil -> 1
-  | Cons ps _ -> columns ps 0
+  | Cons ps _ -> length ps
 
 rowsOf : Index -> List (List Pat) -> List Bool -> At -> Text -> Option Text -> Result Refusal Rows
 rowsOf index source guards at what call = match validate source with
