@@ -10,13 +10,13 @@ set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 kept=$PWD/kept/$(cat version)
 [[ $1 == verify || $2 =~ ^[0-9a-f]{64}$ ]] || exit 2
-fresh() { rm -rf jobs; mkdir -p jobs/in jobs/out "$kept"; export TMPDIR=$PWD/jobs; cp -R library jobs/in/library; } # what a stopped job left goes too
+fresh() { rm -rf jobs; mkdir -p jobs/in jobs/out "$kept"; export TMPDIR=$PWD/jobs; } # what a stopped job left goes too
 case $1 in
 kept) [[ -s $kept/$2/facts && -x $kept/$2/program ]] || exit 3; cat "$kept/$2/facts" ;;
-verify) fresh; printf %s "$2" > jobs/in/entry; printf %s "$3" > jobs/in/program; env -i ./verify jobs/in jobs/out ;;
+verify) fresh; cp -R kit/library jobs/in/library; printf %s "$2" > jobs/in/entry; printf %s "$3" > jobs/in/program; env -i ./verify jobs/in jobs/out ;;
 build)
-  fresh; printf %s "$4" > jobs/in/program.gh; echo 'object program.gh' > jobs/in/job; mkdir jobs/made
-  bash gaucho/compiler/macho/build.sh "$PWD/compiler" jobs/in "$PWD/jobs/made/program" > jobs/log 2>&1 || { tail -c 2000 jobs/log >&2; exit 1; }
+  fresh; printf %s "$4" > jobs/in/program.gh; mkdir jobs/made
+  ./kit/gaucho build jobs/in/program.gh -o "$PWD/jobs/made/program" > jobs/log 2>&1 || { tail -c 2000 jobs/log >&2; exit 1; }
   printf %s "$3" > jobs/made/facts; rm -rf "${kept:?}/$2"; mv jobs/made "$kept/$2" ;;
 run) xxd -r -p <<< "$3" | env -i "$kept/$2/program" --input ;;
 *) exit 2 ;;
