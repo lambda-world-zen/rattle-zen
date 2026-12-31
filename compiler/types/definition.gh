@@ -61,7 +61,7 @@ checkDefinition ctx dictionaries s label (Def _ args body at) (Poly _ given t _)
   | Ok (Bound scope result row) -> match (match (match ctx with | Context table _ _ _ _ -> if saysCases table then answering ctx scope row (begin s) body result (label ++ ": ") else infer ctx scope row (begin s) body) with
     | Err e -> Err e
     | Ok inferred -> complete ctx dictionaries label given result inferred) with
-      | Err e -> Err (if blames ctx then blamed ctx scope row (begin s) body result (label ++ ": ") e else e)
+      | Err e -> Err (if blames ctx then blamed ctx scope row (begin s) body result (label ++ ": ") at e else e)
       | Ok done -> Ok done
 
 bindOne : Text -> Solution -> TypeTerm -> List Pat -> Scope -> Set Text -> At -> Text -> TypeTerm -> TypeTerm -> TypeTerm -> Result Refusal Bound
