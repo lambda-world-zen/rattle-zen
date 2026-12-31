@@ -114,7 +114,28 @@ beforeTypes stop ts done = (
 
 -- What stands before => are constraints. When it does not read as such, all of it is the type.
 scheme : Tokens -> Result Refusal (Parsed Scheme)
-scheme ts = match given ts with
+scheme ts = if sees "(" ts then (match lower (beyond ts) with
+  | Ok (Parsed (Word at name) more) -> if sees ":" more then dependent at name (beyond more) else ordinary ts
+  | Err _ -> ordinary ts) else ordinary ts
+
+-- Diagnostics display the part before the space. The tag cannot be a field name.
+boundSize : Text -> Ty -> Ty
+boundSize name (Ty at form) = Ty at (match form with
+  | TVar v -> TVar (if v == name then name ++ " #Nat" else v)
+  | TCon c -> TCon c
+  | TApp f a -> TApp (boundSize name f) (boundSize name a)
+  | TFun a b ab -> TFun (boundSize name a) (boundSize name b) ab)
+
+dependent : At -> Text -> Tokens -> Result Refusal (Parsed Scheme)
+dependent at name ts = match upper ts with
+  | Ok (Parsed (Word loc "Nat") after) -> bind (take ")" after) (\(Parsed _ arrow) ->
+    bind (take "->" arrow) (\(Parsed spot more) ->
+    bind (type more) (\(Parsed body rest) ->
+      Ok (Parsed (Scheme Nil (Ty spot (TFun (Ty loc (TCon "Nat")) (boundSize name body) None))) rest))))
+  | _ -> refused at "a dependent argument must be a Nat"
+
+ordinary : Tokens -> Result Refusal (Parsed Scheme)
+ordinary ts = match given ts with
   | Err r -> bind (type ts) (\(Parsed t rest) -> Ok (Parsed (Scheme Nil t) rest))
   | Ok (Parsed cs more) -> bind (type more) (\(Parsed t rest) -> Ok (Parsed (Scheme cs t) rest))
 

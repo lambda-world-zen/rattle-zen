@@ -9,7 +9,8 @@ import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), fi
 import types.names (Reference(..), lookupGlobal)
 import types.globals (Globals(..))
 import types.datatypes (DataTable(..), Family(..), Variant(..))
-import types.schemes (Poly(..))
+import types.schemes (Poly(..), valueIndex)
+import types.instantiate (Use(..))
 import types.named (reading, changing, making)
 import types.grants (Builtin(..))
 import types.cases (madeBy, saysCases, Learned(..), learned, forgotten, possible)
@@ -25,18 +26,41 @@ emptyScope : Scope
 emptyScope = Scope mapEmpty mapEmpty setEmpty
 
 bindLocal : Scope -> Text -> TypeTerm -> Scope
-bindLocal (Scope mono copies names) key t = Scope (mapPut mono key t) (mapCut copies key) (setPut names key)
+bindLocal (Scope mono copies names) key t = Scope (mapPut (mapCut mono (" index " ++ key)) key t) (mapCut copies key) (setPut names key)
 
 stateOf : Work -> Solution
 stateOf (Work state _ _) = state
 
 variable : Context -> Work -> At -> Text -> Result Refusal Inferred
-variable (Context table globals host console library) (Work s n (Pending calls loans kept wants tests specs)) at name =
+variable ctx work at name = called ctx work at name emptyScope Nil
+
+sizeArgument : Map Text TypeTerm -> List Expr -> At -> Result Refusal TypeTerm
+sizeArgument mono args at = match args with
+  | Cons (Expr loc (ENat n)) _ -> if 4294967295 < n then Err (Refusal loc "a size in a type is at most 4294967295") else Ok (Con (showNat n))
+  | Cons (Expr loc (EVar name)) _ -> (match mapGet mono (" index " ++ name) with
+    | Some index -> Ok index
+    | None -> Err (Refusal loc (name ++ " has no known size in this scope")))
+  | _ -> Err (Refusal at "give the length as a number or a bound size argument")
+
+called : Context -> Work -> At -> Text -> Scope -> List Expr -> Result Refusal Inferred
+called (Context table globals host console library) (Work s n (Pending calls loans kept wants tests specs)) at name (Scope mono _ _) args =
   let work = Work s n (Pending calls loans kept wants tests specs)
   match lookupGlobal globals s host console at name (mapGet library name) with
     | Err e -> Err e
     | Ok Unbound -> Err (Refusal at ("unknown name " ++ name))
-    | Ok (DefinitionUse u) -> Ok (recordUse work at (EVar name) True u)
+    | Ok (DefinitionUse (Use next t ps bindings)) -> (match globals with
+      | Globals _ _ polys ->
+        let signature = (match mapGet polys name with | Some p -> Some p | None -> mapGet library name) in
+        let index = (match signature with | Some (Poly vars _ _ _) -> valueIndex vars | None -> None) in
+        match index with
+          | Some (Rigid id _) -> (match mapGet bindings id with
+            | None -> Err (Refusal at "missing size argument")
+            | Some hole -> match sizeArgument mono args at with
+              | Err e -> Err e
+              | Ok size -> match unify next hole size at "length argument: " with
+                | Err e -> Err e
+                | Ok done -> Ok (recordUse work at (EVar name) True (Use done t ps bindings)))
+          | _ -> Ok (recordUse work at (EVar name) True (Use next t ps bindings)))
     | Ok (MethodUse u) -> Ok (recordUse work at (EVar name) False u)
     | Ok (PrimitiveUse (Builtin next t None)) -> Ok (finish (changeSolution work next) at t (EVar name))
     | Ok (PrimitiveUse (Builtin next t (Some loan))) -> Ok (finish (Work next n (Pending calls (Cons loan loans) kept wants tests specs)) at t (EVar name))
@@ -231,7 +255,7 @@ expect ctx scope row work expr t reason = match infer ctx scope row work expr wi
 letBody : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Expr -> Typed -> Expr -> Result Refusal Inferred
 letBody ctx (Scope mono copies names) row work at name value v body =
   let scope = Scope mono copies names
-  let inner = Scope (mapCut mono name) (mapPut copies name value) (setPut names name)
+  let inner = Scope (mapCut (mapCut mono (" index " ++ name)) name) (mapPut copies name value) (setPut names name)
   if closedLambda names name value then infer ctx inner row work body else match infer ctx (bindLocal scope name (typeOf v)) row work body with
     | Err e -> Err e
     | Ok (Inferred done b) -> Ok (finish done at (typeOf b) (ELet name v b))
@@ -271,7 +295,10 @@ printed work row at (Expr loc _) x = match printType (stateOf work) row (typeOf 
     | Inferred next h -> Ok (finish (addTest next x (Some "print shows")) at (Con "Unit") (EApp h (Cons x Nil)))
 
 application : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr -> Result Refusal Inferred
-application ctx scope row work at h args = match infer ctx scope row work h with
+application ctx scope row work at h args = match (match h with
+  | Expr loc (EVar name) -> (match scope with
+    | Scope _ _ names -> if (if setHas names name then True else marked ctx name) then infer ctx scope row work h else called ctx work loc name scope args)
+  | _ -> infer ctx scope row work h) with
   | Err e -> Err e
   | Ok (Inferred next head) -> arguments ctx scope row next at head (typeOf head) args Nil
 
