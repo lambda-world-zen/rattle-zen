@@ -22,7 +22,7 @@ mkdir lent out
 for f in one.objects/std.o one.objects/host.o one.objects/scheduler.o reader one; do cp "$f" "lent/$(basename "$f")"; done
 (cd src && printf 'object main.gh\n' > job); mkdir obj; env -i "$work/one" src obj > /dev/null 2>&1 || true
 [[ -s obj/object.hex ]] && xxd -r -p obj/object.hex > lent/program.o
-ls lent > lent/files
+ls lent | grep -vx files > list; mv list lent/files
 # Damaged: cut short, wrong magic, a symbol table pointing past the end.
 head -c 20 lent/reader > lent/short; printf 'NOPE' | cat - <(tail -c +5 lent/reader) > lent/magic
 python3 -I -c '
