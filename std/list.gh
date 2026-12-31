@@ -8,13 +8,23 @@ instance Foldable List
   foldl f z xs = match xs with
     | Nil -> z
     | Cons x rest -> foldl f (f z x) rest
-  foldr f z xs = match xs with
-    | Nil -> z
-    | Cons x rest -> f x (foldr f z rest)
+  foldr f z xs = lastFirst f z xs 0
   length xs = counted xs 0
   find p xs = match xs with
     | Nil -> None
     | Cons x rest -> if p x then Some x else find p rest
+
+-- From the last to the first, which has to wait for the rest: a thousand items wait on the stack, and what is after them
+-- is turned round instead, so that a list may be of any length.
+lastFirst : (a -> b -> b) -> b -> List a -> Nat -> b
+lastFirst f z xs waiting = match xs with
+  | Nil -> z
+  | Cons x rest -> if waiting == 1000 then f x (foldl (\done y -> f y done) z (reversed rest)) else f x (lastFirst f z rest (waiting + 1))
+
+joined : List a -> List a -> Nat -> List a
+joined xs ys waiting = match xs with
+  | Nil -> ys
+  | Cons x rest -> if waiting == 1000 then Cons x (onto (reversed rest) ys) else Cons x (joined rest ys (waiting + 1))
 
 counted : List a -> Nat -> Nat
 counted xs n = match xs with
@@ -25,9 +35,7 @@ instance Functor List
   map f xs = foldr (\x rest -> Cons (f x) rest) Nil xs
 
 instance Semigroup (List a)
-  append xs ys = match xs with
-    | Nil -> ys
-    | Cons x rest -> Cons x (append rest ys)
+  append xs ys = joined xs ys 0
 
 instance Monoid (List a)
   empty u = Nil
@@ -51,9 +59,17 @@ filter p xs = foldr (\x rest -> if p x then Cons x rest else rest) Nil xs
 
 -- The items before the first that does not fit.
 takeWhile : (a -> Bool) -> List a -> List a
-takeWhile p xs = match xs with
+takeWhile p xs = firstOnes p xs 0
+
+firstOnes : (a -> Bool) -> List a -> Nat -> List a
+firstOnes p xs waiting = match xs with
   | Nil -> Nil
-  | Cons x rest -> if p x then Cons x (takeWhile p rest) else Nil
+  | Cons x rest -> if p x then Cons x (if waiting == 1000 then reversed (taking p rest Nil) else firstOnes p rest (waiting + 1)) else Nil
+
+taking : (a -> Bool) -> List a -> List a -> List a
+taking p xs done = match xs with
+  | Nil -> done
+  | Cons x rest -> if p x then taking p rest (Cons x done) else done
 
 -- The item at a place, the first at 0.
 item : Nat -> List a -> Option a
@@ -67,7 +83,7 @@ sorted before xs = match xs with
   | Nil -> Nil
   | Cons x Nil -> xs
   | _ -> match halves xs (length xs) with
-    | Halves a b -> merged before (sorted before a) (sorted before b)
+    | Halves a b -> merged before (sorted before a) (sorted before b) Nil
 
 data Halves a = Halves (List a) (List a)
 
@@ -80,21 +96,22 @@ taken xs left front = if left < 2 then Halves (reversed front) xs else (match xs
   | Nil -> Halves (reversed front) xs
   | Cons x rest -> taken rest (left - 2) (Cons x front))
 
-merged : (a -> a -> Bool) -> List a -> List a -> List a
-merged before xs ys = match xs with
-  | Nil -> ys
+merged : (a -> a -> Bool) -> List a -> List a -> List a -> List a
+merged before xs ys done = match xs with
+  | Nil -> onto done ys
   | Cons x xrest -> match ys with
-    | Nil -> xs
-    | Cons y yrest -> if before y x then Cons y (merged before xs yrest) else Cons x (merged before xrest ys)
+    | Nil -> onto done xs
+    | Cons y yrest -> if before y x then merged before xs yrest (Cons y done) else merged before xrest ys (Cons x done)
 
 -- The pieces of a text between the marks: one more than there are marks. A mark of nothing leaves the text whole.
 split : Text -> Text -> List Text
-split mark t = if mark == "" then Cons t Nil else pieces mark t 0
+split mark t = if mark == "" then Cons t Nil else reversed (pieces mark t 0 Nil)
 
-pieces : Text -> Text -> Nat -> List Text
-pieces mark t from = match firstAt mark t from with
-  | None -> Cons (cut t from (textByteLength t)) Nil
-  | Some at -> Cons (cut t from at) (pieces mark t (at + textByteLength mark))
+-- The last first.
+pieces : Text -> Text -> Nat -> List Text -> List Text
+pieces mark t from done = match firstAt mark t from with
+  | None -> Cons (cut t from (textByteLength t)) done
+  | Some at -> pieces mark t (at + textByteLength mark) (Cons (cut t from at) done)
 
 -- A text's lines. A newline at the end closes the last line and begins no other.
 lines : Text -> List Text
