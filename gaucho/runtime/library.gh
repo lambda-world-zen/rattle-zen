@@ -307,8 +307,19 @@ arraySliceOf v i j = match v with
 -- A leaf has its keys in order and the value of each at the same place. A branch has how many keys are below it, its
 -- children, all of one depth (std.gh knows the order of the cases and of their fields), and for each child a key that is no higher than any in it and higher than any before it.
 -- Every buffer is as full as its count says. A piece nobody else holds is
--- changed where it stands; of a map that is shared the pieces on the way are copied, so the other map stays as it was.
-data Tree k v = Bare | Leaf (Buffer k) (Buffer v) | Branch Nat (Buffer k) (Buffer (Tree k v))
+-- changed where it stands; of a map that is shared the leaf is copied, so the other map stays as it was, and a branch on the
+-- way is not: its children would all be counted once more, and once less when either map is let go. Other n i t b is the
+-- branch b as it stands but for its child i, which is t, with n keys in all; b is always a Branch. It is made a branch of its
+-- own when a second place changes (whole). The walks of std.gh stop at it, as at a leaf.
+data Tree k v = Bare | Leaf (Buffer k) (Buffer v) | Branch Nat (Buffer k) (Buffer (Tree k v)) | Other Nat Nat (Tree k v) (Tree k v)
+
+-- A piece as a branch of its own when it was told by another; its buffer is copied only if somebody else holds that one.
+whole : Tree k v -> Tree k v
+whole t = match t with
+  | Other n i c b -> (match b with
+    | Branch _ ks ts -> Branch n ks (rawOver (alone ts) i c)
+    | _ -> Bare)
+  | _ -> t
 
 -- How keys are ordered: 0 as numbers, 1 as signed numbers, 2 as bytes.
 order : Nat -> k -> k -> Nat
@@ -340,6 +351,7 @@ mapLengthOf t = match t with
   | Bare -> 0
   | Leaf ks _ -> rawTaken ks
   | Branch n _ _ -> n
+  | Other n _ _ _ -> n
 
 mapGetOf : Tree k v -> k -> Nat -> Option v
 mapGetOf t k kind = getOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
@@ -349,6 +361,13 @@ getOf t k kind = match t with
   | Bare -> None
   | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Some (rawRead vs i) else None
   | Branch _ ks ts -> getOf (rawRead ts (child ks k kind)) k kind
+  | Other _ i c b -> mapGetOf (beside i c b k kind) k kind
+
+-- The child where k is or belongs, of the branch b but for its child i, which is c.
+beside : Nat -> Tree k v -> Tree k v -> k -> Nat -> Tree k v
+beside i c b k kind = match b with
+  | Branch _ ks ts -> let j = child ks k kind in if j == i then c else rawRead ts j
+  | _ -> Bare
 
 setHasOf : Tree k v -> k -> Nat -> Bool
 setHasOf t k kind = hasOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
@@ -358,6 +377,7 @@ hasOf t k kind = match t with
   | Bare -> False
   | Leaf ks _ -> stands ks (place ks k kind) k kind
   | Branch _ ks ts -> hasOf (rawRead ts (child ks k kind)) k kind
+  | Other _ i c b -> setHasOf (beside i c b k kind) k kind
 
 -- The buffer for this change alone: itself when nobody else holds it, else a copy.
 alone : Buffer a -> Buffer a
@@ -384,6 +404,7 @@ full t = match t with
   | Bare -> False
   | Leaf ks _ -> rawTaken ks == 32
   | Branch _ ks _ -> rawTaken ks == 32
+  | Other _ _ _ b -> full b
 
 -- Sixteen places from i on, with room for as many again.
 half : Buffer a -> Nat -> Buffer a
@@ -395,6 +416,7 @@ halfOf t i = match t with
   | Bare -> Bare
   | Leaf ks vs -> Leaf (half ks i) (half vs i)
   | Branch _ ks ts -> let below = half ts i in Branch (lengths below 0 0) (half ks i) below
+  | Other _ _ _ _ -> halfOf (whole t) i
 
 lengths : Buffer (Tree k v) -> Nat -> Nat -> Nat
 lengths ts i n = if i < rawTaken ts then lengths ts (i + 1) (n + mapLengthOf (rawRead ts i)) else n
@@ -405,6 +427,7 @@ first t k = match t with
   | Bare -> k
   | Leaf ks _ -> rawRead ks 0
   | Branch _ ks _ -> rawRead ks 0
+  | Other _ _ _ b -> first b k
 
 -- A branch's keys once k goes below it: the first is k when k is lower than all of them.
 lowered : Buffer k -> k -> Nat -> Buffer k
@@ -416,6 +439,7 @@ middle t k = match t with
   | Bare -> k
   | Leaf ks _ -> rawRead ks 16
   | Branch _ ks _ -> rawRead ks 16
+  | Other _ _ _ b -> middle b k
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
 mapPutOf t k v kind = if kind == 0 then (let may = rawOwned t (rawWord k) in if may == 0 then slow t k v kind else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
@@ -431,14 +455,53 @@ after : Nat -> Tree k v -> Tree k v
 after n t = if n == 0 then Bare else t
 
 slow : Tree k v -> k -> v -> Nat -> Tree k v
-slow t k v kind = if full t then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else into t k v kind
+slow t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else into t k v kind
 
--- The same for a piece with room for one more.
+-- A new value for the number w, which is a key of t and not the highest number there is: no piece gains or loses a key, so
+-- each is searched once. A branch somebody else holds is told by the old one.
+renewed : Tree k v -> Nat -> v -> Tree k v
+renewed t w v = match t with
+  | Bare -> Bare
+  | Leaf ks vs -> Leaf ks (rawOver (alone vs) (rawSeek ks w) v)
+  | Branch n ks ts -> let i = turn ks w in let c = rawRead ts i in if rawSole ts then Branch n ks (renewedIn (rawOver (alone ts) i Bare) i c w v) else Other n i (renewed c w v) (Branch n ks ts)
+  | Other n i c b -> if turnOf b w == i then Other n i (renewed c w v) b else renewed (whole t) w v
+
+-- The children, whose place i was emptied so that c, which stood there, has one holder less.
+renewedIn : Buffer (Tree k v) -> Nat -> Tree k v -> Nat -> v -> Buffer (Tree k v)
+renewedIn ts i c w v = rawOver ts i (renewed c w v)
+
+-- The child where w is, when it is there: the last whose key is not higher.
+turn : Buffer k -> Nat -> Nat
+turn ks w = rawSub (rawSeek ks (w + 1)) 1
+
+turnOf : Tree k v -> Nat -> Nat
+turnOf b w = match b with
+  | Branch _ ks _ -> turn ks w
+  | _ -> 0
+
+-- Whether k needs a place in a piece that has none left. A key that is there already takes no place: a full piece of a map
+-- somebody holds would else be split again for every value put into it.
+tight : Tree k v -> k -> Nat -> Bool
+tight t k kind = if full t then (if setHasOf t k kind then False else True) else False
+
+-- The same for a piece with room for one more, or one that has k.
 into : Tree k v -> k -> v -> Nat -> Tree k v
 into t k v kind = match t with
   | Bare -> Leaf (single k) (single v)
   | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Leaf ks (rawOver (alone vs) i v) else Leaf (putAt ks i k) (putAt vs i v)
-  | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in if full t then into (Branch n (putAt ks (i + 1) (middle t k)) (putAt (rawOver (alone ts) i (halfOf t 0)) (i + 1) (halfOf t 16))) k v kind else under n (if i == 0 then lowered ks k kind else ks) (rawOver (alone ts) i Bare) i (mapLengthOf t) t k v kind
+  | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in if tight t k kind then into (Branch n (putAt ks (i + 1) (middle t k)) (putAt (rawOver (alone ts) i (halfOf t 0)) (i + 1) (halfOf t 16))) k v kind else if (if rawSole ts then False else if i == 0 then (if place ks k kind == 0 then stands ks 0 k kind else True) else True) then told n i t (Branch n ks ts) k v kind else under n (if i == 0 then lowered ks k kind else ks) (rawOver (alone ts) i Bare) i (mapLengthOf t) t k v kind
+
+  | Other n i c b -> if (if tight c k kind then False else at b k kind == i) then told n i c b k v kind else into (whole t) k v kind
+
+-- The branch b, with n keys, as another one tells it, with k put into its child i, which is t.
+told : Nat -> Nat -> Tree k v -> Tree k v -> k -> v -> Nat -> Tree k v
+told n i t b k v kind = let had = mapLengthOf t in let new = into t k v kind in Other (rawSub (n + mapLengthOf new) had) i new b
+
+-- Which child of a branch k goes into with no key of the branch changed; past them all when k is lower than the first.
+at : Tree k v -> k -> Nat -> Nat
+at b k kind = match b with
+  | Branch _ ks _ -> let i = place ks k kind in if stands ks i k kind then i else if i == 0 then 33 else rawSub i 1
+  | _ -> 33
 
 -- The branch, whose place i was emptied so that the child that stood there has one holder less, with k put into the child.
 under : Nat -> Buffer k -> Buffer (Tree k v) -> Nat -> Nat -> Tree k v -> k -> v -> Nat -> Tree k v
@@ -453,6 +516,7 @@ top t = match t with
   | Bare -> t
   | Leaf _ _ -> t
   | Branch _ ks ts -> if rawTaken ks == 1 then top (rawRead ts 0) else t
+  | Other _ _ _ _ -> t
 
 -- The piece without k, which is in it; Bare when nothing is left.
 cutFrom : Tree k v -> k -> Nat -> Tree k v
@@ -460,6 +524,7 @@ cutFrom t k kind = match t with
   | Bare -> Bare
   | Leaf ks vs -> if rawTaken ks == 1 then Bare else let i = place ks k kind in Leaf (without ks i) (without vs i)
   | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in lessened (rawSub n 1) ks (rawOver (alone ts) i Bare) i (cutFrom t k kind)
+  | Other _ _ _ _ -> cutFrom (whole t) k kind
 
 -- The branch with what is left of its child i: gone when that is nothing, joined with a neighbour when it is small.
 lessened : Nat -> Buffer k -> Buffer (Tree k v) -> Nat -> Tree k v -> Tree k v
@@ -472,13 +537,14 @@ width t = match t with
   | Bare -> 0
   | Leaf ks _ -> rawTaken ks
   | Branch _ ks _ -> rawTaken ks
+  | Other _ _ _ b -> width b
 
 -- Children i and i + 1 as one, when one has room for both.
 close : Nat -> Buffer k -> Buffer (Tree k v) -> Nat -> Tree k v
 close n ks ts i =
   let a = rawRead ts i
   let b = rawRead ts (i + 1)
-  if 24 < width a + width b then Branch n ks ts else Branch n (without ks (i + 1)) (without (rawOver ts i (joined a b (rawRead ks (i + 1)))) (i + 1))
+  if 24 < width a + width b then Branch n ks ts else Branch n (without ks (i + 1)) (without (rawOver ts i (joined (whole a) (whole b) (rawRead ks (i + 1)))) (i + 1))
 
 -- Both pieces, of one depth; k is the key kept for the second.
 joined : Tree k v -> Tree k v -> k -> Tree k v
@@ -490,6 +556,7 @@ joined a b k = match a with
   | Branch n ks ts -> match b with
     | Branch m js us -> Branch (n + m) (behind js 1 (rawTaken js) (rawStore (roomy ks) (rawTaken ks) k)) (joinedTo ts us)
     | _ -> a
+  | Other _ _ _ _ -> a
 
 roomy : Buffer a -> Buffer a
 roomy b = rawCopy (rawBuffer 32) b 0 (rawTaken b)
@@ -505,6 +572,7 @@ keys t out = match t with
   | Bare -> out
   | Leaf ks _ -> rawTail out ks
   | Branch _ _ ts -> keysFrom ts 0 out
+  | Other _ _ _ _ -> keys (whole t) out
 
 keysFrom : Buffer (Tree k v) -> Nat -> Buffer k -> Buffer k
 keysFrom ts i out = if i < rawTaken ts then keysFrom ts (i + 1) (keys (rawRead ts i) out) else out
@@ -528,6 +596,7 @@ everyKey what other t kind out = match t with
   | Bare -> out
   | Leaf ks _ -> eachKey what other ks 0 kind out
   | Branch _ _ ts -> eachChild what other ts 0 kind out
+  | Other _ _ _ _ -> everyKey what other (whole t) kind out
 
 eachChild : Nat -> Tree k Nat -> Buffer (Tree k Nat) -> Nat -> Nat -> Tree k Nat -> Tree k Nat
 eachChild what other ts i kind out = if i < rawTaken ts then eachChild what other ts (i + 1) kind (everyKey what other (rawRead ts i) kind out) else out
