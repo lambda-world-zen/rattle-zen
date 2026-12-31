@@ -68,15 +68,15 @@ chunk f =
   let c8 = release f c7
   jump "_gh_new" c8
 
--- One that malloc makes: every object of 2 KiB and more, and, with count 0, every object of a program that runs an Io.
-large : Nat -> Frame -> Machine
-large count f =
+-- One that malloc makes: every object of 2 KiB and more.
+large : Frame -> Machine
+large f =
   let c0 = emit (Immediate Add (X 0) (X 19) 31 0) (enter f 1)
   let c1 = emit (Shifted Add (X 0) XZR (X 0) Lsr 4) c0
   let c2 = emit (Shifted Add (X 0) XZR (X 0) Lsl 4) c1
   let c3 = invoke "_malloc" c2
   let c4 = sure c3
-  let c5 = literal (X 9) count c4
+  let c5 = literal (X 9) 1 c4
   let c6 = emit (Memory Store Full (X 9) (X 0) Plain (Plus 0)) c5
   let c7 = emit (Memory Store Full XZR (X 0) Plain (Plus 8)) c6
   let c8 = emit (Immediate Add (X 0) (X 0) 16 0) c7
@@ -362,12 +362,12 @@ named name c rest = match rest with
     | Ok e -> Ok (Cons (Named ("_gh_" ++ name) e) all)
 
 -- Before the program's other routines. A program that runs an Io shares what it makes between threads: its counts
--- change atomically (ioKept, ioDropped, ioFreed, ioOpened, ioTaken, ioShared) and its objects come from the system.
+-- change atomically (ioKept, ioDropped, ioFreed, ioOpened, ioTaken, ioShared) and each thread has a table of its own.
 memoryRoutines : Bool -> List Named -> Result Text (List Named)
 memoryRoutines io rest =
-  let r0 = named "new" (if io then framed 1 (\f -> large (if ioCounts then 1 else 0) f) else made ()) (Ok (if io then atomics rest else rest))
+  let r0 = named "new" (if io then ioMade () else made ()) (if io then threadRoutines rest else Ok rest)
   let r1 = named "chunk" (framed 1 (\f -> chunk f)) r0
-  let r2 = named "large" (framed 1 (\f -> large 1 f)) r1
+  let r2 = named "large" (framed 1 (\f -> large f)) r1
   let r3 = named "zeroed" (framed 1 (\f -> blank f)) r2
   let r4 = named "keep" (if io then ioKept () else kept ()) r3
   let r5 = named "drop" (if io then ioDropped () else dropped ()) r4
@@ -381,24 +381,227 @@ memoryRoutines io rest =
   named "part" (framed 5 (\f -> parted f)) r12
 
 -- ---------------------------------------------------------------- a program that runs an Io
--- Whether its objects are counted. Not until the scheduler in gaucho/runtime is in the counted form too (T929): until
--- then an object of such a program is made with count 0, which every routine below reads and leaves alone.
-ioCounts : Bool
-ioCounts = True
-
--- Three small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
+-- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
 -- X9 and changes X16 alone, so a routine without a frame keeps its return address in X15 around the call.
 --   _gh_ainc: mov x16, #1 / stadd x16, [x9] / ret                    one holder more, no order needed
 --   _gh_adec: mov x16, #-1 / ldaddal x16, x16, [x9] / ret            one less; X16 the count before, ordered both ways
 --   _gh_fence: dmb ishld / ret                                       one who finds the count 1 sees all writes before
---   _gh_rest: ret                                                    a worker thread ends: nothing of its own to leave yet
+--   _gh_lock: mov x16, #1 / swpal x16, x16, [x9] / ret               X16 is 0 for the one who has the lock now
+--   _gh_unlock: stlr xzr, [x9] / ret
 atomics : List Named -> List Named
 atomics rest =
   let inc = Named "_gh_ainc" (Encoded (Word 3531604016 (Word 4163895615 (Word 3596551104 WEnd))) REnd)
   let dec = Named "_gh_adec" (Encoded (Word 2457862160 (Word 4176478512 (Word 3596551104 WEnd))) REnd)
   let fence = Named "_gh_fence" (Encoded (Word 3573758399 (Word 3596551104 WEnd)) REnd)
-  let rested = Named "_gh_rest" (Encoded (Word 3596551104 WEnd) REnd)
-  Cons inc (Cons dec (Cons fence (Cons rested rest)))
+  let lock = Named "_gh_lock" (Encoded (Word 3531604016 (Word 4176511280 (Word 3596551104 WEnd))) REnd)
+  let unlock = Named "_gh_unlock" (Encoded (Word 3365928255 (Word 3596551104 WEnd)) REnd)
+  Cons inc (Cons dec (Cons fence (Cons lock (Cons unlock rest))))
+
+-- What only a program that runs an Io has: the steps above and the free objects of several threads.
+threadRoutines : List Named -> Result Text (List Named)
+threadRoutines rest =
+  let r0 = named "refill" (framed 2 (\f -> refilled f)) (Ok (atomics rest))
+  let r1 = named "give" (given ()) r0
+  let r2 = named "shelve" (framed 4 (\f -> shelved f)) r1
+  let r3 = named "system" (framed 1 (\f -> returned f)) r2
+  let r4 = named "table" (framed 3 (\f -> tabled f)) r3
+  named "rest" (framed 2 (\f -> rested f)) r4
+
+-- An object of X0 bytes with count 1 and no field boxed. The table at X28 is this thread's alone: lists of free objects
+-- by size as in made, from byte 1024 how many each list has, at 2048 the main thread's table. That one also has what
+-- all threads share: from byte 3072 a shelf for each size, batches of 128 linked through their first object's count;
+-- at 2056 the lock over the shelves; at 2072 the tables of threads that ended, linked at 2080.
+ioMade : Unit -> Machine
+ioMade u =
+  let c0 = emit (Immediate Add (X 9) (X 0) 31 0) Empty
+  let c1 = emit (Shifted Add (X 9) XZR (X 9) Lsr 4) c0
+  let c2 = emit (Immediate Subs XZR (X 9) 126 0) c1
+  let c3 = emit (BranchIf (Cond 3) (Plus 8)) c2
+  let c4 = Go 2 c3
+  let c5 = emit (Shifted Add (X 10) (X 28) (X 9) Lsl 3) c4
+  let c6 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 0)) c5
+  let c7 = IfZero (X 11) 1 c6
+  let c8 = emit (Memory Load Full (X 12) (X 11) Plain (Plus 0)) c7
+  let c9 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 0)) c8
+  let c10 = emit (Memory Load Full (X 12) (X 10) Plain (Plus 1024)) c9
+  let c11 = emit (Immediate Sub (X 12) (X 12) 1 0) c10
+  let c12 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 1024)) c11
+  let c13 = Mark 3 c12
+  let c14 = literal (X 12) 1 c13
+  let c15 = emit (Immediate Sub (X 10) (X 11) 16 0) c14
+  let c16 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 0)) c15
+  let c17 = emit (Shifted Add (X 12) XZR (X 9) Lsl 1) c16
+  let c18 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 8)) c17
+  let c19 = emit (Shifted Add (X 0) XZR (X 11) Lsl 0) c18
+  let c20 = emit (Ret (X 30)) c19
+  let c21 = Mark 1 c20
+  let c22 = emit (Memory Load Full (X 12) (X 28) Plain (Plus 2048)) c21
+  let c23 = emit (Shifted Add (X 12) (X 12) (X 9) Lsl 3) c22
+  let c24 = emit (Memory Load Full (X 12) (X 12) Plain (Plus 3072)) c23
+  let c25 = IfZero (X 12) 5 c24
+  let c26 = jump "_gh_refill" c25
+  let c27 = Mark 5 c26
+  let c28 = emit (Memory Load Full (X 11) (X 28) Plain (Plus 0)) c27
+  let c29 = emit (Memory Load Full (X 12) (X 28) Plain (Plus 8)) c28
+  let c30 = emit (Shifted Sub (X 12) (X 12) (X 11) Lsl 0) c29
+  let c31 = emit (Shifted Add (X 13) XZR (X 9) Lsl 4) c30
+  let c32 = emit (Shifted Subs XZR (X 12) (X 13) Lsl 0) c31
+  let c33 = emit (BranchIf (Cond 2) (Plus 8)) c32
+  let c34 = Go 4 c33
+  let c35 = emit (Shifted Add (X 12) (X 11) (X 13) Lsl 0) c34
+  let c36 = emit (Memory Store Full (X 12) (X 28) Plain (Plus 0)) c35
+  let c37 = emit (Immediate Add (X 11) (X 11) 16 0) c36
+  let c38 = Go 3 c37
+  let c39 = Mark 4 c38
+  let c40 = jump "_gh_chunk" c39
+  let c41 = Mark 2 c40
+  jump "_gh_large" c41
+
+-- The lock in the table at X<r>, taken inside a routine with a frame, yielding while another thread has it; and given.
+locked : Nat -> Nat -> Nat -> Machine -> Machine
+locked r again have c =
+  let c0 = emit (Immediate Add (X 9) (X r) 2056 0) (Mark again c)
+  let c1 = IfZero (X 16) have (invoke "_gh_lock" c0)
+  Mark have (Go again (invoke "_sched_yield" c1))
+
+unlocked : Nat -> Machine -> Machine
+unlocked r c = invoke "_gh_unlock" (emit (Immediate Add (X 9) (X r) 2056 0) c)
+
+-- A batch from the shelf for the list of the size in X0, which is empty; then the object that asked.
+refilled : Frame -> Machine
+refilled f =
+  let c0 = emit (Memory Load Full (X 20) (X 28) Plain (Plus 2048)) (enter f 1)
+  let c1 = locked 20 1 2 c0
+  let c2 = emit (Immediate Add (X 9) (X 19) 31 0) c1
+  let c3 = emit (Shifted Add (X 9) XZR (X 9) Lsr 4) c2
+  let c4 = emit (Shifted Add (X 10) (X 20) (X 9) Lsl 3) c3
+  let c5 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 3072)) c4
+  let c6 = IfZero (X 11) 3 c5
+  let c7 = emit (Immediate Sub (X 12) (X 11) 16 0) c6
+  let c8 = emit (Memory Load Full (X 12) (X 12) Plain (Plus 0)) c7
+  let c9 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 3072)) c8
+  let c10 = emit (Shifted Add (X 13) (X 28) (X 9) Lsl 3) c9
+  let c11 = emit (Memory Store Full (X 11) (X 13) Plain (Plus 0)) c10
+  let c12 = literal (X 12) 128 c11
+  let c13 = emit (Memory Store Full (X 12) (X 13) Plain (Plus 1024)) c12
+  let c14 = Mark 3 c13
+  let c15 = unlocked 20 c14
+  let c16 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c15
+  let c17 = release f c16
+  jump "_gh_new" c17
+
+-- An object nobody holds goes on this thread's list; every 256th sends a batch to the shelf. Size 126 is a parker's mark.
+given : Unit -> Machine
+given u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c0
+  let c2 = emit (Shifted Add (X 13) XZR (X 11) Lsl 56) c1
+  let c3 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c2
+  let c4 = IfZero (X 13) 1 c3
+  let c5 = emit (Immediate Subs XZR (X 13) 126 0) c4
+  let c6 = emit (BranchIf (Cond 1) (Plus 8)) c5
+  let c7 = Go 2 c6
+  let c8 = emit (Shifted Add (X 10) (X 28) (X 13) Lsl 3) c7
+  let c9 = emit (Memory Load Full (X 12) (X 10) Plain (Plus 0)) c8
+  let c10 = emit (Memory Store Full (X 12) (X 0) Plain (Plus 0)) c9
+  let c11 = emit (Memory Store Full (X 0) (X 10) Plain (Plus 0)) c10
+  let c12 = emit (Memory Load Full (X 12) (X 10) Plain (Plus 1024)) c11
+  let c13 = emit (Immediate Add (X 12) (X 12) 1 0) c12
+  let c14 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 1024)) c13
+  let c15 = emit (Shifted Add (X 12) XZR (X 12) Lsr 8) c14
+  let c16 = IfZero (X 12) 3 c15
+  let c17 = emit (Shifted Add (X 0) XZR (X 13) Lsl 0) c16
+  let c18 = jump "_gh_shelve" c17
+  let c19 = Mark 3 c18
+  let c20 = emit (Ret (X 30)) c19
+  let c21 = Mark 1 c20
+  let c22 = Mark 2 c21
+  jump "_gh_system" c22
+
+-- The newest 128 of the list of size X0 go to the shelf, the older ones stay.
+shelved : Frame -> Machine
+shelved f =
+  let c0 = emit (Shifted Add (X 20) (X 28) (X 19) Lsl 3) (enter f 1)
+  let c1 = emit (Memory Load Full (X 21) (X 20) Plain (Plus 0)) c0
+  let c2 = emit (Shifted Add (X 9) XZR (X 21) Lsl 0) c1
+  let c3 = literal (X 10) 127 c2
+  let c4 = Mark 1 c3
+  let c5 = IfZero (X 10) 2 c4
+  let c6 = emit (Memory Load Full (X 9) (X 9) Plain (Plus 0)) c5
+  let c7 = emit (Immediate Sub (X 10) (X 10) 1 0) c6
+  let c8 = Go 1 c7
+  let c9 = Mark 2 c8
+  let c10 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 0)) c9
+  let c11 = emit (Memory Store Full (X 11) (X 20) Plain (Plus 0)) c10
+  let c12 = emit (Memory Store Full XZR (X 9) Plain (Plus 0)) c11
+  let c13 = literal (X 12) 128 c12
+  let c14 = emit (Memory Store Full (X 12) (X 20) Plain (Plus 1024)) c13
+  let c15 = emit (Memory Load Full (X 22) (X 28) Plain (Plus 2048)) c14
+  let c16 = locked 22 3 4 c15
+  let c17 = emit (Shifted Add (X 10) (X 22) (X 19) Lsl 3) c16
+  let c18 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 3072)) c17
+  let c19 = emit (Immediate Sub (X 12) (X 21) 16 0) c18
+  let c20 = emit (Memory Store Full (X 11) (X 12) Plain (Plus 0)) c19
+  let c21 = emit (Memory Store Full (X 21) (X 10) Plain (Plus 3072)) c20
+  let c22 = unlocked 22 c21
+  leave f c22
+
+-- What the system made goes back to it: a large object, or a parker's semaphore; the parker, of 17 bytes, to its list.
+returned : Frame -> Machine
+returned f =
+  let c0 = emit (Immediate Sub (X 10) (X 19) 16 0) (enter f 1)
+  let c1 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 8)) c0
+  let c2 = emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c1
+  let c3 = IfZero (X 11) 1 c2
+  let c4 = emit (Memory Load Full (X 0) (X 19) Plain (Plus 8)) c3
+  let c5 = invoke "_dispatch_release" c4
+  let c6 = literal (X 9) 6 c5
+  let c7 = emit (Immediate Sub (X 10) (X 19) 16 0) c6
+  let c8 = emit (Memory Store Full (X 9) (X 10) Plain (Plus 8)) c7
+  let c9 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c8
+  let c10 = invoke "_gh_give" c9
+  let c11 = Go 2 c10
+  let c12 = Mark 1 c11
+  let c13 = emit (Immediate Sub (X 0) (X 19) 16 0) c12
+  let c14 = invoke "_free" c13
+  let c15 = Mark 2 c14
+  leave f c15
+
+-- The table for a new thread, with the closure in X0 it starts at byte 2064: one a thread left, or a fresh one.
+tabled : Frame -> Machine
+tabled f =
+  let c0 = emit (Memory Load Full (X 20) (X 28) Plain (Plus 2048)) (enter f 1)
+  let c1 = locked 20 1 2 c0
+  let c2 = emit (Memory Load Full (X 21) (X 20) Plain (Plus 2072)) c1
+  let c3 = IfZero (X 21) 3 c2
+  let c4 = emit (Memory Load Full (X 9) (X 21) Plain (Plus 2080)) c3
+  let c5 = emit (Memory Store Full (X 9) (X 20) Plain (Plus 2072)) c4
+  let c6 = Mark 3 c5
+  let c7 = unlocked 20 c6
+  let c8 = IfZero (X 21) 4 c7
+  let c9 = Go 5 c8
+  let c10 = Mark 4 c9
+  let c11 = literal (X 0) 1 c10
+  let c12 = literal (X 1) 4096 c11
+  let c13 = invoke "_calloc" c12
+  let c14 = sure c13
+  let c15 = emit (Shifted Add (X 21) XZR (X 0) Lsl 0) c14
+  let c16 = emit (Memory Store Full (X 20) (X 21) Plain (Plus 2048)) c15
+  let c17 = Mark 5 c16
+  let c18 = emit (Memory Store Full (X 19) (X 21) Plain (Plus 2064)) c17
+  let c19 = emit (Shifted Add (X 0) XZR (X 21) Lsl 0) c18
+  leave f c19
+
+-- A thread ends: its table, with the free objects in it, waits for the next thread that starts.
+rested : Frame -> Machine
+rested f =
+  let c0 = emit (Memory Load Full (X 20) (X 28) Plain (Plus 2048)) (enter f 1)
+  let c1 = locked 20 1 2 c0
+  let c2 = emit (Memory Load Full (X 9) (X 20) Plain (Plus 2072)) c1
+  let c3 = emit (Memory Store Full (X 9) (X 28) Plain (Plus 2080)) c2
+  let c4 = emit (Memory Store Full (X 28) (X 20) Plain (Plus 2072)) c3
+  let c5 = unlocked 20 c4
+  leave f c5
 
 -- A literal stands in the code at a multiple of 4 with count 0, where an atomic step would fault: its count is read
 -- plainly first and never written.
@@ -451,7 +654,7 @@ lessened next link alone c =
   let c10 = invoke "_gh_fence" c9
   Go link c10
 
--- As freed, with every count taken down atomically; the objects go back to the system.
+-- As freed, with every count taken down atomically; the objects go to this thread's lists.
 ioFreed : Frame -> Machine
 ioFreed f =
   let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 1)
@@ -491,8 +694,8 @@ ioFreed f =
   let c34 = emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c33
   let c35 = Go 5 c34
   let c36 = Mark 6 c35
-  let c37 = emit (Immediate Sub (X 0) (X 20) 16 0) c36
-  let c38 = invoke "_free" c37
+  let c37 = emit (Shifted Add (X 0) XZR (X 20) Lsl 0) c36
+  let c38 = invoke "_gh_give" c37
   let c39 = IfZero (X 19) 10 c38
   let c40 = Go 1 c39
   let c41 = Mark 10 c40
@@ -542,8 +745,8 @@ ioOpened f =
   let c18 = invoke "_gh_drop" c17
   let c19 = Go 4 c18
   let c20 = Mark 1 c19
-  let c21 = emit (Immediate Sub (X 0) (X 19) 16 0) c20
-  let c22 = invoke "_free" c21
+  let c21 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c20
+  let c22 = invoke "_gh_give" c21
   let c23 = Mark 4 c22
   let c24 = emit (Shifted Add (X 0) XZR (X 20) Lsl 0) c23
   leave f c24
@@ -589,7 +792,7 @@ ioTaken f =
   let c34 = invoke "_gh_drop" c33
   let c35 = Go 4 c34
   let c36 = Mark 5 c35
-  let c37 = emit (Immediate Sub (X 0) (X 19) 16 0) c36
-  let c38 = invoke "_free" c37
+  let c37 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c36
+  let c38 = invoke "_gh_give" c37
   let c39 = Mark 7 c38
   leave f c39
