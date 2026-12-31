@@ -76,9 +76,9 @@ nameEnd b at stop = if at < stop then (if code b at == 0 then at else nameEnd b 
 
 -- ---------------------------------------------------------------- an object, read
 
--- Its name and bytes; where its code stands in the file and how long it is; its places to fill and how many; its
--- symbols and how many; its strings and their end; and the address its code gets.
-data Part = Part Text Bytes Nat Nat Nat Nat Nat Nat Nat Nat Nat
+-- An object: its code stands at `from` and is `size` long, with `count` places to fill; its symbols say `names` names, which
+-- stand in its strings, up to `stop`; `address` is where its code goes.
+data Part = Part { name : Text, bytes : Bytes, from : Nat, size : Nat, places : Nat, count : Nat, symbols : Nat, names : Nat, strings : Nat, stop : Nat, address : Nat }
 
 -- Where the one section's and the symbol table's descriptions stand; 0 when not met.
 data Met = Met Nat Nat | Wrong Text
@@ -102,23 +102,19 @@ opened name b address = if bytesLength b < 32 then Err "too short for an object"
 
 described : Text -> Bytes -> Nat -> Nat -> Nat -> Result Text Part
 described name b address section table = (
-  let size = littleAt b (section + 40) 8 in
-  let from = littleAt b (section + 48) 4 in
-  let places = littleAt b (section + 56) 4 in
-  let count = littleAt b (section + 60) 4 in
-  let symbols = littleAt b (table + 8) 4 in
-  let names = littleAt b (table + 12) 4 in
   let strings = littleAt b (table + 16) 4 in
-  let stop = strings + littleAt b (table + 20) 4 in
+  let p = Part { name = name, bytes = b, from = littleAt b (section + 48) 4, size = littleAt b (section + 40) 8,
+    places = littleAt b (section + 56) 4, count = littleAt b (section + 60) 4, symbols = littleAt b (table + 8) 4,
+    names = littleAt b (table + 12) 4, strings = strings, stop = strings + littleAt b (table + 20) 4, address = address } in
   let long = bytesLength b in
   if nameAt b section (section + 16) == "__text" then (
     if littleAt b (section + 32) 8 == 0 then (
       if 4 < littleAt b (section + 52) 4 then Err "code aligned to more than 16 bytes"
-      else if long < from + size then Err "the code runs past the file"
-      else if long < places + 8 * count then Err "the places to fill run past the file"
-      else if long < symbols + 16 * names then Err "the names run past the file"
-      else if long < stop then Err "the strings run past the file"
-      else Ok (Part name b from size places count symbols names strings stop address))
+      else if long < p.from + p.size then Err "the code runs past the file"
+      else if long < p.places + 8 * p.count then Err "the places to fill run past the file"
+      else if long < p.symbols + 16 * p.names then Err "the names run past the file"
+      else if long < p.stop then Err "the strings run past the file"
+      else Ok p)
     else Err "code that does not start at 0")
   else Err ("a section it does not know, " ++ nameAt b section (section + 16)))
 
@@ -129,15 +125,11 @@ laid objects address = match objects with
   | Cons (Loose name b) more -> match opened name b address with
     | Err e -> Err (name ++ ": " ++ e)
     | Ok p ->
-      others <- laid more (up (address + sizeOf p) 16)
+      others <- laid more (up (address + p.size) 16)
       Ok (Cons p others)
 
-sizeOf : Part -> Nat
-sizeOf p = match p with
-  | Part name b from size places count symbols names strings stop address -> size
-
 codeEnd : List Part -> Nat -> Nat
-codeEnd parts address = foldl (\at p -> up (at + sizeOf p) 16) address parts
+codeEnd parts address = foldl (\at p -> up (at + p.size) 16) address parts
 
 -- ---------------------------------------------------------------- names
 
@@ -148,21 +140,24 @@ defining : List Part -> Known -> Result Text Known
 defining parts known = foldl (\met p -> bind met (\k -> definingIn p 0 k)) (Ok known) parts
 
 definingIn : Part -> Nat -> Known -> Result Text Known
-definingIn p i known = match p with
-  | Part name b from size places count symbols names strings stop address -> if i == names then Ok known else (
-    let at = symbols + 16 * i in
-    let kind = code b (at + 4) in
-    let n = nameAt b (strings + littleAt b at 4) stop in
-    match known with
-      | Known where order asked -> (
-        if kind == 1 then definingIn p (i + 1) (Known where order (mapPut asked n 0))
-        else if kind == 15 then (
-          let value = littleAt b (at + 8) 8 in
-          if value < size then (match mapGet where n with
-            | Some twice -> Err ("defined twice: " ++ n)
-            | None -> definingIn p (i + 1) (Known (mapPut where n (address + value)) (Cons n order) asked))
-          else Err (name ++ ": " ++ n ++ " stands outside the code"))
-        else Err (name ++ ": a kind of name it does not know, " ++ n)))
+definingIn p i known = if i == p.names then Ok known else (
+  let at = p.symbols + 16 * i in
+  let kind = code p.bytes (at + 4) in
+  let n = nameOf p i in
+  match known with
+    | Known where order asked -> (
+      if kind == 1 then definingIn p (i + 1) (Known where order (mapPut asked n 0))
+      else if kind == 15 then (
+        let value = littleAt p.bytes (at + 8) 8 in
+        if value < p.size then (match mapGet where n with
+          | Some twice -> Err ("defined twice: " ++ n)
+          | None -> definingIn p (i + 1) (Known (mapPut where n (p.address + value)) (Cons n order) asked))
+        else Err (p.name ++ ": " ++ n ++ " stands outside the code"))
+      else Err (p.name ++ ": a kind of name it does not know, " ++ n)))
+
+-- The name of its i-th symbol.
+nameOf : Part -> Nat -> Text
+nameOf p i = nameAt p.bytes (p.strings + littleAt p.bytes (p.symbols + 16 * i) 4) p.stop
 
 -- The names no object defines, in order: macOS is asked for them.
 foreign : Array Text -> Nat -> Map Text Nat -> List Text
@@ -182,23 +177,18 @@ jumping ns at where = match ns with
 
 -- The address each symbol of an object stands for, by its number.
 targets : Part -> Map Text Nat -> Nat -> Array Nat -> Array Nat
-targets p where i out = match p with
-  | Part name b from size places count symbols names strings stop address -> if i == names then out else (
-    match mapGet where (nameAt b (strings + littleAt b (symbols + 16 * i) 4) stop) with
-      | Some at -> targets p where (i + 1) (arrayPush out at)
-      | None -> targets p where (i + 1) (arrayPush out 0))
+targets p where i out = if i == p.names then out else (match mapGet where (nameOf p i) with
+  | Some at -> targets p where (i + 1) (arrayPush out at)
+  | None -> targets p where (i + 1) (arrayPush out 0))
 
 -- The file has the places last first; the i-th from the start of the code.
 placeAt : Part -> Nat -> Nat
-placeAt p i = match p with
-  | Part name b from size places count symbols names strings stop address -> if i == count then size else littleAt b (places + 8 * (count - 1 - i)) 4
+placeAt p i = if i == p.count then p.size else littleAt p.bytes (p.places + 8 * (p.count - 1 - i)) 4
 
 filled : Part -> Map Text Nat -> Nat -> Result Text Bytes
-filled p where jumps = match p with
-  | Part name b from size places count symbols names strings stop address -> if count == 0 then Ok (cut b from (from + size)) else (
-    match span p (targets p where 0 arrayEmpty) jumps 0 count with
-      | Err e -> Err (name ++ ": " ++ e)
-      | Ok done -> Ok (bytesConcat (cut b from (from + placeAt p 0)) done))
+filled p where jumps = if p.count == 0 then Ok (cut p.bytes p.from (p.from + p.size)) else (match span p (targets p where 0 arrayEmpty) jumps 0 p.count with
+  | Err e -> Err (p.name ++ ": " ++ e)
+  | Ok done -> Ok (bytesConcat (cut p.bytes p.from (p.from + placeAt p 0)) done))
 
 -- The code from the low-th place up to the high-th, by halves, so that no byte is copied more often than there are halvings.
 span : Part -> Array Nat -> Nat -> Nat -> Nat -> Result Text Bytes
@@ -209,17 +199,16 @@ span p to jumps low high = if high == low + 1 then one p to jumps low else
   Ok (bytesConcat first second)
 
 one : Part -> Array Nat -> Nat -> Nat -> Result Text Bytes
-one p to jumps i = match p with
-  | Part name b from size places count symbols names strings stop address -> (
-    let at = placeAt p i in
-    let next = placeAt p (i + 1) in
-    let how = littleAt b (places + 8 * (count - 1 - i) + 4) 4 in
-    if next < at + 4 then Err ("places to fill out of order at " ++ showNat at) else (
-      match arrayAt to (rest how 16777216) with
-        | None -> Err ("a place to fill names no symbol, at " ++ showNat at)
-        | Some target -> match word (over how 16777216) (littleAt b (from + at) 4) (address + at) target jumps with
-          | Err e -> Err (e ++ ", at " ++ showNat at)
-          | Ok w -> Ok (bytesConcat (four w) (cut b (from + at + 4) (from + next)))))
+one p to jumps i = (
+  let at = placeAt p i in
+  let next = placeAt p (i + 1) in
+  let how = littleAt p.bytes (p.places + 8 * (p.count - 1 - i) + 4) 4 in
+  if next < at + 4 then Err ("places to fill out of order at " ++ showNat at) else (
+    match arrayAt to (rest how 16777216) with
+      | None -> Err ("a place to fill names no symbol, at " ++ showNat at)
+      | Some target -> match word (over how 16777216) (littleAt p.bytes (p.from + at) 4) (p.address + at) target jumps with
+        | Err e -> Err (e ++ ", at " ++ showNat at)
+        | Ok w -> Ok (bytesConcat (four w) (cut p.bytes (p.from + at + 4) (p.from + next)))))
 
 -- How a place is filled is told by its top byte: the kind, and that it is outside, four bytes long and, for the first
 -- two, counted from the place itself. 45: a branch. 61: a page. 76: the place in the page.
