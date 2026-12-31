@@ -583,14 +583,19 @@ wireAfterAt flag k i = let n = rawArguments 0 in match wireFlag flag i n with
 -- --connect may be given several times: the place of that number, the first at 0. One that was not lent is not
 -- granted, and nothing is dialled for it.
 host_netConnectAt : Wire -> Nat -> Nat -> Result HostError Line
-host_netConnectAt w k ms = match w with
+host_netConnectAt w k ms = match wirePlaceAt w k with
+  | Err e -> Err e
+  | Ok place -> wireDialled place ms
+
+wirePlaceAt : Wire -> Nat -> Result HostError Bytes
+wirePlaceAt w k = match w with
   | Wire _ target -> match target with
     | None -> Err NotGranted
     | Some _ -> match wireAfterAt "--connect" k 1 with
       | None -> Err NotGranted
       | Some t -> match wirePlace t with
         | None -> Err BadPath
-        | Some place -> wireDialled place ms
+        | Some place -> Ok place
 
 host_netSend : Line -> Bytes -> Nat -> Result HostError Unit
 host_netSend c b ms = match c with
@@ -606,9 +611,64 @@ host_netClose c = match c with
     | Err e -> Err e
     | Ok _ -> Ok ()
 
+-- What a fiber asks of the network, laid out as the scheduler's Want: 0 takes a connection, 1 dials the place of that
+-- number, 2 receives at most so many bytes, 3 sends the bytes from there on, 4 closes, 5 was closed already. It never
+-- waits. The answer is laid out as the scheduler's actions, of which it reads three: Said is a return, Numbered a new
+-- descriptor or how many bytes went, Later that nothing is there yet.
+data Want = Want Nat Nat Bytes Nat
+data Reached = Said (Result HostError Bytes) | Reached1 | Reached2 | Reached3 | Reached4 | Numbered Nat | Reached6 | Later
+
+wireSaid : HostError -> Reached
+wireSaid e = match e with
+  | PastDeadline -> Later
+  | _ -> Said (Err e)
+
+wireNew : Result HostError Line -> Reached
+wireNew r = match r with
+  | Ok (Line fd) -> Numbered fd
+  | Err e -> wireSaid e
+
+-- A connection on its way is a connection: what is sent or received first says whether it was made.
+wireStarted : Bytes -> Result HostError Line
+wireStarted place = match wireAnswer (rawSocket 2 1 0) with
+  | Err e -> Err e
+  | Ok fd -> let ready = wireOpened fd in match failed (rawConnect fd place 16) with
+    | None -> Ok (Line fd)
+    | Some 36 -> Ok (Line fd)
+    | Some n -> let gone = rawClose fd in Err (wireBecause n)
+
+-- How many of the bytes went, at least one.
+wirePart : Nat -> Bytes -> Nat -> Reached
+wirePart fd b from = if from < bytesLength b then (match wireReady fd 4 0 with
+  | Err e -> wireSaid e
+  | Ok _ -> let r = rawWriteFrom fd b from (bytesLength b - from) in match failed r with
+    | Some 4 -> Later
+    | Some 35 -> Later
+    | Some n -> Said (Err (wireBecause n))
+    | None -> Numbered r) else Numbered 0
+
+wireDone : Result HostError Unit -> Reached
+wireDone r = match r with
+  | Err e -> Said (Err e)
+  | Ok _ -> Numbered 0
+
+host_netAsked : Wire -> Want -> Reached
+host_netAsked w want = match want with
+  | Want what fd b n -> match what with
+    | 0 -> wireNew (host_netAccept w 0)
+    | 1 -> (match wirePlaceAt w n with
+      | Err e -> Said (Err e)
+      | Ok place -> wireNew (wireStarted place))
+    | 2 -> (match wirePiece fd n 0 with
+      | Err e -> wireSaid e
+      | Ok got -> Said (Ok got))
+    | 3 -> wirePart fd b n
+    | 4 -> wireDone (host_netClose (Line fd))
+    | _ -> Said (Err (SystemError 9))
+
 -- The library emits no closures outside main, so main hands over the two callbacks.
 wireKept : (Reader -> Nat) -> (Wire -> Nat) -> Nat -> Nat
 wireKept reading wiring n =
   let w = Wire None None
   let c = Line 0
-  kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netConnectAt w 0 0) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n))))))))
+  kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netConnectAt w 0 0) (kept (host_netAsked w (Want 0 0 (textBytes "") 0)) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n)))))))))
