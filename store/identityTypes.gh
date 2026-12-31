@@ -10,7 +10,7 @@ data Scope = Scope Writing (Map Nat Nat)
 
 primitive : Text -> Bool
 primitive name = match name with
-  | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" -> True
+  | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" | "Promise" | "Shared" -> True
   | "U8" | "U32" | "U64" | "I64" | "Bytes" | "Array" | "Set" | "Map" -> True
   | _ -> False
 

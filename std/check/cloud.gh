@@ -1,0 +1,91 @@
+-- The effect of cloud.gh under its two handlers on one machine: every line must be the same under both, and as
+-- cloud.out has it. Three nodes, one of them cut; a node that refuses a function it does not hold; a cancelled piece;
+-- a ticket nobody gave. Then the same sum in three pieces, in order and at the same time, for timing.
+-- The answers, each once in order and once on fibers:
+--   three nodes: 499500 | 500500 | failed: oeste gave no answer
+--   chained: 43
+--   refusing: che! | failed: here refused: no function sing over a text
+--   stopping: 2 | failed: the piece was cancelled | 4 | again 2
+--   stray: 2
+--   unknown ticket: failed: no piece was handed out under that ticket
+import std.fold (Foldable, foldl, length, between)
+import std.list (List(..))
+import std.cloud (Value(..), Piece(..), Failure(..), Handed, Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
+
+-- The sum of the numbers below n, by a loop: work that takes a while and has one answer.
+below : Nat -> Nat -> Nat -> Nat
+below i n total = if i == n then total else below (i + 1) n (total + i)
+
+node : Piece -> Result Failure Value
+node piece = match piece with
+  | Piece name input -> match input with
+    | Words t -> if name == "shout" then Ok (Words (t ++ "!")) else Err (Refused "here" ("no function " ++ name ++ " over a text"))
+    | Number n -> if name == "sum" then Ok (Number (below 0 n 0)) else if name == "next" then Ok (Number (n + 1)) else Err (Refused "here" ("no function " ++ name ++ " over a number"))
+
+cut : Text -> Bool
+cut name = name == "oeste"
+
+shown : Result Failure Value -> Text
+shown r = match r with
+  | Err f -> "failed: " ++ why f
+  | Ok v -> match v with
+    | Number n -> showNat n
+    | Words t -> t
+
+all3 : List (Result Failure Value) -> Text
+all3 rs = between " | " (map shown rs)
+
+three : Nat -> List To
+three n = Cons (To "norte" (Piece "sum" (Number n))) (Cons (To "sur" (Piece "sum" (Number (n + 1)))) (Cons (To "oeste" (Piece "sum" (Number (n + 2)))) Nil))
+
+-- Three pieces to three nodes, the third cut.
+threeNodes : Cloud Text
+threeNodes = map all3 (spread (three 1000))
+
+-- What one node answers decides what the next is asked.
+chained : Cloud Text
+chained = bind (at "norte" (Piece "next" (Number 41))) (\a -> bind (await a) (\r -> match r with
+  | Err f -> pure ("failed: " ++ why f)
+  | Ok v -> bind (at "sur" (Piece "next" v)) (\b -> map shown (await b))))
+
+refusing : Cloud Text
+refusing = map all3 (spread (Cons (To "norte" (Piece "shout" (Words "che"))) (Cons (To "sur" (Piece "sing" (Words "che"))) Nil)))
+
+-- The second of three is cancelled; awaited twice, the first answers the same twice.
+stopping : Cloud Text
+stopping = bind (handed (Cons (To "norte" (Piece "next" (Number 1))) (Cons (To "sur" (Piece "next" (Number 2))) (Cons (To "norte" (Piece "next" (Number 3))) Nil)))) (\hs -> match hs with
+  | Cons a (Cons b (Cons c Nil)) -> bind (cancel b) (\u -> bind (joined hs) (\rs -> map (\again -> all3 rs ++ " | again " ++ shown again) (await a)))
+  | _ -> pure "three were handed out and not three came back")
+
+-- A ticket from another run.
+stray : Cloud Text
+stray = bind (at "norte" (Piece "next" (Number 1))) (\h -> map shown (await h))
+
+foreign : Cloud Handed
+foreign = bind (at "norte" (Piece "next" (Number 1))) (\a -> at "norte" (Piece "next" (Number 2)))
+
+unknown : Cloud Text
+unknown = map shown (await (alone cut node foreign))
+
+text : Option Text -> Text
+text o = match o with
+  | None -> "the run was cancelled"
+  | Some t -> t
+
+under : Text -> Cloud Text ->{Console} Unit
+under name program =
+  print (name ++ ", in order: " ++ alone cut node program)
+  print (name ++ ", on fibers: " ++ text (ioRun (onFibers 300 cut node program)))
+
+-- Three sums of the numbers below n, nobody cut: the pieces a timing compares in order and at the same time.
+heavy : Nat -> Cloud Text
+heavy n = map all3 (spread (Cons (To "norte" (Piece "sum" (Number n))) (Cons (To "sur" (Piece "sum" (Number n))) (Cons (To "este" (Piece "sum" (Number n))) Nil))))
+
+main : Unit ->{Console} Unit
+main =
+  under "three nodes" threeNodes
+  under "chained" chained
+  under "refusing" refusing
+  under "stopping" stopping
+  under "stray" stray
+  under "unknown ticket" unknown
