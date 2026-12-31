@@ -3,7 +3,9 @@
 -- and library/. The second is the store, and it alone is written:
 --   text/ID    a function as its author wrote it, with #ID wherever it names a stored function, itself too
 --   shape/ID   a data type, class or instance, as text, under the SHA-256 of that text
---   names      a line `LABEL ID` for each name; shapes, a line for each shape
+--   with/ID    the shapes that stood with a function when it was last added, a line for each; the function's identity
+--              holds the types it uses, so a program is written with these and with no other version of them
+--   names      a line `LABEL ID` for each name; shapes, a line for each shape of the last program added
 --   history    a line `LABEL OLD NEW` each time a name came to point at another function; nothing is ever removed
 -- The identity is the one gaucho/store/identity.gh gives: no name of the function, of its variables or of what it calls
 -- is in it. So the same function under another name, or with other variable names, is one object with two labels, and
@@ -318,7 +320,21 @@ added files offered text alone source = match together files offered text alone 
     | Err (Refusal at message) -> Err message
     | Ok ds -> match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
       | Err why -> Err why
-      | Ok found -> filedAll files all 0 ds (known all 0 ds setEmpty) (identities found mapEmpty) alone
+      | Ok found -> match put files "shapes" "" with
+        | Err why -> Err why
+        | Ok u -> match filedAll files all 0 ds (known all 0 ds setEmpty) (identities found mapEmpty) alone with
+          | Err why -> Err why
+          | Ok said -> beside files found (orEmpty (kept files "shapes")) said
+
+-- The shapes of the program just added, under each function of it that is stored.
+beside : Files -> List Identity -> Text -> Text ->{Files} Result Text Text
+beside files found shapes said = match found with
+  | Nil -> Ok said
+  | Cons (Identity name id bytes) rest -> match kept files ("text/" ++ id) with
+    | None -> beside files rest shapes said
+    | Some text -> match put files ("with/" ++ id) shapes with
+      | Err why -> Err why
+      | Ok u -> beside files rest shapes said
 
 -- A module on its own. The program that reaches its public functions is made up here and never stored.
 module : Files -> List SourceFile -> Text -> Text ->{Files, Console} Result Text Text
@@ -473,9 +489,15 @@ wrote files name =
     | None -> Err ("no function is called " ++ name)
     | Some root -> match gathered files (Cons root Nil) Nil Nil with
       | Err why -> Err why
-      | Ok ts -> match shapesOf files (lines (orEmpty (kept files "shapes"))) "" with
+      | Ok ts -> match shapesOf files (lines (shapesWith files root)) "" with
         | Err why -> Err why
         | Ok shapes -> Ok (shapes ++ texts ts root "")
+
+-- A function stored before functions had shapes beside them is written with those of the last program added.
+shapesWith : Files -> Text ->{Files} Text
+shapesWith files root = match kept files ("with/" ++ root) with
+  | Some shapes -> shapes
+  | None -> orEmpty (kept files "shapes")
 
 -- ---------------------------------------------------------------- the request
 
