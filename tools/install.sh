@@ -36,4 +36,5 @@ cp "$work/at/program" "$kit/build"; chmod 755 "$kit/build"; "$kit/gaucho" build 
 cmp "$kit/build" "$work/again" || { echo 'install: gaucho build does not build itself to the same bytes' >&2; exit 1; }
 # gaucho breaks, which reads two versions of a module and the files that use it.
 cp "$tools/breaks.gh" "$work/src/"; "$kit/gaucho" build "$work/src/breaks.gh" -o "$kit/breaks"
+cp "$tools/examples.gh" "$work/src/"; "$kit/gaucho" build "$work/src/examples.gh" -o "$kit/examples"
 ready=1
