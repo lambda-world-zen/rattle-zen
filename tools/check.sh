@@ -1,7 +1,7 @@
 #!/bin/bash
 # The gaucho command, built and used with no Python and no Rust: bash gaucho/tools/check.sh [STAGE_ONE [RELEASE_DIRECTORY]]
 # on a Mac; without STAGE_ONE it is built from the frozen seed. Programs built by the driver must be the ones the shell
-# driver builds, but for ld's number and the signature over it, and must print what they should.
+# driver builds, routine by routine, though the Gaucho linker lays them out its own way, and print what they should.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P); root=$(cd "$here/../.." && pwd -P); export LC_ALL=C
 release=${2:-/Volumes/TB4/zen-seed/candidate-838259b}
@@ -45,13 +45,39 @@ fails "files not lent" "w.gh b.out" "failed w.gh: another output"
 printf 'wrong.gh uses.out\nuses.gh uses.out\nw.gh b.out src\n' > list; code=0; got=$("$g" test list 2>&1) || code=$?
 expect "test: one that does not build among good ones" "failed wrong.gh, exact uses.gh exact w.gh 2/3 exact [1]" "$(grep -o 'failed wrong.gh' <<< "$got"), $(grep -v wrong <<< "$got" | grep '^exact\|/3' | tr '\n' ' ')[$code]"
 sed 's/b.out" (t ++ t)/b.out" t/' w.gh > lies.gh; fails "a file that is not what it says" "lies.gh b.out src" "failed lies.gh: it wrote something else in b.out"
-# The same programs by the shell driver.
-bare() { cp "$1" "$work/bare"; codesign --remove-signature "$work/bare"; at=$(otool -l "$work/bare" | awk '/uuid/ {print $2}' | tr -d -); xxd -p "$work/bare" | tr -d '\n' | sed "s/$(tr A-F a-f <<< "$at")//" | shasum -a 256 | cut -c1-16; }
+# The same programs by the shell driver, which Apple's ld joins: the files differ, the routines must not. code prints a
+# line for each routine, its name and its instructions; what holds an address, a call, a jump out of the routine or the
+# pair that loads an address, is written as the name it leads to, or as outside for what is macOS's.
+code() { { nm -n "$1"; echo "= code"; otool -t "$1"; } | awk '
+  function hex(s,  n, i) { n = 0; for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return n }
+  function to(a) { return a in at ? at[a] : "outside" }
+  function field(w, low, bits) { return int(w / 2 ^ low) % 2 ^ bits }
+  function said() { sub(/( 00000000)+$/, "", line); print name, line } # zeros at an end only align what follows
+  function signed(n, bits) { return n >= 2 ^ (bits - 1) ? n - 2 ^ bits : n }
+  $1 == "=" { on = 1; next }
+  !on { if (NF == 3 && $2 ~ /^[Tt]$/ && $3 != "__mh_execute_header") { a = hex($1); if (!(a in at)) at[a] = $3 } next }
+  $1 ~ /^[0-9a-f]+$/ && length($1) == 16 { pc = hex($1); for (k = 2; k <= NF; k++) { w[pc] = $k; if (!n) first = pc; n++; pc += 4 } }
+  END { for (pc = first; n > 0; n--) {
+      if (pc in at) { if (name != "") said(); name = at[pc]; start = pc; line = "" }
+      v = hex(w[pc]); top = field(v, 26, 6)
+      if (top == 5 || top == 37) { d = pc + 4 * signed(field(v, 0, 26), 26); line = line (top == 5 ? " b:" : " bl:") (d > start && !(d in at) && top == 5 ? d - start : to(d)) }
+      else if (field(v, 31, 1) == 1 && field(v, 24, 5) == 16) {
+        page = (int(pc / 4096) + signed(field(v, 5, 19) * 4 + field(v, 29, 2), 21)) * 4096; pc += 4; n--; u = hex(w[pc])
+        line = line " address" field(v, 0, 5) ":" (field(u, 22, 10) == 580 ? to(page + field(u, 10, 12)) : "outside") }
+      else line = line " " w[pc]
+      pc += 4 }
+    said() }' | sort; }
 for c in uses:uses.gh collections:$root/tools/gaucho-std-wired/collections.gh finalisers:$root/tools/gaucho-finalisers/finalisers.rz; do
   n=${c%%:*}; f=${c#*:}; mkdir "$work/s-$n"; cp -R "$work/kit/library" lib "$work/s-$n/"; cp "$f" "$work/s-$n/$n.gh"; [[ -e $n.gh ]] || cp "$f" "$n.gh"; echo "object $n.gh" > "$work/s-$n/job"
   bash "$root/gaucho/compiler/macho/build.sh" "$one" "$work/s-$n" "$work/$n.shell" > "$work/log" 2>&1 || { tail -3 "$work/log"; bad=1; continue; }
-  "$g" build "$n.gh" -o "$work/$n.gaucho"; expect "$n, the shell driver's program" "$(bare "$work/$n.shell")" "$(bare "$work/$n.gaucho")"
+  "$g" build "$n.gh" -o "$work/$n.gaucho"; code "$work/$n.shell" > "$work/$n.a"; code "$work/$n.gaucho" > "$work/$n.b"; many=$(wc -l < "$work/$n.b" | tr -d ' ')
+  if [[ $many -gt 20 ]] && cmp -s "$work/$n.a" "$work/$n.b"; then echo "ok    $n: its $many routines are those of the shell driver's program"; else echo "WRONG $n: $many routines, $(diff "$work/$n.a" "$work/$n.b" | grep -c '^[<>]') lines differ: $(diff "$work/$n.a" "$work/$n.b" | grep '^[<>]' | head -2 | cut -c1-150)"; bad=1; fi
+  expect "$n prints what the shell driver's program prints" "$(env -i "$work/$n.shell" 2>&1 | shasum -a 256) " "$(env -i "$work/$n.gaucho" 2>&1 | shasum -a 256) "
+  codesign --verify --strict "$work/$n.gaucho" 2> /dev/null && echo "ok    $n is signed as macOS wants it" || { echo "WRONG $n: codesign does not accept it"; bad=1; }
 done
+# One instruction changed in one routine is seen.
+cp "$work/uses.gaucho" "$work/odd"; at=$(otool -l "$work/odd" | awk '$1 == "sectname" {s = $2} s == "__text" && $1 == "offset" {print $2; exit}')
+printf '\x1f\x20\x03\xd5' | dd of="$work/odd" bs=1 seek=$((at + 64)) conv=notrunc 2> /dev/null; code "$work/odd" > "$work/odd.b"; expect "a changed instruction is seen" 2 "$(diff "$work/uses.b" "$work/odd.b" | grep -c '^[<>]')"
 s=$(perl -MTime::HiRes=time -e 'print time'); "$g" run hello.gh > /dev/null; perl -MTime::HiRes=time -e "printf \"run hello takes %.2f s\n\", time - $s"
 expect "nothing left behind" "" "$(ls -d "$work"/gaucho.* 2>/dev/null || true)"
 [[ $bad == 0 ]] && echo "all as expected in $SECONDS s"; exit $bad
