@@ -226,6 +226,7 @@ u8WrappingAdd
 u8WrappingMul
 u8WrappingSub
 with (a word of the language)
+withBehind
 withConfig
 withFiles
 withInput
@@ -238,4 +239,5 @@ wrappingSub
 writeBehind
 writeBytes
 writeFile
+writeOn
 writeProgram

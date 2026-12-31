@@ -27,16 +27,18 @@ data Kept a = Kept a (Option HostError)
 recordedIn : Files -> Text -> (Unit -> Nat) -> World a ->{Files} Kept a
 recordedIn files name clock w = match writeBytes files name (herdBytes herdEmpty) with
   | Err e -> Kept (onDisk files clock w) (Some e)
-  | Ok u -> keeping files name clock 1 w
+  | Ok u -> match withBehind files name (\open -> keeping files open clock 1 w) with
+    | Err e -> Kept (onDisk files clock w) (Some e)
+    | Ok k -> k
 
-keeping : Files -> Text -> (Unit -> Nat) -> Nat -> World a ->{Files} Kept a
-keeping files name clock n w = match taken files clock n w with
+keeping : Files -> Behind -> (Unit -> Nat) -> Nat -> World a ->{Files} Kept a
+keeping files open clock n w = match taken files clock n w with
   | Ended a -> Kept a None
   | Took facts rest -> (
     let b = herdBytes facts in
-    match writeBehind files name (slice b (bytesLength (herdBytes herdEmpty)) (bytesLength b)) with
+    match writeOn open (slice b (bytesLength (herdBytes herdEmpty)) (bytesLength b)) with
       | Err e -> Kept (onDisk files clock (rest ())) (Some e)
-      | Ok u -> keeping files name clock (n + 1) (rest ()))
+      | Ok u -> keeping files open clock (n + 1) (rest ()))
 
 -- One step done: what is to be noted of it, and the program after it, which is worked out only when it is asked for: a
 -- mistake there must find the step already noted.

@@ -25,7 +25,7 @@ nonData families seen stack = match stack with
     | Apply (Apply (Apply (Con "->") _) _) _ -> Some "a function"
     | Apply f a -> nonData families seen (Cons (Inspect f field) (Cons (Inspect a field) rest))
     | Con name -> match name with
-      | "Files" | "Process" | "Network" | "Config" | "Input" | "Net" | "Connection" -> Some ("the " ++ name ++ " capability")
+      | "Files" | "Process" | "Network" | "Config" | "Input" | "Net" | "Connection" | "Behind" -> Some ("the " ++ name ++ " capability")
       | "Io" | "Fiber" | "Shared" | "Promise" | "Socket" | "Channel" -> Some ("a value of type " ++ name ++ ", which runs later")
       | _ -> if setHas seen name then nonData families seen rest else match mapGet families name with
         | None -> nonData families seen rest
@@ -41,10 +41,11 @@ checkKept state kept = match kept with
   | Nil -> Ok ()
   | Cons (Kept t at) rest -> let found = usesIn (resolve state t) in if setLength found == 0 then checkKept state rest else Err (Refusal at ("this function uses " ++ labels (setKeys found) 0 ++ ", but a type parameter or a value kept in data is pure"))
 
+-- A type the caller fixed before the file was open cannot hold that file, so an answer of any type may leave withBehind.
 checkStorage : DataTable -> Solution -> List Loan -> List Kept -> Result Refusal Unit
 checkStorage table state loans kept = match loans with
   | Nil -> checkKept state kept
   | Cons (Loan t cap at) rest -> match table with
-    | DataTable _ _ _ families _ -> let result = resolve state t in match nonData families setEmpty (Cons (Inspect result False) Nil) with
+    | DataTable _ _ _ families _ -> let result = resolve state t in match nonData families setEmpty (Cons (Inspect result (cap == "Behind")) Nil) with
         | None -> checkStorage table state rest kept
         | Some what -> Err (Refusal at (cap ++ " is lent only inside with" ++ cap ++ ", and its result here, " ++ render result True ++ ", could carry it out: it holds " ++ what))
