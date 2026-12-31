@@ -3,6 +3,9 @@
 -- then compare its captured output and any files written in a fresh folder.
 import link.join (Loose(..), join)
 import sign.sign (signed)
+import syntax.tree (Decl(..), Scheme(..), Ty(..), TyForm(..))
+import syntax.header (header, body)
+import syntax.declarations (parseFile)
 import syntax.token (At(..), Refusal(..))
 import std.fold (Semigroup, Foldable, append, length)
 import std.list (List(..), lines, split, cut, firstAt)
@@ -66,7 +69,11 @@ data Verdict = Accepted Text | Rejected Text
 compiled : Files -> Text -> Text ->{Files} Verdict
 compiled files verb path = match readFile files Source (alone path) most with
   | Err e -> Rejected ("cannot read " ++ alone path)
-  | Ok text -> match offered files (split " " "prelude concurrent host integers text") with
+  | Ok text -> compileSource files verb path text
+
+compileSource : Files -> Text -> Text -> Text ->{Files} Verdict
+compileSource files verb path text =
+  match offered files (split " " "prelude concurrent host integers text") with
     | Err e -> Rejected e
     | Ok library -> match gathered files (alone path) (load path text 0) with
       | Need missing pending -> Rejected ("error: cannot read " ++ missing)
@@ -158,6 +165,11 @@ ended files r = match r with
 wanted : Files -> Asked ->{Files, Console} Unit
 wanted files (Asked verb path) = (
   if verb == "test" then ended files (prepareCase files (split " " path))
+  else if verb == "exampleSource" then ended files (exampleSource files path)
+  else if verb == "examples" then (match kept files "written/examples.gh" with
+    | None -> print ("no examples in " ++ path)
+    | Some source -> after files (compileSource files "object" "examples.gh" source))
+  else if verb == "named" then after files (namedTests files (split " " path))
   else if verb == "compare" then ended files (compareCase files (split " " path))
   else does files verb path)
 
@@ -190,6 +202,42 @@ piece files v = match v with
   | Accepted said -> ended files (Ok ())
 
 -- ---------------------------------------------------------------- programs with a saved output
+
+-- Read examples through the same source grant as the other test cases.
+exampleSource : Files -> Text ->{Files} Result Text Unit
+exampleSource files path = match readFile files Source path most with
+  | Err e -> Err ("cannot read " ++ path)
+  | Ok text -> match writeFile files "case/lent/source" text with
+    | Err e -> Err "cannot prepare the examples"
+    | Ok u -> Ok ()
+
+-- Select declarations from the parsed source. Appending main keeps every
+-- source line intact and allows the tests to use private helpers.
+testCalls : Text -> Text -> Text -> List Decl -> Text
+testCalls path selected token ds = match ds with
+  | Nil -> ""
+  | Cons d rest -> (
+    let more = testCalls path selected token rest in
+    match d with
+      | DSig name (Scheme Nil (Ty _ (TCon "Test"))) (At _ line _) -> (
+        let n = showNat line in
+        let label = path ++ ":" ++ n ++ " " ++ name in
+        let command = "gaucho test --replay " ++ path ++ " " ++ n in
+        if (if selected == "" then True else selected == n) then "  print (runTest \"" ++ label ++ "\" \"" ++ command ++ "\" \"" ++ token ++ "\" " ++ name ++ ")\n" ++ more else more)
+      | _ -> more)
+
+namedTests : Files -> List Text ->{Files} Verdict
+namedTests files row = match row with
+  | Cons path (Cons selected (Cons token Nil)) -> (match readFile files Source path most with
+    | Err e -> Rejected ("cannot read " ++ path)
+    | Ok source -> (match bind (header 0 source) (\h -> parseFile 0 (body h source)) with
+      | Err _ -> compiled files "object" path
+      | Ok ds -> (
+        let calls = testCalls path selected token ds in
+        if calls == "" then Rejected ("no matching Test in " ++ path)
+        else compileSource files "object" path (source ++ "\nmain : Unit ->{Console} Unit\nmain =\n" ++ calls))))
+  | Cons path Nil -> namedTests files (Cons path (Cons "" (Cons "" Nil)))
+  | _ -> Rejected "expected a test file or a replay"
 
 prepareCase : Files -> List Text ->{Files} Result Text Unit
 prepareCase files row = match row with

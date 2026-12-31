@@ -20,9 +20,17 @@ beside() { # FILE.gh: a plugin, named beside the program; it stands in the progr
   name=$name//$part; }
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
+  echo 'gaucho test [LIST|FILE.gh]        gaucho test --replay FILE.gh LINE CHOICES' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
+selection=
+if [[ $# == 1 && $1 == test ]]; then set -- test tests; fi
+if [[ $# -ge 2 && $1 == test && $2 == --replay ]]; then
+  [[ $# == 5 && $3 == *.gh && $4 =~ ^[0-9]+$ && ( $5 == once || $5 =~ ^[0-9,-]+$ ) ]] || usage
+  selection=" $4 $5"
+  set -- test "$3"
+fi
 [[ $# -ge 2 ]] || usage
 if [[ $1 == explain ]]; then
   [[ $2 != *[!a-z-]* && -f $kit/learn/$2.md ]] || { echo "gaucho: there is no lesson called $2. There are:" >&2; (cd "$kit/learn" && for f in *.md; do echo "  ${f%.md}"; done) >&2; exit 66; }
@@ -71,8 +79,27 @@ test_case() {
   local args=()
   rm -rf "$work"/{case,written,program,done,actual}
   mkdir -p "$work/case/lent" "$work/written"
-  drive test "$row" || return 1
-  [[ $row != *" "*" "* ]] || args=(case/lent written)
+  local named=no
+  if [[ $row == "examples "* ]]; then
+    local module
+    module=${row#examples }
+    [[ $module =~ ^[a-zA-Z0-9_/]+\.gh$ && $module != /* ]] || { echo "expected examples MODULE.gh"; return 1; }
+    drive exampleSource "$module" || return 1
+    rm "$work/done"
+    printf '%s' "$module" >"$work/case/lent/file"
+    module=${module%.gh}
+    printf '%s' "${module//\//.}" >"$work/case/lent/module"
+    "$kit/examples" "$work/case/lent" "$work/written" || return 1
+    drive examples "$module" || return 1
+    named=yes
+  elif [[ $row == *.gh && $row != *" "* ]]; then
+    [[ $row =~ ^[a-zA-Z0-9_./-]+$ && $row != /* ]] || { echo "expected a relative test path"; return 1; }
+    named=yes
+    drive named "$row$selection" || return 1
+  else
+    drive test "$row" || return 1
+    [[ $row != *" "*" "* ]] || args=(case/lent written)
+  fi
   chmod 755 "$work/program"
   (cd "$work" && ulimit -f 31250 && exec env -i ./program ${args[@]+"${args[@]}"}) </dev/null >"$work/actual" 2>"$work/errors" &
   pid=$!
@@ -82,15 +109,31 @@ test_case() {
   kill "$timer" 2>/dev/null || :
   wait "$timer" 2>/dev/null || :
   if ((status > 128)); then echo "the program: it was stopped by signal $((status-128))"; return 1; fi
-  if ((status)); then echo "the program ended with $status"; return 1; fi
+  if ((status)); then cat "$work/actual"; echo "the program ended with $status"; return 1; fi
   rm "$work/done"
-  drive compare "$row"
+  if [[ $named == yes ]]; then
+    cat "$work/actual"
+    [[ -s $work/actual ]] && ! grep -q '^FAIL ' "$work/actual"
+  else
+    # A saved transcript may itself contain a failed law, even across lines.
+    local source="./${row%% *}"
+    if { grep -Eq '^[[:space:]]*import[[:space:]]+std[.]tries([ (]|$)' "$source" &&
+         grep -q ': BROKEN by ' "$work/actual" && grep -Eq ', made from [0-9]+$' "$work/actual"; } ||
+       { grep -Eq '^[[:space:]]*import[[:space:]]+std[.]expect([ (]|$)' "$source" &&
+         grep -Eq '^FAIL .*\.gh:[0-9]+:' "$work/actual"; }; then
+      cat "$work/actual"
+      return 1
+    fi
+    drive compare "$row"
+  fi
 }
 if [[ $verb == test ]]; then
+  if [[ $file == *.gh ]]; then test_case "$file"; exit; fi
   exact=0 total=0
   while IFS= read -r row || [[ -n $row ]]; do
     total=$((total+1))
     if reason=$(test_case "$row"); then
+      [[ -z $reason ]] || printf '%s\n' "$reason"
       echo "exact ${row%% *}"; exact=$((exact+1))
     else echo "failed ${row%% *}: $reason"; fi
   done < "$file"
