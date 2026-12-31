@@ -708,6 +708,8 @@ struct Looks {
     aliases: std::collections::HashMap<usize, Option<usize>>,
     /// Matches that take an owned value apart at its last use: its fields move out instead of being copied.
     takes: std::collections::HashSet<usize>,
+    /// The reads that move their local: its last on every path, but for those that would move a value lent beside them.
+    moves: std::collections::HashSet<usize>,
 }
 
 fn holds(ty: &str) -> bool {
@@ -727,6 +729,44 @@ fn user_match(c: &Checker, arms: &[(check::FlatPat, usize)]) -> bool {
 
 fn text_reader(f: &Function, head: usize, count: usize) -> bool {
     !f.functions.contains_key(&head) && count == 1 && matches!(f.body.refs.get(&head), Some(Ref::Global(k)) if k == "textByteLength")
+}
+
+/// The last uses of a function's locals, without those that come while a reference into the local waits: the arguments
+/// of a call and the sides of == are worked out in order, so in g(&v, h(v)) the second reads a copy. `lent` holds the
+/// parameters each function takes by reference. A field, or another name for it, refers into the value it came from.
+fn free_moves(c: &Checker, f: &Function, lent: &[std::collections::HashSet<usize>], graph: &[Function], aliases: &std::collections::HashMap<usize, Option<usize>>) -> Moves {
+    let core = &c.unit.core;
+    let local = |n: usize| match (&core[n].0, f.body.refs.get(&n)) { (C::Var(_), Some(Ref::Local(s))) => Some(*s), _ => None };
+    let mut moves = last_uses(c, f);
+    let mut within = std::collections::HashMap::new();
+    let mut beside: Vec<(usize, Vec<usize>)> = vec![];
+    let mut todo = vec![f.root];
+    while let Some(n) = todo.pop() {
+        match &core[n].0 {
+            C::Match(s, arms) if user_match(c, arms) => if let Some(x) = local(*s) {
+                for y in f.body.arms[&n].iter().flatten().flatten() { within.insert(*y, x); }
+            },
+            C::Let(_, a, _) if aliases.contains_key(&f.body.binds[&n]) => if let Some(x) = local(*a) { within.insert(f.body.binds[&n], x); },
+            C::App(h, args) => if let Some(&target) = f.functions.get(h) {
+                for (j, p) in graph[target].body.params.iter().enumerate().take(args.len()) {
+                    if lent[target].contains(p) { if let Some(s) = local(args[j]) { beside.push((s, args[j + 1..].to_vec())); } }
+                }
+            },
+            C::Op(op, a, b) if op == "==" => if let Some(s) = local(*a) { beside.push((s, vec![*b])); },
+            _ => {}
+        }
+        todo.extend(parts(&core[n].0));
+    }
+    for (s, mut todo) in beside {
+        let mut into = std::collections::HashSet::from([s]);
+        let mut at = s;
+        while let Some(&x) = within.get(&at) { if !into.insert(x) { break; } at = x; }
+        while let Some(n) = todo.pop() {
+            if local(n).is_some_and(|x| into.contains(&x)) { moves.0.remove(&n); }
+            todo.extend(parts(&core[n].0));
+        }
+    }
+    moves
 }
 
 fn borrow_nodes(c: &Checker, views: &Views, graph: &[Function], edges: &[Vec<mutual::Edge>], groups: &[Vec<usize>], emitted: &[bool]) -> Vec<Looks> {
@@ -892,8 +932,13 @@ fn borrow_nodes(c: &Checker, views: &Views, graph: &[Function], edges: &[Vec<mut
         }
         if !changed { break; }
     }
+    let lent: Vec<_> = looks.iter().map(|l| l.params.clone()).collect();
     for (i, f) in graph.iter().enumerate() {
-        if emitted[i] { take_apart(c, f, &mut looks[i], &mut keeps[i]); }
+        if emitted[i] {
+            let moves = free_moves(c, f, &lent, graph, &looks[i].aliases);
+            take_apart(c, f, &mut looks[i], &mut keeps[i], &moves);
+            looks[i].moves = moves.0;
+        }
     }
     for l in &mut looks {
         let params = l.params.clone();
@@ -906,8 +951,7 @@ fn borrow_nodes(c: &Checker, views: &Views, graph: &[Function], edges: &[Vec<mut
 
 /// Finds the matches on an owned value, at its last use, that keep some field: there the fields move out of the
 /// value and are owned from then on. Outer matches come first, since a field of a borrowed value stays borrowed.
-fn take_apart(c: &Checker, f: &Function, l: &mut Looks, stored: &mut std::collections::HashSet<usize>) {
-    let moves = last_uses(c, f);
+fn take_apart(c: &Checker, f: &Function, l: &mut Looks, stored: &mut std::collections::HashSet<usize>, moves: &Moves) {
     let local = |n: usize| match (&c.unit.core[n].0, f.body.refs.get(&n)) { (C::Var(_), Some(Ref::Local(s))) => Some(*s), _ => None };
     let mut matches = vec![];
     let mut todo = vec![f.root];
@@ -1533,10 +1577,13 @@ impl Emit<'_> {
         );
         let mut body = self.expr(root)?;
         let (mut types, ret) = shape(self.checker, name, slots.len())?;
-        let life = if self.borrowed[self.owner].is_empty() { "" } else { "<'b>" };
+        // A loop may hand one borrowed parameter a part of another: they all live as long.
+        let looped = !self.sites.is_empty() && slots.iter().any(|s| self.looks[self.owner].params.contains(s));
+        let life = if self.borrowed[self.owner].is_empty() && !looped { "" } else { "<'b>" };
+        let lent = if looped { "&'b " } else { "&" };
         for (slot, ty) in slots.iter().zip(&mut types) {
             if self.borrowed[self.owner].contains(slot) { *ty = "&'b [u8]".into(); }
-            if self.looks[self.owner].params.contains(slot) { *ty = if ty == "String" { "&str".into() } else { format!("&{ty}") }; }
+            if self.looks[self.owner].params.contains(slot) { *ty = if ty == "String" { format!("{lent}str") } else { format!("{lent}{ty}") }; }
         }
         let params = slots
             .iter()
@@ -1958,7 +2005,7 @@ mod mutual {
             for &owner in &group {
                 let Some(plan) = plans[owner].take() else { continue };
                 let mut emitter = Emit {
-                    borrowed: &borrowed, looks: &looks, owned_here: Default::default(), checker: c, views, plan, graph, owner, moves: last_uses(c, &graph[owner]),
+                    borrowed: &borrowed, looks: &looks, owned_here: Default::default(), checker: c, views, plan, graph, owner, moves: Moves(looks[owner].moves.clone()),
                     sites: tail::self_calls(&c.unit.core, graph, owner),
                     jumps: vec![], given: Default::default(),
                 };
