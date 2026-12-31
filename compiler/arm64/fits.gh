@@ -1,7 +1,8 @@
--- A sum that always fits is not asked whether it is too large. An array or a text has fewer than 2 to the 48 items, since
+-- A sum or a product that always fits is not asked whether it is too large. An array or a text has fewer than 2 to the 48 items, since
 -- more would not fit in the memory of the machine; so has a place that was found to be inside one, and one more than that, or two
 -- such places added, is still far below the largest number. And a number that one was taken from has room for that one
--- again, whatever it was. Nothing else is known here: a sum of numbers that a person's
+-- again, whatever it was. A number found to be below another is as small as that one, and a product has no more digits in
+-- base two than its two numbers together. Nothing else is known here: a sum of numbers that a person's
 -- program was given asks as before, and stops the program where it did. After the last pass that looks for sums, since
 -- the sum gets another name.
 export (fits)
@@ -53,11 +54,17 @@ field k f = match f with
   | None -> k
   | Some s -> unknown k s
 
--- The sum without its question when both are small.
+-- The sum or product without its question when both are small.
 unasked : Known -> Step -> Step
 unasked k step = match step with
-  | Native op (Cons a (Cons b Nil)) -> if operation op == "+" then (if room k a b then Native "rawAdd" (Cons a (Cons b Nil)) else step) else if operation op == "-" then (if covers k a b then Native "rawSub" (Cons a (Cons b Nil)) else step) else step
+  | Native op (Cons a (Cons b Nil)) -> if operation op == "+" then (if room k a b then Native "rawAdd" (Cons a (Cons b Nil)) else step) else if operation op == "-" then (if covers k a b then Native "rawSub" (Cons a (Cons b Nil)) else step) else if operation op == "*" then (match product k a b with
+    | Some _ -> Native "rawMul" (Cons a (Cons b Nil))
+    | None -> step) else step
   | _ -> step
+
+-- Below which power of two the product of the two is, when it fits in any case.
+product : Known -> Atom -> Atom -> Option Nat
+product k a b = bind (power k a) (\n -> bind (power k b) (\m -> if n + m < 64 then Some (n + m) else None))
 
 -- Whether a is known to be no less than b, so that the difference is not cut off at 0.
 covers : Known -> Atom -> Atom -> Bool
@@ -93,6 +100,7 @@ after k s step = match step with
     | "+" -> stands (unknown k s) s (match larger (power k a) (power k b) with
       | None -> None
       | Some n -> if n < 63 then Some (n + 1) else None)
+    | "*" -> stands (unknown k s) s (product k a b)
     | "-" -> less (stands (unknown k s) s (power k a)) s b
     | "< Nat" -> asking k s True a b
     | "== Nat" -> asking k s False a b
@@ -165,8 +173,12 @@ lowered k a below = match a with
 power : Known -> Atom -> Option Nat
 power (Known powers _ _ _) a = match a with
   | Slot s -> mapGet powers s
-  | Number n -> if n < 281474976710656 then Some 48 else None
+  | Number n -> if n < 281474976710656 then Some (digits n 1 0) else None
   | _ -> None
+
+-- How many digits n has in base two; `past` is 2 to the `at`.
+digits : Nat -> Nat -> Nat -> Nat
+digits n past at = if n < past then at else digits n (past * 2) (at + 1)
 
 stands : Known -> Nat -> Option Nat -> Known
 stands (Known powers taken last least) s below = match below with
