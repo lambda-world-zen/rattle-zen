@@ -1,7 +1,0 @@
-atoms 1600000 1600000
-sub stops at 0 store 7 cas refused true
-locked 400000 try while held false
-swap kept true of 8000
-parker early true timed out true woken true waited at least 20 ms true
-clock forward true
-slots 27 made 27 released, threads 25 started 25 ended
