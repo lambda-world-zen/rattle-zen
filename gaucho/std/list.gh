@@ -1,5 +1,5 @@
 -- The list, and what only a list can do. What holds for any container (length, find, any, concat...) is in fold.gh.
-export (List(..), filter, takeWhile, reversed, toList, item, sorted, split, lines, firstAt)
+export (List(..), filter, takeWhile, reversed, toList, item, sorted, split, lines, firstAt, cut, traverse)
 import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find)
 
 data List a = Nil | Cons a (List a)
@@ -31,6 +31,10 @@ instance Semigroup (List a)
 
 instance Monoid (List a)
   empty u = Nil
+
+-- Each asked for something that may fail or wait, first to last, and all the answers; the first failure is the answer.
+traverse : Applicative f => (a -> f b) -> List a -> f (List b)
+traverse f xs = foldr (\x rest -> liftA2 (\y ys -> Cons y ys) (f x) rest) (pure Nil) xs
 
 toList : Foldable t => t a -> List a
 toList xs = foldr (\x rest -> Cons x rest) Nil xs
@@ -100,6 +104,7 @@ firstAt part t from = (
   else if cut t from (from + textByteLength part) == part then Some from
   else firstAt part t (from + 1))
 
+-- The bytes from one place up to another, nothing when there are not so many.
 cut : Text -> Nat -> Nat -> Text
 cut t from to = match textSlice t from to with
   | Some s -> s
