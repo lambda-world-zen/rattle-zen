@@ -14,6 +14,7 @@ import syntax.tree (List(..))
 import arm64.stops (operation, placeOfStep, spelt)
 import std.list (filter, item, traverse)
 import std.fold (any, length)
+import arm64.tailcons (isSlot)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.inline (highest, highestOf)
 import arm64.frame (Encoded(..))
@@ -62,8 +63,8 @@ together f n (Routine name params body) = bind (shaped body (\c -> c)) (\(Shape 
 shaped : Code -> (Code -> Code) -> Option Shape
 shaped body before = match body with
   | Do x (Native "bytesLength" xs) rest -> shaped rest (\c -> before (Do x (Native "bytesLength" xs) c))
-  | Do t (Native "== Nat" (Cons a (Cons b Nil))) (Choose (Slot u) _ rest) -> if t == u then reading rest before (\i -> if stands i a then Some (Reached b) else if stands i b then Some (Reached a) else None) else None
-  | Do t (Native "< Nat" (Cons a (Cons b Nil))) (Choose (Slot u) rest _) -> if t == u then reading rest before (\i -> if stands i a then Some (Below b) else None) else None
+  | Do t (Native "== Nat" (Cons a (Cons b Nil))) (Choose (Slot u) _ rest) -> if t == u then reading rest before (\i -> if isSlot i a then Some (Reached b) else if isSlot i b then Some (Reached a) else None) else None
+  | Do t (Native "< Nat" (Cons a (Cons b Nil))) (Choose (Slot u) rest _) -> if t == u then reading rest before (\i -> if isSlot i a then Some (Below b) else None) else None
   | _ -> reading body before (\i -> Some Never)
 
 reading : Code -> (Code -> Code) -> (Nat -> Option Stops) -> Option Shape
@@ -71,17 +72,12 @@ reading body before ends = match body with
   | Do s (Native "byteOrNone" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) yes _) -> if s == t then map (\stops -> Shape before stops b i s yes) (ends i) else None
   | _ -> None
 
-stands : Nat -> Atom -> Bool
-stands i a = match a with
-  | Slot s -> s == i
-  | _ -> False
-
 -- Whether the loop's end is another slot than this one.
 apart : Nat -> Stops -> Bool
 apart p stops = match stops with
   | Never -> True
-  | Reached e -> if stands p e then False else True
-  | Below e -> if stands p e then False else True
+  | Reached e -> if isSlot p e then False else True
+  | Below e -> if isSlot p e then False else True
 
 -- The index moves one on, the end stays where it is, and something is made.
 fits : List Nat -> List Does -> Nat -> Stops -> Bool

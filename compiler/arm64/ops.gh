@@ -19,6 +19,9 @@ transfer f arity name n c = if arity < n then if n < 9 then branch f name c else
 branch : Frame -> Text -> Machine -> Machine
 branch f name c = Ins (Br (X 10)) (release f (address (X 10) name c))
 
+moved : Nat -> Nat -> Machine -> Machine
+moved to from c = Ins (Shifted Add (X to) XZR (X from) Lsl 0) c
+
 compareWords : Nat -> Machine -> Machine
 compareWords cond c =
   let flags = Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c)
@@ -43,6 +46,10 @@ primitive name c = match operation name with
   -- the two header words of rawBuffer. No boxed value is stored.
   | ".columnRead" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
   | ".columnStore" -> Ins (Memory Store Full (X 2) (X 9) Plain (Plus 16)) (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
+  -- An array is an object of its length and its buffer, whose items stand behind two words (runtime/library.gh, Vec).
+  | "arrayLength/u" | "arrayLength/b" -> fetch (X 0) (X 0) 1 c
+  | "arrayHas" -> compareWords 3 (moved 1 9 (moved 0 1 (fetch (X 9) (X 0) 1 c)))
+  | "arrayItem/u" | "arrayItem/b" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) (fetch (X 0) (X 0) 2 c))
   | "hole" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c
   | "fill" -> Ins (Memory Store Full (X 1) (X 0) Plain (Plus 0)) c
   | "kept once" -> invoke "_gh_once" c

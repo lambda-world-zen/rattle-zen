@@ -131,6 +131,7 @@ lent k s step c = match step with
     | "rawCopy" -> keep s (if holdsBoxed k (Slot s) then silently "share" (Cons (Slot s) Nil) c else c)
     | "rawBuffer" -> if holdsBoxed k (Slot s) then silently "boxes" (Cons (Slot s) Nil) c else c
     | _ -> c)
+  | Native "arrayItem/b" _ -> keep s c
   | _ -> c
 
 stored : Know -> List Atom -> Code -> Code
@@ -146,7 +147,7 @@ cleared k step c = match step with
 
 arithmetic : Text -> Bool
 arithmetic name = match operation name with
-  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" | "bytesLength" | "textByteLength" -> True
+  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" | "bytesLength" | "textByteLength" | "arrayHas" | "arrayItem/u" | "arrayItem/b" | "arrayLength/u" | "arrayLength/b" -> True
   | _ -> False
 
 borrows : Know -> Step -> Bool

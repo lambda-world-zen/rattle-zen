@@ -4,7 +4,7 @@
 -- so it is a loop, and a list may be of any length. Nobody sees the hole: the object is handed out once it is filled.
 -- Runs on counted code (arm64/counts.gh), so who gives what back is settled, and an object written over another
 -- (arm64/reuse.gh) stays so. hole and fill are the two steps, in ops.gh.
-export (filling)
+export (filling, isSlot)
 import syntax.tree (List(..))
 import std.fold (Semigroup, append)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
