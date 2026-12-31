@@ -1,0 +1,86 @@
+-- The grants for the ARM64 back end: which routine of the native host.gh each operation calls, and the machine
+-- routines that file stands on, each one call of libSystem.
+export (hostCall, hostRoutine)
+import syntax.tree (List(..))
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..), WideMove(..))
+import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, emit, invoke, literal, finish)
+import macho.objects.macho (Words(..), Relocs(..))
+
+hostCall : Text -> Machine -> Option Machine
+hostCall name c = match name with
+  | "withFiles" | "withProcess" | "readFile" | "listFolder" | "writeFile" | "runProgram" -> Some (invoke ("_ghost_" ++ name) c)
+  | _ -> None
+
+plus : Nat -> Nat -> Nat -> Machine -> Machine
+plus d a n c = emit (Immediate Add (X d) (X a) n 0) c
+
+sum : Nat -> Nat -> Nat -> Machine -> Machine
+sum d a b c = emit (Shifted Add (X d) (X a) (X b) Lsl 0) c
+
+move : Nat -> Nat -> Machine -> Machine
+move d a c = emit (Shifted Add (X d) XZR (X a) Lsl 0) c
+
+framed : Nat -> Nat -> (Frame -> Machine) -> Option (Result Text Encoded)
+framed n out body = match frame n out with
+  | Err why -> Some (Err why)
+  | Ok f -> Some (finish (leave f (body f)))
+
+-- An int of -1 becomes 2^32 and errno; any other answer is that int without sign. A call out is one word, so the
+-- good answer passes over four.
+answered : Machine -> Machine
+answered c =
+  let test = literal (X 9) 0 (emit (Immediate Adds WZR (W 0) 1 0) c)
+  let good = emit (BranchIf (Cond 1) (Plus 16)) test
+  let number = emit (Move Movz (X 9) 1 32) (emit (Memory Load Full (X 0) (X 0) Plain (Plus 0)) (invoke "___error" good))
+  sum 0 0 9 (emit (Shifted Add (W 0) WZR (W 0) Lsl 0) number)
+
+called : Text -> Nat -> (Machine -> Machine) -> Option (Result Text Encoded)
+called name n ready = framed 0 9 (\f -> answered (invoke name (ready (enter f 0))))
+
+-- A variadic argument goes on the stack.
+stacked : Nat -> Machine -> Machine
+stacked r c = emit (Memory Store Full (X r) SP Plain (Plus 0)) c
+
+only : List Nat -> Option (Result Text Encoded)
+only xs = Some (Ok (Encoded (wordsOf xs) REnd))
+
+wordsOf : List Nat -> Words
+wordsOf xs = match xs with
+  | Nil -> Word 3596551104 WEnd
+  | Cons x rest -> Word x (wordsOf rest)
+
+-- X19 how many bytes, X20 the bytes.
+space : Frame -> Machine
+space f =
+  let made = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_calloc" (literal (X 1) 1 (plus 0 19 9 (enter f 1)))))
+  emit (Memory Store Full (X 19) (X 0) Plain (Plus 0)) made
+
+argument : Frame -> Machine
+argument f =
+  let all = emit (Memory Load Full (X 0) (X 0) Plain (Plus 0)) (invoke "__NSGetArgv" (enter f 1))
+  emit (Memory Load Full (X 0) (X 0) Plain (Plus 0)) (emit (Shifted Add (X 0) (X 0) (X 19) Lsl 3) all)
+
+hostRoutine : Text -> Option (Result Text Encoded)
+hostRoutine name = match name with
+  | "rawOpenat" -> called "_openat" 4 (\c -> plus 1 1 8 (stacked 3 c))
+  | "rawFcntl" -> called "_fcntl" 3 (\c -> stacked 2 c)
+  | "rawMkdirat" -> called "_mkdirat" 3 (\c -> plus 1 1 8 c)
+  | "rawRenameat" -> called "_renameat" 4 (\c -> plus 3 3 8 (plus 1 1 8 c))
+  | "rawUnlinkat" -> called "_unlinkat" 3 (\c -> plus 1 1 8 c)
+  | "rawClose" -> called "_close" 1 (\c -> c)
+  | "rawFstat" -> called "_fstat" 2 (\c -> plus 1 1 8 c)
+  | "rawPoll" -> called "_poll" 3 (\c -> plus 0 0 8 c)
+  | "rawGetpid" -> called "_getpid" 0 (\c -> c)
+  | "rawSignal" -> called "_signal" 2 (\c -> c)
+  | "rawReadInto" -> called "_read" 4 (\c -> move 2 3 (plus 1 1 8 (sum 1 1 2 c)))
+  | "rawWriteFrom" -> called "_write" 4 (\c -> move 2 3 (plus 1 1 8 (sum 1 1 2 c)))
+  | "rawFdopendir" -> framed 0 0 (\f -> invoke "_fdopendir" (enter f 0))
+  | "rawReaddir" -> framed 0 0 (\f -> invoke "_readdir" (enter f 0))
+  | "rawClosedir" -> called "_closedir" 1 (\c -> c)
+  | "rawArguments" -> framed 0 0 (\f -> emit (Shifted Add (W 0) WZR (W 0) Lsl 0) (emit (Memory Load Full (X 0) (X 0) Plain (Plus 0)) (invoke "__NSGetArgc" (enter f 0))))
+  | "rawArgument" -> framed 1 0 (\f -> argument f)
+  | "rawPeek" -> only (Cons 960495616 Nil)
+  | "rawSpace" -> framed 1 0 (\f -> space f)
+  | "rawShorten" -> only (Cons 4177526785 Nil)
+  | "rawLend" -> framed 0 0 (\f -> invoke "_gh_apply" (enter f 0))
+  | _ -> None

@@ -12,6 +12,7 @@ import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..), andThen)
 import core.linked (Function(..))
 import core.fuse (Plan(..), Optimised(..))
 import core.tails (arities)
+import arm64.std (keyed)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 
 -- A constructor's number in its type, and how many fields it has.
@@ -137,6 +138,21 @@ input s t = match walk s t with
     | _ -> "Unit"
   | _ -> "Unit"
 
+-- The first argument's own first argument: the keys of a map or set, the elements of an array.
+keys : Solution -> TypeTerm -> Text
+keys s t = match walk s t with
+  | Apply f _ -> match walk s f with
+    | Apply _ a -> first s a
+    | _ -> "Unit"
+  | _ -> "Unit"
+
+first : Solution -> TypeTerm -> Text
+first s t = match walk s t with
+  | Apply f a -> (match walk s f with
+    | Apply _ _ -> first s f
+    | _ -> typeName s a)
+  | _ -> "Unit"
+
 data Called = Called Callee Nat
 
 calleeOf : Scene -> Core -> Result Text Called
@@ -151,7 +167,7 @@ calleeOf (Scene (Facts s builds known texts fused) here found (Plan oks errs cal
       | Some f -> (match mapGet known f with
         | None -> Err ("no function " ++ showNat f)
         | Some n -> Ok (Called (Known f) n))
-      | None -> Ok (Called (Runtime (if name == "print" then "print " ++ input s t else name)) (operands s name t)))
+      | None -> Ok (Called (Runtime (if name == "print" then "print " ++ input s t else if keyed name then name ++ " " ++ keys s t else name)) (operands s name t)))
   | _ -> Ok (Called (Value (Core i at t node)) 0)
 
 -- Fused code gives run the Result itself.

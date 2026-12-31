@@ -1,6 +1,6 @@
 -- The optimiser can remove a routine without renumbering the remaining calls.
 -- Keep the original numbers both in direct branches and in partial applications.
-export (emitProgram, executable)
+export (emitProgram, executable, literals, placed)
 import syntax.tree (List(..))
 import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)

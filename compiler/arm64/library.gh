@@ -1,0 +1,91 @@
+-- library.gh as named routines: its std_ functions under their own symbols, the machine routines of arm64/std.gh in
+-- the place of its raw functions, no main, and every other routine renamed so that no name meets one of a program's.
+export (libraryRoutines)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import arm64.steps (Routine(..), Routines(..))
+import arm64.sound (sound)
+import arm64.frame (Encoded(..))
+import arm64.closure (routineName)
+import arm64.lower (lower)
+import arm64.std (rawRoutine)
+import arm64.host (hostRoutine)
+import arm64.program (literals, placed)
+import macho.pack (Named(..))
+import macho.objects.macho (Reloc(..), Relocs(..))
+
+exported : Text -> Bool
+exported name = match textSlice name 0 4 with
+  | Some "std_" -> True
+  | _ -> match textSlice name 0 5 with
+    | Some "host_" -> True
+    | _ -> False
+
+-- The number a routine had, to the symbol it gets.
+symbols : Text -> Nat -> Nat -> Map Nat Routine -> Map Text Text -> Map Text Text
+symbols own i end all out = if i == end then out else match mapGet all i with
+  | None -> symbols own (i + 1) end all out
+  | Some (Routine name _ _) -> symbols own (i + 1) end all (mapPut out (routineName i) (if exported name then "_g" ++ name else "_gl" ++ own ++ showNat i))
+
+renamed : Map Text Text -> Text -> Text
+renamed table name = match mapGet table name with
+  | Some other -> other
+  | None -> name
+
+sites : Map Text Text -> Relocs -> Relocs
+sites table rs = match rs with
+  | REnd -> REnd
+  | RMore (Reloc offset kind name) rest -> RMore (Reloc offset kind (renamed table name)) (sites table rest)
+
+-- A copy of a generic function carries an @ and a number after its name.
+written : Text -> Nat -> Text
+written name i =
+  let b = textBytes name
+  if i < bytesLength b then (if code b i == 64 then piece b 0 i else written name (i + 1)) else name
+
+native : Routine -> Result Text Encoded
+native (Routine name params body) = match rawRoutine (written name 0) with
+  | Some made -> made
+  | None -> match hostRoutine (written name 0) with
+   | Some call -> call
+   | None -> match textSlice name 0 3 with
+     | Some "raw" -> Err "no machine routine has this name"
+     | _ -> lower (Routine name params body)
+
+each : Nat -> Nat -> Map Nat Routine -> Map Text Text -> List Named -> Result Text (List Named)
+each i end all table out = if i == end then Ok out else match mapGet all i with
+  | None -> each (i + 1) end all table out
+  | Some (Routine name params body) -> match native (Routine name params body) with
+    | Err why -> Err (name ++ ": " ++ why)
+    | Ok (Encoded ws rs) -> each (i + 1) end all table (Cons (Named (renamed table (routineName i)) (Encoded ws (sites table rs))) out)
+
+libraryRoutines : Routines -> Result Text (List Named)
+libraryRoutines (Routines end all) = match sound (Routines end all) with
+  | Err why -> Err why
+  | Ok _ -> assembled end all (textsOf 1 end all mapEmpty) (owner 1 end all)
+
+assembled : Nat -> Map Nat Routine -> Map Text Text -> Text -> Result Text (List Named)
+assembled end all texts own =
+  let table = ownTexts own (mapKeys texts) 0 (symbols own 1 end all mapEmpty)
+  each 1 end all table (relabelled table (placed texts (mapKeys texts) 0 Nil) Nil)
+
+textsOf : Nat -> Nat -> Map Nat Routine -> Map Text Text -> Map Text Text
+textsOf i end all out = if i == end then out else match mapGet all i with
+  | None -> textsOf (i + 1) end all out
+  | Some (Routine _ _ body) -> textsOf (i + 1) end all (literals body out)
+
+-- Two libraries never share a name: the second's own begin with an h.
+owner : Nat -> Nat -> Map Nat Routine -> Text
+owner i end all = if i == end then "" else match mapGet all i with
+  | Some (Routine "host_withFiles" _ _) -> "h"
+  | _ -> owner (i + 1) end all
+
+ownTexts : Text -> Array Text -> Nat -> Map Text Text -> Map Text Text
+ownTexts own names i table = match arrayAt names i with
+  | None -> table
+  | Some name -> ownTexts own names (i + 1) (mapPut table name ("_gl" ++ own ++ name))
+
+relabelled : Map Text Text -> List Named -> List Named -> List Named
+relabelled table xs out = match xs with
+  | Nil -> out
+  | Cons (Named name body) rest -> relabelled table rest (Cons (Named (renamed table name) body) out)

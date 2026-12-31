@@ -1,6 +1,8 @@
 export (primitive, transfer, fetch, copyValue)
 import arm64.frame (Machine(..), Frame, literal, address, release, leave, invoke)
 import arm64.text (textRoutine)
+import arm64.std (stdCall)
+import arm64.host (hostCall)
 import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
 
 fetch : Reg -> Reg -> Nat -> Machine -> Machine
@@ -30,7 +32,11 @@ primitive name c = match name with
   | "< Nat" -> compareWords 3 c
   | _ -> match textRoutine name with
     | Some routine -> invoke routine c
-    | None -> Invalid ("unsupported primitive " ++ name)
+    | None -> match stdCall name c with
+      | Some made -> made
+      | None -> match hostCall name c with
+        | Some lent -> lent
+        | None -> Invalid ("unsupported primitive " ++ name)
 
 copyValue : Machine -> Machine
 copyValue c = Ins (Shifted Add (X 0) XZR (X 10) Lsl 0) c

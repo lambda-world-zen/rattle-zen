@@ -1,0 +1,387 @@
+-- What withFiles, withProcess and their operations do in a native program, written in Gaucho over macOS's own calls.
+-- arm64/library.gh compiles this file into an object of its own: each host_ function becomes the symbol _ghost_NAME,
+-- each raw function, which here only calls itself so that the checker has its type, the machine routine of the same
+-- name in arm64/host.gh. The rules and every refusal are those of lang/runtime/host: a path is walked name by name
+-- from an open folder and no link is ever followed; the one program is run by the launcher on descriptor 3.
+-- A call that fails answers 4294967296 and the system's error number.
+
+rawOpenat : Nat -> Bytes -> Nat -> Nat -> Nat
+rawOpenat folder name flags mode = rawOpenat folder name flags mode
+rawMkdirat : Nat -> Bytes -> Nat -> Nat
+rawMkdirat folder name mode = rawMkdirat folder name mode
+rawRenameat : Nat -> Bytes -> Nat -> Bytes -> Nat
+rawRenameat folder name to other = rawRenameat folder name to other
+rawUnlinkat : Nat -> Bytes -> Nat -> Nat
+rawUnlinkat folder name flags = rawUnlinkat folder name flags
+rawClose : Nat -> Nat
+rawClose fd = rawClose fd
+rawFstat : Nat -> Bytes -> Nat
+rawFstat fd into = rawFstat fd into
+rawFcntl : Nat -> Nat -> Nat -> Nat
+rawFcntl fd what value = rawFcntl fd what value
+rawPoll : Bytes -> Nat -> Nat -> Nat
+rawPoll what n ms = rawPoll what n ms
+rawGetpid : Nat -> Nat
+rawGetpid u = rawGetpid u
+rawSignal : Nat -> Nat -> Nat
+rawSignal n how = rawSignal n how
+-- Into the bytes from place at, up to n.
+rawReadInto : Nat -> Bytes -> Nat -> Nat -> Nat
+rawReadInto fd into at n = rawReadInto fd into at n
+rawWriteFrom : Nat -> Bytes -> Nat -> Nat -> Nat
+rawWriteFrom fd from at n = rawWriteFrom fd from at n
+-- These answer with an address, 0 for none.
+rawFdopendir : Nat -> Nat
+rawFdopendir fd = rawFdopendir fd
+rawReaddir : Nat -> Nat
+rawReaddir folder = rawReaddir folder
+rawClosedir : Nat -> Nat
+rawClosedir folder = rawClosedir folder
+rawArguments : Nat -> Nat
+rawArguments u = rawArguments u
+rawArgument : Nat -> Nat
+rawArgument i = rawArgument i
+-- The byte at an address.
+rawPeek : Nat -> Nat
+rawPeek at = rawPeek at
+-- Bytes of this length holding zeros, which only this file writes in before anyone else sees them.
+rawSpace : Nat -> Bytes
+rawSpace n = rawSpace n
+rawShorten : Bytes -> Nat -> Bytes
+rawShorten b n = rawShorten b n
+-- A closure of the program run on what it is lent.
+rawLend : (a -> b) -> a -> b
+rawLend f x = rawLend f x
+
+-- ---------------------------------------------------------------- answers of the system
+
+failed : Nat -> Option Nat
+failed r = if r < 4294967296 then None else Some (r - 4294967296)
+
+-- The numbers the seed's library gives, which are Linux's where the two systems differ.
+because : Nat -> HostError
+because n = match n with
+  | 2 -> Missing
+  | 1 | 13 -> Denied
+  | 20 -> NotAFolder
+  | 21 -> NotAFile
+  | 62 -> IsLink
+  | 63 -> SystemError 36
+  | 66 -> SystemError 39
+  | _ -> SystemError n
+
+answer : Nat -> Result HostError Nat
+answer r = match failed r with
+  | None -> Ok r
+  | Some n -> Err (because n)
+
+at : Bytes -> Nat -> Nat
+at b i = match bytesAt b i with
+  | None -> 0
+  | Some v -> match u8ToNat v with
+    | Ok n -> n
+    | Err _ -> 0
+
+little : Bytes -> Nat -> Nat
+little b i = at b i + 256 * at b (i + 1) + 65536 * at b (i + 2) + 16777216 * at b (i + 3)
+
+byte : Nat -> Bytes
+byte n = match u8FromNat n with
+  | Ok v -> bytesOne v
+  | Err _ -> textBytes ""
+
+ended : Text -> Bytes
+ended name = bytesConcat (textBytes name) (byte 0)
+
+holdsZero : Bytes -> Nat -> Bool
+holdsZero b i = if i < bytesLength b then (if at b i == 0 then True else holdsZero b (i + 1)) else False
+
+-- Close on exec, never a controlling terminal; then macOS's numbers for the rest.
+always : Nat
+always = 16908288
+
+openAt : Nat -> Text -> Nat -> Result HostError Nat
+openAt folder name flags = answer (rawOpenat folder (ended name) (always + flags) 438)
+
+isFolder : Nat
+isFolder = 1048576
+
+noLink : Nat
+noLink = 256
+
+-- ---------------------------------------------------------------- the two folders
+
+data Lent = Lent Nat Nat
+
+cString : Nat -> Bytes -> Bytes
+cString from out = let v = rawPeek from in if v == 0 then out else cString (from + 1) (bytesConcat out (byte v))
+
+granted : Nat -> Result HostError Nat
+granted i = let path = cString (rawArgument i) (textBytes "") in if bytesLength path == 0 then Err BadPath else answer (rawOpenat 4294967294 (bytesConcat path (byte 0)) (always + isFolder) 0)
+
+-- The program is started as APP SOURCE OUTPUT. Without both folders there is nothing to lend.
+host_withFiles : (Lent -> Nat) -> Result HostError Nat
+host_withFiles f = if rawArguments 0 == 3 then (match granted 1 with
+  | Err e -> Err e
+  | Ok source -> match granted 2 with
+    | Err e -> let shut = rawClose source in Err e
+    | Ok output -> let done = rawLend f (Lent source output) in let one = rawClose source in let two = rawClose output in Ok done) else Err NotGranted
+
+root : Lent -> Place -> Result HostError Nat
+root lent place = match lent with
+  | Lent source output -> openAt (match place with | Source -> source | Output -> output) "." isFolder
+
+data Names = NoNames | Name Text Names
+
+data Walked = Walked Nat Text
+
+plainName : Text -> Bool
+plainName name = if name == "" then False else if name == "." then False else if name == ".." then False else if holdsZero (textBytes name) 0 then False else True
+
+cut : Text -> Nat -> Nat -> Text
+cut path i j = match textSlice path i j with
+  | Some t -> t
+  | None -> ""
+
+-- The names in a path, last first; none if one of them is not plain.
+split : Text -> Nat -> Nat -> Names -> Names
+split path from i out =
+  if i < textByteLength path then (if at (textBytes path) i == 47 then split path (i + 1) (i + 1) (Name (cut path from i) out) else split path from (i + 1) out) else Name (cut path from i) out
+
+allPlain : Names -> Bool
+allPlain names = match names with
+  | NoNames -> True
+  | Name n rest -> if plainName n then allPlain rest else False
+
+turned : Names -> Names -> Names
+turned names out = match names with
+  | NoNames -> out
+  | Name n rest -> turned rest (Name n out)
+
+-- The folder that holds the path's last name, open, and that name.
+walk : Lent -> Place -> Text -> Bool -> Result HostError Walked
+walk lent place path make =
+  let names = split path 0 0 NoNames
+  if allPlain names then (match names with
+    | NoNames -> Err BadPath
+    | Name final above -> match root lent place with
+      | Err e -> Err e
+      | Ok fd -> down fd (turned above NoNames) final make) else Err BadPath
+
+made : Nat -> Text -> Bool -> Option Nat
+made fd name make = if make then (match failed (rawMkdirat fd (ended name) 511) with
+  | Some 17 -> None
+  | other -> other) else None
+
+down : Nat -> Names -> Text -> Bool -> Result HostError Walked
+down fd names final make = match names with
+  | NoNames -> Ok (Walked fd final)
+  | Name name rest -> match made fd name make with
+    | Some n -> let shut = rawClose fd in Err (because n)
+    | None -> let next = openAt fd name (isFolder + noLink) in let shut = rawClose fd in match next with
+      | Err e -> Err e
+      | Ok inner -> down inner rest final make
+
+openLast : Result HostError Walked -> Nat -> Result HostError Nat
+openLast walked flags = match walked with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> let fd = openAt folder name flags in let shut = rawClose folder in fd
+
+-- ---------------------------------------------------------------- reading
+
+data Filled = Filled Bytes Nat
+
+doubled : Bytes -> Bytes
+doubled b = bytesConcat b (rawSpace (bytesLength b + 1))
+
+-- What is left of a descriptor, up to most bytes and one more.
+fill : Nat -> Bytes -> Nat -> Nat -> Result HostError Filled
+fill fd room have most =
+  let left = bytesLength room - have
+  let wanted = most + 1 - have
+  if wanted == 0 then Ok (Filled room have) else if left == 0 then fill fd (doubled room) have most else (let r = rawReadInto fd room have (if left < wanted then left else wanted) in match failed r with
+    | Some 4 -> fill fd room have most
+    | Some n -> Err (because n)
+    | None -> if r == 0 then Ok (Filled room have) else fill fd room (have + r) most)
+
+-- A descriptor's kind and size.
+plainFile : Nat -> Result HostError Nat
+plainFile fd =
+  let b = rawSpace 256
+  match answer (rawFstat fd b) with
+    | Err e -> Err e
+    | Ok _ -> let format = at b 5 in if format < 128 then Err NotAFile else if format < 144 then Ok (little b 96 + 4294967296 * little b 100) else Err NotAFile
+
+smaller : Nat -> Nat -> Nat
+smaller a b = if a < b then a else b
+
+contents : Nat -> Nat -> Result HostError Text
+contents fd most = match plainFile fd with
+  | Err e -> Err e
+  | Ok size -> match fill fd (rawSpace (smaller size most + 1)) 0 most with
+    | Err e -> Err e
+    | Ok (Filled room have) -> if most < have then Err TooLarge else asText (rawShorten room have)
+
+asText : Bytes -> Result HostError Text
+asText b = match textFromBytes b with
+  | Ok t -> Ok t
+  | Err _ -> Err NotText
+
+host_readFile : Lent -> Place -> Text -> Nat -> Result HostError Text
+host_readFile lent place path limit = let most = smaller limit 4611686018427387904 in match openLast (walk lent place path False) (noLink + 4) with
+  | Err e -> Err e
+  | Ok fd -> let got = contents fd most in let shut = rawClose fd in got
+
+-- ---------------------------------------------------------------- listing
+
+kindOf : Nat -> Kind
+kindOf n = match n with
+  | 4 -> Folder
+  | 8 -> PlainFile
+  | 10 -> Link
+  | _ -> OtherKind
+
+listed : Nat -> Map Text Kind -> Result HostError (Map Text Kind)
+listed folder out = let entry = rawReaddir folder in if entry == 0 then Ok out else match textFromBytes (cString (entry + 21) (textBytes "")) with
+  | Err _ -> Err BadPath
+  | Ok name -> listed folder (if name == "." then out else if name == ".." then out else mapPut out name (kindOf (rawPeek (entry + 20))))
+
+entries : Map Text Kind -> Array Text -> Nat -> Entries -> Entries
+entries found names left out = if left == 0 then out else match arrayAt names (left - 1) with
+  | None -> out
+  | Some name -> match mapGet found name with
+    | None -> out
+    | Some kind -> entries found names (left - 1) (Entry name kind out)
+
+host_listFolder : Lent -> Place -> Text -> Result HostError Entries
+host_listFolder lent place path = match (if path == "" then root lent place else openLast (walk lent place path False) (isFolder + noLink)) with
+  | Err e -> Err e
+  | Ok fd -> let folder = rawFdopendir fd in if folder == 0 then (let shut = rawClose fd in Err (SystemError 5)) else let found = listed folder mapEmpty in let shut = rawClosedir folder in match found with
+    | Err e -> Err e
+    | Ok all -> let names = mapKeys all in Ok (entries all names (arrayLength names) NoEntries)
+
+-- ---------------------------------------------------------------- writing
+
+sent : Nat -> Bytes -> Nat -> Option Nat
+sent fd b from = if from == bytesLength b then None else let r = rawWriteFrom fd b from (bytesLength b - from) in match failed r with
+  | Some 4 -> sent fd b from
+  | Some n -> Some n
+  | None -> sent fd b (from + r)
+
+-- A new file beside the place it will take, under a name no one has.
+part : Nat -> Nat -> Result HostError Walked
+part folder n =
+  let name = ".zen-part-" ++ showNat (rawGetpid 0) ++ "-" ++ showNat n
+  let r = rawOpenat folder (ended name) (always + noLink + 2561) 438
+  match failed r with
+    | Some 17 -> part folder (n + 1)
+    | Some e -> Err (because e)
+    | None -> Ok (Walked r name)
+
+-- It appears complete or not at all, and replaces what had the name.
+host_writeFile : Lent -> Text -> Text -> Result HostError Unit
+host_writeFile lent path text = match walk lent Output path True with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> let done = replaced folder name (textBytes text) in let shut = rawClose folder in done
+
+replaced : Nat -> Text -> Bytes -> Result HostError Unit
+replaced folder name b = match part folder 0 with
+  | Err e -> Err e
+  | Ok (Walked fd temporary) -> let bad = sent fd b 0 in let shut = rawClose fd in match (match bad with
+    | Some n -> Some n
+    | None -> failed (rawRenameat folder (ended temporary) folder (ended name))) with
+    | None -> Ok ()
+    | Some n -> let gone = rawUnlinkat folder (ended temporary) 0 in Err (because n)
+
+-- ---------------------------------------------------------------- the one program
+
+data Launcher = Launcher
+
+-- The launcher greets once. What has been greeted is marked by closing descriptor 3 on exec, which no one else sets.
+greeted : Nat -> Bool
+greeted u =
+  let marked = rawFcntl 3 1 0
+  if marked == 1 then True else if marked == 0 then (
+    let what = bytesConcat (byte 3) (bytesConcat (rawSpace 3) (bytesConcat (byte 1) (rawSpace 3)))
+    in if rawPoll what 1 1000 == 1 then (if odd (at what 6) then hello (rawSpace 8) else False) else False) else False
+
+odd : Nat -> Bool
+odd n = if n < 2 then n == 1 else odd (n - 2)
+
+hello : Bytes -> Bool
+hello room = if rawReadInto 3 room 0 8 == 8 then (match bytesCompare room (textBytes "ZENHOST1") with
+  | Equal -> let quiet = rawSignal 13 1 in rawFcntl 3 2 1 < 4294967296
+  | _ -> False) else False
+
+host_withProcess : (Launcher -> Nat) -> Result HostError Nat
+host_withProcess f = if greeted 0 then Ok (rawLend f Launcher) else Err NotGranted
+
+data Request = Request Nat Bytes | Unfit
+
+spoken : Arguments -> Nat -> Bytes -> Request
+spoken arguments n out = match arguments with
+  | NoArguments -> Request n out
+  | Argument t rest -> if holdsZero (textBytes t) 0 then Unfit else spoken rest (n + 1) (bytesConcat out (ended t))
+
+quotient : Nat -> Nat
+quotient n = match u64FromNat n with
+  | Err _ -> 0
+  | Ok v -> match u64ShiftRight v 8 with
+    | Err _ -> 0
+    | Ok q -> match u64ToNat q with
+      | Ok r -> r
+      | Err _ -> 0
+
+four : Nat -> Nat -> Bytes -> Bytes
+four n left out = if left == 0 then out else let q = quotient n in four q (left - 1) (bytesConcat out (byte (n - 256 * q)))
+
+word : Nat -> Bytes
+word n = four (smaller n 4294967295) 4 (textBytes "")
+
+-- Exactly n bytes from the launcher, or none if it is gone.
+exactly : Bytes -> Nat -> Option Bytes
+exactly room have = if have == bytesLength room then Some room else let r = rawReadInto 3 room have (bytesLength room - have) in match failed r with
+  | Some 4 -> exactly room have
+  | Some _ -> None
+  | None -> if r == 0 then None else exactly room (have + r)
+
+host_runProgram : Launcher -> Arguments -> Nat -> Nat -> Result HostError Finished
+host_runProgram l arguments ms most = match spoken arguments 0 (textBytes "") with
+  | Unfit -> Err BadPath
+  | Request n text -> if 262144 < bytesLength text then Err TooLarge else if 4096 < n then Err TooLarge else (
+    match sent 3 (bytesConcat (bytesConcat (word n) (word (bytesLength text))) (bytesConcat (bytesConcat (word ms) (word most)) text)) 0 with
+      | Some _ -> Err NotGranted
+      | None -> match exactly (rawSpace 16) 0 with
+        | None -> Err NotGranted
+        | Some head -> match exactly (rawSpace (little head 8)) 0 with
+          | None -> Err NotGranted
+          | Some out -> match exactly (rawSpace (little head 12)) 0 with
+            | None -> Err NotGranted
+            | Some err -> finished (little head 0) (little head 4) out err)
+
+finished : Nat -> Nat -> Bytes -> Bytes -> Result HostError Finished
+finished how value out err = match how with
+  | 0 -> (match asText out with
+    | Err e -> Err e
+    | Ok o -> match asText err with
+      | Err e -> Err e
+      | Ok e -> Ok (Finished value o e))
+  | 1 -> Err (Killed value)
+  | 2 -> Err PastDeadline
+  | 3 -> Err TooMuchOutput
+  | 4 -> Err (CannotStart value)
+  | _ -> Err NotGranted
+
+-- ---------------------------------------------------------------- what is kept: a function no one reaches is dropped
+
+-- Never called: the types of the grants are loaded for a program that asks for one.
+asks : Unit ->{Grant} Result HostError Nat
+asks u = withFiles (\files -> 0)
+
+kept : a -> Nat -> Nat
+kept x n = n + 1
+
+main : Unit ->{Console} Unit
+main =
+  let l = Lent 0 0
+  print (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0))))))
