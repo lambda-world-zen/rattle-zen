@@ -17,6 +17,7 @@ import arm64.direct (inCode)
 import arm64.fits (fits)
 import arm64.mixed (mixed)
 import arm64.series (inSeries)
+import arm64.lengths (lengthsKnown)
 import std.fold (any, foldl)
 
 -- A side of the question: what its slots only rename, the one sum it makes, and what it hands on.
@@ -30,7 +31,7 @@ data Pair = Pair Atom Atom
 
 selected : Routines -> Routines
 selected (Routines n table) = Routines n (foldl (\out f -> match mapGet out f with
-  | Some (Routine name params body) -> mapPut out f (Routine name params (inSeries (if goesRound f body then (let ready = fits (asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body) in mixed (highest ready (highestOf params 0) + 1) ready) else fits body)))
+  | Some (Routine name params body) -> mapPut out f (Routine name params (lengthsKnown (inSeries (if goesRound f body then (let ready = fits (asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body) in mixed (highest ready (highestOf params 0) + 1) ready) else fits body))))
   | None -> out) table (numbers (mapKeys table) 0))
 
 goesRound : Nat -> Code -> Bool

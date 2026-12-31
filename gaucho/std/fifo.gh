@@ -14,14 +14,12 @@ fifoEmpty : Fifo a
 fifoEmpty = Fifo arrayEmpty 0 0
 
 -- A full block that begins at its front grows at its end. One that has wrapped first moves what stands before the front
--- to the end: so many places moved, so many made free, and the block is never twice as long as the queue has been.
+-- to the end: so many places moved, so many made free, and the block is never twice as long as the queue has been. No more
+-- are held than the block has room for, so the last way is never gone.
 fifoPush : Fifo a -> a -> Fifo a
 fifoPush (Fifo block front held) x =
   let room = arrayLength block
-  Fifo (if held < room then put block (wrapped (front + held) room) x else grown block front x) front (held + 1)
-
-grown : Array a -> Nat -> a -> Array a
-grown block front x = if front == 0 then arrayPush block x else unwrapped block 0 front x
+  Fifo (if held < room then put block (wrapped (front + held) room) x else if held == room then (if front == 0 then arrayPush block x else unwrapped block 0 front x) else block) front (held + 1)
 
 fifoFront : Fifo a -> Option a
 fifoFront (Fifo block front _) = arrayAt block front
