@@ -3,7 +3,7 @@
 export (Named(..), pack)
 import syntax.tree (List(..))
 import arm64.frame (Encoded(..))
-import macho.objects.macho (Words(..), Reloc(..), Relocs(..), Sect(..), Sects(..), Label(..), Labels(..), Obj(..), textFlags)
+import macho.objects.macho (Words(..), Reloc(..), Relocs(..), Sect(..), Label(..), Obj(..), textFlags)
 
 data Named = Named Text Encoded
 data Stream = Stream Nat Words
@@ -23,18 +23,18 @@ shiftSites sites base size next acc = match sites with
   | REnd -> Ok acc
   | RMore (Reloc offset kind symbol) rest -> if offset < next then Err "overlapping or unordered relocations" else if offset < size then shiftSites rest base size (offset + 4) (RMore (Reloc (base + offset) kind symbol) acc) else Err "relocation past routine end"
 
-collect : List Named -> Stream -> Relocs -> Labels -> Map Text Nat -> Result Text Obj
+collect : List Named -> Stream -> Relocs -> List Label -> Map Text Nat -> Result Text Obj
 collect entries (Stream pos ws) rs labels seen = match entries with
   | Nil -> match appendWords ws 0 WEnd with
-    | Stream _ words -> Ok (Obj (SMore (Sect "__TEXT" "__text" 2 textFlags words (restore rs REnd)) SEnd) labels)
+    | Stream _ words -> Ok (Obj (Cons (Sect "__TEXT" "__text" 2 textFlags words (restore rs REnd)) Nil) labels)
   | Cons (Named name (Encoded body sites)) rest -> match mapGet seen name with
     | Some _ -> Err ("duplicate routine " ++ name)
     | None -> match appendWords body pos ws with
       | Stream end allWords -> if end == pos then Err ("empty routine " ++ name) else (match shiftSites sites pos (end - pos) 0 rs with
         | Err why -> Err (name ++ " " ++ why)
-        | Ok allSites -> collect rest (Stream end allWords) allSites (LMore (Label name 1 pos True) labels) (mapPut seen name pos))
+        | Ok allSites -> collect rest (Stream end allWords) allSites (Cons (Label name 1 pos True) labels) (mapPut seen name pos))
 
 pack : List Named -> Result Text Obj
 pack routines = match routines with
   | Nil -> Err "no routines"
-  | Cons _ _ -> collect routines (Stream 0 WEnd) REnd LEnd mapEmpty
+  | Cons _ _ -> collect routines (Stream 0 WEnd) REnd Nil mapEmpty
