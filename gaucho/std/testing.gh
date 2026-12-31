@@ -1,0 +1,71 @@
+-- Change the key when changing the generator. Keep it when repairing the law.
+export (Test, property, assertion, runTest)
+import std.tries (Gen, Trial(..), tryLaw, replayLaw)
+import std.expect (Check, failures)
+import std.list (List(..), split, traverse)
+import std.bytes (byteAt, byteOf, noBytes)
+import std.fold (Foldable, Monoid, Semigroup, foldl, between, any)
+
+data Test = Property (Option Trial -> Result Text Trial) | Assertion Check
+
+property : Text -> Nat -> Nat -> Gen a -> (a -> Text) -> (a -> Bool) -> Test
+property key seed times gen display good = Property (\saved -> match saved with
+  | None -> Ok (tryLaw key seed times gen display good)
+  | Some trial -> replayLaw key trial gen display good)
+
+assertion : Check -> Test
+assertion check = Assertion check
+
+-- Only numbers and separators go into the shell, even for a multiline value.
+octets : Bytes -> Nat -> List Nat
+octets bs i = if i < bytesLength bs then Cons (byteAt bs i) (octets bs (i + 1)) else Nil
+
+packed : List Nat -> Text
+packed ns = between "," (map showNat ns)
+
+digits : Bytes -> Nat -> Nat -> Option Nat
+digits bs i n = if i == bytesLength bs then Some n else (
+  let c = byteAt bs i in
+  if c < 48 then None else if 57 < c then None
+  else if 1844674407370955161 < n then None
+  else if (if n == 1844674407370955161 then 53 < c else False) then None
+  else digits bs (i + 1) (n * 10 + (c - 48)))
+
+natural : Text -> Option Nat
+natural t = if t == "" then None else digits (textBytes t) 0 0
+
+unpacked : Text -> Option (List Nat)
+unpacked t = if t == "" then Some Nil else traverse natural (split "," t)
+
+decoded : Text -> Option Text
+decoded t =
+  ns <- unpacked t
+  if any (\n -> 255 < n) ns then None else (match textFromBytes (foldl (\b n -> bytesConcat b (byteOf n)) noBytes ns) with | Err _ -> None | Ok value -> Some value)
+
+savedCase : Text -> Option Trial
+savedCase token = match split "-" token with
+  | Cons k (Cons a (Cons b (Cons cs (Cons v Nil)))) ->
+    key <- decoded k
+    initial <- natural a
+    seed <- natural b
+    choices <- unpacked cs
+    value <- decoded v
+    Some (Counterexample key initial seed choices False value)
+  | _ -> None
+
+-- The command supplies the source location and a quoted replay command.
+runTest : Text -> Text -> Text -> Test -> Text
+runTest label command token test = match test with
+  | Assertion c -> if (if token == "" then True else token == "once") then (match failures (Cons c Nil) with
+    | Nil -> "ok " ++ label
+    | Cons why _ -> why ++ command ++ " once") else "FAIL " ++ label ++ ": expected an assertion replay"
+  | Property check -> (
+    let result = if token == "" then check None else (match savedCase token with
+      | None -> Err "invalid replay choices"
+      | Some trial -> check (Some trial)) in
+    match result with
+      | Err why -> "FAIL " ++ label ++ ": " ++ why
+      | Ok (Held n) -> "ok " ++ label ++ ": held on " ++ showNat n
+      | Ok (Counterexample key start seed choices limited value) -> (
+        let save = packed (octets (textBytes key) 0) ++ "-" ++ showNat start ++ "-" ++ showNat seed ++ "-" ++ packed choices ++ "-" ++ packed (octets (textBytes value) 0) in
+        "FAIL " ++ label ++ ": " ++ value ++ (if limited then " (shrink limit reached)" else "") ++ "\n" ++ command ++ " " ++ save))
