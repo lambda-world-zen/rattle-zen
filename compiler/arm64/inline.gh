@@ -1,0 +1,323 @@
+-- A small function is copied in where it is called, before anything is counted: a call saves and gives back registers,
+-- which for a function of a few steps costs more than its work. Small means few steps, no call of another routine and no
+-- jump, so a copy never contains a call that could be copied in again without end. What becomes small once its own
+-- calls are copied in is copied in the next time round. The arguments are slots or constants, worked out once before
+-- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
+export (Whole(..), inlined, completed, entry)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+
+-- A small function: its arguments, its code, what its slots hold, its highest slot, how many slots it fills.
+data Small = Small (List Nat) Code (Map Nat Text) Nat Nat
+
+-- In the routine at hand: the first number no slot has, what the slots hold, how many it fills.
+data Room = Room Nat (Map Nat Text) Nat
+data Grown = Grown Code Room
+data Arms = Arms (List (Case Code)) Room
+
+-- What the slots of each routine hold, and the routines, by number.
+data Whole = Whole (Map Nat (Map Nat Text)) (Map Nat Routine)
+
+-- The kinds and the routines, by number, with small functions copied in, three times round.
+inlined : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Whole
+inlined names callers all made = again names 3 (filled callers (mapKeys made) 0 (Whole all made))
+
+again : Map Nat Text -> Nat -> Whole -> Whole
+again names rounds (Whole all made) = if rounds == 0 then Whole all made else (
+  let small = smallOnes names all made (mapKeys made) 0 mapEmpty in
+  again names (rounds - 1) (everyOne small (mapKeys made) 0 (Whole all made)))
+
+-- A built-in of the library or of the host is called by compiled programs, which give it what they hand over: it keeps owning.
+-- So is a machine routine (raw), which stands in for its body and has its own rule in counts.gh.
+entry : Text -> Bool
+entry name = if starts name "std_" 4 then True else if starts name "host_" 5 then True else if starts name "runAction" 9 then True else starts name "raw" 3
+
+starts : Text -> Text -> Nat -> Bool
+starts name word n = match textSlice name 0 n with
+  | Some head -> head == word
+  | None -> False
+
+-- What an argument holds that the body never reads, as its callers say.
+filled : Map Nat Text -> Array Nat -> Nat -> Whole -> Whole
+filled callers keys i (Whole all made) = match arrayAt keys i with
+  | None -> Whole all made
+  | Some n -> match mapGet callers n with
+    | None -> filled callers keys (i + 1) (Whole all made)
+    | Some ks -> match mapGet all n with
+      | None -> filled callers keys (i + 1) (Whole all made)
+      | Some kinds -> match mapGet made n with
+        | None -> filled callers keys (i + 1) (Whole all made)
+        | Some (Routine _ params _) -> filled callers keys (i + 1) (Whole (mapPut all n (completed params ks 0 kinds)) made)
+
+completed : List Nat -> Text -> Nat -> Map Nat Text -> Map Nat Text
+completed params ks i kinds = match params with
+  | Nil -> kinds
+  | Cons s rest -> completed rest ks (i + 1) (match mapGet kinds s with
+    | Some _ -> kinds
+    | None -> match textSlice ks i (i + 1) with
+      | None -> kinds
+      | Some "v" -> kinds
+      | Some k -> mapPut kinds s k)
+
+-- ---------------------------------------------------------------- which are small
+
+smallOnes : Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Small -> Map Nat Small
+smallOnes names all made keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> smallOnes names all made keys (i + 1) (match mapGet made n with
+    | None -> out
+    | Some (Routine name params body) -> if n == 0 then out else if entry name then out else match mapGet all n with
+      | None -> out
+      | Some kinds -> (
+        let size = steps names body 0 in
+        if 12 < size then out else mapPut out n (Small params body kinds (highest body (highestOf params 0)) size)))
+
+-- How many slots the code fills, a branch counting as one more; past 12 when it is not small. A machine routine (raw)
+-- is a few steps of the runtime and may be called.
+steps : Map Nat Text -> Code -> Nat -> Nat
+steps names c n = if 12 < n then n else match c with
+  | Give _ -> n
+  | Do _ step rest -> if calls names step then 13 else steps names rest (n + 1)
+  | Join _ first rest -> steps names rest (steps names first (n + 1))
+  | Jump _ _ -> 13
+  | Leap _ _ -> 13
+  | Choose _ yes no -> steps names no (steps names yes (n + 1))
+  | Switch _ arms other -> (
+    let inArms = armSteps names arms (n + 1) in
+    match other with
+      | None -> inArms
+      | Some o -> steps names o inArms)
+
+armSteps : Map Nat Text -> List (Case Code) -> Nat -> Nat
+armSteps names arms n = match arms with
+  | Nil -> n
+  | Cons (Case _ _ xs body) rest -> armSteps names rest (steps names body (fieldsIn xs n))
+
+fieldsIn : List (Option Nat) -> Nat -> Nat
+fieldsIn xs n = match xs with
+  | Nil -> n
+  | Cons (Some _) rest -> fieldsIn rest (n + 1)
+  | Cons None rest -> fieldsIn rest n
+
+calls : Map Nat Text -> Step -> Bool
+calls names step = match step with
+  | Call f _ -> (match mapGet names f with
+    | None -> True
+    | Some name -> match textSlice name 0 3 with
+      | Some "raw" -> False
+      | _ -> True)
+  | _ -> False
+
+higher : Nat -> Nat -> Nat
+higher a b = if a < b then b else a
+
+highestOf : List Nat -> Nat -> Nat
+highestOf xs n = match xs with
+  | Nil -> n
+  | Cons s rest -> highestOf rest (higher n s)
+
+highest : Code -> Nat -> Nat
+highest c n = match c with
+  | Do s _ rest -> highest rest (higher n s)
+  | Join s first rest -> highest rest (highest first (higher n s))
+  | Choose _ yes no -> highest no (highest yes n)
+  | Switch _ arms other -> (
+    let inArms = highestArms arms n in
+    match other with
+      | None -> inArms
+      | Some o -> highest o inArms)
+  | _ -> n
+
+highestArms : List (Case Code) -> Nat -> Nat
+highestArms arms n = match arms with
+  | Nil -> n
+  | Cons (Case _ _ xs body) rest -> highestArms rest (highest body (highestField xs n))
+
+highestField : List (Option Nat) -> Nat -> Nat
+highestField xs n = match xs with
+  | Nil -> n
+  | Cons (Some s) rest -> highestField rest (higher n s)
+  | Cons None rest -> highestField rest n
+
+-- Every slot the code fills, for the room a routine has left.
+fills : Code -> Nat -> Nat
+fills c n = match c with
+  | Do _ _ rest -> fills rest (n + 1)
+  | Join _ first rest -> fills rest (fills first (n + 1))
+  | Choose _ yes no -> fills no (fills yes n)
+  | Switch _ arms other -> (
+    let inArms = fillsArms arms n in
+    match other with
+      | None -> inArms
+      | Some o -> fills o inArms)
+  | _ -> n
+
+fillsArms : List (Case Code) -> Nat -> Nat
+fillsArms arms n = match arms with
+  | Nil -> n
+  | Cons (Case _ _ xs body) rest -> fillsArms rest (fills body (fieldsIn xs n))
+
+-- ---------------------------------------------------------------- copying in
+
+everyOne : Map Nat Small -> Array Nat -> Nat -> Whole -> Whole
+everyOne small keys i (Whole all made) = match arrayAt keys i with
+  | None -> Whole all made
+  | Some n -> match mapGet made n with
+    | None -> everyOne small keys (i + 1) (Whole all made)
+    | Some (Routine name params body) -> match mapGet all n with
+      | None -> everyOne small keys (i + 1) (Whole all made)
+      | Some kinds -> match grow small body (Room (1 + highest body (highestOf params 0)) kinds (fills body 0)) with
+        | Grown code (Room _ ks _) -> everyOne small keys (i + 1) (Whole (mapPut all n ks) (mapPut made n (Routine name params code)))
+
+grow : Map Nat Small -> Code -> Room -> Grown
+grow small c room = match c with
+  | Do s step rest -> (match chosen small (Some s) step room with
+    | None -> (match grow small rest room with
+      | Grown r after -> Grown (Do s step r) after)
+    | Some (Grown copy wider) -> match grow small rest wider with
+      | Grown r after -> Grown (if straight copy then ending copy s r else Join s copy r) after)
+  | Join s first rest -> (match grow small first room with
+    | Grown f wider -> match grow small rest wider with
+      | Grown r after -> Grown (Join s f r) after)
+  | Jump f xs -> (match chosen small None (Call f xs) room with
+    | None -> Grown c room
+    | Some done -> done)
+  | Choose a yes no -> (match grow small yes room with
+    | Grown y wider -> match grow small no wider with
+      | Grown n after -> Grown (Choose a y n) after)
+  | Switch a arms other -> (match growArms small arms room with
+    | Arms made wider -> match other with
+      | None -> Grown (Switch a made None) wider
+      | Some o -> match grow small o wider with
+        | Grown r after -> Grown (Switch a made (Some r)) after)
+  | _ -> Grown c room
+
+growArms : Map Nat Small -> List (Case Code) -> Room -> Arms
+growArms small arms room = match arms with
+  | Nil -> Arms Nil room
+  | Cons (Case tag name xs body) rest -> match grow small body room with
+    | Grown b wider -> match growArms small rest wider with
+      | Arms made after -> Arms (Cons (Case tag name xs b) made) after
+
+-- The copy for this step, when it calls a small function and there is room: a routine may fill 64 slots, so that no
+-- frame grows without end and deep recursion keeps its stack.
+chosen : Map Nat Small -> Option Nat -> Step -> Room -> Option Grown
+chosen small dest step (Room next kinds full) = match step with
+  | Call f xs -> (match mapGet small f with
+    | None -> None
+    | Some (Small params body own top size) -> if 64 < full + size then None else match given params xs own kinds mapEmpty with
+      | None -> None
+      | Some args -> (
+        let table = answered dest body own kinds args in
+        Some (Grown (copied next table body) (Room (next + top + 1) (taken own (mapKeys own) 0 table next kinds) (full + size)))))
+  | _ -> None
+
+-- What stands for each argument. None when the call hands another number of them, or a slot the caller does not know
+-- the kind of where the function does: nobody would count it.
+given : List Nat -> List Atom -> Map Nat Text -> Map Nat Text -> Map Nat Atom -> Option (Map Nat Atom)
+given params xs own kinds table = match params with
+  | Nil -> (match xs with
+    | Nil -> Some table
+    | Cons _ _ -> None)
+  | Cons p more -> match xs with
+    | Nil -> None
+    | Cons x rest -> if sameKind x p own kinds then given more rest own kinds (mapPut table p x) else None
+
+-- With the answer of code without branches written straight into the call's slot, if both are known to hold the same.
+answered : Option Nat -> Code -> Map Nat Text -> Map Nat Text -> Map Nat Atom -> Map Nat Atom
+answered dest body own kinds args = match dest with
+  | None -> args
+  | Some s -> match answer body with
+    | Some x -> (match mapGet args x with
+      | Some _ -> args
+      | None -> if sameKind (Slot s) x own kinds then mapPut args x (Slot s) else args)
+    | None -> args
+
+answer : Code -> Option Nat
+answer c = match c with
+  | Give (Slot x) -> Some x
+  | Do _ _ rest -> answer rest
+  | _ -> None
+
+sameKind : Atom -> Nat -> Map Nat Text -> Map Nat Text -> Bool
+sameKind x p own kinds = match x with
+  | Slot s -> (match mapGet kinds s with
+    | None -> (match mapGet own p with
+      | None -> True
+      | Some _ -> False)
+    | Some k -> match mapGet own p with
+      | None -> k == "u"
+      | Some o -> o == k)
+  | _ -> True
+
+taken : Map Nat Text -> Array Nat -> Nat -> Map Nat Atom -> Nat -> Map Nat Text -> Map Nat Text
+taken own keys i table next kinds = match arrayAt keys i with
+  | None -> kinds
+  | Some s -> taken own keys (i + 1) table next (match mapGet table s with
+    | Some _ -> kinds
+    | None -> match mapGet own s with
+      | None -> kinds
+      | Some k -> mapPut kinds (next + s) k)
+
+straight : Code -> Bool
+straight c = match c with
+  | Give _ -> True
+  | Do _ _ rest -> straight rest
+  | _ -> False
+
+ending : Code -> Nat -> Code -> Code
+ending copy s rest = match copy with
+  | Give (Slot x) -> if x == s then rest else Do s (Same (Slot x)) rest
+  | Give a -> Do s (Same a) rest
+  | Do t step more -> Do t step (ending more s rest)
+  | _ -> Join s copy rest
+
+-- The number a slot of the function has in the copy: that of the call's own answer when the function answers with it.
+place : Nat -> Map Nat Atom -> Nat -> Nat
+place next table s = match mapGet table s with
+  | Some (Slot t) -> t
+  | _ -> next + s
+
+copied : Nat -> Map Nat Atom -> Code -> Code
+copied next table c = match c with
+  | Give a -> Give (atom next table a)
+  | Do s step rest -> Do (place next table s) (copiedStep next table step) (copied next table rest)
+  | Join s first rest -> Join (place next table s) (copied next table first) (copied next table rest)
+  | Jump f xs -> Jump f (atoms next table xs)
+  | Leap a xs -> Leap (atom next table a) (atoms next table xs)
+  | Choose a yes no -> Choose (atom next table a) (copied next table yes) (copied next table no)
+  | Switch a arms other -> Switch (atom next table a) (copiedArms next table arms) (match other with
+    | None -> None
+    | Some o -> Some (copied next table o))
+
+copiedArms : Nat -> Map Nat Atom -> List (Case Code) -> List (Case Code)
+copiedArms next table arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs body) rest -> Cons (Case tag name (copiedFields next table xs) (copied next table body)) (copiedArms next table rest)
+
+copiedFields : Nat -> Map Nat Atom -> List (Option Nat) -> List (Option Nat)
+copiedFields next table xs = match xs with
+  | Nil -> Nil
+  | Cons (Some s) rest -> Cons (Some (place next table s)) (copiedFields next table rest)
+  | Cons None rest -> Cons None (copiedFields next table rest)
+
+copiedStep : Nat -> Map Nat Atom -> Step -> Step
+copiedStep next table step = match step with
+  | Same a -> Same (atom next table a)
+  | Make tag name xs -> Make tag name (atoms next table xs)
+  | Native name xs -> Native name (atoms next table xs)
+  | Call f xs -> Call f (atoms next table xs)
+  | Close f xs -> Close f (atoms next table xs)
+  | Enter a xs -> Enter (atom next table a) (atoms next table xs)
+
+atoms : Nat -> Map Nat Atom -> List Atom -> List Atom
+atoms next table xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (atom next table x) (atoms next table rest)
+
+atom : Nat -> Map Nat Atom -> Atom -> Atom
+atom next table a = match a with
+  | Slot s -> (match mapGet table s with
+    | Some x -> x
+    | None -> Slot (place next table s))
+  | _ -> a
