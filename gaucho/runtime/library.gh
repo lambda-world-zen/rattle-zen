@@ -461,7 +461,7 @@ renewed : Tree k v -> Nat -> v -> Tree k v
 renewed t w v = match t with
   | Bare -> Bare
   | Leaf ks vs -> Leaf ks (rawOver (alone vs) (rawSeek ks w) v)
-  | Branch n ks ts -> let i = turn ks w in let c = rawRead ts i in if rawSole ts then Branch n ks (renewedIn (rawOver (alone ts) i Bare) i c w v) else Other n i (renewed c w v) (Branch n ks ts)
+  | Branch n ks ts -> let i = turn ks w in let c = rawRead ts i in if rawSole ts then Branch n ks (renewedIn (rawOver (alone ts) i Bare) i c w v) else Other n i (renewed c w v) t
   | Other n i c b -> if turnOf b w == i then Other n i (renewed c w v) b else renewed (whole t) w v
 
 -- The children, whose place i was emptied so that c, which stood there, has one holder less.
@@ -487,7 +487,7 @@ into : Tree k v -> k -> v -> Nat -> Tree k v
 into t k v kind = match t with
   | Bare -> Leaf (single k) (single v)
   | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Leaf ks (rawOver (alone vs) i v) else Leaf (putAt ks i k) (putAt vs i v)
-  | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in if tight t k kind then into (Branch n (putAt ks (i + 1) (middle t k)) (putAt (rawOver (alone ts) i (halfOf t 0)) (i + 1) (halfOf t 16))) k v kind else if (if rawSole ts then False else if i == 0 then (if place ks k kind == 0 then stands ks 0 k kind else True) else True) then told n i t (Branch n ks ts) k v kind else under n (if i == 0 then lowered ks k kind else ks) (rawOver (alone ts) i Bare) i (mapLengthOf t) t k v kind
+  | Branch n ks ts -> let i = child ks k kind in let c = rawRead ts i in if tight c k kind then into (Branch n (putAt ks (i + 1) (middle c k)) (putAt (rawOver (alone ts) i (halfOf c 0)) (i + 1) (halfOf c 16))) k v kind else if (if rawSole ts then False else if i == 0 then (if place ks k kind == 0 then stands ks 0 k kind else True) else True) then told n i c t k v kind else under n (if i == 0 then lowered ks k kind else ks) (rawOver (alone ts) i Bare) i (mapLengthOf c) c k v kind
 
   | Other n i c b -> if (if tight c k kind then False else at b k kind == i) then told n i c b k v kind else into (whole t) k v kind
 
