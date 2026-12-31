@@ -1,4 +1,4 @@
--- Runs the packages check.py wrote: each row of `plan` is a case folder holding app/gaucho.toml, maybe app/gaucho.lock,
+-- Runs the saved packages: each row of `plan` is a case folder holding app/gaucho.toml, maybe app/gaucho.lock,
 -- and sources/ALIAS/PATH as the pinned trees have them. Writes the lock, or why not, and the store with its imports.
 import std.digest (sha256)
 import store.index (indexOf, writeIndex, importsOf)

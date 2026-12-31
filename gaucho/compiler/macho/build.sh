@@ -77,7 +77,7 @@ allowed='abort|calloc|free|malloc|memcmp|memcpy|write'
 [[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|_exit|clock_gettime_nsec_np|dispatch_release|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
-grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table|reclaim|retake|space|round)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|grow[2-7]|room|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
+grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table|reclaim|retake|space|round)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|grow[2-7]|room|same|say|say_nat|show|from|sum))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 sort -u "$work/own" "$work/defined" > "$work/known"; echo __mh_execute_header >> "$work/known"
 names -Uj "$bin" | grep -Fvx -f "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 [[ ! -s $work/bad ]] || { cat "$work/bad" >&2; exit 1; }
