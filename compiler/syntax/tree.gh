@@ -38,4 +38,5 @@ data Param = Param Text Kind
 
 -- A rule names a type, its constructor, the lowest number and the highest. The three things after it are made from it:
 -- the type itself, and the function that takes a number known only at run time, signature and definition.
-data Decl = DRule Text Text Nat Nat At | DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def
+-- Beside a data type: the labels one of its parameters stands for, and that a value of it is used once.
+data Decl = DRule Text Text Nat Nat At | DLabels Text Text (List Text) At | DOnce Text At | DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def

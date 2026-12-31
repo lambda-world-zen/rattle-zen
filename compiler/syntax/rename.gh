@@ -27,6 +27,8 @@ declaration ns d = match d with
   | DClass n ps supers ms a -> DClass (lookupName ns n) ps (classes ns supers Nil) (methods ns ms Nil) a
   | DInstance n ts ds a -> DInstance (lookupName ns n) (types ns ts Nil) (definitions ns ds Nil) a
   | DDef f -> DDef (definition ns f)
+  | DLabels n p ls a -> DLabels (lookupName ns n) p (map (\l -> lookupName ns l) ls) a
+  | DOnce n a -> DOnce (lookupName ns n) a
   | DRule n c low high a -> DRule (lookupName ns n) (constructor ns c) low high a
 
 definition : Map Text Text -> Def -> Def

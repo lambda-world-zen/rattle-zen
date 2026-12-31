@@ -4,7 +4,7 @@
 -- flat match covering its type with the right fields, print only at an application head and Console only where the
 -- signature gives it. A failure is the compiler's own mistake, refused at the node's place with the pass's name.
 -- Every node of a resolved body carries a type, so the seed's 'a node has no type' cannot arise here.
-export (Facts(..), factsOf, proofsOf, verifyBody, verifyUnit)
+export (Facts(..), factsOf, proofsOf, verifyBody, verifyUnit, signatures)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import types.schemes (Poly(..))

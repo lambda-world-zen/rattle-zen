@@ -27,7 +27,24 @@ reserveNames ds state names = match ds with
     | Some _ -> Err (Refusal at ("type " ++ name ++ " is defined twice"))
     | None -> match freshKind state (Scope names mapEmpty) with
       | Inferred s _ k -> reserveNames rest s (mapPut names name k)
+  | Cons (DLabels owner _ labels at) rest -> match labelKinds owner at labels names with
+    | Err e -> Err e
+    | Ok more -> reserveNames rest state more
   | Cons _ rest -> reserveNames rest state names
+
+labelKinds : Text -> At -> List Text -> Map Text K -> Result Refusal (Map Text K)
+labelKinds owner at labels names = match labels with
+  | Nil -> Ok names
+  | Cons l rest -> match mapGet names l with
+    | Some _ -> Err (Refusal at ("type " ++ l ++ " is defined twice"))
+    | None -> labelKinds owner at rest (mapPut names l (Label owner))
+
+-- The parameters that stand for a label, each as TYPE PARAMETER.
+labelled : List Decl -> Set Text -> Set Text
+labelled ds out = match ds with
+  | Nil -> out
+  | Cons (DLabels owner p _ _) rest -> labelled rest (setPut out (owner ++ " " ++ p))
+  | Cons _ rest -> labelled rest out
 
 fallback : Map Text K -> Text -> K -> Map Text K
 fallback names name k = match mapGet names name with
@@ -59,13 +76,13 @@ hostNames ds names = match hostName "Files" ds names with
         | Err e -> Err e
         | Ok all -> hostName "Connection" ds all
 
-parameters : Text -> At -> List Text -> Params -> Result Refusal Params
-parameters name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with
+parameters : Set Text -> Text -> At -> List Text -> Params -> Result Refusal Params
+parameters marks name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with
   | Nil -> Ok (Params state (Scope names locals) (Variables n terms (reversed own)) ks)
   | Cons p rest -> match mapGet locals p with
     | Some _ -> Err (Refusal at (name ++ " names a parameter twice"))
-    | None -> match freshKind state (Scope names locals) with
-      | Inferred s _ k -> let t = Rigid n p in parameters name at rest (Params s (Scope names (mapPut locals p k)) (Variables (n + 1) (mapPut terms p t) (Cons t own)) (Cons k ks))
+    | None -> match (if setHas marks (name ++ " " ++ p) then Inferred state (Scope names locals) (Label name) else freshKind state (Scope names locals)) with
+      | Inferred s _ k -> let t = Rigid n p in parameters marks name at rest (Params s (Scope names (mapPut locals p k)) (Variables (n + 1) (mapPut terms p t) (Cons t own)) (Cons k ks))
 
 fieldVars : Map Text K -> At -> Set Text -> Ty -> Result Refusal (Set Text)
 fieldVars locals at used (Ty _ form) = match form with
@@ -115,15 +132,15 @@ familyKind state ks acc at name own = match ks with
   | Nil -> requireKind state own acc at name
   | Cons k rest -> familyKind (defaultKind state k) rest (Arrow k acc) at name own
 
-checkUsed : At -> Text -> List Text -> Set Text -> Result Refusal Unit
-checkUsed at name xs used = match xs with
+checkUsed : Set Text -> At -> Text -> List Text -> Set Text -> Result Refusal Unit
+checkUsed marks at name xs used = match xs with
   | Nil -> Ok ()
-  | Cons p rest -> if setHas used p then checkUsed at name rest used else Err (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is not used by any constructor"))
+  | Cons p rest -> if (if setHas used p then True else setHas marks (name ++ " " ++ p)) then checkUsed marks at name rest used else Err (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is not used by any constructor"))
 
-families : List Decl -> DataTable -> Result Refusal DataTable
-families ds (DataTable state n names table owners) = match ds with
+families : Set Text -> List Decl -> DataTable -> Result Refusal DataTable
+families marks ds (DataTable state n names table owners) = match ds with
   | Nil -> Ok (DataTable state n names table owners)
-  | Cons (DData name ps cs at) rest -> match parameters name at ps (Params state (Scope names mapEmpty) (Variables n mapEmpty Nil) Nil) with
+  | Cons (DData name ps cs at) rest -> match parameters marks name at ps (Params state (Scope names mapEmpty) (Variables n mapEmpty Nil) Nil) with
     | Err e -> Err e
     | Ok (Params s scope (Variables next terms own) ks) -> match variants name owners scope (Variables next terms own) cs (Variants s setEmpty Nil owners) with
       | Err e -> Err e
@@ -131,10 +148,10 @@ families ds (DataTable state n names table owners) = match ds with
         | None -> Err (Refusal at ("unknown type " ++ name))
         | Some k -> match familyKind t ks Star at name k with
           | Err e -> Err e
-          | Ok final -> match checkUsed at name ps seen with
+          | Ok final -> match checkUsed marks at name ps seen with
             | Err e -> Err e
-            | Ok _ -> families rest (DataTable final next names (mapPut table name (Family own vs)) updated)
-  | Cons _ rest -> families rest (DataTable state n names table owners)
+            | Ok _ -> families marks rest (DataTable final next names (mapPut table name (Family own vs)) updated)
+  | Cons _ rest -> families marks rest (DataTable state n names table owners)
 
 loadData : Bool -> List Decl -> Result Refusal DataTable
 loadData host ds =
@@ -143,4 +160,4 @@ loadData host ds =
     | Err e -> Err e
     | Ok (DataTable state n names table owners) -> match (if host then hostNames ds (builtins names) else Ok (builtins names)) with
       | Err e -> Err e
-      | Ok all -> families ds (DataTable state n all table owners)
+      | Ok all -> families (labelled ds setEmpty) ds (DataTable state n all table owners)

@@ -120,4 +120,6 @@ showDecl d = match d with
   | DClass name params supers all at -> "(class " ++ name ++ " " ++ several (\x -> showParam x) params ++ " " ++ several (\x -> x) supers ++ " " ++ several (\x -> showMethod x) all ++ place at ++ ")"
   | DInstance name args all at -> "(instance " ++ name ++ " " ++ several (\x -> showType x) args ++ " " ++ several (\x -> showDef x) all ++ place at ++ ")"
   | DDef def -> showDef def
+  | DLabels name p labels at -> "(labels " ++ name ++ " " ++ p ++ " " ++ several (\x -> x) labels ++ place at ++ ")"
+  | DOnce name at -> "(once " ++ name ++ place at ++ ")"
   | DRule name c low high at -> "(rule " ++ name ++ " " ++ c ++ " " ++ showNat low ++ " " ++ showNat high ++ place at ++ ")"

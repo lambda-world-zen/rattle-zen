@@ -1,0 +1,221 @@
+-- once data: on every path a name that holds such a value is used at most once. Read after types are settled, in the
+-- bodies with every name resolved. What holds such a value inside it is used once too. A lambda may not take one in, as
+-- it may run twice; a function over any type may not be given one, as it may copy it; and a function given one and not
+-- yet all its arguments would be such a lambda.
+export (usedOnce)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), Decl(..), Ctor(..), Ty(..), TyForm(..))
+import types.unify (TypeTerm(..), Solution(..), walk)
+import types.schemes (Poly(..))
+import types.signed (Bodies(..), Checked(..))
+import types.bodies (Program(..))
+import types.globals (Globals(..))
+import types.classes (ClassTable(..), ClassInfo(..), Member(..))
+import types.check (CheckedUnit(..))
+import types.primitives (libraryPrimitive)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
+import core.bindings (resolveBody)
+import core.verify (signatures)
+import std.fold (any)
+
+-- The solution, the types used once, signatures by name, methods with their class, the classes, this body's slots.
+data Scene = Scene Solution (Set Text) (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (List Slot)
+
+-- The slots bound inside the lambda at hand, and where each slot was used.
+data Seen = Seen (Set Nat) (Map Nat At)
+
+usedOnce : List Decl -> CheckedUnit -> Result Refusal Unit
+usedOnce ds (CheckedUnit _ _ polys (Program (Globals (ClassTable _ _ _ infos methods) _ known) (Bodies s checked))) =
+  let marked = marks ds setEmpty
+  if setLength marked == 0 then Ok () else bodies (Scene s (holding ds marked) (signatures checked known) methods infos Nil) checked
+
+marks : List Decl -> Set Text -> Set Text
+marks ds out = match ds with
+  | Nil -> out
+  | Cons (DOnce n _) rest -> marks rest (setPut out n)
+  | Cons _ rest -> marks rest out
+
+-- A type with a field that holds one is used once as well, and so on until nothing is added.
+holding : List Decl -> Set Text -> Set Text
+holding ds found =
+  let next = widened ds found
+  if setLength next == setLength found then found else holding ds next
+
+widened : List Decl -> Set Text -> Set Text
+widened ds found = match ds with
+  | Nil -> found
+  | Cons (DData n _ cs _) rest -> widened rest (if any (\(Ctor _ ts _) -> any (\t -> written found t) ts) cs then setPut found n else found)
+  | Cons _ rest -> widened rest found
+
+written : Set Text -> Ty -> Bool
+written found (Ty _ form) = match form with
+  | TCon n -> setHas found n
+  | TApp f a -> if written found f then True else written found a
+  | _ -> False
+
+bodies : Scene -> List Checked -> Result Refusal Unit
+bodies (Scene s once polys methods infos slots) cs = match cs with
+  | Nil -> Ok ()
+  | Cons c rest -> match resolveBody c with
+    | Err why -> Err (Refusal (At 0 0 0) why)
+    | Ok (Body params own root) -> match core (Scene s once polys methods infos own) (Seen (inside params) mapEmpty) root with
+      | Err e -> Err e
+      | Ok _ -> bodies (Scene s once polys methods infos slots) rest
+
+inside : List Nat -> Set Nat
+inside ps = match ps with
+  | Nil -> setEmpty
+  | Cons p rest -> setPut (inside rest) p
+
+-- The type used once that a value of this type holds, if any. A function holds none.
+held : Scene -> TypeTerm -> Option Text
+held (Scene s once polys methods infos slots) t =
+  let scene = Scene s once polys methods infos slots
+  match walk s t with
+    | Con n -> if setHas once n then Some n else None
+    | Apply f a -> if arrow s (Apply f a) then None else (match held scene f with
+      | Some n -> Some n
+      | None -> held scene a)
+    | _ -> None
+
+arrow : Solution -> TypeTerm -> Bool
+arrow s t = match walk s t with
+  | Con n -> n == "->"
+  | Apply f _ -> arrow s f
+  | _ -> False
+
+slotName : List Slot -> Nat -> Text
+slotName slots n = match slots with
+  | Nil -> "this"
+  | Cons (Slot name _ _ _) rest -> if n == 0 then name else slotName rest (n - 1)
+
+place : At -> Text
+place (At _ line column) = "line " ++ showNat line ++ ", column " ++ showNat column
+
+core : Scene -> Seen -> Core -> Result Refusal Seen
+core (Scene s once polys methods infos slots) (Seen own used) (Core _ at t node) =
+  let scene = Scene s once polys methods infos slots
+  let seen = Seen own used
+  match node with
+    | NLocal k -> (match held scene t with
+      | None -> Ok seen
+      | Some n -> (
+        if setHas own k then (match mapGet used k with
+          | Some first -> Err (Refusal at (slotName slots k ++ " was used up at " ++ place first ++ ": it holds a " ++ n ++ ", which is used once"))
+          | None -> Ok (Seen own (mapPut used k at)))
+        else Err (Refusal at ("a function made here takes in " ++ slotName slots k ++ ", which holds a " ++ n ++ ", and it may run twice; hand it over as an argument"))))
+    | NGlobal name -> (match held scene t with
+      | Some n -> Err (Refusal at (name ++ " holds a " ++ n ++ ", which is used once, and a name of the whole program can be used anywhere"))
+      | None -> match given scene (declared scene name) t with
+        | Some n -> Err (Refusal at (name ++ " works on any type and may copy what it is given, so it cannot be given a " ++ n ++ ", which is used once"))
+        | None -> Ok seen)
+    | NApp f xs -> (match core scene seen f with
+      | Err e -> Err e
+      | Ok next -> match all scene next xs with
+        | Err e -> Err e
+        | Ok done -> if arrow s t then (match kept scene xs with
+          | None -> Ok done
+          | Some n -> Err (Refusal at ("a function given a " ++ n ++ " needs all its arguments at once: what is left of it could run twice"))) else Ok done)
+    | NLam k _ b -> (match core scene (Seen (setPut setEmpty k) mapEmpty) b with
+      | Err e -> Err e
+      | Ok _ -> Ok seen)
+    | NLet k a b -> (match core scene seen a with
+      | Err e -> Err e
+      | Ok next -> core scene (bound next k) b)
+    | NSeq a b -> all scene seen (Cons a (Cons b Nil))
+    | NOp _ a b -> all scene seen (Cons a (Cons b Nil))
+    | NIf c a b -> (match core scene seen c with
+      | Err e -> Err e
+      | Ok next -> either scene next (Cons a (Cons b Nil)) next)
+    | NMatch x bs -> (match core scene seen x with
+      | Err e -> Err e
+      | Ok next -> branches scene next bs next)
+    | _ -> Ok seen
+
+bound : Seen -> Nat -> Seen
+bound (Seen own used) k = Seen (setPut own k) used
+
+all : Scene -> Seen -> List Core -> Result Refusal Seen
+all scene seen xs = match xs with
+  | Nil -> Ok seen
+  | Cons x rest -> match core scene seen x with
+    | Err e -> Err e
+    | Ok next -> all scene next rest
+
+-- Of several paths one is taken: each starts from the same place, and what any of them used is used after them.
+either : Scene -> Seen -> List Core -> Seen -> Result Refusal Seen
+either scene start xs out = match xs with
+  | Nil -> Ok out
+  | Cons x rest -> match core scene start x with
+    | Err e -> Err e
+    | Ok one -> either scene start rest (together out one)
+
+branches : Scene -> Seen -> List (Branch Core) -> Seen -> Result Refusal Seen
+branches scene start bs out = match bs with
+  | Nil -> Ok out
+  | Cons (Branch shape b) rest -> match core scene (opened start (match shape with
+    | Whole slot -> Cons slot Nil
+    | Fields _ slots -> slots)) b with
+    | Err e -> Err e
+    | Ok one -> branches scene start rest (together out one)
+
+opened : Seen -> List (Option Nat) -> Seen
+opened seen slots = match slots with
+  | Nil -> seen
+  | Cons None rest -> opened seen rest
+  | Cons (Some k) rest -> opened (bound seen k) rest
+
+together : Seen -> Seen -> Seen
+together (Seen own a) (Seen more b) = Seen (setUnion own more) (added b (mapKeys b) 0 a)
+
+added : Map Nat At -> Array Nat -> Nat -> Map Nat At -> Map Nat At
+added from keys i out = match arrayAt keys i with
+  | None -> out
+  | Some k -> added from keys (i + 1) (match mapGet out k with
+    | Some _ -> out
+    | None -> match mapGet from k with
+      | None -> out
+      | Some at -> mapPut out k at)
+
+kept : Scene -> List Core -> Option Text
+kept scene xs = match xs with
+  | Nil -> None
+  | Cons (Core _ _ t _) rest -> match held scene t with
+    | None -> kept scene rest
+    | found -> found
+
+-- ---------------------------------------------------------------- functions over any type
+
+declared : Scene -> Text -> Option TypeTerm
+declared (Scene _ _ polys methods infos _) name = match mapGet polys name with
+  | Some (Poly _ _ t _) -> Some t
+  | None -> match mapGet methods name with
+    | Some cls -> (match mapGet infos cls with
+      | None -> None
+      | Some (ClassInfo _ _ ms) -> member ms name)
+    | None -> match libraryPrimitive name with
+      | Some (Poly _ _ t _) -> Some t
+      | None -> None
+
+member : List Member -> Text -> Option TypeTerm
+member ms name = match ms with
+  | Nil -> None
+  | Cons (Member m (Poly _ _ t _)) rest -> if m == name then Some t else member rest name
+
+-- What is used once and stands where the signature has a type variable.
+given : Scene -> Option TypeTerm -> TypeTerm -> Option Text
+given scene signature t = match signature with
+  | None -> None
+  | Some d -> stands scene d t
+
+stands : Scene -> TypeTerm -> TypeTerm -> Option Text
+stands (Scene s once polys methods infos slots) d t =
+  let scene = Scene s once polys methods infos slots
+  match walk s d with
+    | Rigid _ _ -> held scene t
+    | Apply f a -> (match walk s t with
+      | Apply g b -> (match stands scene f g with
+        | None -> stands scene a b
+        | found -> found)
+      | _ -> None)
+    | _ -> None
