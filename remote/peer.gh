@@ -1,7 +1,7 @@
 -- Gaucho Remote as one native program, both sides of a session over a real connection (withNet): started with
 -- --listen PORT it is the receiver, with --connect 127.0.0.1:PORT the caller. A native program has no source of
 -- randomness and its keys are handed over out of band anyway, so both come on standard input (--input):
---   a role byte (r receiver, c caller that says hello, p caller that calls a program, s caller that hands a program
+--   a role byte (r receiver, k asks about kept answers, c caller that says hello, p caller that calls a program, s caller that hands a program
 --   to every paired receiver, o one that hands it over as a step, once, x a caller whose hello is
 --   altered on the way), its own 32-byte id, a count, that many paired peers (32-byte id, 32-byte shared key; a
 --   caller calls the first), then fresh 32-byte nonces: the caller uses one, the receiver one for each connection
@@ -118,6 +118,7 @@ talked role given l = (
   if role == 112 then (match programOf given with
     | None -> leave l "the program on standard input is cut short or malformed"
     | Some p -> ask l p)
+  else if role == 107 then hello (tell l AskKept)
   else if role == 120 then hello (tellAs altered l (Hello 1048576))
   else hello (tell l (Hello 1048576)))
 
@@ -127,6 +128,7 @@ hello sent = match sent with
   | Sent l -> match hear l with
     | Ended why -> "no answer: " ++ why
     | Heard m next -> leave next (match m with
+      | KeptAnswers line -> line
       | Hello most -> "the receiver takes frames up to " ++ showNat most ++ " bytes"
       | _ -> "a frame a caller does not expect")
 

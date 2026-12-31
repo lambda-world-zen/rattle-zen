@@ -36,7 +36,7 @@ data Turn = Turn (Link Greeted) Store Bytes Nat Text Call
 
 -- Where a session waits: for what is kept of the root; for the check and build, these objects fetched; for the
 -- run, with the answer's type and what will be said of it.
-data Pause = Looking Turn | Making Turn Nat | Running Turn Text Text
+data Pause = Counting (Link Greeted) Store Bytes Nat Bool Text | Looking Turn | Making Turn Nat | Running Turn Text Text
 
 data Step = Over Session | Wanting Job Pause
 
@@ -110,6 +110,7 @@ served : Link Greeted -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Step
 served l s nonce k open did = match hear l with
   | Ended why -> Over (Session (did ++ (if why == "connection: the other side closed" then "closed" else why)) s)
   | Heard m next -> match m with
+    | AskKept -> Wanting CountAnswers (Counting next s nonce k open did)
     | Hello most -> onward (tell next (Hello 1048576)) s nonce k open (did ++ "hello; ")
     | Reserve -> onward (tell next (Reserved (Some (idOf nonce (k + 1))))) s nonce (k + 1) True did
     | CallOf call -> (match call with
@@ -125,6 +126,9 @@ onward sent s nonce k open did = match sent with
 
 resume : Pause -> Answer ->{Net} Step
 resume p a = match p with
+  | Counting l s nonce k open did -> (match a with
+    | Said line -> onward (tell l (KeptAnswers line)) s nonce k open did
+    | _ -> Over (Session (leave l "cannot count answers") s))
   | Looking turn -> (match a with
     | Known facts -> run turn facts 0 "kept"
     | NotLent -> fetched turn False
