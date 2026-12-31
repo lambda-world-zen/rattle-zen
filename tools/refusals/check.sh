@@ -21,18 +21,20 @@ one() { # NAME VERB
 export gaucho; export -f saved one
 awk '{print $1, $2}' plan | xargs -n 2 -P 4 bash -c 'one "$0" "$1"'
 
-# Programs that are already files, with what they must print: NAME KIND SUITE
+# Programs that are already files, with what they must print: NAME KIND SUITE. Those with the older name .rz are copied as
+# .gh, the only name the command takes.
+as_gh() { cp "$1" "$2.gh"; }
 listed() { echo "$1 run $2 $3" >> plan; }
 # nonull: absence.rz. It is listed after the refusals of its suite.
-printf '0\n99\nmissing\nnull\n2\n' > nonull-absence.want; saved nonull-absence "$gaucho" run "$root/lang/compiler/nonull/absence.rz"; listed nonull-absence exact nonull
+printf '0\n99\nmissing\nnull\n2\n' > nonull-absence.want; as_gh "$root/lang/compiler/nonull/absence.rz" nonull-absence; saved nonull-absence "$gaucho" run nonull-absence.gh; listed nonull-absence exact nonull
 # core: its examples and the nonull proof's defaults, each with the .out beside it.
 for source in "$root"/lang/compiler/core/examples/*.rz "$root/lang/compiler/proof/nonull/programs/defaults.rz"; do
-  name=core-$(basename "$source" .rz); cp "${source%.rz}.out" "$name.want"; saved "$name" "$gaucho" run "$source"; listed "$name" exact core
+  name=core-$(basename "$source" .rz); cp "${source%.rz}.out" "$name.want"; as_gh "$source" "$name"; saved "$name" "$gaucho" run "$name.gh"; listed "$name" exact core
 done
 
 # noenv: the program with typed settings, built and run; a witness that sees the environment it is started with; and the
 # witness put in place of the program the command builds, so that the command's own way of starting it is seen.
-settings=$root/lang/compiler/noenv/settings.rz
+as_gh "$root/lang/compiler/noenv/settings.rz" settings; settings=$work/cases/settings.gh
 printf '#include <stdlib.h>\nint main(int argc, char **argv, char **envp) {\n  if (getenv("RZ_SYNTHETIC_MARKER")) return 7;\n  return argc == 1 && envp && !*envp ? 0 : 8;\n}\n' |
   env -i PATH=/usr/bin:/bin TMPDIR="$work" HOME="$work" /usr/bin/cc -x c - -o "$work/witness"
 export RZ_SYNTHETIC_MARKER=synthetic
