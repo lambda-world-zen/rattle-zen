@@ -72,6 +72,17 @@ rawPut b i x = rawPut b i x
 -- How many of the taken places, which stand in order, are below w as numbers.
 rawSeek : Buffer a -> Nat -> Nat
 rawSeek b w = rawSeek b w
+-- Three walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
+-- fields; two words before an object is how many hold it. The leaf where w is or belongs.
+rawLeaf : a -> Nat -> a
+rawLeaf t w = rawLeaf t w
+-- What may be written where it stands at the end of that way: 0 nothing, since somebody else holds a piece of it or the
+-- first key of a branch must go down for w; 1 a value of the leaf; 2 a new key too, nobody else has the keys and there is room.
+rawOwned : a -> Nat -> Nat
+rawOwned t w = rawOwned t w
+-- Counts one key more in every branch on that way; answers 1.
+rawMore : a -> Nat -> Nat
+rawMore t w = rawMore t w
 -- Whether nobody else holds the buffer.
 rawSole : Buffer a -> Bool
 rawSole b = rawSole b
@@ -282,7 +293,7 @@ arraySliceOf v i j = match v with
 -- ---------------------------------------------------------------- maps and sets: up to 32 keys side by side
 
 -- A leaf has its keys in order and the value of each at the same place. A branch has how many keys are below it, its
--- children, all of one depth, and for each child a key that is no higher than any in it and higher than any before it.
+-- children, all of one depth (std.gh knows the order of the cases and of their fields), and for each child a key that is no higher than any in it and higher than any before it.
 -- Every buffer is as full as its count says. A piece nobody else holds is
 -- changed where it stands; of a map that is shared the pieces on the way are copied, so the other map stays as it was.
 data Tree k v = Bare | Leaf (Buffer k) (Buffer v) | Branch Nat (Buffer k) (Buffer (Tree k v))
@@ -319,16 +330,22 @@ mapLengthOf t = match t with
   | Branch n _ _ -> n
 
 mapGetOf : Tree k v -> k -> Nat -> Option v
-mapGetOf t k kind = match t with
+mapGetOf t k kind = getOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
+
+getOf : Tree k v -> k -> Nat -> Option v
+getOf t k kind = match t with
   | Bare -> None
   | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Some (rawRead vs i) else None
-  | Branch _ ks ts -> mapGetOf (rawRead ts (child ks k kind)) k kind
+  | Branch _ ks ts -> getOf (rawRead ts (child ks k kind)) k kind
 
 setHasOf : Tree k v -> k -> Nat -> Bool
-setHasOf t k kind = match t with
+setHasOf t k kind = hasOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
+
+hasOf : Tree k v -> k -> Nat -> Bool
+hasOf t k kind = match t with
   | Bare -> False
   | Leaf ks _ -> stands ks (place ks k kind) k kind
-  | Branch _ ks ts -> setHasOf (rawRead ts (child ks k kind)) k kind
+  | Branch _ ks ts -> hasOf (rawRead ts (child ks k kind)) k kind
 
 -- The buffer for this change alone: itself when nobody else holds it, else a copy.
 alone : Buffer a -> Buffer a
@@ -389,7 +406,20 @@ middle t k = match t with
   | Branch _ ks _ -> rawRead ks 16
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
-mapPutOf t k v kind = if full t then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else into t k v kind
+mapPutOf t k v kind = if kind == 0 then (let may = rawOwned t (rawWord k) in if may == 0 then slow t k v kind else quick may t (rawLeaf t (rawWord k)) k v) else slow t k v kind
+
+-- Nobody else holds the way down to the leaf: only the leaf is written, and for a new key the counts on the way.
+quick : Nat -> Tree k v -> Tree k v -> k -> v -> Tree k v
+quick may t leaf k v = match leaf with
+  | Leaf ks vs -> let i = rawSeek ks (rawWord k) in if stands ks i k 0 then after (rawTaken (rawOver vs i v)) t else if may == 1 then slow t k v 0 else after (rawTaken (rawPut ks i k) + rawTaken (rawPut vs i v) + rawMore t (rawWord k)) t
+  | _ -> slow t k v 0
+
+-- t, once n is known, which is never 0.
+after : Nat -> Tree k v -> Tree k v
+after n t = if n == 0 then Bare else t
+
+slow : Tree k v -> k -> v -> Nat -> Tree k v
+slow t k v kind = if full t then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else into t k v kind
 
 -- The same for a piece with room for one more.
 into : Tree k v -> k -> v -> Nat -> Tree k v
