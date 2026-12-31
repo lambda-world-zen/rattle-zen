@@ -22,7 +22,7 @@ $peer = started($hears, $asks, 1, 0, @peer); close $asks; close $hears;
 sub tell_peer { my $all = shift; while (length $all) { my $n = syswrite $told, $all; return unless $n; substr($all, 0, $n) = "" } }
 tell_peer(sprintf("b%08d", 2 * length $keys) . unpack("H*", $keys)); $keys = "";
 my $have = ""; sub more { sysread($asked, $have, 65536, length $have) }
-sub done { my ($verb, $ms, $most, @fields) = @_; return (902, "") if $verb !~ /^(kept|verify|build|run|summary)$/ || grep { /\0/ } @fields;
+sub done { my ($verb, $ms, $most, @fields) = @_; return (902, "") if $verb !~ /^(kept|pieces|hold|verify|build|run|summary)$/ || grep { /\0/ } @fields;
   my $end = time + $ms / 1000; pipe(my $r, my $w) or return (902, ""); my ($out, $how, $over) = ("", undef, 0);
   $job = started(undef, $w, 0, 1, $builder, $verb, @fields); close $w;
   while (!defined $how) { my $left = $end - time; if ($left <= 0) { $how = 900; last }

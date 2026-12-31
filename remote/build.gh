@@ -13,14 +13,15 @@ import std.list (firstAt, cut)
 import syntax.tree (List(..))
 import remote.bytes (sameBytes, hexOf)
 import remote.source (rechecked)
-import remote.protocol (Ty(..), Value(..), digest, small)
+import remote.protocol (Ty(..), Value(..), Object(..), digest, small)
 import remote.wrap (runner)
 
 -- What is known of an entry once checked: its name, its parameters' types and its result's.
 data Facts = Facts Text (List Text) Text
 
--- Is this root's build kept; check and build it (root, entry, identity claimed, sources joined, signature); run it.
-data Job = CountAnswers | Look Bytes | Make Bytes Text Text Text Bytes | Run Bytes Facts Value Nat
+-- Is this root's build kept; which of these source objects the builder holds; keep these; check and build it (root,
+-- entry, identity claimed, sources joined, signature); run it.
+data Job = CountAnswers | Look Bytes | Pieces (List Bytes) | Hold (List Object) | Make Bytes Text Text Text Bytes | Run Bytes Facts Value Nat
 
 -- NotLent: this receiver has no builder. Said: the program printed this. Not: why there is no answer, 1 refused, 2 not built, 3 it ran and failed.
 data Answer = NotLent | NotKept | Known Facts | Said Text | Not Nat Text
@@ -70,10 +71,28 @@ perform i job = match job with
     | Ended 0 out -> Said out
     | _ -> Not 2 "could not count answers")
   | Look root -> looked (asked i "kept" (Cons (hexOf root) Nil) 10000 4096)
+  | Pieces names -> (match asked i "pieces" (hexes names) 10000 4194304 with
+    | Ended 0 out -> Said out
+    | _ -> Said "")
+  | Hold objects -> (match asked i "hold" (named objects) 10000 64 with
+    | _ -> Said "")
   | Make root entry claimed text signature -> (match verdict entry claimed signature (asked i "verify" (Cons entry (Cons text Nil)) 60000 65536) with
     | Known (Facts name params output) -> built (Facts name params output) (asked i "build" (Cons (hexOf root) (Cons (factText entry params output) (Cons (text ++ runner (hexOf (slice root 0 16)) entry params output) Nil))) 120000 65536)
     | other -> other)
   | Run root facts value ms -> ranTo (asked i "run" (Cons (hexOf root) (Cons (hexOf (inputBytes value)) Nil)) ms 900000)
+
+hexes : List Bytes -> List Text
+hexes names = match names with
+  | Nil -> Nil
+  | Cons h rest -> Cons (hexOf h) (hexes rest)
+
+-- Each object as its name and its text; one that is no text is left out, the builder keeps texts.
+named : List Object -> List Text
+named objects = match objects with
+  | Nil -> Nil
+  | Cons (Object h b) rest -> match textFromBytes b with
+    | Ok t -> Cons (hexOf h) (Cons t (named rest))
+    | Err e -> named rest
 
 asked : Input -> Text -> List Text -> Nat -> Nat ->{Input, Console} Ran
 asked i verb fields ms most = if 262144 < weight fields then TooBig else answered i (print ("job " ++ verb ++ " " ++ showNat ms ++ " " ++ showNat most ++ sizes fields ++ "\n" ++ joined fields))

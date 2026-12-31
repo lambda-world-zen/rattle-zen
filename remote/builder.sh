@@ -3,6 +3,8 @@
 # an empty environment, a deadline and a limit on what it prints. No Gaucho program starts it. It decides nothing: gaucho/remote/build.gh asks for a job and judges what comes back.
 #   summary               count pure answers after expiry and give the oldest completion time
 #   kept ROOT             the facts of the build kept under ROOT, or exit 3
+#   pieces HASH...        the source objects held here among these, each after a line with its name and size
+#   hold HASH OBJECT...   keeps these objects by their names, in objects/, for programs that share them
 #   verify ENTRY PROGRAM  what verify.gh prints of the program's text
 #   build ROOT FACTS TEXT builds TEXT with this folder's compiler and keeps it with FACTS under ROOT
 #   run ROOT HEX          runs that build on these bytes, with an empty environment and nothing lent but its input;
@@ -45,6 +47,10 @@ fresh() { rm -rf jobs; mkdir -p jobs/in jobs/out "$kept"; export TMPDIR=$PWD/job
 case $1 in
 summary) sweep ;;
 kept) [[ -s $kept/$2/facts && -x $kept/$2/program ]] || exit 3; cat "$kept/$2/facts" ;;
+pieces) # HASH...: each source object held here, as a line `HASH BYTES` and then its bytes; the node checks them itself
+  shift; for h in "$@"; do [[ $h =~ ^[0-9a-f]{64}$ && -f objects/$h ]] || continue; printf '%s %s\n' "$h" "$(wc -c < "objects/$h" | tr -d ' ')"; cat "objects/$h"; done ;;
+hold) # HASH OBJECT [HASH OBJECT]...: what the node fetched and found right, kept for the programs to come
+  shift; mkdir -p objects; while [[ $# -ge 2 ]]; do [[ $1 =~ ^[0-9a-f]{64}$ ]] || exit 2; printf %s "$2" > "objects/$1.new" && mv "objects/$1.new" "objects/$1"; shift 2; done ;;
 verify) fresh; cp -R kit/library jobs/in/library; printf %s "$2" > jobs/in/entry; printf %s "$3" > jobs/in/program; env -i ./verify jobs/in jobs/out ;;
 build)
   fresh; printf %s "$4" > jobs/in/program.gh; mkdir jobs/made
