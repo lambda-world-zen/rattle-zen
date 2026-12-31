@@ -35,4 +35,6 @@ data Method = Method Text Scheme At
 
 data Param = Param Text Kind
 
-data Decl = DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def
+-- A rule names a type, its constructor, the lowest number and the highest. The three things after it are made from it:
+-- the type itself, and the function that takes a number known only at run time, signature and definition.
+data Decl = DRule Text Text Nat Nat At | DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def
