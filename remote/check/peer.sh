@@ -7,7 +7,8 @@
 # cheating copy is the receiver and asks for an object outside the call's program, which the caller refuses.
 # Then a receiver laid by receiver.sh and started by the launcher checks, builds, runs and answers: cold, again, with
 # another input, and after a restart with nothing sent; a false identity, a false signature, a mistake and a program
-# past its deadline get no answer. The identity expected of fourth is the one the compiler in Rust gives it.
+# past its deadline get no answer. Last, an s caller hands one function to three paired receivers through std.cloud:
+# two answer, each with its own input, and the place where nobody listens is a plain failure for its piece. The identity expected of fourth is the one the compiler in Rust gives it.
 # Everything runs in a disposable copy; nothing is left listening or running.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd); export LC_ALL=C
@@ -66,6 +67,7 @@ open("stranger.in", "wb").write(b"c" + U + one + R + K + n(1))
 open("altering.in", "wb").write(b"x" + C + one + R + K + n(1))
 for name, p in (("first", call), ("second", call), ("cheated", other), ("asked", call)): open(name + ".in", "wb").write(b"p" + C + one + R + K + n(1) + p)
 open("cut.in", "wb").write(b"p" + C + one + R + K + n(1) + call[:-1])
+open("spread.in", "wb").write(b"s" + C + bytes([3]) + (R + K) * 3 + n(3) + asks("fourth", four, b"n", [5, 6, 7], texts))
 P
 port=$(( 43000 + RANDOM % 2000 )); bad=0
 up() { local n=0; until lsof -nP -iTCP:$port -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens"; exit 1; }; sleep 0.1; done; }
@@ -117,6 +119,16 @@ expect "builds kept" "3" "$(ls folder/kept/* | grep -c .)"
 lent single
 timed "after a restart" cold "sent 0 objects; answered 20"
 wait $r || true
+# One program handed to three paired receivers at three lent places, each with its own input; nobody listens at the third.
+cp -R folder folder2
+lentAt() { perl -e 'alarm 200; exec @ARGV' "$work/$1/launch" "$work/$1/builder" "$work/$1" "$work/$1/peer" --input --listen $2 < single.in > "$3.out" 2>&1 & }
+lentAt folder $((port + 1)) north; a=$!; lentAt folder2 $((port + 2)) south; b=$!
+for p in $((port + 1)) $((port + 2)); do n=0; until lsof -nP -iTCP:$p -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens at $p"; exit 1; }; sleep 0.1; done; done
+got=$(perl -e 'alarm 90; exec @ARGV' ./peer --input --connect 127.0.0.1:$((port + 1)) --connect 127.0.0.1:$((port + 2)) --connect 127.0.0.1:$((port + 3)) < spread.in 2>&1)
+expect "three pieces, nobody at the third place" $'piece 0: 20\npiece 1: 24\npiece 2: failed: 2 gave no answer' "$got"
+wait $a || true; wait $b || true
+expect "the first receiver" "served 1 connections" "$(tail -1 north.out)"
+expect "the second receiver" "served 1 connections" "$(tail -1 south.out)"
 pgrep -f "$work/folder/kept" > /dev/null && { echo "WRONG a program still runs"; bad=1; }
 lsof -nP -iTCP:$port -sTCP:LISTEN >/dev/null 2>&1 && { echo "WRONG still listening"; bad=1; }
 [[ $bad == 0 ]] && echo 'all as expected'

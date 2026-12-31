@@ -1,10 +1,11 @@
 -- Gaucho Remote as one native program, both sides of a session over a real connection (withNet): started with
 -- --listen PORT it is the receiver, with --connect 127.0.0.1:PORT the caller. A native program has no source of
 -- randomness and its keys are handed over out of band anyway, so both come on standard input (--input):
---   a role byte (r receiver, c caller that says hello, p caller that calls a program, x a caller whose hello is
+--   a role byte (r receiver, c caller that says hello, p caller that calls a program, s caller that hands a program
+--   to every paired receiver, x a caller whose hello is
 --   altered on the way), its own 32-byte id, a count, that many paired peers (32-byte id, 32-byte shared key; a
 --   caller calls the first), then fresh 32-byte nonces: the caller uses one, the receiver one for each connection
---   it serves. After its nonce a p caller gives its program, each field a length in four bytes and its bytes: the
+--   it serves (an s caller one for each paired receiver). After its nonce a p caller gives its program, each field a length in four bytes and its bytes: the
 --   entry, its identity, the output type (n or t), one byte counting inputs (1 or 2), each input (n and eight
 --   bytes, or t and text), then one byte counting sources and each source's text.
 -- The handshake and the sealing are remote.auth's, the messages remote.protocol's, and the call remote.calls':
@@ -17,7 +18,8 @@ import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionK
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
 import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
 import remote.dial (keyFor, sendNew, dialled)
-import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program)
+import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program, Plain(..), plain)
+import remote.cloud (handedOut)
 import remote.build (Answer(..), perform, exactly, decimal)
 import syntax.tree (List(..))
 
@@ -215,9 +217,40 @@ dial n s = match s with
         | Err why -> why
         | Ok l -> talked role (slice nonces 32 (bytesLength nonces)) l) in let gone = netClose c in line
 
+-- An s caller: the program it was given goes to every paired receiver, each at its own lent place and with its own
+-- input. After the nonces, one for each receiver, come the same fields as for a p caller, with one input for each.
+spreading : Net -> Setup ->{Net} Text
+spreading n s = match s with
+  | Setup role me peers rest -> let taken = 32 * paired peers 0 in match fields (slice rest taken (bytesLength rest)) 3 with
+    | None -> unread
+    | Some (Fields named after) -> if bytesLength after == 0 then unread else match fields (slice after 1 (bytesLength after)) (byteAt after 0) with
+      | None -> unread
+      | Some (Fields given last) -> if bytesLength last == 0 then unread else match fields (slice last 1 (bytesLength last)) (byteAt last 0) with
+        | None -> unread
+        | Some (Fields sources over) -> match texts named with
+          | Some (Cons entry (Cons identity (Cons out Nil))) -> (match texts sources with
+            | None -> unread
+            | Some ts -> handedOut n me peers (slice rest 0 taken) entry identity ts (out == "n") (plains given))
+          | _ -> unread
+
+unread : Text
+unread = "the program on standard input is cut short or malformed"
+
+paired : Peers -> Nat -> Nat
+paired ps n = match ps with
+  | NoPeers -> n
+  | Peer i k rest -> paired rest (n + 1)
+
+plains : List Bytes -> List Plain
+plains fs = match fs with
+  | Nil -> Nil
+  | Cons f rest -> Cons (match input f with
+    | None -> NotPlain
+    | Some (Given t v) -> plain v) (plains rest)
+
 role : Input -> Bool -> Net -> Setup ->{Net, Input, Console} Text
 role i outer n s = match s with
-  | Setup r me peers nonces -> if r == 114 then (if outer then building i n s 0 empty else listening n s 0 empty) else dial n s
+  | Setup r me peers nonces -> if r == 114 then (if outer then building i n s 0 empty else listening n s 0 empty) else if r == 115 then spreading n s else dial n s
 
 started : Input ->{Input, Grant, Console} Text
 started i = match exactly i noBytes 1 with

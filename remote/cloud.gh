@@ -1,0 +1,124 @@
+-- std.cloud's program run on real nodes. A node is one the caller's owner agreed with: its name in the program, the
+-- lent place that reaches it (--connect is given once for each, netConnectAt dials by number), its id and the key the
+-- two share. Nothing here looks for a node or tells one node of another.
+--   at     dials the node, greets it, asks for a call id and sends the call; it waits for no answer, so pieces handed
+--          to several nodes run at the same time
+--   await  gives the node what it lacks of the piece's program, reads its answer and closes
+--   cancel closes the connection; the receiver sees the cut
+-- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words.
+export (Node(..), Known(..), Caller(..), reaching, handedOut)
+import std.list (List(..))
+import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
+import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), spread, why)
+import remote.bytes (slice)
+import remote.auth (Peers(..))
+import remote.link (Link(..))
+import remote.dial (dialled)
+import remote.calls (Program, Out(..), sent, outcome, Plain(..), plainly, Ending(..), ending)
+
+-- Name, place, id, shared key.
+data Node = Node Text Nat Bytes Bytes
+
+-- A function a piece may name: its entry, the identity its publisher's compiler gave it, its sources in order, and
+-- whether it answers a number (True) or a text.
+data Known = Known Text Text (List Text) Bool
+
+-- This node's id, the nodes it agreed with, the functions it may hand out, and fresh nonces, 32 bytes for each piece.
+data Caller = Caller Bytes (List Node) (List Known) Bytes
+
+-- A piece that is out, with its node's name, or how it already ended.
+data Slot = Open Text Connection Out | Ended (Result Failure Value)
+
+reaching : Net -> Caller -> Cloud a ->{Net} a
+reaching n caller program = match caller with
+  | Caller me nodes known nonces -> reached n me nodes known nonces mapEmpty program
+
+reached : Net -> Bytes -> List Node -> List Known -> Bytes -> Map Nat Slot -> Cloud a ->{Net} a
+reached n me nodes known nonces slots program = match program with
+  | Done a -> a
+  | At node piece k -> let ticket = mapLength slots in reached n me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket (handedTo n me nodes known (slice nonces 0 32) node piece)) (k (Handed ticket))
+  | Cancel h k -> (match h with
+    | Handed t -> match mapGet slots t with
+      | None -> reached n me nodes known nonces slots (k ())
+      | Some slot -> reached n me nodes known nonces (mapPut slots t (Ended (Err (closed slot)))) (k ()))
+  | Await h k -> match h with
+    | Handed t -> match mapGet slots t with
+      | None -> reached n me nodes known nonces slots (k (Err NotHanded))
+      | Some slot -> let answer = answered slot in reached n me nodes known nonces (mapPut slots t (Ended answer)) (k answer)
+
+-- Closes what is open; a cancelled piece answers Stopped from then on.
+closed : Slot ->{Net} Failure
+closed slot = match slot with
+  | Ended r -> Stopped
+  | Open node c out -> let gone = netClose c in Stopped
+
+answered : Slot ->{Net} Result Failure Value
+answered slot = match slot with
+  | Ended r -> r
+  | Open node c out -> let r = outcome out 0 in let gone = netClose c in match r with
+    | Err why -> Err (Cut (node ++ ": " ++ why))
+    | Ok a -> match ending a with
+      | Answer (PlainNumber k) -> Ok (Number k)
+      | Answer (PlainText words) -> Ok (Words words)
+      | Answer NotPlain -> Err (Refused node "its answer is neither a number nor a text")
+      | Refusal words -> Err (Refused node words)
+      | Dropped -> Err Stopped
+      | Unsure -> Err (Cut node)
+
+handedTo : Net -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece ->{Net} Slot
+handedTo n me nodes known nonce node piece = match placeOf nodes node with
+  | None -> Ended (Err (Refused node "no agreement with this node"))
+  | Some (Node name place id key) -> match programOf known piece with
+    | None -> Ended (Err (Refused node "this caller holds no such function"))
+    | Some p -> if bytesLength nonce < 32 then Ended (Err (Refused node "no fresh nonce is left for this piece")) else match netConnectAt n place 5000 with
+      | Err e -> Ended (Err (Cut node))
+      | Ok c -> match dialled c me (Peer id key NoPeers) id nonce (textBytes "") 0 with
+        | Err why -> let gone = netClose c in Ended (Err (Refused node why))
+        | Ok l -> match sent l p with
+          | Err why -> let gone = netClose c in Ended (Err (Cut (node ++ ": " ++ why)))
+          | Ok out -> Open node c out
+
+placeOf : List Node -> Text -> Option Node
+placeOf nodes name = match nodes with
+  | Nil -> None
+  | Cons node rest -> match node with
+    | Node n place id key -> if n == name then Some node else placeOf rest name
+
+programOf : List Known -> Piece -> Option Program
+programOf known piece = match piece with
+  | Piece name input -> match known with
+    | Nil -> None
+    | Cons k rest -> match k with
+      | Known entry identity texts numbered -> if entry == name then plainly entry identity texts numbered (match input with
+        | Number k -> PlainNumber k
+        | Words words -> PlainText words) else programOf rest piece
+
+-- One function handed to every paired receiver, each with its own input: receiver i is node "i" at place i. One line
+-- for each piece, in the order given: its answer, or its failure in words.
+handedOut : Net -> Bytes -> Peers -> Bytes -> Text -> Text -> List Text -> Bool -> List Plain ->{Net} Text
+handedOut n me peers nonces entry identity texts numbered inputs =
+  reaching n (Caller me (nodesOf peers 0) (Cons (Known entry identity texts numbered) Nil) nonces) (map (\answers -> told 0 answers) (spread (pieces entry 0 inputs)))
+
+nodesOf : Peers -> Nat -> List Node
+nodesOf peers i = match peers with
+  | NoPeers -> Nil
+  | Peer id key rest -> Cons (Node (showNat i) i id key) (nodesOf rest (i + 1))
+
+pieces : Text -> Nat -> List Plain -> List To
+pieces entry i inputs = match inputs with
+  | Nil -> Nil
+  | Cons input rest -> Cons (To (showNat i) (Piece entry (match input with
+    | PlainNumber k -> Number k
+    | PlainText words -> Words words
+    | NotPlain -> Words ""))) (pieces entry (i + 1) rest)
+
+told : Nat -> List (Result Failure Value) -> Text
+told i answers = match answers with
+  | Nil -> ""
+  | Cons answer rest -> "piece " ++ showNat i ++ ": " ++ (match answer with
+    | Err f -> "failed: " ++ why f
+    | Ok v -> match v with
+      | Number k -> showNat k
+      | Words words -> words) ++ (match rest with
+    | Nil -> ""
+    | _ -> "\n" ++ told (i + 1) rest)
