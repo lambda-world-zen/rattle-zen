@@ -2,11 +2,11 @@
 # Proves with Rattle's own prover that the typed core has no null: evaluating a well-typed program gives a value of
 # its type, for every program, environment and amount of fuel; no value of any type is null; a value of a data type
 # such as Option is one of its constructors with typed fields. Then shows the prover refuses a core that would hand
-# out null, and checks with scope.py that the model has every form and primitive the compiler emits.
+# out null, and checks with scope.sh that the model has every form and primitive the compiler emits.
 #   sudo -n lang/compiler/proof/nonull/check.sh [KIT SOURCE BASE WORK]
 # KIT holds `rattle`. SOURCE has github.com/anthropics/rattle's antt/ and rattle/ folders at the kit's revision.
 # BASE is the work folder of core-rattle/prove.sh after its `logic` and `core` steps. WORK is written to, in a new
-# folder each time. The defaults are this machine's. scope.py's JSON line comes before the last.
+# folder each time. The defaults are this machine's.
 set -uo pipefail
 kit=${1:-/mnt/data/zen-rattle/x86/rattle-x86_64-linux} source=${2:-/mnt/data/zen-rattle/prove}
 base=${3:-$source/work} work=${4:-$(mktemp -d -t nonull.XXXXXX)}
@@ -72,7 +72,5 @@ refused "an if that hands back null" 's/(λ w. bind (pick w a b) (λ e. eval n P
 refused "a value typing that lets null be any type" 's/^    Typed D S _ _ = ⊥$/    Typed D S vnull t = ⊤\n    Typed D S _ _ = ⊥/' 'typed-not-null'
 
 bash "$here/scope.sh" "$work" --standalone || bad=1
-flag=; [ $bad = 0 ] && flag=--proved
-(cd "$repo" && python3 lang/compiler/proof/nonull/scope.py $flag) || bad=1
 [ $bad = 0 ] && echo "all as expected"
 exit $bad
