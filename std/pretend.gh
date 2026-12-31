@@ -1,0 +1,203 @@
+-- Fibers that can be played again in the same order. A program of several fibers, what they share and how they wait is a
+-- value here, as work with files is in std.world, so whoever runs it decides how. onIo runs it on real fibers. played
+-- runs it on one, with a pretend clock and an order that is a list of choices: the same list is the same run, on any
+-- machine, and a pause takes no time. So a mistake that shows in one order of many can be looked for (orders, with the
+-- laws of std.tries) and shown again. v is the type of what the fibers share.
+export (Fibers(..), Cell, Line, start, cell, change, line, give, take, pause, Played(..), End(..), played, orders, onIo)
+import std.fold (Foldable, foldl, length)
+import std.list (List(..), item, reversed, onto)
+import std.tries (Gen, choice)
+
+data Cell = Cell Nat
+data Line = Line Nat
+
+data Fibers v a = Done a | Start (Fibers v Unit) (Unit -> Fibers v a) | NewCell v (Cell -> Fibers v a) | Change Cell (v -> v) (v -> Fibers v a) | NewLine Nat (Line -> Fibers v a) | Give Line v (Unit -> Fibers v a) | Take Line (v -> Fibers v a) | Pause Nat (Unit -> Fibers v a)
+
+-- The same step with something else after it.
+instance Functor (Fibers v)
+  map g x = bind x (\a -> Done (g a))
+
+instance Applicative (Fibers v)
+  pure a = Done a
+  ap mg x = bind mg (\g -> bind x (\a -> Done (g a)))
+
+instance Monad (Fibers v)
+  bind x next = match x with
+    | Done a -> next a
+    | Start other k -> Start other (\u -> bind (k u) next)
+    | NewCell first k -> NewCell first (\c -> bind (k c) next)
+    | Change c f k -> Change c f (\old -> bind (k old) next)
+    | NewLine room k -> NewLine room (\l -> bind (k l) next)
+    | Give l v k -> Give l v (\u -> bind (k u) next)
+    | Take l k -> Take l (\v -> bind (k v) next)
+    | Pause ms k -> Pause ms (\u -> bind (k u) next)
+
+-- Another fiber, which goes on beside this one. When the first fiber of all ends, the program does.
+start : Fibers v Unit -> Fibers v Unit
+start other = Start other (\u -> Done u)
+
+-- A value they share.
+cell : v -> Fibers v Cell
+cell first = NewCell first (\c -> Done c)
+
+-- One step nobody can come between; it answers with the value before.
+change : Cell -> (v -> v) -> Fibers v v
+change c f = Change c f (\old -> Done old)
+
+-- A queue that holds so many, one at the least.
+line : Nat -> Fibers v Line
+line room = NewLine room (\l -> Done l)
+
+-- Waits while the queue is full.
+give : Line -> v -> Fibers v Unit
+give l v = Give l v (\u -> Done u)
+
+-- Waits while it is empty.
+take : Line -> Fibers v v
+take l = Take l (\v -> Done v)
+
+pause : Nat -> Fibers v Unit
+pause ms = Pause ms (\u -> Done u)
+
+-- ---------------------------------------------------------------- the pretend scheduler
+
+-- How it ended: with an answer, with everybody waiting for ever, or cut off after so many steps.
+data End a = Answered a | Stuck | Endless
+
+-- The end, the milliseconds that would have gone by, and what each fiber did, in order.
+data Played a = Played (End a) Nat (List Text)
+
+-- A fiber by its number, and what it does next. Only the first one's answer counts.
+data Turn v a = Turn Nat (Fibers v (Option a))
+data Sleeper v a = Sleeper Nat (Turn v a)
+data Taker v a = Taker Nat (v -> Fibers v (Option a))
+data Giver v a = Giver Nat v (Unit -> Fibers v (Option a))
+data Queued v a = Queued Nat (List v) (List (Taker v a)) (List (Giver v a))
+
+-- Who can go on, who sleeps and until when, the cells, the queues, the clock, the last number given, what was done.
+data Table v a = Table (List (Turn v a)) (List (Sleeper v a)) (Map Nat v) (Map Nat (Queued v a)) Nat Nat (List Text)
+
+-- Each choice says who goes on next: 0 the one that just did, 1 the next of those who can, and so on; past the last it
+-- is the last. When the list has ended it is 0. So the simplest order is the one with the fewest changes.
+played : List Nat -> Nat -> Fibers v a -> Played a
+played order limit program = playing order limit (Table (Cons (Turn 1 (map (\a -> Some a) program)) Nil) Nil mapEmpty mapEmpty 0 1 Nil)
+
+playing : List Nat -> Nat -> Table v a -> Played a
+playing order left (Table ready asleep cells lines now last did) = match ready with
+  | Nil -> (match earliest asleep None with
+    | None -> Played Stuck now (reversed did)
+    | Some (Sleeper at (Turn who next)) -> playing order left (Table (Cons (Turn who next) Nil) (awake who asleep) cells lines at last did))
+  | Cons first others -> if left == 0 then Played Endless now (reversed did) else (
+    let t = Table Nil asleep cells lines now last did in
+    match order with
+      | Nil -> stepped Nil (left - 1) first others t
+      | Cons n rest -> if n == 0 then stepped rest (left - 1) first others t else (match picked n ready Nil with
+        | Picked turn before after -> stepped rest (left - 1) turn (onto before after) t))
+
+-- One of them, those before it with the last first, and those after it.
+data Picked v a = Picked (Turn v a) (List (Turn v a)) (List (Turn v a))
+
+picked : Nat -> List (Turn v a) -> List (Turn v a) -> Picked v a
+picked n turns before = match turns with
+  | Cons t Nil -> Picked t before Nil
+  | Cons t rest -> if n == 0 then Picked t before rest else picked (n - 1) rest (Cons t before)
+  | Nil -> Picked (Turn 0 (Done None)) before Nil
+
+earliest : List (Sleeper v a) -> Option (Sleeper v a) -> Option (Sleeper v a)
+earliest all found = match all with
+  | Nil -> found
+  | Cons (Sleeper at t) rest -> earliest rest (match found with
+    | None -> Some (Sleeper at t)
+    | Some (Sleeper best u) -> if at < best then Some (Sleeper at t) else Some (Sleeper best u))
+
+awake : Nat -> List (Sleeper v a) -> List (Sleeper v a)
+awake who all = match all with
+  | Nil -> Nil
+  | Cons (Sleeper at (Turn n next)) rest -> if n == who then rest else Cons (Sleeper at (Turn n next)) (awake who rest)
+
+-- One step of the fiber, with the others that can go on. It stands first afterwards when it still can.
+stepped : List Nat -> Nat -> Turn v a -> List (Turn v a) -> Table v a -> Played a
+stepped order left (Turn who doing) others (Table _ asleep cells lines now last did) = match doing with
+  | Done (Some a) -> Played (Answered a) now (reversed (Cons (says who "ends the program") did))
+  | Done None -> playing order left (Table others asleep cells lines now last (Cons (says who "ends") did))
+  | Start other k -> (
+    let n = last + 1 in
+    playing order left (Table (Cons (Turn who (k ())) (onto (Cons (Turn n (map (\u -> None) other)) (reversed others)) Nil)) asleep cells lines now n (Cons (says who ("starts fiber " ++ showNat n)) did)))
+  | NewCell first k -> (
+    let n = last + 1 in
+    playing order left (Table (Cons (Turn who (k (Cell n))) others) asleep (mapPut cells n first) lines now n (Cons (says who ("makes cell " ++ showNat n)) did)))
+  | Change (Cell n) f k -> (match mapGet cells n with
+    | None -> Played Stuck now (reversed (Cons (says who "changes a cell of another run") did))
+    | Some old -> playing order left (Table (Cons (Turn who (k old)) others) asleep (mapPut cells n (f old)) lines now last (Cons (says who ("changes cell " ++ showNat n)) did)))
+  | NewLine room k -> (
+    let n = last + 1 in
+    playing order left (Table (Cons (Turn who (k (Line n))) others) asleep cells (mapPut lines n (Queued (if room == 0 then 1 else room) Nil Nil Nil)) now n (Cons (says who ("makes queue " ++ showNat n)) did)))
+  | Pause ms k -> playing order left (Table others (Cons (Sleeper (now + ms) (Turn who (k ()))) asleep) cells lines now last (Cons (says who ("pauses " ++ showNat ms ++ " ms")) did))
+  | Give (Line n) v k -> (match mapGet lines n with
+    | None -> Played Stuck now (reversed (Cons (says who "gives to a queue of another run") did))
+    | Some q -> match given who v k q with
+      | Moved after turns words -> playing order left (Table (joining who turns others) asleep cells (mapPut lines n after) now last (Cons (says who (words ++ showNat n)) did)))
+  | Take (Line n) k -> match mapGet lines n with
+    | None -> Played Stuck now (reversed (Cons (says who "takes from a queue of another run") did))
+    | Some q -> match got who k q with
+      | Moved after turns words -> playing order left (Table (joining who turns others) asleep cells (mapPut lines n after) now last (Cons (says who (words ++ showNat n)) did))
+
+says : Nat -> Text -> Text
+says who what = "fiber " ++ showNat who ++ " " ++ what
+
+-- What a give or a take did to the queue, and who can go on after it.
+data Moved v a = Moved (Queued v a) (List (Turn v a)) Text
+
+given : Nat -> v -> (Unit -> Fibers v (Option a)) -> Queued v a -> Moved v a
+given who v k (Queued room held takers givers) = match takers with
+  | Cons (Taker n wants) rest -> Moved (Queued room held rest givers) (Cons (Turn who (k ())) (Cons (Turn n (wants v)) Nil)) ("hands to fiber " ++ showNat n ++ " through queue ")
+  | Nil -> if length held < room then Moved (Queued room (onto (reversed held) (Cons v Nil)) Nil givers) (Cons (Turn who (k ())) Nil) "gives to queue " else Moved (Queued room held Nil (onto (reversed givers) (Cons (Giver who v k) Nil))) Nil "waits for room in queue "
+
+got : Nat -> (v -> Fibers v (Option a)) -> Queued v a -> Moved v a
+got who k (Queued room held takers givers) = match held with
+  | Nil -> Moved (Queued room Nil (onto (reversed takers) (Cons (Taker who k) Nil)) givers) Nil "waits for something in queue "
+  | Cons v rest -> match givers with
+    | Nil -> Moved (Queued room rest takers Nil) (Cons (Turn who (k v)) Nil) "takes from queue "
+    | Cons (Giver n w more) waiting -> Moved (Queued room (onto (reversed rest) (Cons w Nil)) takers waiting) (Cons (Turn who (k v)) (Cons (Turn n (more ())) Nil)) "takes from queue "
+
+-- The one that did the step stays first; whoever it woke comes last.
+joining : Nat -> List (Turn v a) -> List (Turn v a) -> List (Turn v a)
+joining who turns others = match turns with
+  | Cons (Turn n next) woken -> if n == who then Cons (Turn n next) (onto (reversed others) woken) else onto (reversed others) turns
+  | Nil -> others
+
+-- Orders of so many choices for a law to try: most often the same fiber goes on.
+orders : Nat -> Gen (List Nat)
+orders many = if many == 0 then pure Nil else bind (choice 5) (\n -> map (\rest -> Cons (if n < 3 then 0 else n - 2) rest) (orders (many - 1)))
+
+-- ---------------------------------------------------------------- real fibers
+
+-- What the numbers stand for in a real run, shared by all its fibers.
+data Known v = Known (Map Nat (Shared v)) (Map Nat (Channel v)) Nat
+
+onIo : Fibers v a -> Io a
+onIo program = bind (ioShared (ioPure (Known mapEmpty mapEmpty 0))) (\known -> really known program)
+
+really : Shared (Known v) -> Fibers v a -> Io a
+really known doing = match doing with
+  | Done a -> ioPure a
+  | Start other k -> bind (ioStart (really known other)) (\f -> really known (k ()))
+  | Pause ms k -> bind (ioSleep ms) (\u -> really known (k u))
+  | NewCell first k -> bind (ioShared (ioPure first)) (\c -> bind (ioChange known (\all -> match all with
+    | Known cells lines n -> ioPure (Known (mapPut cells (n + 1) c) lines (n + 1)))) (\before -> match before with
+      | Known _ _ n -> really known (k (Cell (n + 1)))))
+  | NewLine room k -> bind (ioChannel room) (\c -> bind (ioChange known (\all -> match all with
+    | Known cells lines n -> ioPure (Known cells (mapPut lines (n + 1) c) (n + 1)))) (\before -> match before with
+      | Known _ _ n -> really known (k (Line (n + 1)))))
+  | Change (Cell n) f k -> bind (ioChange known (\all -> ioPure all)) (\all -> match all with
+    | Known cells _ _ -> match mapGet cells n with
+      | None -> ioNever
+      | Some c -> bind (ioChange c (\v -> ioPure (f v))) (\old -> really known (k old)))
+  | Give (Line n) v k -> bind (ioChange known (\all -> ioPure all)) (\all -> match all with
+    | Known _ lines _ -> match mapGet lines n with
+      | None -> ioNever
+      | Some c -> bind (ioGive c (ioPure v)) (\u -> really known (k u)))
+  | Take (Line n) k -> bind (ioChange known (\all -> ioPure all)) (\all -> match all with
+    | Known _ lines _ -> match mapGet lines n with
+      | None -> ioNever
+      | Some c -> bind (ioTake c) (\v -> really known (k v)))
