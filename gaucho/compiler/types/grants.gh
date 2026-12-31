@@ -27,6 +27,20 @@ operation state ability args t = match args with
   | Cons arg rest -> match newMeta state with
     | Fresh next r -> let row = if ability == "" then r else Apply (Con ability) r in operation next "" rest (functionType (Con arg) t row)
 
+-- What holds for any type, and functions of one and of two arguments.
+about : Solution -> (Solution -> TypeTerm -> Builtin) -> Builtin
+about s made = match newMeta s with
+  | Fresh next a -> made next a
+
+of1 : Solution -> TypeTerm -> TypeTerm -> Builtin
+of1 s x answer = match newMeta s with
+  | Fresh next r -> Builtin next (functionType x answer r) None
+
+of2 : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> Builtin
+of2 s x y answer = match newMeta s with
+  | Fresh t r -> match of1 t y answer with
+    | Builtin next inner loan -> Builtin next (functionType x inner r) loan
+
 -- A run that is lent the folders or the network.
 runLent : Solution -> Text -> Builtin
 runLent s cap = match newMeta s with
@@ -50,6 +64,13 @@ runLent s cap = match newMeta s with
 --   ioSend : Socket -> Bytes -> Nat -> Io (Result HostError Nat)   the bytes from there on; how many went
 --   ioCloseSocket : Socket -> Io (Result HostError Unit)
 --   ioRunNet : Net -> Io a ->{Net} Option a
+-- and queues for fibers. A choice is taken by the first step of each side, a take, a give, a sleep or a value at hand;
+-- one side happens and the other has done nothing. A value at hand is taken only when no queue is ready:
+--   ioChannel : Nat -> Io (Channel a)            one that holds at most so many, one at the least
+--   ioTake : Channel a -> Io a
+--   ioGive : Channel a -> Io a -> Io Unit        the value of an ioPure
+--   ioChoose : Io a -> Io a -> Io a
+--   ioHeld : Channel a -> Io Nat
 -- and one that writes bytes as they are, into the output folder like writeFile:
 --   writeBytes : Files -> Text -> Bytes ->{Files} Result HostError Unit
 --   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
@@ -81,6 +102,16 @@ hostOperation s at name = match name with
   | "writeBytes" | "writeProgram" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
   | _ -> None
 
+-- What a queue of the scheduler needs of nobody.
+queueOperation : Solution -> Text -> Option Builtin
+queueOperation s name = match name with
+  | "ioChannel" -> Some (about s (\t a -> operation t "" (Cons "Nat" Nil) (Apply (Con "Io") (Apply (Con "Channel") a))))
+  | "ioTake" -> Some (about s (\t a -> of1 t (Apply (Con "Channel") a) (Apply (Con "Io") a)))
+  | "ioGive" -> Some (about s (\t a -> of2 t (Apply (Con "Channel") a) (Apply (Con "Io") a) (Apply (Con "Io") (Con "Unit"))))
+  | "ioChoose" -> Some (about s (\t a -> of2 t (Apply (Con "Io") a) (Apply (Con "Io") a) (Apply (Con "Io") a)))
+  | "ioHeld" -> Some (about s (\t a -> of1 t (Apply (Con "Channel") a) (Apply (Con "Io") (Con "Nat"))))
+  | _ -> None
+
 callbackType : Solution -> Text -> Builtin
 callbackType state name = match newMeta state with
   | Fresh s a -> match newMeta s with
@@ -94,4 +125,6 @@ builtin state host at name = match name with
     | Fresh next a -> Some (Builtin next (functionType (Apply (Con "Fiber") a) a (Con "pure")) None)
   | "fork" | "withConfig" | "withNetwork" -> Some (callbackType state name)
   | "status" | "setting" -> let cap = if name == "status" then "Network" else "Config" in let pureRow = Con "pure" in Some (Builtin state (functionType (Con cap) (functionType (Con "Text") (Con "Nat") pureRow) pureRow) None)
-  | _ -> if host then hostOperation state at name else None
+  | _ -> match queueOperation state name with
+    | Some b -> Some b
+    | None -> if host then hostOperation state at name else None

@@ -210,7 +210,7 @@ joinFiber h = match pollFiber h with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe
 
 data Fn = FnCell
 
@@ -239,6 +239,20 @@ data Part = Part Text Text Nat Nat
 
 raw_askAction : Fn -> Part ->{Trusted} Action
 raw_askAction f x = unbound ()
+
+-- A queue: its number, how many it holds at the most, and what it holds now.
+data Pipe = Pipe Nat Nat Lock (Slot Room)
+-- How many are held, what came first, what came last (last first), who waits to take and who to give.
+data Room = Room Nat Items Items Line Line
+data Items = NoItems | Item Action Items
+data Line = Line Entries Entries
+data Entries = NoEntries | More2 Entry Entries
+-- One who waits: whether it was decided (0 not yet), what it goes on with, how to wake it, what follows, what it gives.
+data Entry = Entry Atom (Slot Chosen) Gate Frames Action
+data Chosen = NotYet | Chosen Action Frames
+
+raw_channelAction : Pipe ->{Trusted} Action
+raw_channelAction x = unbound ()
 
 -- What is asked of the network: what to do, the descriptor, the bytes to send, and a number. Never waits.
 data Want = Want Nat Nat Text Nat
@@ -331,7 +345,8 @@ data Children = NoChildren | Child Ticket Children
 -- pinned: a pinned closure cannot be opened, its count lies beside its mask.
 data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock Lends
 -- Who reads files, who does the network, and the connections made, with how many may be listed before the closed go.
-data Lends = Lends (Slot (Option Fn)) (Slot (Option Fn)) Lock (Slot Sockets)
+-- Then the number of the next queue, and which way the next choice looks first.
+data Lends = Lends (Slot (Option Fn)) (Slot (Option Fn)) Lock (Slot Sockets) Atom Atom
 data Sockets = Sockets Nat Nat Cells
 data Cells = NoCells | More Cell Cells
 data Wake = OnStop | OnTimer Nat | OnTicket Ticket | OnPair Ticket Ticket
@@ -472,10 +487,68 @@ stuck resting fresh timers root = if resting then (match fresh with
       | Some x -> False
       | None -> True) else False
 
-drive : Engine -> Ticket -> Timers ->{Trusted} Option Action
-drive engine root timers = match engine with
+-- Fairness. A worker keeps the job it runs, so jobs that compute for long hold back all behind them once every worker has
+-- one. The driver looks when more jobs are under way than there are threads: when none was finished since its last look,
+-- 10 ms ago, it starts a spare worker, and the system shares the processors among all. A spare leaves as soon as it finds
+-- nothing to do, so a run whose jobs are short never has one.
+data Watch = Watch Nat Nat Spares
+data Spares = NoSpares | Spare Thread Atom Spares
+
+mostSpares : Nat
+mostSpares = 56
+
+spareWorker : Pool -> Atom -> Atom ->{Trusted} Unit
+spareWorker pool done gone = match pool with
+  | Pool qs stopped stolen -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs stolen 0 (arrayLength qs) with
+    | Job body -> let ran = body () in let more = raw_atomAdd done 1 in spareWorker pool done gone
+    | Idle -> raw_atomStore gone 1
+
+startSpare : Pool -> Spares ->{Trusted} Spares
+startSpare pool spares = match pool with
+  | Pool qs stopped stolen -> match arrayAt qs 0 with
+    | None -> spares
+    | Some (Queue l s p put done) -> let gone = raw_atomNew 0 in let t = startThread (\u -> spareWorker pool done gone) in Spare t gone spares
+
+-- The spares still at work; one that has left is waited for, which takes no time.
+atWork : Spares -> Spares ->{Trusted} Spares
+atWork spares keep = match spares with
+  | NoSpares -> keep
+  | Spare t gone rest -> if raw_atomLoad gone == 1 then (let done = raw_threadWait t in atWork rest keep) else atWork rest (Spare t gone keep)
+
+countSpares : Spares -> Nat -> Nat
+countSpares spares n = match spares with
+  | NoSpares -> n
+  | Spare t gone rest -> countSpares rest (n + 1)
+
+waitSpares : Spares ->{Trusted} Unit
+waitSpares spares = match spares with
+  | NoSpares -> ()
+  | Spare t gone rest -> let done = raw_threadWait t in waitSpares rest
+
+-- What the driver saw: when it looks again, the jobs finished by then, the spares.
+looked : Pool -> Watch ->{Trusted} Watch
+looked pool watch = match pool with
+  | Pool qs stopped stolen -> match watch with
+    | Watch next before spares -> if raw_clockNs () < next then watch else (
+      let left = atWork spares NoSpares in
+      let n = countSpares left 0 in
+      let finished = finishedJobs qs 0 0 in
+      let given = givenJobs qs 0 0 in
+      let threads = arrayLength qs + n in
+      let soon = raw_clockNs () + 10000000 in
+      if finished + threads < given then (if finished == before then (if n < mostSpares then Watch soon finished (startSpare pool left) else Watch soon finished left) else Watch soon finished left) else Watch 0 (finished + given + 1) left)
+
+-- A look is due while jobs wait; else the next comes when something else wakes the driver.
+nextLook : Watch -> Nat -> Nat
+nextLook watch limit = match watch with
+  | Watch next before spares -> if next == 0 then limit else if next < limit then next else limit
+
+drive : Engine -> Ticket -> Timers -> Watch ->{Trusted} Option Action
+drive engine root timers watch = match engine with
   | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
-      | Some x -> x
+      | Some x -> let stop = (match pool with
+          | Pool qs stopped stolen -> raw_atomStore stopped 1) in let done = (match watch with
+          | Watch next before spares -> waitSpares spares) in x
       | None -> (
         let resting = atRest pool in
         let held = raw_lockTake lock in
@@ -483,10 +556,11 @@ drive engine root timers = match engine with
         let free = raw_lockGive lock in
         let ended = if stuck resting fresh timers root then raw_stuckAction "this program cannot go on: every fiber left waits for another, and nothing can wake them\n" else () in
         let left = expire (placed fresh timers) (raw_clockNs ()) in
+        let seen = looked pool watch in
         let soonest = earliest left in
-        let limit = raw_clockNs () + 100000000 in
+        let limit = nextLook seen (raw_clockNs () + 100000000) in
         let woke = raw_parkerWait bell (if soonest < limit then soonest else limit) in
-        drive engine root left)
+        drive engine root left seen)
 
 requestStop : Ticket ->{Trusted} Unit
 requestStop t = raw_ticketStop t
@@ -654,14 +728,253 @@ advance engine h action frames mask fuel =
       | Receive cell most -> reaching engine h action frames mask 100000
       | Send cell bytes from -> reaching engine h action frames mask 100000
       | Shut cell -> reaching engine h action frames mask 100000
+      | Open most -> advance engine h (newChannel engine most) frames mask (fuel - 1)
+      | Take channel -> choosing engine h (spread action frames NoCases) frames mask
+      | Give channel x -> choosing engine h (spread action frames NoCases) frames mask
+      | Choose a b -> choosing engine h (spread action frames NoCases) frames mask
+      | Held channel -> advance engine h (Return (held channel)) frames mask (fuel - 1)
       | Forever -> suspendWith engine h mask OnStop (\u -> if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
       | Ensure body fin -> unbound ()
 
 -- The read holds this worker for as long as it takes.
 asked : Engine -> Part ->{Trusted} Action
-asked (Engine pool lock waiting bell children console (Lends reader net guard sockets)) question = match raw_slotGet reader with
+asked (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) question = match raw_slotGet reader with
   | None -> raw_refused (Refusal NotGranted)
   | Some f -> raw_askAction f question
+
+-- ---------------------------------------------------------------- queues, and a choice between several
+-- What may happen first on each side of a choice, and what follows it.
+data Cases = NoCases | Taking Pipe Frames Cases | Giving Pipe Action Frames Cases | Due Nat Frames Cases | AtHand Action Frames Cases
+data Channels = NoChannels | AndChannel Pipe Channels
+data Gates = NoGates | AndGate Gate Gates
+data Found = NotFound | Found Action Frames Gates
+
+newChannel : Engine -> Nat ->{Trusted} Action
+newChannel (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) most =
+  let n = raw_atomAdd numbers 1
+  raw_channelAction (Pipe n (if most == 0 then 1 else most) (raw_lockNew ()) (raw_slotNew (Room 0 NoItems NoItems (Line NoEntries NoEntries) (Line NoEntries NoEntries))))
+
+held : Pipe ->{Trusted} Nat
+held (Pipe number most lock slot) =
+  let taken = raw_lockTake lock
+  let n = (match raw_slotGet slot with
+    | Room count first last takers givers -> count)
+  let free = raw_lockGive lock
+  n
+
+spread : Action -> Frames -> Cases ->{Trusted} Cases
+spread action frames rest = match action with
+  | Choose a b -> let after = spread b frames rest in spread a frames after
+  | BindAction body f -> spread body (Next f frames) rest
+  | Take channel -> Taking channel frames rest
+  | Give channel x -> (match x with
+    | Return v -> Giving channel x frames rest
+    | _ -> AtHand action frames rest)
+  | Delay ms -> if ms == 0 then AtHand (Return 0) frames rest else if ms < 18446744073710 then Due (raw_clockNs () + ms * 1000000) frames rest else rest
+  | Forever -> rest
+  | _ -> AtHand action frames rest
+
+-- The queues of a choice, each once, in the order of their numbers: whoever locks several locks them in this order.
+channelsOf : Cases -> Channels -> Channels
+channelsOf cases out = match cases with
+  | NoCases -> out
+  | Taking channel frames rest -> channelsOf rest (among channel out)
+  | Giving channel x frames rest -> channelsOf rest (among channel out)
+  | Due when frames rest -> channelsOf rest out
+  | AtHand action frames rest -> channelsOf rest out
+
+among : Pipe -> Channels -> Channels
+among channel all = match all with
+  | NoChannels -> AndChannel channel NoChannels
+  | AndChannel other rest -> let a = numberOf channel in let b = numberOf other in if a == b then all else if a < b then AndChannel channel all else AndChannel other (among channel rest)
+
+numberOf : Pipe -> Nat
+numberOf (Pipe number most lock slot) = number
+
+lockAll : Channels ->{Trusted} Unit
+lockAll all = match all with
+  | NoChannels -> ()
+  | AndChannel (Pipe number most lock slot) rest -> let taken = raw_lockTake lock in lockAll rest
+
+freeAll : Channels ->{Trusted} Unit
+freeAll all = match all with
+  | NoChannels -> ()
+  | AndChannel (Pipe number most lock slot) rest -> let free = raw_lockGive lock in freeAll rest
+
+wakeAll : Gates ->{Trusted} Unit
+wakeAll gates = match gates with
+  | NoGates -> ()
+  | AndGate gate rest -> let ran = raw_gatePoke gate in wakeAll rest
+
+backwards : Cases -> Cases -> Cases
+backwards cases out = match cases with
+  | NoCases -> out
+  | Taking channel frames rest -> backwards rest (Taking channel frames out)
+  | Giving channel x frames rest -> backwards rest (Giving channel x frames out)
+  | Due when frames rest -> backwards rest (Due when frames out)
+  | AtHand action frames rest -> backwards rest (AtHand action frames out)
+
+-- A choice with more than one side looks from the other end each time.
+turned : Engine -> Cases ->{Trusted} Cases
+turned (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) cases = match cases with
+  | Taking channel frames NoCases -> cases
+  | Giving channel x frames NoCases -> cases
+  | _ -> if raw_atomCas turn 0 1 then cases else let next = raw_atomStore turn 0 in backwards cases NoCases
+
+-- Under the locks: the first side that can happen now, done.
+found : Cases ->{Trusted} Found
+found cases = match cases with
+  | NoCases -> NotFound
+  | Taking channel frames rest -> (match taken2 channel frames with
+    | NotFound -> found rest
+    | got -> got)
+  | Giving channel x frames rest -> (match given2 channel x frames with
+    | NotFound -> found rest
+    | got -> got)
+  | Due when frames rest -> found rest
+  | AtHand action frames rest -> found rest
+
+atHand : Cases -> Found
+atHand cases = match cases with
+  | NoCases -> NotFound
+  | Taking channel frames rest -> atHand rest
+  | Giving channel x frames rest -> atHand rest
+  | Due when frames rest -> atHand rest
+  | AtHand action frames rest -> Found action frames NoGates
+
+data Next1 = Nobody | Somebody Entry Line
+
+turnedEntries : Entries -> Entries -> Entries
+turnedEntries todo out = match todo with
+  | NoEntries -> out
+  | More2 e rest -> turnedEntries rest (More2 e out)
+
+turnedItems : Items -> Items -> Items
+turnedItems todo out = match todo with
+  | NoItems -> out
+  | Item x rest -> turnedItems rest (Item x out)
+
+-- The first in the line that nobody else has decided for, decided now.
+nextOf : Line ->{Trusted} Next1
+nextOf (Line first last) = match first with
+  | More2 e rest -> (match e with
+    | Entry win slot gate frames x -> if raw_atomCas win 0 1 then Somebody e (Line rest last) else nextOf (Line rest last))
+  | NoEntries -> match last with
+    | NoEntries -> Nobody
+    | _ -> nextOf (Line (turnedEntries last NoEntries) NoEntries)
+
+taken2 : Pipe -> Frames ->{Trusted} Found
+taken2 (Pipe number most lock slot) frames = match raw_slotGet slot with
+  | Room count first last takers givers -> match (match first with
+    | NoItems -> turnedItems last NoItems
+    | _ -> first) with
+    | NoItems -> NotFound
+    | Item x rest -> (
+      let behind = (match first with
+        | NoItems -> NoItems
+        | _ -> last) in
+      match nextOf givers with
+        | Nobody -> let saved = raw_slotSet slot (Room (count - 1) rest behind takers (Line NoEntries NoEntries)) in Found x frames NoGates
+        | Somebody e line -> match e with
+          | Entry win result gate after y -> let saved = raw_slotSet slot (Room count rest (Item y behind) takers line) in let told = raw_slotSet result (Chosen (Return 0) after) in Found x frames (AndGate gate NoGates))
+
+given2 : Pipe -> Action -> Frames ->{Trusted} Found
+given2 (Pipe number most lock slot) x frames = match raw_slotGet slot with
+  | Room count first last takers givers -> match nextOf takers with
+    | Somebody e line -> (match e with
+      | Entry win result gate after y -> let saved = raw_slotSet slot (Room count first last line givers) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates))
+    | Nobody -> if count < most then (let saved = raw_slotSet slot (Room (count + 1) first (Item x last) (Line NoEntries NoEntries) givers) in Found (Return 0) frames NoGates) else NotFound
+
+join1 : Entry -> Line -> Line
+join1 e (Line first last) = Line first (More2 e last)
+
+-- Under the locks: stand in every line of the choice.
+stand : Cases -> Atom -> Slot Chosen -> Gate ->{Trusted} Unit
+stand cases win result gate = match cases with
+  | NoCases -> ()
+  | Taking (Pipe number most lock slot) frames rest -> (match raw_slotGet slot with
+    | Room count first last takers givers -> let saved = raw_slotSet slot (Room count first last (join1 (Entry win result gate frames (Return 0)) takers) givers) in stand rest win result gate)
+  | Giving (Pipe number most lock slot) x frames rest -> (match raw_slotGet slot with
+    | Room count first last takers givers -> let saved = raw_slotSet slot (Room count first last takers (join1 (Entry win result gate frames x) givers)) in stand rest win result gate)
+  | Due when frames rest -> stand rest win result gate
+  | AtHand action frames rest -> stand rest win result gate
+
+undecided : Entries -> Entries ->{Trusted} Entries
+undecided todo out = match todo with
+  | NoEntries -> turnedEntries out NoEntries
+  | More2 e rest -> match e with
+    | Entry win slot gate frames x -> undecided rest (if raw_atomLoad win == 0 then More2 e out else out)
+
+-- One whose choice was decided elsewhere, or who was cancelled, leaves the lines it still stands in.
+leaveAll : Channels ->{Trusted} Unit
+leaveAll all = match all with
+  | NoChannels -> ()
+  | AndChannel (Pipe number most lock slot) rest -> (
+    let taken = raw_lockTake lock in
+    let swept = (match raw_slotGet slot with
+      | Room count first last (Line a b) (Line c d) -> raw_slotSet slot (Room count first last (Line (undecided a NoEntries) (undecided b NoEntries)) (Line (undecided c NoEntries) (undecided d NoEntries)))) in
+    let free = raw_lockGive lock in
+    leaveAll rest)
+
+leaveOthers : Channels ->{Trusted} Unit
+leaveOthers all = match all with
+  | AndChannel one NoChannels -> ()
+  | _ -> leaveAll all
+
+data Soonest = NoTime | At Nat Frames
+
+soonest : Cases -> Soonest -> Soonest
+soonest cases best = match cases with
+  | NoCases -> best
+  | Taking channel frames rest -> soonest rest best
+  | Giving channel x frames rest -> soonest rest best
+  | AtHand action frames rest -> soonest rest best
+  | Due when frames rest -> soonest rest (match best with
+    | NoTime -> At when frames
+    | At other after -> if when < other then At when frames else best)
+
+choosing : Engine -> Ticket -> Cases -> Frames -> Nat ->{Trusted} Unit
+choosing engine h given frames mask =
+  if cancelled h mask then unwindAction engine h frames else (
+    let cases = turned engine given in
+    let all = channelsOf cases NoChannels in
+    let locked = lockAll all in
+    let first = found cases in
+    let free = freeAll all in
+    match first with
+      | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask 1024
+      | NotFound -> match atHand cases with
+        | Found x after gates -> advance engine h x after mask 1024
+        | NotFound -> standing engine h cases all frames mask)
+
+standing : Engine -> Ticket -> Cases -> Channels -> Frames -> Nat ->{Trusted} Unit
+standing engine h cases all frames mask =
+  let win = raw_atomNew 0
+  let result = raw_slotNew NotYet
+  let time = soonest cases NoTime
+  let gate = raw_gateNew (\u -> wakened engine h all frames mask win result time)
+  let locked = lockAll all
+  let second = found cases
+  let stood = (match second with
+    | NotFound -> stand cases win result gate
+    | _ -> raw_atomStore win 1)
+  let free = freeAll all
+  match second with
+    | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask 1024
+    | NotFound -> (
+      let stopped = if mask == 0 then raw_ticketPark h gate else () in
+      let timed = (match time with
+        | NoTime -> ()
+        | At when after -> addTimer engine when gate) in
+      let poked = raw_gatePoke gate in ())
+
+-- Poked by whoever decided for it, by its own cancellation or by its timer.
+wakened : Engine -> Ticket -> Channels -> Frames -> Nat -> Atom -> Slot Chosen -> Soonest ->{Trusted} Bool
+wakened engine h all frames mask win result time = match raw_slotGet result with
+  | Chosen x after -> let left = leaveOthers all in let sent = resume engine h x after mask in True
+  | NotYet -> if (if cancelled h mask then raw_atomCas win 0 2 else False) then (let left = leaveAll all in let sent = resume engine h Forever frames mask in True) else match time with
+    | NoTime -> False
+    | At when after -> if raw_clockNs () < when then False else if raw_atomCas win 0 3 then (let left = leaveAll all in let sent = resume engine h (Return 0) after mask in True) else False
 
 -- ---------------------------------------------------------------- the network
 -- A step on the network never waits in the system. When nothing is there yet the worker goes on with other fibers, and
@@ -680,7 +993,7 @@ again engine h action frames mask pause = match engine with
   | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> reaching engine h action frames mask pause)
 
 reached : Engine -> Action ->{Trusted} Action
-reached (Engine pool lock waiting bell children console (Lends reader net guard sockets)) action = match raw_slotGet net with
+reached (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action = match raw_slotGet net with
   | None -> raw_refused (Refusal NotGranted)
   | Some f -> match action with
     | Accept -> opened guard sockets (raw_wantAction f (Want 0 0 "" 0))
@@ -735,7 +1048,7 @@ shutAll f cells = match cells with
       | _ -> ()) in shutAll f rest
 
 leave : Engine ->{Trusted} Unit
-leave (Engine pool lock waiting bell children console (Lends reader net guard sockets)) = match raw_slotGet net with
+leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) = match raw_slotGet net with
   | None -> ()
   | Some f -> match raw_slotGet sockets with
     | Sockets n most cells -> shutAll f cells
@@ -762,19 +1075,19 @@ runAction action = match action with
   | _ -> runLent None None action
 
 lendTo : Engine -> Option Fn -> Option Fn ->{Trusted} Unit
-lendTo (Engine pool lock waiting bell children console (Lends files network guard sockets)) reader net =
+lendTo (Engine pool lock waiting bell children console (Lends files network guard sockets numbers turn)) reader net =
   let read = raw_slotSet files reader
   raw_slotSet network net
 
 runLent : Option Fn -> Option Fn -> Action ->{Trusted} Option Nat
 runLent reader net action =
-  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)))
+  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
   let pinned = raw_pin engine
   let ready = lendTo engine reader net
   let ws = launchIn engine
   let root = beginAction engine action (raw_atomNew 0) 1
   let rung = watchRoot engine root
-  let answer = drive engine root NoTimers
+  let answer = drive engine root NoTimers (Watch 0 0 NoSpares)
   let closed = stopWorkers ws
   let left = leave engine
   let loose = raw_unpin engine
