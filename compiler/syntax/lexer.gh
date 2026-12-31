@@ -107,7 +107,7 @@ scan file b e line i column depth done =
         | Err r -> Err r
         | Ok (Scanned _ next more) -> scan file b e line j (next + 1) depth more)
       else scan file b e line j (chars b i j column) depth (Next (Placed (At file line column) (Quoted (piece b i j))) done))
-  else symbol file b e line i (symbolWidth c (code b (i + 1))) column depth done)
+  else symbol file b e line i (if c == 63 then question b (i + 1) else symbolWidth c (code b (i + 1))) column depth done)
 
 -- A text with values in it, from i to its closing quote at q, as the tokens of what a person would write by hand:
 -- "a \(n) b" is ("a " ++ `text (n) show ++ " b"). An empty piece is left out. The checker settles `text (types/infer.gh).
@@ -161,6 +161,13 @@ named name = match name with
 
 -- -> <- => ++ == take two characters; - + * < : = | \ ( ) , { } @ take one; anything else is no symbol.
 -- A dot stands only before the name of a field.
+-- A ? is a sign only before a colon: address? : Text, a fact that may be missing.
+question : Bytes -> Nat -> Nat
+question b i = match code b i with
+  | 32 -> question b (i + 1)
+  | 58 -> 1
+  | _ -> 0
+
 symbolWidth : Nat -> Nat -> Nat
 symbolWidth c d = match Two c d with
   | Two 46 n -> if 96 < n then (if n < 123 then 1 else 0) else 0
