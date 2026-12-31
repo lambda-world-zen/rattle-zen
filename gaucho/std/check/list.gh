@@ -1,6 +1,6 @@
 -- The laws of fold.gh and list.gh, on values: every line must end in `holds`. Not a proof.
 import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, Sum(..), isSome)
-import std.list (List(..), filter, reversed, toList, item, sorted, split, lines, firstAt, takeWhile)
+import std.list (List(..), filter, reversed, toList, item, sorted, split, lines, firstAt, takeWhile, traverse)
 
 upTo : Nat -> List Nat
 upTo n = down n Nil
@@ -63,4 +63,13 @@ main = print (concat (Cons (law "append groups as it likes, lists" (threes (\a b
   (Cons (law "lines" (texts (concat (Cons (lines "a\n\nb\n") (Cons (lines "c\nd") (Cons (lines "") (Cons (lines "\n") Nil))))) == "<a||b|c|d|>"))
   (Cons (law "firstAt" (concat (map (\o -> got o ++ " ") (Cons (firstAt "b" "abcb" 0) (Cons (firstAt "b" "abcb" 2) (Cons (firstAt "x" "abc" 0) (Cons (firstAt "" "abc" 1) Nil))))) == "1 3 none 1 "))
   (Cons (law "takeWhile is what stands before the first that does not fit" (shown (takeWhile (\n -> n < 4) (append (upTo 6) (upTo 2))) == "[1 2 3]"))
-  (Cons (law "a list of 200000 is counted and turned" (length (reversed (upTo 200000)) == 200000)) Nil)))))))))))))))))))))))))
+  (Cons (law "traverse gives all the answers, or the first failure" (gone (traverse small (upTo 3)) ++ " " ++ gone (traverse small (upTo 9)) == "[1 2 3] 5 is too big"))
+  (Cons (law "a list of 200000 is counted and turned" (length (reversed (upTo 200000)) == 200000)) Nil))))))))))))))))))))))))))
+
+small : Nat -> Result Text Nat
+small n = if n < 5 then Ok n else Err (showNat n ++ " is too big")
+
+gone : Result Text (List Nat) -> Text
+gone r = match r with
+  | Ok ns -> shown ns
+  | Err e -> e
