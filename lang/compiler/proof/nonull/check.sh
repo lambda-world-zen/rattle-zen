@@ -71,6 +71,7 @@ refused "a constructor that stores a null field" 's/(λ vs. Some (vcon c vs))$/(
 refused "an if that hands back null" 's/(λ w. bind (pick w a b) (λ e. eval n P ρ e))$/(λ w. Some vnull)/' 'bind-some (pick s1.0 a b)'
 refused "a value typing that lets null be any type" 's/^    Typed D S _ _ = ⊥$/    Typed D S vnull t = ⊤\n    Typed D S _ _ = ⊥/' 'typed-not-null'
 
+bash "$here/scope.sh" "$work" --standalone || bad=1
 flag=; [ $bad = 0 ] && flag=--proved
 (cd "$repo" && python3 lang/compiler/proof/nonull/scope.py $flag) || bad=1
 [ $bad = 0 ] && echo "all as expected"
