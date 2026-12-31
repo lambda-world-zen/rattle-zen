@@ -27,7 +27,7 @@ string out t = tag (number out (textByteLength t)) t
 
 builtin : Text -> Bool
 builtin name = match name with
-  | "showNat" | "ioPure" | "ioBind" | "ioBoth" | "ioRace" | "ioTimeout" | "ioSleep" | "ioGuarantee" | "ioNever" | "ioStart" | "ioJoin" | "ioCancel" | "ioPrint" | "ioRun" -> True
+  | "showNat" | "ioPure" | "ioBind" | "ioBoth" | "ioRace" | "ioTimeout" | "ioSleep" | "ioGuarantee" | "ioNever" | "ioStart" | "ioJoin" | "ioCancel" | "ioPrint" | "ioRun" | "ioPromise" | "ioFill" | "ioAwait" | "ioShared" | "ioChange" -> True
   | _ -> match libraryPrimitive name with
     | Some _ -> True
     | None -> False

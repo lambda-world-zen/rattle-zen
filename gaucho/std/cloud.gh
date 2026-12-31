@@ -1,0 +1,125 @@
+-- One program whose pieces run at several nodes. A program says three things and nothing of how they are done:
+--   at node piece    hands a piece to a node and goes on at once, with a ticket for it
+--   await ticket     the piece's answer, or a plain failure: the node was cut, it refused, the piece was cancelled
+--   cancel ticket    gives the piece up; awaiting it afterwards answers Stopped
+-- The program is a value, so whoever runs it decides what a node is. alone runs it on one machine in order, with no
+-- clock; onFibers runs it on one machine with every piece on a fiber of its own, and waits for an answer only so
+-- long. A handler that reaches real nodes walks the same value (Cloud's constructors are exported for it): a node is
+-- a name the two owners agreed on, never one that was looked for.
+export (Value(..), Piece(..), Failure(..), Handed, Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
+import std.fold (Foldable, foldl, foldr, length, any)
+import std.list (List(..), item, traverse)
+
+-- What goes to a node and comes back: a number or a text, as Remote checks them today.
+data Value = Number Nat | Words Text
+
+-- A function by its name and what it is applied to.
+data Piece = Piece Text Value
+
+-- Cut: the node named gave no answer. Refused: the node named said no, in its words. Stopped: the piece was
+-- cancelled. NotHanded: a ticket this run never gave.
+data Failure = Cut Text | Refused Text Text | Stopped | NotHanded
+
+data Handed = Handed Nat
+
+data Cloud a = Done a | At Text Piece (Handed -> Cloud a) | Await Handed (Result Failure Value -> Cloud a) | Cancel Handed (Unit -> Cloud a)
+
+instance Functor Cloud
+  map g x = match x with
+    | Done a -> Done (g a)
+    | At node piece k -> At node piece (\h -> map g (k h))
+    | Await h k -> Await h (\r -> map g (k r))
+    | Cancel h k -> Cancel h (\u -> map g (k u))
+
+instance Applicative Cloud
+  pure a = Done a
+  ap mg x = match mg with
+    | Done g -> map g x
+    | At node piece k -> At node piece (\h -> ap (k h) x)
+    | Await h k -> Await h (\r -> ap (k r) x)
+    | Cancel h k -> Cancel h (\u -> ap (k u) x)
+
+instance Monad Cloud
+  bind x next = match x with
+    | Done a -> next a
+    | At node piece k -> At node piece (\h -> bind (k h) next)
+    | Await h k -> Await h (\r -> bind (k r) next)
+    | Cancel h k -> Cancel h (\u -> bind (k u) next)
+
+at : Text -> Piece -> Cloud Handed
+at node piece = At node piece (\h -> Done h)
+
+await : Handed -> Cloud (Result Failure Value)
+await h = Await h (\r -> Done r)
+
+cancel : Handed -> Cloud Unit
+cancel h = Cancel h (\u -> Done u)
+
+-- A piece and the node it goes to.
+data To = To Text Piece
+
+-- Every piece handed out before any answer is waited for, so the nodes work at the same time.
+handed : List To -> Cloud (List Handed)
+handed tos = traverse (\to -> match to with | To node piece -> at node piece) tos
+
+joined : List Handed -> Cloud (List (Result Failure Value))
+joined hs = traverse await hs
+
+-- Handed out, then joined: an answer or a failure for each piece, in the order given. One failure spoils no other.
+spread : List To -> Cloud (List (Result Failure Value))
+spread tos = bind (handed tos) joined
+
+why : Failure -> Text
+why f = match f with
+  | Cut node -> node ++ " gave no answer"
+  | Refused node words -> node ++ " refused: " ++ words
+  | Stopped -> "the piece was cancelled"
+  | NotHanded -> "no piece was handed out under that ticket"
+
+-- The newest first; ticket n is the n-th handed out, from 0.
+ticket : Handed -> List a -> Option a
+ticket h slots = match h with
+  | Handed n -> if n < length slots then item (length slots - 1 - n) slots else None
+
+-- On one machine, in order, with no clock: down says which nodes are cut, work is what a node does with a piece.
+-- A piece is worked out when it is awaited, so a cancelled one never is.
+alone : (Text -> Bool) -> (Piece -> Result Failure Value) -> Cloud a -> a
+alone down work program = walked down work Nil Nil program
+
+walked : (Text -> Bool) -> (Piece -> Result Failure Value) -> List To -> List Nat -> Cloud a -> a
+walked down work slots stopped program = match program with
+  | Done a -> a
+  | At node piece k -> walked down work (Cons (To node piece) slots) stopped (k (Handed (length slots)))
+  | Cancel h k -> (match h with | Handed n -> walked down work slots (Cons n stopped) (k ()))
+  | Await h k -> walked down work slots stopped (k (match h with
+    | Handed n -> if any (\c -> c == n) stopped then Err Stopped else match ticket h slots with
+      | None -> Err NotHanded
+      | Some to -> match to with
+        | To node piece -> if down node then Err (Cut node) else work piece))
+
+-- A piece on its fiber and the node it was for.
+data Running = Running Text (Fiber (Result Failure Value))
+
+-- On one machine with each piece on its own fiber, so pieces run at the same time. A cut node never answers; an
+-- answer is waited for patience milliseconds, then the piece is given up and its failure names the node.
+onFibers : Nat -> (Text -> Bool) -> (Piece -> Result Failure Value) -> Cloud a -> Io a
+onFibers patience down work program = flown patience down work Nil Nil program
+
+-- A cancelled piece answers Stopped also when its fiber had ended before the cancel, as under alone.
+flown : Nat -> (Text -> Bool) -> (Piece -> Result Failure Value) -> List Running -> List Nat -> Cloud a -> Io a
+flown patience down work slots stopped program = match program with
+  | Done a -> ioPure a
+  | At node piece k -> ioBind (ioStart (if down node then ioNever else ioBind (ioPure piece) (\p -> ioPure (work p)))) (\f -> flown patience down work (Cons (Running node f) slots) stopped (k (Handed (length slots))))
+  | Cancel h k -> (match h with
+    | Handed n -> match ticket h slots with
+      | None -> flown patience down work slots stopped (k ())
+      | Some r -> match r with | Running node f -> ioBind (ioCancel f) (\u -> flown patience down work slots (Cons n stopped) (k ())))
+  | Await h k -> match h with
+    | Handed n -> if any (\c -> c == n) stopped then flown patience down work slots stopped (k (Err Stopped)) else match ticket h slots with
+      | None -> flown patience down work slots stopped (k (Err NotHanded))
+      | Some r -> match r with
+        | Running node f -> ioBind (ioTimeout patience (ioJoin f)) (\got -> match got with
+          | None -> ioBind (ioCancel f) (\u -> flown patience down work slots stopped (k (Err (Cut node))))
+          | Some ended -> flown patience down work slots stopped (k (match ended with
+            | None -> Err Stopped
+            | Some answer -> answer)))
