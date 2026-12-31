@@ -41,10 +41,7 @@ wrong raise-goes-on fuse 'body else skipped scene w (Place i at t) m$' 'body els
 wrong jump-short-of-arguments tails 'if n == length args then Cons' 'if 0 < length args then Cons' & jobs+=($!)
 bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
 echo "built in $SECONDS s"
-cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz' \) | sort)
-# A Gaucho program starts no other program: the frozen compiler still takes these and ours refuses them, so they are not compared.
-starts='tools/gaucho-host-wired/no-program/|tools/gaucho-host-wired/refused/process-leaves\.gh|lang/fork/examples/grants/starts\.gh'
-all=$(wc -l <<< "$list"); list=$(grep -vE "$starts" <<< "$list"); echo "left out $((all - $(wc -l <<< "$list"))) programs that ask to start another"
+cd "$root"; list=$(bash tools/gaucho-core-export/sources.sh)
 "$work/witness" "$work/lib" "$work/in" "$work/rust" $parts $list
 limited() { env -i /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
 start=$SECONDS
@@ -56,7 +53,7 @@ cp -R "$work/rust" "$work/rust.raw"; cp -R "$work/rust" "$work/rust.kept"
 python3 -I "$here/fusion.py" "$work/rust" "$work/gaucho"
 if ! diff -r "$work/rust" "$work/gaucho" > "$work/diff"; then
   echo "FAIL: $(diff -rq "$work/rust" "$work/gaucho" | wc -l) files differ after $((SECONDS - start)) s"; cat "$work"/said.*
-  cd "$work"; diff -rq rust gaucho | awk '{print $2}' | head -30 | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
+  cd "$work"; { diff -rq rust gaucho || true; } | awk 'NR <= 30 {print $2}'  | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
 fi
 echo "every body, slot, entry and refusal the same; Gaucho $((SECONDS - start)) s in $parts parts"
 for w in "${wrongs[@]}"; do
