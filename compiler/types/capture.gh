@@ -291,6 +291,9 @@ visit ctx state (Expr at form) = match form with
   | EPLet p a b -> match visit ctx state a with
     | Failed e -> Failed e
     | Done s v -> visit (bindPat ctx p v) s b
+  | EStep p a b -> match visit ctx state a with
+    | Failed e -> Failed e
+    | Done s v -> visit (bindPat ctx p v) s b
   | EIf c a b -> match guarded ctx state (Some c) a with
     | Failed e -> Failed e
     | Done s x -> match visit ctx s b with

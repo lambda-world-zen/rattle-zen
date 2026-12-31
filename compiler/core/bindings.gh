@@ -64,6 +64,7 @@ resolved scope p form w = match form with
   | EOp op a b -> andThen (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NOp op x y))
   | EIf c a b -> andThen (expr scope c w) (\(Step v x) -> andThen (two scope a b v) (\(Pair u (Pair y z)) -> done p u (NIf x y z)))
   | EMatch x arms -> andThen (expr scope x w) (\(Step v s) -> andThen (branches scope p arms v Nil) (\(Branches u bs) -> done p u (NMatch s bs)))
+  | EStep _ _ _ -> Err "a step is neither a match nor a bind yet"
   | EPLam _ _ -> Err "a lambda still holds a pattern"
   | EPLet _ _ _ -> Err "a let still holds a pattern"
 

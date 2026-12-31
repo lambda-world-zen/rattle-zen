@@ -1,9 +1,9 @@
 -- Expressions. What repeats along a file (arguments, operators, arms) runs as a loop; only nesting nests.
-export (expr, letNode)
+export (expr, line, block)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..))
-import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atAtom, expected, isUpper)
+import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atAtom, expected, isUpper)
 import syntax.patterns (pattern, apattern, apatterns, natural)
 
 expr : Tokens -> Result Refusal (Parsed Expr)
@@ -14,11 +14,15 @@ expr ts = match ts with
   | Next (Placed at (Keyword "match")) rest -> matching at rest
   | _ -> binary 1 ts
 
+-- What follows an arrow, then or else: an expression, or on lines of its own a block, whose end is the end of this line.
+body : Tokens -> Result Refusal (Parsed Expr)
+body ts = if atNewline ts then bind (block (beyond ts)) (\(Parsed e rest) -> Ok (Parsed e (Next (Placed (here rest) Newline) rest))) else expr ts
+
 lambda : At -> Tokens -> Result Refusal (Parsed Expr)
 lambda at ts = bind (apattern ts) (\(Parsed p a) ->
   bind (apatterns a (Cons p Nil)) (\(Parsed ps b) ->
   bind (take "->" b) (\(Parsed _ c) ->
-  bind (expr c) (\(Parsed body rest) -> Ok (Parsed (if named ps then curried (reversed ps) body else Expr at (EPLam ps body)) rest)))))
+  bind (body c) (\(Parsed body rest) -> Ok (Parsed (if named ps then curried (reversed ps) body else Expr at (EPLam ps body)) rest)))))
 
 named : List Pat -> Bool
 named ps = match ps with
@@ -53,9 +57,9 @@ letNode p at value body = match p with
 choice : At -> Tokens -> Result Refusal (Parsed Expr)
 choice at ts = bind (expr ts) (\(Parsed c a) ->
   bind (take "then" a) (\(Parsed _ b) ->
-  bind (expr b) (\(Parsed yes d) ->
-  bind (take "else" d) (\(Parsed _ e) ->
-  bind (expr e) (\(Parsed no rest) -> Ok (Parsed (Expr at (EIf c yes no)) rest))))))
+  bind (body b) (\(Parsed yes d) ->
+  bind (take "else" (if atNewline b then beyond d else d)) (\(Parsed _ e) ->
+  bind (body e) (\(Parsed no rest) -> Ok (Parsed (Expr at (EIf c yes no)) rest))))))
 
 -- Arms under a match end their own lines, so the end of the block stands for the end of the match's line.
 matching : At -> Tokens -> Result Refusal (Parsed Expr)
@@ -82,7 +86,7 @@ arm : Bool -> Tokens -> Result Refusal (Parsed (Arm Expr))
 arm lines ts = bind (pattern ts) (\(Parsed p a) ->
   bind (guard a) (\(Parsed g b) ->
   bind (take "->" b) (\(Parsed _ c) ->
-  bind (expr c) (\(Parsed body d) ->
+  bind (body c) (\(Parsed body d) ->
     if lines then bind (newline d) (\(Parsed _ rest) -> Ok (Parsed (Arm p g body) rest))
     else Ok (Parsed (Arm p g body) d)))))
 
@@ -154,3 +158,56 @@ name s = match s with
   | "True" -> EBool True
   | "False" -> EBool False
   | _ -> if isUpper s then ECon s else EVar s
+
+-- ---------------------------------------------------------------- lines and blocks
+
+line : Tokens -> Result Refusal (Parsed Expr)
+line ts = bind (expr ts) (\(Parsed e a) -> bind (newline a) (\(Parsed _ rest) -> Ok (Parsed e rest)))
+
+-- A block: lets, steps and expressions, a line each, the last an expression.
+data Step = Let Pat Expr At | Run Expr At | Took Pat Expr At
+
+block : Tokens -> Result Refusal (Parsed Expr)
+block ts = bind (indent ts) (\(Parsed _ a) -> bind (steps a Nil) (\(Parsed all rest) -> nested all rest))
+
+-- The steps, last first.
+steps : Tokens -> List Step -> Result Refusal (Parsed (List Step))
+steps ts done = (
+  if atDedent ts then Ok (Parsed done (beyond ts))
+  else match step ts with
+    | Err r -> Err r
+    | Ok (Parsed s rest) -> steps rest (Cons s done))
+
+step : Tokens -> Result Refusal (Parsed Step)
+step ts = (
+  if (if sees "let" ts then (if holds "in" ts 0 0 then False else True) else False) then bind (pattern (beyond ts)) (\(Parsed p a) ->
+    bind (take "=" a) (\(Parsed _ b) ->
+    bind (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
+  else if holds "<-" ts 0 0 then bind (pattern ts) (\(Parsed p a) ->
+    bind (take "<-" a) (\(Parsed _ b) ->
+    bind (line b) (\(Parsed e rest) -> Ok (Parsed (Took p e (here ts)) rest))))
+  else bind (line ts) (\(Parsed e rest) -> Ok (Parsed (Run e (here ts)) rest)))
+
+-- Whether this word stands on the line outside brackets. Counts the brackets opened and closed so far.
+holds : Text -> Tokens -> Nat -> Nat -> Bool
+holds word ts opened closed = match ts with
+  | Next (Placed at (Newline | End)) rest -> False
+  | Next (Placed at (Symbol ("(" | "{"))) rest -> holds word rest (opened + 1) closed
+  | Next (Placed at (Symbol (")" | "}"))) rest -> holds word rest opened (closed + 1)
+  | Next (Placed at (Keyword s | Symbol s)) rest -> if (if s == word then opened == closed else False) then True else holds word rest opened closed
+  | Next t rest -> holds word rest opened closed
+  | Done -> False
+
+nested : List Step -> Tokens -> Result Refusal (Parsed Expr)
+nested all rest = match all with
+  | Cons (Run e at) before -> Ok (Parsed (around before e) rest)
+  | Cons (Let p e at) before -> refused at "a block ends with an expression, not a let"
+  | Cons (Took p e at) before -> refused at "a block ends with an expression, not a step"
+  | Nil -> refused (here rest) "a block needs an expression"
+
+around : List Step -> Expr -> Expr
+around before body = match before with
+  | Nil -> body
+  | Cons (Let p e at) rest -> around rest (letNode p at e body)
+  | Cons (Took p e at) rest -> around rest (Expr at (EStep p e body))
+  | Cons (Run e at) rest -> around rest (Expr at (ESeq e body))
