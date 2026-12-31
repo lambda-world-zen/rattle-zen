@@ -884,18 +884,30 @@ awaitAction engine h frames mask child = match answerOf child with
 
 -- Whoever stops a fiber lies down on the pile first and the stopped one comes on top of it: most often that one is
 -- through when the turn comes back, and nobody had to be laid up and called.
-stopAction : Engine -> Ticket -> Frames -> Nat -> Ticket ->{Trusted} Unit
-stopAction engine h frames mask child = match answerOf child with
-  | Unended -> let sent = resume engine h (Ending child) frames mask in let asked = requestStop engine child in ()
-  | x -> advance engine h (Return 0) frames mask turnSteps
+stopAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Nat ->{Trusted} Unit
+stopAction engine h frames mask child fuel = match answerOf child with
+  | Unended -> if mask == 0 then stopHere engine h frames child fuel (raw_ticketHalted child) else stopThere engine h frames mask child
+  | x -> advance engine h (Return 0) frames mask fuel
+
+-- The cancelled one comes on top of its canceller, for any worker.
+stopThere : Engine -> Ticket -> Frames -> Nat -> Ticket ->{Trusted} Unit
+stopThere engine h frames mask child = let sent = resume engine h (Ending child) frames mask in let asked = requestStop engine child in ()
+
+-- One that lies halted is unwound here and now, by its canceller's worker: the canceller waits for that anyway. What it
+-- stops in its finalisers goes the other way, so this is never more than one deep.
+-- The canceller goes on with the steps its turn has left, so one that cancels many still makes room for others.
+stopHere : Engine -> Ticket -> Frames -> Ticket -> Nat -> Wake ->{Trusted} Unit
+stopHere engine h frames child fuel found = match found with
+  | Halted held -> let asked = raw_ticketStop child in let ran = advance engine child Forever held 0 turnSteps in endingAction engine h frames 0 child fuel
+  | _ -> stopThere engine h frames 0 child
 
 -- It waits until the stopped one has ended, also when it is stopped itself meanwhile.
-endingAction : Engine -> Ticket -> Frames -> Nat -> Ticket ->{Trusted} Unit
-endingAction engine h frames mask child = match answerOf child with
+endingAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Nat ->{Trusted} Unit
+endingAction engine h frames mask child fuel = match answerOf child with
   | Unended -> suspendWith engine h 1 (OnTicket child) (\u -> match answerOf child with
     | Unended -> False
     | x -> let sent = resume engine h (Return 0) frames mask in True)
-  | x -> advance engine h (Return 0) frames mask turnSteps
+  | x -> advance engine h (Return 0) frames mask fuel
 
 -- Finalisers are masked, including while suspended. Restore the prior
 -- result or continue unwinding after the innermost finaliser finishes.
@@ -933,7 +945,7 @@ advance : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
 advance engine h action frames mask fuel =
   if fuel == 0 then yields engine h action frames mask else match action with
     | Ensure body fin -> advance engine h body (Cleanup fin frames) mask (fuel - 1)
-    | Ending child -> endingAction engine h frames mask child
+    | Ending child -> endingAction engine h frames mask child (fuel - 1)
     | _ -> if cancelled h mask then unwindAction engine h frames else match action with
       | Return x -> match frames with
         | Done -> complete engine h (Given action)
@@ -946,7 +958,7 @@ advance engine h action frames mask fuel =
       | Say text -> let sent = writeLine engine text in advance engine h (Return 0) frames mask (fuel - 1)
       | Launch body place -> let child = launchChild engine body place in advance engine h (raw_childAction child) frames mask (fuel - 1)
       | Await child -> awaitAction engine h frames mask child
-      | Stop child -> stopAction engine h frames mask child
+      | Stop child -> stopAction engine h frames mask child (fuel - 1)
       | Together f a b kind -> pairActions engine h frames mask (Combine f kind) a b
       | First a b -> pairActions engine h frames mask Winner a b
       | Within ms body -> pairActions engine h frames mask Deadline body (Delay ms)
