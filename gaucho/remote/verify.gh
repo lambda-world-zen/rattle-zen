@@ -4,10 +4,12 @@
 --   refused, then why.
 -- The type is read from the entry's own signature, never from the caller. Only a pure entry of one or two Nat or
 -- Text with a Nat or Text result is taken, and sources that import files are not: nothing but the library is here.
-import syntax.token (Refusal(..))
+import std.fold (Foldable, length)
+import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty(..), TyForm(..))
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load)
+import syntax.names (generated, prefix)
 import syntax.program (parseFiles)
 import core.stage (Failure(..), libraryOf, compile)
 import core.report (report)
@@ -60,12 +62,15 @@ shaped entry t params = match t with
       | Cons a (Cons b Nil) -> Ok (Shape (reversed params) output)
       | _ -> Err (entry ++ " must take one or two parameters")
 
--- The program's files come after the library's, so its own signature is the last; the check that follows refuses a
--- program that names again what the library has.
-shapeOf : Text -> List Decl -> Option Scheme -> Result Text Shape
-shapeOf entry ds found = match ds with
-  | Cons (DSig name scheme at) rest -> shapeOf entry rest (if name == entry then Some scheme else found)
-  | Cons other rest -> shapeOf entry rest found
+-- The name the compiler gives the program's entry when the library has that name too. The program is the last file.
+renamed : List SourceFile -> Text -> Text
+renamed all entry = generated (prefix all) (length all - 1) entry
+
+-- The entry's own signature, under either name: one of the library's is no entry.
+shapeOf : List SourceFile -> Text -> List Decl -> Option Scheme -> Result Text Shape
+shapeOf all entry ds found = match ds with
+  | Cons (DSig name scheme (At file _ _)) rest -> shapeOf all entry rest (if (if file + 1 == length all then (if name == entry then True else name == renamed all entry) else False) then Some scheme else found)
+  | Cons other rest -> shapeOf all entry rest found
   | Nil -> match found with
     | None -> Err ("no signature for " ++ entry)
     | Some (Scheme given t) -> match given with
@@ -99,7 +104,9 @@ judged offered entry text shape = match shape with
         | Err (Refusal at message) -> Err message
         | Ok ds -> match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
           | Err e -> Err e
-          | Ok found -> match identifyOne found entry with
+          | Ok found -> match (match identifyOne found (renamed all entry) with
+            | Err _ -> identifyOne found entry
+            | own -> own) with
             | Err e -> Err e
             | Ok (Identity name id bytes) -> Ok (id ++ "\n" ++ words params ++ "\n" ++ output)
 
@@ -114,7 +121,7 @@ verified lent = match read lent "entry" with
         | Err e -> Err e
         | Ok all -> match parseFiles all with
           | Err (Refusal at message) -> Err message
-          | Ok ds -> match shapeOf entry ds None with
+          | Ok ds -> match shapeOf all entry ds None with
             | Err e -> Err e
             | Ok shape -> judged offered entry text shape
 
