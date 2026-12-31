@@ -72,14 +72,15 @@ run)
   fi
   if [[ -e $answer ]]; then cat "$answer"; exit 0; fi
   mkdir -p "$at/answers" jobs; echo "$key" >> "$at/started"; code=0
-  xxd -r -p <<< "$3" | env -i "$at/program" ${files[@]+"${files[@]}"} --input > "jobs/answer.$$" || code=$?
+  xxd -r -p <<< "$3" | env -i "$at/program" ${files[@]+"${files[@]}"} --input > "jobs/answer.$$" 2> "jobs/why.$$" || code=$?
   if [[ $code == 0 ]]; then
-    touch "jobs/answer.$$"
+    rm -f "jobs/why.$$"; touch "jobs/answer.$$"
     mv "jobs/answer.$$" "$answer"
     echo "$key" >> "$at/finished"
     exec 3< "$answer"
     if [[ $params != Files* ]]; then sweep >/dev/null; fi
     cat <&3
-  else cat "jobs/answer.$$"; rm -f "jobs/answer.$$"; exit 1; fi ;;
+  else   # what the program said when it stopped is the caller's own program speaking: its first line, not more
+    perl -ne 'print substr($_, 0, 300); exit' "jobs/why.$$"; rm -f "jobs/answer.$$" "jobs/why.$$"; exit 10; fi ;;
 *) exit 2 ;;
 esac
