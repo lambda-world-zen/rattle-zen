@@ -4,7 +4,7 @@
 export (Context(..), MemberId(..), identifyGroup)
 import core.places (places)
 import std.list (onto)
-import std.fold (Foldable, length)
+import std.fold (Foldable, length, foldM)
 import syntax.tree (List(..), reversed, Decl(..), Ty)
 import types.groups (listed)
 import types.signed (Checked(..))
@@ -197,11 +197,7 @@ least out m i = match mapGet out m with
   | Some p -> if i < p then mapPut out m i else out
 
 tried : Group -> List (List Nat) -> Best -> Result Text Best
-tried table os best = match os with
-  | Nil -> Ok best
-  | Cons o rest -> match nodes table (places o 0 mapEmpty) "g" o (start (length o)) with
-    | Err e -> Err e
-    | Ok bytes -> tried table rest (kept bytes o best)
+tried table os best = foldM (\now o -> map (\bytes -> kept bytes o now) (nodes table (places o 0 mapEmpty) "g" o (start (length o)))) best os
 
 kept : Bytes -> List Nat -> Best -> Best
 kept bytes o (Best b pos) = match b with

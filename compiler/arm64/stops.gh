@@ -3,9 +3,10 @@
 -- code. There each such call becomes one of _gh_stop, and a table beside the code says for its place which file, line
 -- and sentence. Only _gh_stop reads the table: a program that does not stop runs the same instructions as without it.
 export (placedName, placeIn, operation, placeOfStep, spelt, kept, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
+import core.places (places)
 import std.bytes (byteAt, digitOf)
-import std.fold (length)
-import std.list (item)
+import std.fold (length, foldr)
+import std.list (item, toList)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
@@ -86,11 +87,6 @@ used stops out = match stops with
   | Nil -> out
   | Cons (Stop _ _ _ file _) rest -> used rest (setPut out file)
 
-ranks : Array Nat -> Nat -> Map Nat Nat -> Map Nat Nat
-ranks files i out = match arrayAt files i with
-  | None -> out
-  | Some file -> ranks files (i + 1) (mapPut out file i)
-
 following : Words -> Words -> Words
 following ws rest = match ws with
   | WEnd -> rest
@@ -101,13 +97,6 @@ kept : Text -> Words -> Words
 kept t rest = match literalRoutine t with
   | Named _ (Encoded (Word _ (Word _ (Word _ (Word _ ws)))) _) -> following ws rest
   | _ -> rest
-
-paths : List SourceFile -> Array Nat -> Nat -> Words
-paths files numbers i = match arrayAt numbers i with
-  | None -> WEnd
-  | Some n -> kept (match item n files with
-    | Some (SourceFile path _ _) -> path
-    | None -> "?") (paths files numbers (i + 1))
 
 entries : List Stop -> Map Nat Nat -> Words -> Words
 entries stops rank texts = match stops with
@@ -127,8 +116,10 @@ told files stops out = match stops with
   | Nil -> out
   | _ -> (
     let numbers = setKeys (used stops setEmpty) in
-    let texts = kept ":" (kept " this sum is larger than the largest number, 18446744073709551615\n" (kept " this product is larger than the largest number, 18446744073709551615\n" (paths files numbers 0))) in
-    Cons (Named "_gh_stop" (Encoded (spelt (textBytes reader) 0) (RMore (Reloc 8 page21 "_gh_stops") (RMore (Reloc 12 pageoff12 "_gh_stops") (RMore (Reloc 132 branch26 "_write") (RMore (Reloc 152 branch26 "_abort") (RMore (Reloc 196 branch26 "_write") REnd))))))) (Cons (Named "_gh_stops" (Encoded (Word (length stops) (entries stops (ranks numbers 0 mapEmpty) texts)) (branches stops 4))) out))
+    let texts = kept ":" (kept " this sum is larger than the largest number, 18446744073709551615\n" (kept " this product is larger than the largest number, 18446744073709551615\n" (foldr (\n rest -> kept (match item n files with
+      | Some (SourceFile path _ _) -> path
+      | None -> "?") rest) WEnd numbers))) in
+    Cons (Named "_gh_stop" (Encoded (spelt (textBytes reader) 0) (RMore (Reloc 8 page21 "_gh_stops") (RMore (Reloc 12 pageoff12 "_gh_stops") (RMore (Reloc 132 branch26 "_write") (RMore (Reloc 152 branch26 "_abort") (RMore (Reloc 196 branch26 "_write") REnd))))))) (Cons (Named "_gh_stops" (Encoded (Word (length stops) (entries stops (places (toList numbers) 0 mapEmpty) texts)) (branches stops 4))) out))
 
 -- Eight digits a word.
 spelt : Bytes -> Nat -> Words

@@ -1,7 +1,7 @@
 -- A body can be reached at several dictionary tuples. Reserve its index
 -- before traversing its calls so recursive edges reuse the same entry.
 export (Function(..), Target(..), link)
-import std.fold (foldl)
+import std.fold (foldl, foldM)
 import syntax.tree (List(..), reversed)
 import types.check (CheckedUnit(..))
 import types.bodies (Program(..))
@@ -98,13 +98,10 @@ edge entry name (Queue queue known) parts = match entry with
     | Some n -> Edges (Queue queue known) (arrayPush parts (Use n name))
     | None -> let n = arrayLength queue in Edges (Queue (arrayPush queue entry) (mapPut known key n)) (arrayPush parts (Use n name))
 
-connect : Index -> Array Text -> Map Nat (List (Option Evidence)) -> Array Part -> Nat -> Edges -> Result Text Edges
-connect index args saved parts i (Edges q out) = match arrayAt parts i with
-  | None -> Ok (Edges q out)
-  | Some (Literal b) -> connect index args saved parts (i + 1) (Edges q (arrayPush out (Literal b)))
-  | Some (Use node name) -> match target index name args saved node with
-    | Err why -> Err why
-    | Ok entry -> connect index args saved parts (i + 1) (edge entry name q out)
+connect : Index -> Array Text -> Map Nat (List (Option Evidence)) -> Edges -> Part -> Result Text Edges
+connect index args saved (Edges q out) part = match part with
+  | Literal b -> Ok (Edges q (arrayPush out (Literal b)))
+  | Use node name -> map (\entry -> edge entry name q out) (target index name args saved node)
 
 visit : Map Text Bytes -> Index -> Queue -> Array Function -> Result Text (Array Function)
 visit ctors index (Queue queue known) out = match arrayAt queue (arrayLength out) with
@@ -115,7 +112,7 @@ visit ctors index (Queue queue known) out = match arrayAt queue (arrayLength out
       | Some c -> match bodyParts ctors c with
         | Err why -> Err why
         | Ok parts -> match c with
-          | Checked _ _ _ _ (Pending _ _ _ wants _ _) -> match connect index args (uses wants mapEmpty) parts 0 (Edges (Queue queue known) arrayEmpty) with
+          | Checked _ _ _ _ (Pending _ _ _ wants _ _) -> match foldM (connect index args (uses wants mapEmpty)) (Edges (Queue queue known) arrayEmpty) parts with
             | Err why -> Err why
             | Ok (Edges next linked) -> visit ctors index next (arrayPush out (Function kind c args linked))
 

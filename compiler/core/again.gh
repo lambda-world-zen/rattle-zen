@@ -2,6 +2,7 @@
 -- Result it goes on with, and names in its plan the constructor that passes through; the check sees both. A copy of a generic function answers
 -- to the signature and the class choices of the function it was copied from.
 export (verifyFused, origin)
+import std.fold (foldM)
 import std.bytes (textUntil)
 import syntax.token (Refusal(..), At(..))
 import syntax.tree (List(..))
@@ -50,15 +51,11 @@ arms pass bs last = match bs with
 
 verifyFused : Text -> CheckedUnit -> Map Nat Optimised -> Result Refusal Unit
 verifyFused pass (CheckedUnit d i p (Program g (Bodies s checked))) kept =
-  every pass (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) (byName checked mapEmpty) kept (mapKeys kept) 0
+  foldM (every pass (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) (byName checked mapEmpty) kept) () (mapKeys kept)
 
-every : Text -> Facts -> Map Text Checked -> Map Nat Optimised -> Array Nat -> Nat -> Result Refusal Unit
-every step facts named kept keys k = match arrayAt keys k with
+every : Text -> Facts -> Map Text Checked -> Map Nat Optimised -> Unit -> Nat -> Result Refusal Unit
+every step facts named kept _ i = match mapGet kept i with
   | None -> Ok ()
-  | Some i -> match mapGet kept i with
-    | None -> every step facts named kept keys (k + 1)
-    | Some (Optimised (Function name _ (Body params slots core) _) (Plan _ _ _ pass)) -> match mapGet named (origin name) with
-      | None -> Err (Refusal (At 0 0 0) ("compiler check after " ++ step ++ " failed in " ++ name ++ ": it has no source"))
-      | Some (Checked label _ poly _ (Pending _ _ _ wanted _ _)) -> match verifyBody facts step label poly (proofsOf wanted mapEmpty) (Body params slots (whole pass core)) with
-        | Err r -> Err r
-        | Ok _ -> every step facts named kept keys (k + 1)
+  | Some (Optimised (Function name _ (Body params slots core) _) (Plan _ _ _ pass)) -> match mapGet named (origin name) with
+    | None -> Err (Refusal (At 0 0 0) ("compiler check after " ++ step ++ " failed in " ++ name ++ ": it has no source"))
+    | Some (Checked label _ poly _ (Pending _ _ _ wanted _ _)) -> verifyBody facts step label poly (proofsOf wanted mapEmpty) (Body params slots (whole pass core))

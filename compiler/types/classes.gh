@@ -1,4 +1,5 @@
 export (ClassInfo(..), ClassTable(..), Member(..), loadClasses)
+import std.fold (foldM)
 import syntax.tree (Decl(..), Param(..), Method(..), List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import types.datatypes (DataTable(..))
@@ -20,13 +21,9 @@ header ps (Header n ks ts locals fixed) = match ps with
   | Cons (Param name kind) rest -> let k = fromKind kind in let t = Rigid n name in header rest (Header (n + 1) (Cons k ks) (Cons t ts) (mapPut locals name k) (mapPut fixed name t))
 
 parents : Kinds -> Map Text (List K) -> Text -> At -> K -> List Text -> Result Refusal Kinds
-parents state classes name at first supers = match supers with
-  | Nil -> Ok state
-  | Cons parent rest -> match mapGet classes parent with
-    | Some (Cons k _) -> match requireKind state k first at ("superclass " ++ parent ++ " of " ++ name) with
-      | Err e -> Err e
-      | Ok next -> parents next classes name at first rest
-    | _ -> Err (Refusal at ("unknown superclass " ++ parent ++ "; define it before " ++ name))
+parents state classes name at first supers = foldM (\now parent -> match mapGet classes parent with
+  | Some (Cons k _) -> requireKind now k first at ("superclass " ++ parent ++ " of " ++ name)
+  | _ -> Err (Refusal at ("unknown superclass " ++ parent ++ "; define it before " ++ name))) state supers
 
 mentions : Text -> TypeTerm -> Bool
 mentions p t = match t with

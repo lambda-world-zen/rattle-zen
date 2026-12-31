@@ -5,7 +5,7 @@ import types.matrix (Row(..))
 import types.patterns (Index(..))
 import types.resolve (Binder(..), Plan(..), emptyPlan, resolveFields, ResolvedList(..))
 import types.witness (checkCoverage)
-import std.fold (length)
+import std.fold (length, foldM)
 
 data Rows = Rows Plan (List Row)
 
@@ -52,27 +52,13 @@ nested (Pat at form) = match form with
   | _ -> Ok ()
 
 children : List Pat -> Result Refusal Unit
-children ps = match ps with
-  | Nil -> Ok ()
-  | Cons p rest -> match nested p with
-    | Err e -> Err e
-    | Ok _ -> children rest
+children ps = foldM (\_ p -> nested p) () ps
 
 checkNames : List Pat -> Set Text -> Result Refusal Unit
-checkNames ps seen = match ps with
-  | Nil -> Ok ()
-  | Cons p rest -> match unique (bindings p Nil) seen with
-    | Err e -> Err e
-    | Ok next -> match nested p with
-      | Err e -> Err e
-      | Ok _ -> checkNames rest next
+checkNames ps seen = map (\_ -> ()) (foldM (\now p -> bind (unique (bindings p Nil) now) (\next -> map (\_ -> next) (nested p))) seen ps)
 
 validate : List (List Pat) -> Result Refusal Unit
-validate source = match source with
-  | Nil -> Ok ()
-  | Cons ps rest -> match checkNames ps setEmpty with
-    | Err e -> Err e
-    | Ok _ -> validate rest
+validate source = foldM (\_ ps -> checkNames ps setEmpty) () source
 
 collect : Index -> List (List Pat) -> List Bool -> Plan -> List Row -> Result Refusal Rows
 collect index source guards plan acc = match source with

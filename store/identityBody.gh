@@ -2,7 +2,7 @@
 -- the name map is restored at scope exit. Link global uses by node number
 -- afterwards, when the caller's concrete dictionaries are known.
 export (Part(..), bodyParts)
-import std.fold (Foldable, length)
+import std.fold (Foldable, length, foldM)
 import std.bytes (byteOf)
 import syntax.tree (List(..), Def(..), Pat(..), PatForm(..), Form(..), Arm(..))
 import types.signed (Checked(..))
@@ -69,17 +69,12 @@ branch scope p out = match p with
   | _ -> fields True (Cons p Nil) (Bound scope (number (tag out "v") 1))
 
 arms : Scope -> List (Arm Typed) -> Output -> Result Text Output
-arms scope xs out = match xs with
-  | Nil -> Ok out
-  | Cons (Arm p None body) rest -> match branch scope p out with
-    | Err why -> Err why
-    | Ok (Bound local w) -> bind (expr local body w) (\done -> arms scope rest done)
-  | _ -> Err "expected a flat match"
+arms scope xs out = foldM (\done arm -> match arm with
+  | Arm p None body -> bind (branch scope p done) (\(Bound local w) -> expr local body w)
+  | _ -> Err "expected a flat match") out xs
 
 many : Scope -> List Typed -> Output -> Result Text Output
-many scope xs out = match xs with
-  | Nil -> Ok out
-  | Cons x rest -> bind (expr scope x out) (\w -> many scope rest w)
+many scope xs out = foldM (\w x -> expr scope x w) out xs
 
 inside : Bound -> Typed -> Result Text Output
 inside (Bound scope w) body = expr scope body w

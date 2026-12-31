@@ -6,7 +6,7 @@ import types.classes (ClassTable(..), ClassInfo(..), Member(..))
 import types.schemes (InstanceHead(..), instanceHead, Poly(..), substitute)
 import types.kinds (K(..), Kinds(..))
 import types.unify (TypeTerm(..))
-import std.fold (append)
+import std.fold (append, foldM)
 
 data Implementation = Implementation Def Poly
 data Dictionary = Dictionary Nat Text Text (List TypeTerm) (List TypeTerm) (List Implementation) At
@@ -55,13 +55,9 @@ parents index name h at supers = match supers with
     | None -> Err (Refusal at ("instance " ++ dictionaryKey name h ++ " needs an instance " ++ dictionaryKey sup h ++ " first"))
 
 validate : Map Text ClassInfo -> Map Text Dictionary -> List Dictionary -> Result Refusal Unit
-validate infos index ds = match ds with
-  | Nil -> Ok ()
-  | Cons (Dictionary _ name h _ _ _ at) rest -> match mapGet infos name with
-    | None -> Err (Refusal at ("unknown class " ++ name))
-    | Some (ClassInfo _ supers _) -> match parents index name h at supers with
-      | Err e -> Err e
-      | Ok _ -> validate infos index rest
+validate infos index ds = foldM (\_ (Dictionary _ name h _ _ _ at) -> match mapGet infos name with
+  | None -> Err (Refusal at ("unknown class " ++ name))
+  | Some (ClassInfo _ supers _) -> parents index name h at supers) () ds
 
 collect : Map Text K -> ClassTable -> List Decl -> Nat -> Map Text Dictionary -> List Dictionary -> Result Refusal Instances
 collect names (ClassTable state n classes infos owners) ds slot index out = match ds with

@@ -4,7 +4,7 @@ export (sound)
 import syntax.tree (List(..))
 import arm64.counts (silent)
 import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
-import std.fold (length)
+import std.fold (length, foldM)
 
 -- The routines, this one's name, and every slot written so far in it on any path.
 data Watch = Watch (Map Nat Routine) Text
@@ -22,12 +22,9 @@ write : Watch -> Set Nat -> Nat -> Result Text (Set Nat)
 write w seen s = if setHas seen s then fault w ("slot " ++ showNat s ++ " is written twice") else Ok (setPut seen s)
 
 writes : Watch -> Set Nat -> List (Option Nat) -> Result Text (Set Nat)
-writes w seen xs = match xs with
-  | Nil -> Ok seen
-  | Cons None rest -> writes w seen rest
-  | Cons (Some s) rest -> match write w seen s with
-    | Err e -> Err e
-    | Ok more -> writes w more rest
+writes w seen xs = foldM (\out x -> match x with
+  | None -> Ok out
+  | Some s -> write w out s) seen xs
 
 slots : List Nat -> List (Option Nat)
 slots xs = match xs with
@@ -85,17 +82,12 @@ cases w leaves seen cs = match cs with
       | Err e -> Err e
       | Ok _ -> cases w leaves seen rest
 
-each : Map Nat Routine -> Array Nat -> Nat -> Result Text Nat
-each routines keys i = match arrayAt keys i with
-  | None -> Ok i
-  | Some k -> match mapGet routines k with
-    | None -> each routines keys (i + 1)
-    | Some (Routine name params body) -> match writes (Watch routines name) setEmpty (slots params) with
-      | Err e -> Err e
-      | Ok seen -> match code (Watch routines name) True seen body with
-        | Err e -> Err e
-        | Ok _ -> each routines keys (i + 1)
+each : Map Nat Routine -> Nat -> Nat -> Result Text Nat
+each routines n k = match mapGet routines k with
+  | None -> Ok (n + 1)
+  | Some (Routine name params body) -> bind (writes (Watch routines name) setEmpty (slots params)) (\seen ->
+    map (\_ -> n + 1) (code (Watch routines name) True seen body))
 
 -- How many routines there are, or the first fault.
 sound : Routines -> Result Text Nat
-sound (Routines _ routines) = each routines (mapKeys routines) 0
+sound (Routines _ routines) = foldM (each routines) 0 (mapKeys routines)

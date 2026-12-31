@@ -1,6 +1,7 @@
 -- Private, word-sized worker ABI. A thread and a slot each occupy one
 -- aligned cell. A parker holds a binary pending flag and a semaphore.
 export (workerRoutines, actionRoutines, countedRoutines)
+import std.fold (foldM)
 import syntax.tree (List(..))
 import arm64.atomics (atomicRoutines)
 import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
@@ -111,11 +112,7 @@ body name code = match name with
   | _ -> Invalid "unknown worker operation"
 
 build : Frame -> List Text -> List Named -> Result Text (List Named)
-build f names out = match names with
-  | Nil -> Ok out
-  | Cons name rest -> match finish (leave f (body name (enter f 2))) with
-    | Err e -> Err e
-    | Ok routine -> build f rest (Cons (Named name routine) out)
+build f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (leave f (body name (enter f 2))))) out names
 
 bindings : Frame -> Result Text (List Named)
 bindings f =
@@ -465,11 +462,7 @@ countedNames =
   Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" atoms))
 
 countedBuild : Frame -> List Text -> List Named -> Result Text (List Named)
-countedBuild f names out = match names with
-  | Nil -> Ok out
-  | Cons name rest -> match finish (leave f (counted name (enter f 4))) with
-    | Err e -> Err e
-    | Ok routine -> countedBuild f rest (Cons (Named name routine) out)
+countedBuild f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (leave f (counted name (enter f 4))))) out names
 
 -- Every operation of the counted scheduler, with the atomics, the fence and the empty constructor they lean on.
 countedRoutines : Result Text (List Named)

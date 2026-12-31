@@ -2,6 +2,7 @@
 -- name in them calls. Recursion points back into the list; entry 0 is main. Constructors and primitives link to
 -- nothing. As lang/fork/gaucho/src/linked.rs and the dispatch of check.rs; entries are numbered as they are met.
 export (Function(..), link)
+import std.fold (foldM)
 import syntax.tree (List(..), reversed, Def(..))
 import types.schemes (Poly(..), Predicate(..))
 import types.classes (ClassTable(..), ClassInfo(..))
@@ -80,11 +81,7 @@ project (Table checked byId byKey classes methods) id cls path = match path with
 
 -- The evidence comes last first, so the instances come out in the order of the constraints.
 choices : Table -> List Predicate -> List Nat -> List Evidence -> List Nat -> Result Text (List Nat)
-choices table given caller es out = match es with
-  | Nil -> Ok out
-  | Cons e rest -> match dictionary table given caller e with
-    | Err why -> Err why
-    | Ok id -> choices table given caller rest (Cons id out)
+choices table given caller es out = foldM (\ids e -> map (\id -> Cons id ids) (dictionary table given caller e)) out es
 
 -- A method is replaced by the chosen instance's own body.
 target : Table -> Text -> List Nat -> Result Text Want
