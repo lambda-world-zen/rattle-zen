@@ -35,6 +35,8 @@ arraySound xs = match xs with
 mapSound : Map Nat Nat -> Bool
 mapSound m = match m with
   | Map t -> also (isSound t) (rising (mapKeys m) 1)
+  -- numbers are no named choices
+  | Table s -> False
 
 rising : Array Nat -> Nat -> Bool
 rising ks i = match arrayAt ks i with

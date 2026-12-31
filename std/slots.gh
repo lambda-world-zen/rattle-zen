@@ -1,0 +1,61 @@
+-- A value or nothing at each of so many places, in one flat block that changes in place when nobody else holds it.
+export (Slots, slotsEmpty, slotsHeld, slotAt, slotPut, slotCut, slotsOver, slotsKept, slotsLength)
+
+-- How many places hold something, and the places.
+data Slots v = Slots Nat (Array (Option v))
+
+slotsEmpty : Nat -> Slots v
+slotsEmpty n = Slots 0 (blank n arrayEmpty)
+
+blank : Nat -> Array (Option v) -> Array (Option v)
+blank n xs = if n == 0 then xs else blank (n - 1) (arrayPush xs None)
+
+-- How many hold something, and how many there are.
+slotsHeld : Slots v -> Nat
+slotsHeld (Slots held _) = held
+
+slotsLength : Slots v -> Nat
+slotsLength (Slots _ xs) = arrayLength xs
+
+slotAt : Slots v -> Nat -> Option v
+slotAt (Slots _ xs) i = match arrayAt xs i with
+  | Some x -> x
+  | None -> None
+
+taken : Array (Option v) -> Nat -> Nat
+taken xs i = match arrayAt xs i with
+  | Some (Some _) -> 1
+  | _ -> 0
+
+slotPut : Slots v -> Nat -> v -> Slots v
+slotPut (Slots held xs) i v =
+  let was = taken xs i
+  Slots (held + 1 - was) (settled xs i (Some v))
+
+slotCut : Slots v -> Nat -> Slots v
+slotCut (Slots held xs) i =
+  let was = taken xs i
+  if was == 0 then Slots held xs else Slots (held - 1) (settled xs i None)
+
+settled : Array (Option v) -> Nat -> Option v -> Array (Option v)
+settled xs i x = match arraySet xs i x with
+  | Some ys -> ys
+  | None -> arrayEmpty
+
+-- What either holds, the first's where both do.
+slotsOver : Slots v -> Slots v -> Slots v
+slotsOver a b = over a b (slotsLength a)
+
+over : Slots v -> Slots v -> Nat -> Slots v
+over a b n = if n == 0 then b else over a (match slotAt a (n - 1) with
+  | None -> b
+  | Some v -> slotPut b (n - 1) v) (n - 1)
+
+-- What the first holds where the second does too, or, when wanted is False, where it does not.
+slotsKept : Bool -> Slots v -> Slots v -> Slots v
+slotsKept wanted a b = keep wanted a b (slotsLength a)
+
+keep : Bool -> Slots v -> Slots v -> Nat -> Slots v
+keep wanted a b n = if n == 0 then a else keep wanted (match slotAt b (n - 1) with
+  | None -> if wanted then slotCut a (n - 1) else a
+  | Some _ -> if wanted then a else slotCut a (n - 1)) b (n - 1)

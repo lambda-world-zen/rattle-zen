@@ -4,7 +4,7 @@
 # of which must be noticed.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P); work=$(mktemp -d "${TMPDIR:-/tmp}/holders.XXXXXX"); trap 'rm -rf "$work"' EXIT; gaucho=$1; bad=0
-lay() { mkdir -p "$work/$1/std"; cp "$here"/../{fold,list,tries,order,tree,map,set,array}.gh "$work/$1/std/"; cp "$here/holders.gh" "$work/$1/main.gh"; }
+lay() { mkdir -p "$work/$1/std"; cp "$here"/../{fold,list,tries,order,tree,slots,map,set,array}.gh "$work/$1/std/"; cp "$here/holders.gh" "$work/$1/main.gh"; }
 tried() { "$gaucho" build "$work/$1/main.gh" -o "$work/$1/tried" > "$work/$1/said" 2>&1 || { echo "WRONG $1 does not build"; tail -5 "$work/$1/said"; return 1; }
   "$work/$1/tried" > "$work/$1/out" 2>&1 || { echo "WRONG $1 ended badly"; tail -3 "$work/$1/out"; return 1; }; }
 spoil() { FROM=$3 TO=$4 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$work/$1/std/$2"; ! cmp -s "$here/../$2" "$work/$1/std/$2" || { echo "WRONG $1 was not spoiled"; exit 1; }; }
