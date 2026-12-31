@@ -1,0 +1,82 @@
+-- What the runtime does for kept constants (arm64/kept.gh): is it there, read it, put it there, and settle all it holds.
+export (keptRoutines)
+import syntax.tree (List(..))
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
+import arm64.frame (Machine(..), Encoded(..), frame, enter, leave, emit, invoke, literal, address)
+import arm64.text (named)
+import macho.objects.macho (Words(..), Relocs(..))
+import macho.pack (Named(..))
+
+-- Only for a program that keeps something. io: whether it runs an Io; then each thread has a table and the main one,
+-- which has the constants, is named at 2048. The constants follow the table's own bytes.
+keptRoutines : Bool -> List Named -> Result Text (List Named)
+keptRoutines io rest =
+  let seen = Named "_gh_seen" (Encoded (Word 3370122240 (Word 3596551104 WEnd)) REnd)
+  let tell = Named "_gh_tell" (Encoded (Word 3365927937 (Word 3596551104 WEnd)) REnd)
+  let r1 = named "_gh_once" (once io) (Ok (Cons seen (Cons tell rest)))
+  let r2 = named "_gh_held" (held io) r1
+  let r3 = named "_gh_hold" (hold io True) r2
+  let r4 = named "_gh_hold_plain" (hold io False) r3
+  named "_gh_settle" (settle ()) r4
+
+-- X0 is a constant's place among them; afterwards its address.
+located : Bool -> Machine -> Machine
+located io c =
+  let own = if io then emit (Memory Load Full (X 9) (X 28) Plain (Plus 2048)) c else emit (Shifted Add (X 9) XZR (X 28) Lsl 0) c
+  let base = literal (X 10) (if io then 4096 else 1024) own
+  emit (Shifted Add (X 0) (X 0) (X 9) Lsl 0) (emit (Shifted Add (X 9) (X 9) (X 10) Lsl 0) base)
+
+-- _gh_seen: ldar x0, [x0] / ret. Who sees the 1 sees the value and everything in it.
+once : Bool -> Machine
+once io = emit (Br (X 10)) (address (X 10) "_gh_seen" (located io Empty))
+
+held : Bool -> Machine
+held io = emit (Ret (X 30)) (emit (Memory Load Full (X 0) (X 0) Plain (Plus 8)) (located io Empty))
+
+-- X0 the value, X1 the place. _gh_tell: stlr x1, [x0] / ret.
+hold : Bool -> Bool -> Machine
+hold io object = match frame 2 0 with
+  | Err why -> Invalid why
+  | Ok f -> (
+    let c0 = enter f 2 in
+    let c1 = if object then invoke "_gh_settle" (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c0) else c0 in
+    let c2 = located io (emit (Shifted Add (X 0) XZR (X 20) Lsl 0) c1) in
+    let c3 = emit (Memory Store Full (X 19) (X 0) Plain (Plus 8)) c2 in
+    let c4 = invoke "_gh_tell" (literal (X 1) 1 c3) in
+    leave f (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c4))
+
+-- Every object reached from X0 gets the count 0. X19 those still to look through, linked through their counts as in
+-- _gh_free, so nothing is deep; X23, a number no count and no address is, ends the line. An object in the line holds an
+-- address or X23, past 32 bits, and is not put in it twice. X20 the one at hand, X21 its boxed words or how many places
+-- are left, X22 where the next stands, X24 its flags.
+settle : Unit -> Machine
+settle u = match frame 6 0 with
+  | Err why -> Invalid why
+  | Ok f -> (
+    let c0 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) (emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 1)) in
+    let c1 = IfZero (X 10) 10 c0 in
+    let c2 = emit (Memory Store Full (X 23) (X 9) Plain (Plus 0)) (literal (X 23) 4611686018427387904 c1) in
+    let c3 = emit (Shifted Add (X 20) XZR (X 19) Lsl 0) (Mark 1 c2) in
+    let c4 = emit (Memory Load Full (X 19) (X 9) Plain (Plus 0)) (emit (Immediate Sub (X 9) (X 20) 16 0) c3) in
+    let c5 = emit (Memory Load Full (X 24) (X 9) Plain (Plus 8)) (emit (Memory Store Full XZR (X 9) Plain (Plus 0)) c4) in
+    let c6 = IfZero (X 10) 2 (emit (Shifted Add (X 10) XZR (X 24) Lsl 63) c5) in
+    let c7 = emit (Immediate Add (X 22) (X 20) 16 0) (emit (Memory Load Full (X 21) (X 20) Plain (Plus 0)) c6) in
+    let c8 = IfZero (X 21) 6 (Mark 3 c7) in
+    let c9 = emit (Memory Load Full (X 0) (X 22) Post (Plus 8)) (emit (Immediate Sub (X 21) (X 21) 1 0) c8) in
+    let c10 = Mark 2 (lined 3 c9) in
+    let c11 = emit (Shifted Add (X 22) XZR (X 20) Lsl 0) (emit (Shifted Add (X 21) XZR (X 24) Lsr 8) c10) in
+    let c12 = IfZero (X 21) 6 (Mark 5 c11) in
+    let c13 = emit (Memory Load Full (X 0) (X 22) Post (Plus 8)) (emit (Shifted Add (X 10) XZR (X 21) Lsl 63) c12) in
+    let c14 = IfZero (X 10) 5 (emit (Shifted Add (X 21) XZR (X 21) Lsr 1) c13) in
+    let c15 = Mark 6 (lined 5 c14) in
+    let c16 = IfZero (X 10) 10 (emit (Shifted Sub (X 10) (X 19) (X 23) Lsl 0) c15) in
+    leave f (Mark 10 (Go 1 c16)))
+
+-- X0 joins the line unless it is settled or in it, then on at the mark.
+lined : Nat -> Machine -> Machine
+lined next c =
+  let c0 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) (emit (Immediate Sub (X 9) (X 0) 16 0) c)
+  let c1 = emit (Shifted Add (X 11) XZR (X 10) Lsr 32) (IfZero (X 10) next c0)
+  let c2 = Go next (emit (Cbz (X 11) (Plus 8)) c1)
+  let c3 = emit (Shifted Add (X 19) XZR (X 0) Lsl 0) (emit (Memory Store Full (X 19) (X 9) Plain (Plus 0)) c2)
+  Go next c3

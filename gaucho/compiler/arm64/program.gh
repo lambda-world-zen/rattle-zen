@@ -11,6 +11,8 @@ import arm64.std (rawRoutine)
 import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
+import arm64.kept (keptIn)
+import arm64.keeping (keptRoutines)
 import arm64.many (manyRoutine)
 import macho.pack (Named(..))
 
@@ -85,7 +87,10 @@ uncounted app = withRuntime True app
 withRuntime : Bool -> Routines -> Result Text (List Named)
 withRuntime io (Routines n table) =
   let width = widest table (mapKeys table) 0 0
-  match runtimeFor io width with
+  let room = keptIn table
+  match (match runtimeFor io width room with
+    | Err e -> Err e
+    | Ok all -> if room == 0 then Ok all else keptRoutines io all) with
     | Err e -> Err e
     | Ok runtime -> match callback width with
       | Err e -> Err e

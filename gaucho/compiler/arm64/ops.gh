@@ -44,6 +44,10 @@ primitive name c = match name with
   | ".columnStore" -> Ins (Memory Store Full (X 2) (X 9) Plain (Plus 16)) (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
   | "hole" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c
   | "fill" -> Ins (Memory Store Full (X 1) (X 0) Plain (Plus 0)) c
+  | "kept once" -> invoke "_gh_once" c
+  | "kept held" -> invoke "_gh_held" c
+  | "kept hold" -> invoke "_gh_hold" c
+  | "kept hold plain" -> invoke "_gh_hold_plain" c
   | "bytesFrom" -> invoke "_gtext_from" c
   | "sumOfBytes" -> invoke "_gtext_sum" c
   | "+" -> bounded (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)

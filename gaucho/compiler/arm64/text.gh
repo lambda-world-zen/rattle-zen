@@ -3,7 +3,7 @@
 -- once. The routines take and give words as every Gaucho routine does and stand on memcpy, memcmp, write
 -- and abort of libSystem; arm64/memory.gh gives their memory and takes it back. The numbers of slots given to frame are the
 -- saved registers used, X19 first.
-export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor)
+export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor, named)
 import std.digest (sha256)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
@@ -264,10 +264,10 @@ renamed name t = match literalRoutine t with
   | Named _ e -> Named name e
 
 -- The program: the heap's table (what is in it, arm64/memory.gh), routine 0, then exit code 0. X28 is given back as it was.
-begun : Bool -> Frame -> Machine
-begun io f =
+begun : Bool -> Nat -> Frame -> Machine
+begun io kept f =
   let c1 = emit (Shifted Add (X 19) XZR (X 28) Lsl 0) (enter f 0)
-  let c2 = invoke "_calloc" (literal (X 1) (if io then 4096 else 1024) (literal (X 0) 1 c1))
+  let c2 = invoke "_calloc" (literal (X 1) ((if io then 4096 else 1024) + 16 * kept) (literal (X 0) 1 c1))
   let c3 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c2)
   let c4 = emit (Shifted Add (X 28) XZR (X 0) Lsl 0) c3
   let shared = if io then emit (Memory Store Full (X 28) (X 28) Plain (Plus 2048)) c4 else c4
@@ -289,11 +289,11 @@ named name c rest = match rest with
 
 -- Every routine here, the entry point and the end of a line.
 textRoutines : Unit -> Result Text (List Named)
-textRoutines u = runtimeFor False 0
+textRoutines u = runtimeFor False 0 0
 
--- io: whether the program runs an Io.
-runtimeFor : Bool -> Nat -> Result Text (List Named)
-runtimeFor io width =
+-- io: whether the program runs an Io; kept: how many constants it keeps (arm64/kept.gh).
+runtimeFor : Bool -> Nat -> Nat -> Result Text (List Named)
+runtimeFor io width kept =
   let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
   let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 (growsUpTo 7 (named "_gtext_room" (framed 3 (\f -> room io f)) r1)))
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
@@ -305,6 +305,6 @@ runtimeFor io width =
     | Ok all -> Ok (Cons (renamed "_gbool_true" "true") (Cons (renamed "_gbool_false" "false") all))
   match frame 1 width with
     | Err e -> Err e
-    | Ok f -> match named "_main" (begun io f) r7 with
+    | Ok f -> match named "_main" (begun io kept f) r7 with
       | Err e -> Err e
       | Ok all -> memoryRoutines io all

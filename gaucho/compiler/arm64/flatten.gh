@@ -3,7 +3,7 @@
 export (flatten, flattenProgram)
 import syntax.token (At(..))
 import syntax.tree (List(..), Def(..), reversed)
-import types.unify (TypeTerm(..), Solution(..), walk)
+import types.unify (TypeTerm(..), Solution(..), walk, headOf)
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.check (CheckedUnit(..))
 import types.bodies (Program(..))
@@ -18,6 +18,7 @@ import arm64.std (keyed)
 import arm64.counts (counted, countAll, reuseAll)
 import arm64.fields (columns)
 import arm64.tailcons (filling)
+import arm64.kept (kept)
 import arm64.many (manyAtOnce)
 import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
@@ -547,7 +548,24 @@ copies own unit fs result = match everywhere (factsOf unit) fs with
   | Ok (Some (Versions facts closed)) -> apart own unit closed (optimise facts closed)
 
 apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-apart own unit fs result = if own then flattened own unit (map unlike fs) (map (\kept -> unlikeAll kept (mapKeys kept) 0) result) else flattened own unit fs result
+apart own unit fs result = if own then (match flattened own unit (map unlike fs) (map (\all -> unlikeAll all (mapKeys all) 0) result) with
+  | Err e -> Err e
+  | Ok flat -> Ok (kept (constants unit fs 0 mapEmpty) flat)) else flattened own unit fs result
+
+-- The definitions without arguments whose value may be kept (arm64/kept.gh), but main: no function, no action and no
+-- type that is still open. b when the value is an object.
+constants : CheckedUnit -> List Function -> Nat -> Map Nat Text -> Map Nat Text
+constants (CheckedUnit data_ i p (Program g (Bodies s checked))) fs n out = match fs with
+  | Nil -> out
+  | Cons (Function _ _ (Body ps _ (Core _ _ t _)) _) rest -> constants (CheckedUnit data_ i p (Program g (Bodies s checked))) rest (n + 1) (match ps with
+    | Cons _ _ -> out
+    | Nil -> if n == 0 then out else (match headOf s t with
+      | None -> out
+      | Some ("->" | "Effect" | "Io" | "Unit") -> out
+      | Some _ -> (match kindOf s t with
+        | "v" -> out
+        | "u" -> mapPut out n "u"
+        | _ -> mapPut out n "b")))
 
 -- One past the highest number: copies made while counting come after the program's own.
 past : Array Nat -> Nat -> Nat -> Nat
