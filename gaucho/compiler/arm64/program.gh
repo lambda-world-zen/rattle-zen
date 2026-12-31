@@ -1,0 +1,169 @@
+-- The optimiser can remove a routine without renumbering the remaining calls.
+-- Keep the original numbers both in direct branches and in partial applications.
+export (emitProgram, executable, uncounted, literals, placed)
+import syntax.tree (List(..))
+import arm64.text (literalName, literalRoutine, runtimeFor)
+import arm64.io (callback)
+import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.sound (sound)
+import arm64.frame (finish)
+import arm64.slots (countArgs)
+import arm64.closure (entryName, routineName, wrapperFor)
+import arm64.lower (lowerFor)
+import macho.pack (Named(..))
+
+prefixes : Text -> Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
+prefixes name width i arity left acc = if left == 0 then Ok acc else match finish (wrapperFor name width i arity (left - 1)) with
+  | Err e -> Err e
+  | Ok code -> prefixes name width i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
+
+atoms : List Atom -> Map Text Text -> Map Text Text
+atoms xs out = match xs with
+  | Nil -> out
+  | Cons (Words t) rest -> atoms rest (mapPut out (literalName t) t)
+  | Cons _ rest -> atoms rest out
+
+step : Step -> Map Text Text -> Map Text Text
+step s out = match s with
+  | Same a -> atoms (Cons a Nil) out
+  | Make _ _ xs -> atoms xs out
+  | Native _ xs -> atoms xs out
+  | Call _ xs -> atoms xs out
+  | Close _ xs -> atoms xs out
+  | Enter a xs -> atoms xs (atoms (Cons a Nil) out)
+
+literals : Code -> Map Text Text -> Map Text Text
+literals c out = match c with
+  | Give a -> atoms (Cons a Nil) out
+  | Do _ s rest -> literals rest (step s out)
+  | Join _ first rest -> literals rest (literals first out)
+  | Jump _ xs -> atoms xs out
+  | Leap a xs -> atoms xs (atoms (Cons a Nil) out)
+  | Choose a yes no -> literals no (literals yes (atoms (Cons a Nil) out))
+  | Switch a arms other -> cases arms other (atoms (Cons a Nil) out)
+
+cases : List (Case Code) -> Option Code -> Map Text Text -> Map Text Text
+cases arms other out = match arms with
+  | Cons (Case _ _ _ body) rest -> cases rest other (literals body out)
+  | Nil -> match other with
+    | None -> out
+    | Some body -> literals body out
+
+data Got = Got (List Named) (Map Text Text)
+
+placed : Map Text Text -> Array Text -> Nat -> List Named -> List Named
+placed texts names i out = match arrayAt names i with
+  | None -> out
+  | Some name -> match mapGet texts name with
+    | None -> out
+    | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
+
+routines : Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
+routines width table keys left (Got acc texts) = if left == 0 then Ok (placed texts (mapKeys texts) 0 acc) else match arrayAt keys (left - 1) with
+  | None -> Err "missing routine key"
+  | Some i -> match mapGet table i with
+    | None -> Err "missing routine"
+    | Some (Routine name params body) -> match lowerFor width (Routine name params body) with
+      | Err e -> Err (titled name ++ ": " ++ e)
+      | Ok code -> match prefixes name width i (countArgs params) (countArgs params) acc with
+        | Err e -> Err (titled name ++ ": " ++ e)
+        | Ok rest -> routines width table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
+
+-- The linker driver supplies the process entry and runtime routines. A main written with its Unit gets 0 from the entry.
+emitProgram : Routines -> Result Text (List Named)
+emitProgram program = assemble 0 program Nil
+
+executable : Routines -> Result Text (List Named)
+executable (Routines n table) = withRuntime (anyRunsIo table (mapKeys table) 0) (Routines n table)
+
+-- For the scheduler, whose objects several threads hold.
+uncounted : Routines -> Result Text (List Named)
+uncounted app = withRuntime True app
+
+withRuntime : Bool -> Routines -> Result Text (List Named)
+withRuntime io (Routines n table) =
+  let width = widest table (mapKeys table) 0 0
+  match runtimeFor io width with
+    | Err e -> Err e
+    | Ok runtime -> match callback width with
+      | Err e -> Err e
+      | Ok bridge -> assemble width (Routines n table) (Cons (Named "_gh_apply" bridge) runtime)
+
+-- Even a unary caller may tail-call a routine with stack arguments.
+-- Reserve the same incoming argument area along every internal call path.
+widest : Map Nat Routine -> Array Nat -> Nat -> Nat -> Nat
+widest table keys i width = match arrayAt keys i with
+  | None -> width
+  | Some key -> match mapGet table key with
+    | None -> width
+    | Some (Routine _ params _) -> widest table keys (i + 1) (if width < countArgs params then countArgs params else width)
+
+-- Printing a Bool and its two words go only into programs that print one, so other objects stay as they were.
+printsBool : Code -> Bool
+printsBool c = match c with
+  | Give _ -> False
+  | Do _ (Native "print Bool" _) _ -> True
+  | Do _ _ rest -> printsBool rest
+  | Join _ first rest -> if printsBool first then True else printsBool rest
+  | Jump _ _ -> False
+  | Leap _ _ -> False
+  | Choose _ yes no -> if printsBool yes then True else printsBool no
+  | Switch _ arms other -> armsPrintBool arms other
+
+armsPrintBool : List (Case Code) -> Option Code -> Bool
+armsPrintBool arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if printsBool body then True else armsPrintBool rest other
+  | Nil -> match other with
+    | None -> False
+    | Some body -> printsBool body
+
+anyPrintsBool : Map Nat Routine -> Array Nat -> Nat -> Bool
+anyPrintsBool table keys i = match arrayAt keys i with
+  | None -> False
+  | Some key -> match mapGet table key with
+    | None -> False
+    | Some (Routine _ _ body) -> if printsBool body then True else anyPrintsBool table keys (i + 1)
+
+runsIo : Code -> Bool
+runsIo c = match c with
+  | Do _ (Native "ioRun" _) _ -> True
+  | Do _ _ rest -> runsIo rest
+  | Join _ first rest -> if runsIo first then True else runsIo rest
+  | Choose _ yes no -> if runsIo yes then True else runsIo no
+  | Switch _ arms other -> armsRunIo arms other
+  | _ -> False
+
+armsRunIo : List (Case Code) -> Option Code -> Bool
+armsRunIo arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if runsIo body then True else armsRunIo rest other
+  | Nil -> match other with
+    | None -> False
+    | Some body -> runsIo body
+
+anyRunsIo : Map Nat Routine -> Array Nat -> Nat -> Bool
+anyRunsIo table keys i = match arrayAt keys i with
+  | None -> False
+  | Some key -> match mapGet table key with
+    | None -> False
+    | Some (Routine _ _ body) -> if runsIo body then True else anyRunsIo table keys (i + 1)
+
+boolPrinting : Text -> Bool
+boolPrinting name = match name with
+  | "_gtext_say_bool" -> True
+  | "_gbool_true" -> True
+  | "_gbool_false" -> True
+  | _ -> False
+
+withoutBool : List Named -> List Named
+withoutBool xs = match xs with
+  | Nil -> Nil
+  | Cons (Named name e) rest -> if boolPrinting name then withoutBool rest else Cons (Named name e) (withoutBool rest)
+
+assemble : Nat -> Routines -> List Named -> Result Text (List Named)
+assemble width (Routines n table) whole =
+  let runtime = if anyPrintsBool table (mapKeys table) 0 then whole else withoutBool whole
+  match mapGet table 0 with
+    | None -> Err "missing main"
+    | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
+      | Err e -> Err e
+      | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)

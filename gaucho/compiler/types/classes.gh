@@ -1,0 +1,62 @@
+export (ClassInfo(..), ClassTable(..), Member(..), loadClasses)
+import syntax.tree (Decl(..), Param(..), Method(..), List(..), reversed)
+import syntax.token (At(..), Refusal(..))
+import types.datatypes (DataTable(..))
+import types.kinds (Kinds(..), K(..), fromKind, Scope(..), requireKind)
+import types.unify (TypeTerm(..))
+import types.schemes (Predicate(..), Poly(..), Written(..), written)
+
+-- Keep declaration order for dictionary slots and a separate name index
+-- for resolving method calls. Method quantifiers exclude the class binders.
+data Member = Member Text Poly
+data ClassInfo = ClassInfo (List TypeTerm) (List Text) (List Member)
+data ClassTable = ClassTable Kinds Nat (Map Text (List K)) (Map Text ClassInfo) (Map Text Text)
+data Header = Header Nat (List K) (List TypeTerm) (Map Text K) (Map Text TypeTerm)
+data Methods = Methods Kinds Nat (List Member) (Map Text Text)
+
+header : List Param -> Header -> Header
+header ps (Header n ks ts locals fixed) = match ps with
+  | Nil -> Header n (reversed ks) (reversed ts) locals fixed
+  | Cons (Param name kind) rest -> let k = fromKind kind in let t = Rigid n name in header rest (Header (n + 1) (Cons k ks) (Cons t ts) (mapPut locals name k) (mapPut fixed name t))
+
+parents : Kinds -> Map Text (List K) -> Text -> At -> K -> List Text -> Result Refusal Kinds
+parents state classes name at first supers = match supers with
+  | Nil -> Ok state
+  | Cons parent rest -> match mapGet classes parent with
+    | Some (Cons k _) -> match requireKind state k first at ("superclass " ++ parent ++ " of " ++ name) with
+      | Err e -> Err e
+      | Ok next -> parents next classes name at first rest
+    | _ -> Err (Refusal at ("unknown superclass " ++ parent ++ "; define it before " ++ name))
+
+mentions : Text -> TypeTerm -> Bool
+mentions p t = match t with
+  | Rigid _ name -> name == p
+  | Apply f a -> if mentions p f then True else mentions p a
+  | _ -> False
+
+methods : Text -> Text -> Header -> Map Text K -> Map Text (List K) -> List Method -> Methods -> Result Refusal Methods
+methods name first h names classes ms (Methods state n acc owners) = match ms with
+  | Nil -> Ok (Methods state n (reversed acc) owners)
+  | Cons (Method m sig at) rest -> match mapGet owners m with
+    | Some _ -> Err (Refusal at ("method " ++ m ++ " is declared twice"))
+    | None -> match h with
+      | Header _ _ ts locals fixed -> match written state (Scope names locals) classes n fixed at sig with
+        | Err e -> Err e
+        | Ok (Written next end (Poly own given t console)) -> let sc = Poly own (Cons (Predicate name ts at) given) t console in if mentions first t then methods name first h names classes rest (Methods next end (Cons (Member m sc) acc) (mapPut owners m name)) else Err (Refusal at ("method " ++ m ++ " must mention " ++ first))
+
+collect : Map Text K -> List Decl -> ClassTable -> Result Refusal ClassTable
+collect names ds (ClassTable state n classes infos owners) = match ds with
+  | Nil -> Ok (ClassTable state n classes infos owners)
+  | Cons (DClass name ps supers ms at) rest -> match mapGet classes name with
+    | Some _ -> Err (Refusal at ("class " ++ name ++ " is defined twice"))
+    | None -> match header ps (Header n Nil Nil mapEmpty mapEmpty) with
+      | Header end (Cons k ks) (Cons (Rigid id first) ts) locals fixed -> match parents state classes name at k supers with
+        | Err e -> Err e
+        | Ok s -> let args = Cons (Rigid id first) ts in let kinds = mapPut classes name (Cons k ks) in match methods name first (Header end (Cons k ks) args locals fixed) names kinds ms (Methods s end Nil owners) with
+          | Err e -> Err e
+          | Ok (Methods next final members index) -> collect names rest (ClassTable next final kinds (mapPut infos name (ClassInfo args supers members)) index)
+      | _ -> Err (Refusal at ("class " ++ name ++ " needs a parameter"))
+  | Cons _ rest -> collect names rest (ClassTable state n classes infos owners)
+
+loadClasses : DataTable -> List Decl -> Result Refusal ClassTable
+loadClasses (DataTable state n names _ _) ds = collect names ds (ClassTable state n mapEmpty mapEmpty mapEmpty)

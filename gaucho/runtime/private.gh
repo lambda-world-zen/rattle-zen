@@ -1,0 +1,74 @@
+-- Private type declarations for the trusted scheduler compilation unit.
+-- Each operation is replaced with its native body by arm64.scheduler.
+-- A missed binding must never fabricate a successful result.
+data Atom = AtomicCell
+data Slot a = SlotCell a
+data Lock = LockCell
+data Thread = ThreadCell
+data Parker = ParkerCell
+
+unbound : Unit -> a
+unbound u = unbound u
+
+atomNew : Nat ->{Trusted} Atom
+atomNew x = unbound ()
+
+atomLoad : Atom ->{Trusted} Nat
+atomLoad x = unbound ()
+
+atomStore : Atom -> Nat ->{Trusted} Unit
+atomStore x y = unbound ()
+
+atomCas : Atom -> Nat -> Nat ->{Trusted} Bool
+atomCas x y z = unbound ()
+
+atomAdd : Atom -> Nat ->{Trusted} Nat
+atomAdd x y = unbound ()
+
+atomSub : Atom -> Nat ->{Trusted} Nat
+atomSub x y = unbound ()
+
+slotNew : a ->{Trusted} Slot a
+slotNew x = unbound ()
+
+slotGet : Slot a ->{Trusted} a
+slotGet x = unbound ()
+
+slotSet : Slot a -> a ->{Trusted} Unit
+slotSet x y = unbound ()
+
+slotSwap : Slot a -> a ->{Trusted} a
+slotSwap x y = unbound ()
+
+lockNew : Unit ->{Trusted} Lock
+lockNew x = unbound ()
+
+lockTry : Lock ->{Trusted} Bool
+lockTry x = unbound ()
+
+lockTake : Lock ->{Trusted} Unit
+lockTake x = unbound ()
+
+lockGive : Lock ->{Trusted} Unit
+lockGive x = unbound ()
+
+threadStart : (Unit ->{Trusted} Unit) ->{Trusted} Thread
+threadStart x = unbound ()
+
+threadWait : Thread ->{Trusted} Unit
+threadWait x = unbound ()
+
+threadYield : Unit ->{Trusted} Unit
+threadYield x = unbound ()
+
+parkerNew : Unit ->{Trusted} Parker
+parkerNew x = unbound ()
+
+parkerWait : Parker -> Nat ->{Trusted} Bool
+parkerWait x y = unbound ()
+
+parkerWake : Parker ->{Trusted} Unit
+parkerWake x = unbound ()
+
+clockNs : Unit ->{Trusted} Nat
+clockNs x = unbound ()

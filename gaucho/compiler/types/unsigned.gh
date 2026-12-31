@@ -1,0 +1,24 @@
+export (Provisional(..), provisional)
+import syntax.tree (List(..), Pat(..), Def(..))
+import types.unify (Solution(..), Fresh(..), TypeTerm(..), newMeta, functionType)
+import types.schemes (Poly(..))
+
+data Provisional = Provisional Solution Poly
+
+-- The seed allocates the result first and wraps each new arrow around it.
+parameters : Solution -> List Pat -> TypeTerm -> Bool -> Provisional
+parameters state params result console = match params with
+  | Nil -> Provisional state (Poly Nil Nil result console)
+  | Cons _ rest -> match newMeta state with
+    | Fresh s a -> match newMeta s with
+      | Fresh next row -> parameters next rest (functionType a result row) console
+
+provisional : Solution -> Def -> Bool -> Provisional
+provisional state (Def name params _ _) console = match newMeta state with
+  | Fresh s result -> match params with
+    | Nil -> if name == "main" then entry s console else parameters s params result console
+    | _ -> parameters s params result console
+
+entry : Solution -> Bool -> Provisional
+entry state console = match newMeta state with
+  | Fresh s row -> Provisional s (Poly Nil Nil (functionType (Con "Unit") (Con "Unit") row) console)

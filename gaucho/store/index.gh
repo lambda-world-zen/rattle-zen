@@ -1,0 +1,103 @@
+-- The definitions a package can use, built again from its locked sources alone. Every data type of every dependency
+-- becomes an object under its identity, and names.tsv lists `ALIAS TYPE ID CONSTRUCTOR...`. Two versions of one
+-- library are two aliases: their types stand side by side, and a type both have is one object.
+--
+-- All of it is worked out before anything is written, so a refused package leaves nothing behind.
+export (Index(..), indexOf, writeIndex, importsOf)
+import std.digest (sha256)
+import store.data (Types, typesOf, typeNames, constructorNames, dataObject)
+import store.objects (putObject, troubled)
+import store.text (joinedWith, halves, Halves(..))
+import syntax.tree (List(..))
+
+-- Rows of names.tsv by alias and type, and objects by identity.
+data Index = Index (Map Text Text) (Map Text Bytes)
+
+after : Result Text a -> (a -> Result Text b) -> Result Text b
+after read next = match read with
+  | Err e -> Err e
+  | Ok x -> next x
+
+-- From each alias's sources, joined.
+indexOf : Map Text Text -> Result Text Index
+indexOf units = unitsFrom units (mapKeys units) 0 (Index mapEmpty mapEmpty)
+
+unitsFrom : Map Text Text -> Array Text -> Nat -> Index -> Result Text Index
+unitsFrom units aliases i out = match arrayAt aliases i with
+  | None -> Ok out
+  | Some alias -> match mapGet units alias with
+    | None -> Ok out
+    | Some source -> match typesOf source with
+      | Err e -> Err (alias ++ ": " ++ e)
+      | Ok types -> after (typesFrom alias types (typeNames types) out) (\next -> unitsFrom units aliases (i + 1) next)
+
+typesFrom : Text -> Types -> List Text -> Index -> Result Text Index
+typesFrom alias types names out = match names with
+  | Nil -> Ok out
+  | Cons name rest -> match out with
+    | Index rows objects -> (
+      let key = alias ++ "\t" ++ name in
+      if mapHas rows key then Err "duplicate type name"
+      else match dataObject types name with
+        | Err e -> Err (alias ++ "." ++ name ++ ": " ++ e)
+        | Ok bytes -> (
+          let id = sha256 bytes in
+          typesFrom alias types rest (Index (mapPut rows key (joinedWith "\t" (Cons id (constructorNames types name)))) (mapPut objects id bytes))))
+
+mapHas : Map Text a -> Text -> Bool
+mapHas m key = match mapGet m key with
+  | None -> False
+  | Some x -> True
+
+-- Into a new folder of the output. One that already holds anything is refused.
+writeIndex : Files -> Text -> Index ->{Files} Result Text Unit
+writeIndex files folder index = match listFolder files Output folder with
+  | Ok (Entry name kind rest) -> Err (folder ++ " is not empty")
+  | _ -> match index with
+    | Index rows objects -> match putAll files (folder ++ "/objects") objects (mapKeys objects) 0 with
+      | Err e -> Err e
+      | Ok u -> match writeFile files (folder ++ "/names.tsv") (table rows (mapKeys rows) 0 "") with
+        | Err e -> Err ("cannot write " ++ folder ++ "/names.tsv")
+        | Ok v -> Ok ()
+
+putAll : Files -> Text -> Map Text Bytes -> Array Text -> Nat ->{Files} Result Text Unit
+putAll files folder objects ids i = match arrayAt ids i with
+  | None -> Ok ()
+  | Some id -> match mapGet objects id with
+    | None -> Ok ()
+    | Some bytes -> match putObject files folder bytes with
+      | Err t -> Err (troubled t)
+      | Ok done -> putAll files folder objects ids (i + 1)
+
+table : Map Text Text -> Array Text -> Nat -> Text -> Text
+table rows keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet rows key with
+    | None -> out
+    | Some row -> table rows keys (i + 1) (out ++ key ++ "\t" ++ row ++ "\n")
+
+-- The imports by hash a program of the package sees, and the names of their constructors: dependency old's type
+-- Account is imported as old_Account.
+importsOf : Index -> Halves
+importsOf index = match index with
+  | Index rows objects -> importsFrom rows (mapKeys rows) 0 (Halves "" "")
+
+importsFrom : Map Text Text -> Array Text -> Nat -> Halves -> Halves
+importsFrom rows keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match out with
+    | Halves imports names -> match mapGet rows key with
+      | None -> out
+      | Some row -> let name = under key in match halves row "\t" with
+        | None -> importsFrom rows keys (i + 1) (Halves (imports ++ "import " ++ name ++ " = #" ++ row ++ "\n") (names ++ "names " ++ name ++ " #" ++ row ++ " \n"))
+        | Some (Halves id ctors) -> importsFrom rows keys (i + 1) (Halves (imports ++ "import " ++ name ++ " = #" ++ id ++ "\n") (names ++ "names " ++ name ++ " #" ++ id ++ " " ++ swapped ctors "\t" " " ++ "\n"))
+
+under : Text -> Text
+under key = match halves key "\t" with
+  | None -> key
+  | Some (Halves alias type) -> swapped alias "-" "_" ++ "_" ++ type
+
+swapped : Text -> Text -> Text -> Text
+swapped t old new = match halves t old with
+  | None -> t
+  | Some (Halves before rest) -> before ++ new ++ swapped rest old new

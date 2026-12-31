@@ -1,0 +1,109 @@
+export (render, showType, rowLabels, unify)
+import syntax.token (At(..), Refusal(..))
+import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve)
+
+rowLabels : TypeTerm -> Set Text
+rowLabels row = match row with
+  | Apply (Con name) tail -> setPut (rowLabels tail) name
+  | _ -> setEmpty
+
+joinLabels : Array Text -> Nat -> Text
+joinLabels names i = match arrayAt names i with
+  | None -> ""
+  | Some name -> (if i == 0 then "" else ", ") ++ name ++ joinLabels names (i + 1)
+
+arrowText : TypeTerm -> Text
+arrowText row =
+  let names = rowLabels row
+  if setLength names == 0 then "->" else "->{" ++ joinLabels (setKeys names) 0 ++ "}"
+
+wrapType : Bool -> Text -> Text
+wrapType top body = if top then body else "(" ++ body ++ ")"
+
+isArrow : TypeTerm -> Bool
+isArrow t = match t with
+  | Apply (Apply (Apply (Con "->") _) _) _ -> True
+  | _ -> False
+
+render : TypeTerm -> Bool -> Text
+render t top = match t with
+  | Meta n -> "?" ++ showNat n
+  | Con name -> name
+  | Rigid _ name -> name
+  | Apply (Apply (Apply (Con "->") row) a) b -> wrapType top (render a (if isArrow a then False else True) ++ " " ++ arrowText row ++ " " ++ render b True)
+  | Apply f a -> wrapType top (render f True ++ " " ++ render a False)
+
+showType : Solution -> TypeTerm -> Text
+showType state t = render (resolve state t) True
+
+metaHead : TypeTerm -> Bool
+metaHead t = match t with
+  | Apply f _ -> metaHead f
+  | Meta _ -> True
+  | _ -> False
+
+mismatch : TypeTerm -> TypeTerm -> Text
+mismatch a b = "expected " ++ render a True ++ ", found " ++ render b True
+
+badApp : TypeTerm -> TypeTerm -> Text
+badApp app other = if metaHead app then "expected a value inside a type constructor (such as Option Nat), found " ++ render other True else mismatch app other
+
+missing : Set Text -> TypeTerm -> Text
+missing names wanted = "this function uses " ++ joinLabels (setKeys names) 0 ++ ", but " ++ render wanted True ++ " does not say so"
+
+-- Replay a failed equation in source order with a private substitution.
+-- Reporting the first difference must leave inference unchanged.
+explainRows : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> Result Text Solution
+explainRows bound a b r s =
+  let left = rowLabels (walk bound r)
+  let right = rowLabels (walk bound s)
+  let more = setMinus right left
+  let less = setMinus left right
+  if setLength more == 0 then (if setLength less == 0 then Ok bound else Err (missing less b)) else Err (missing more a)
+
+explainFun : Solution -> TypeTerm -> TypeTerm -> Result Text Solution
+explainFun bound a b = match a with
+  | Apply (Apply (Apply (Con "->") r) x) y -> match b with
+    | Apply (Apply (Apply (Con "->") s) u) v -> match explain bound x u with
+      | Err e -> Err e
+      | Ok first -> match explain first y v with
+        | Err e -> Err e
+        | Ok second -> explainRows second a b r s
+    | Apply _ _ -> if metaHead b then Err (badApp b a) else Err (mismatch a b)
+    | _ -> Err (mismatch a b)
+  | _ -> Err (mismatch a b)
+
+explain : Solution -> TypeTerm -> TypeTerm -> Result Text Solution
+explain bound left right =
+  let a = walk bound left
+  let b = walk bound right
+  match a with
+    | Meta _ -> match solve bound a b with
+      | Some next -> Ok next
+      | None -> Err ("a type would contain itself: " ++ render a True ++ " and " ++ render b True)
+    | _ -> match b with
+      | Meta _ -> explain bound b a
+      | _ -> if isArrow a then explainFun bound a b else explainOther bound a b
+
+explainOther : Solution -> TypeTerm -> TypeTerm -> Result Text Solution
+explainOther bound a b = match a with
+  | Apply f x -> match b with
+    | Apply g y -> if isArrow b then Err (badApp a b) else explainPair bound f g x y
+    | _ -> Err (badApp a b)
+  | _ -> match b with
+    | Apply _ _ -> if metaHead b then Err (badApp b a) else Err (mismatch a b)
+    | _ -> match solve bound a b with
+      | Some next -> Ok next
+      | None -> Err (mismatch a b)
+
+explainPair : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> Result Text Solution
+explainPair bound f g x y = match explain bound f g with
+  | Err e -> Err e
+  | Ok next -> explain next x y
+
+unify : Solution -> TypeTerm -> TypeTerm -> At -> Text -> Result Refusal Solution
+unify state a b at context = match solve state a b with
+  | Some next -> Ok next
+  | None -> match explain emptySolution (resolve state a) (resolve state b) with
+    | Err message -> Err (Refusal at (context ++ message))
+    | Ok _ -> Err (Refusal at (context ++ mismatch (resolve state a) (resolve state b)))

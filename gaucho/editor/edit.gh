@@ -1,0 +1,181 @@
+-- Open documents and edits to them, as lang/fork/gaucho/src/lsp/edit.rs at 838259b. Positions are the editor's:
+-- lines from 0, columns from 0 counted in UTF-16 units. An edit is never cut to fit a line.
+--
+-- A reply computed for an older text must not be applied. The seed tells two openings of one file apart by the
+-- address of their text; here each opening is given a stamp by the caller, never used twice, and every change needs
+-- a higher version, so stamp and version together name one text.
+export (Position(..), Range(..), EditRefusal(..), Document(..), Change(..), Completion(..), openDocument, documentUri, documentVersion, documentText, sameSnapshot, offset, position, changed, incremental, applied, suggest, workspaceEdit, quote, jsonRange, editWords)
+import syntax.chars (code, piece, startsName, inName, charEnd)
+import syntax.lexer (lineEnd, nextLine)
+import syntax.tree (List(..))
+
+data Position = Position Nat Nat
+
+data Range = Range Position Position
+
+data EditRefusal = WrongDocument | StaleVersion | DifferentSnapshot | InvalidRange | SplitSurrogate | WrongHole
+
+-- Stamp, address, version, text. As a value it is its own snapshot: keep the one a search was started on.
+data Document = Document Nat Text I64 Text
+
+-- One entry of a didChange: the whole text, or a range of the text as the entries before it left it.
+data Change = Whole Text | Part Range Text
+
+-- The document it was made for, the first byte replaced and the one after the last, the new text.
+data Completion = Completion Document Nat Nat Text
+
+openDocument : Nat -> Text -> I64 -> Text -> Document
+openDocument stamp uri version text = Document stamp uri version text
+
+documentUri : Document -> Text
+documentUri (Document stamp uri version text) = uri
+
+documentVersion : Document -> I64
+documentVersion (Document stamp uri version text) = version
+
+documentText : Document -> Text
+documentText (Document stamp uri version text) = text
+
+-- Whether the snapshot is still what the document holds.
+sameSnapshot : Document -> Document -> Result EditRefusal Unit
+sameSnapshot (Document stamp uri version text) (Document stamp2 uri2 version2 text2) = (
+  if uri == uri2 then (if i64Same version version2 then (if stamp == stamp2 then Ok () else Err DifferentSnapshot) else Err StaleVersion)
+  else Err WrongDocument)
+
+offset : Text -> Position -> Result EditRefusal Nat
+offset text (Position line character) = let b = textBytes text in down b (bytesLength b) line character 0
+
+down : Bytes -> Nat -> Nat -> Nat -> Nat -> Result EditRefusal Nat
+down b n line character start = (
+  if line == 0 then across b n character start
+  else let e = lineEnd b n start in (if e < n then down b n (line - 1) character (nextLine b e) else Err InvalidRange))
+
+across : Bytes -> Nat -> Nat -> Nat -> Result EditRefusal Nat
+across b n left i = (
+  if left == 0 then Ok i
+  else if i < n then (
+    let c = code b i in
+    if c == 10 then Err InvalidRange
+    else if c == 13 then Err InvalidRange
+    else if c < 240 then across b n (left - 1) (charEnd b i)
+    else if left == 1 then Err SplitSurrogate
+    else across b n (left - 2) (i + 4))
+  else Err InvalidRange)
+
+-- A byte inside a character or between CR and LF has no position.
+position : Text -> Nat -> Result EditRefusal Position
+position text byte =
+  let b = textBytes text
+  (if bytesLength b < byte then Err InvalidRange
+  else if inside (code b byte) then Err InvalidRange
+  else if (if byte == 0 then False else if code b byte == 10 then code b (byte - 1) == 13 else False) then Err InvalidRange
+  else Ok (climbed b byte 0 0 0))
+
+inside : Nat -> Bool
+inside c = if c < 128 then False else c < 192
+
+climbed : Bytes -> Nat -> Nat -> Nat -> Nat -> Position
+climbed b byte i line character = (
+  if i < byte then (
+    let c = code b i in
+    if (if c == 10 then True else c == 13) then climbed b byte (nextLine b i) (line + 1) 0
+    else climbed b byte (charEnd b i) line (if c < 240 then character + 1 else character + 2))
+  else Position line character)
+
+changed : Document -> I64 -> Text -> Result EditRefusal Document
+changed (Document stamp uri version text) next new = if i64Less version next then Ok (Document stamp uri next new) else Err StaleVersion
+
+-- One didChange notification: every entry or none.
+incremental : Document -> I64 -> List Change -> Result EditRefusal Document
+incremental (Document stamp uri version text) next changes = (
+  if i64Less version next then (match rewritten text changes with
+    | Err why -> Err why
+    | Ok new -> Ok (Document stamp uri next new))
+  else Err StaleVersion)
+
+rewritten : Text -> List Change -> Result EditRefusal Text
+rewritten text changes = match changes with
+  | Nil -> Ok text
+  | Cons (Whole new) rest -> rewritten new rest
+  | Cons (Part (Range from to) new) rest -> match offset text from with
+    | Err why -> Err why
+    | Ok start -> match offset text to with
+      | Err why -> Err why
+      | Ok end -> if end < start then Err InvalidRange else rewritten (replaced text start end new) rest
+
+replaced : Text -> Nat -> Nat -> Text -> Text
+replaced text start end new = let b = textBytes text in piece b 0 start ++ new ++ piece b end (bytesLength b)
+
+-- The text put in the hole's place, at a higher version.
+applied : Document -> Completion -> I64 -> Result EditRefusal Document
+applied document (Completion snapshot start end new) next = match sameSnapshot document snapshot with
+  | Err why -> Err why
+  | Ok u -> changed document next (replaced (documentText document) start end new)
+
+-- A replacement for a hole, refused unless that very hole stands at the range.
+suggest : Document -> Range -> Text -> Text -> Result EditRefusal Completion
+suggest snapshot (Range (Position line from) (Position line2 to)) hole new = (
+  if (if line == line2 then from < to else False) then (match offset (documentText snapshot) (Position line from) with
+    | Err why -> Err why
+    | Ok start -> match offset (documentText snapshot) (Position line to) with
+      | Err why -> Err why
+      | Ok end -> if isHole (textBytes (documentText snapshot)) start end hole then Ok (Completion snapshot start end new) else Err WrongHole)
+  else Err InvalidRange)
+
+isHole : Bytes -> Nat -> Nat -> Text -> Bool
+isHole b start end hole =
+  let h = textBytes hole
+  (if code h 0 == 63 then (
+    if piece b start end == hole then (
+      if (if bytesLength h == 1 then True else startsName (code h 1)) then (if named h 1 then (if inName (code b end) then False else True) else False)
+      else False)
+    else False)
+  else False)
+
+named : Bytes -> Nat -> Bool
+named h i = if i < bytesLength h then (if inName (code h i) then named h (i + 1) else False) else True
+
+-- The edit as an LSP WorkspaceEdit naming the version it is for, so the editor refuses it on any other. The
+-- document stays as it is until the editor says it changed.
+workspaceEdit : Document -> Completion -> Result EditRefusal Text
+workspaceEdit document (Completion snapshot start end new) = match sameSnapshot document snapshot with
+  | Err why -> Err why
+  | Ok u -> match position (documentText document) start with
+    | Err why -> Err why
+    | Ok from -> match position (documentText document) end with
+      | Err why -> Err why
+      | Ok to -> Ok ("{\"documentChanges\":[{\"textDocument\":{\"uri\":" ++ quote (documentUri document) ++ ",\"version\":" ++ i64ShowFixed (documentVersion document) ++ "},\"edits\":[{\"range\":" ++ jsonRange (Range from to) ++ ",\"newText\":" ++ quote new ++ "}]}]}")
+
+jsonRange : Range -> Text
+jsonRange (Range from to) = "{\"start\":" ++ jsonPoint from ++ ",\"end\":" ++ jsonPoint to ++ "}"
+
+jsonPoint : Position -> Text
+jsonPoint (Position line character) = "{\"line\":" ++ showNat line ++ ",\"character\":" ++ showNat character ++ "}"
+
+-- A JSON text.
+quote : Text -> Text
+quote t = let b = textBytes t in quoted b (bytesLength b) 0 0 "\""
+
+quoted : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+quoted b n from i out = (
+  if i < n then (
+    let c = code b i in
+    if (if c == 34 then True else c == 92) then quoted b n i (i + 1) (out ++ piece b from i ++ "\\")
+    else if c < 32 then quoted b n (i + 1) (i + 1) (out ++ piece b from i ++ control c)
+    else quoted b n from (i + 1) out)
+  else out ++ piece b from n ++ "\"")
+
+control : Nat -> Text
+control c = if c < 16 then "\\u000" ++ hexDigit c else "\\u001" ++ hexDigit (c - 16)
+
+hexDigit : Nat -> Text
+hexDigit d = piece (textBytes "0123456789abcdef") d (d + 1)
+
+editWords : EditRefusal -> Text
+editWords why = match why with
+  | WrongDocument -> "WrongDocument"
+  | StaleVersion -> "StaleVersion"
+  | DifferentSnapshot -> "DifferentSnapshot"
+  | InvalidRange -> "InvalidRange"
+  | SplitSurrogate -> "SplitSurrogate"
+  | WrongHole -> "WrongHole"

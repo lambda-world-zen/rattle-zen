@@ -1,0 +1,26 @@
+export (Index(..), Entry(..), patternIndex)
+import syntax.tree (List(..), reversed, Decl(..))
+import types.families (Family(..), Variant(..), families)
+import types.matrix (Ctor(..), Sigs(..))
+
+data Entry = Entry Nat Text Nat
+data Index = Index Sigs (Map Nat Text) (Map Text Entry)
+data Building = Building Nat (List Ctor) (Map Nat Text) (Map Text Entry)
+data Added = Added (List Nat) Building
+
+-- Duplicate names still consume a slot, but the first declaration wins lookup.
+add : Nat -> Text -> List Variant -> List Nat -> Building -> Added
+add ty name Nil ids b = Added (reversed ids) b
+add ty name (Cons (Variant c width) rest) ids (Building i cs names entries) =
+  let next = match mapGet entries c with
+    | Some _ -> entries
+    | None -> mapPut entries c (Entry i name width)
+  add ty name rest (Cons i ids) (Building (i + 1) (Cons (Ctor ty width) cs) (mapPut names i c) next)
+
+build : List Family -> Nat -> List (List Nat) -> Building -> Index
+build Nil _ types (Building _ cs names entries) = Index (Sigs (reversed cs) (reversed types)) names entries
+build (Cons (Family name vs) rest) ty types b = match add ty name vs Nil b with
+  | Added ids next -> build rest (ty + 1) (Cons ids types) next
+
+patternIndex : List Decl -> Index
+patternIndex ds = build (families ds) 0 Nil (Building 0 Nil mapEmpty mapEmpty)

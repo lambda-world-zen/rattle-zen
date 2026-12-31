@@ -1,0 +1,89 @@
+export (Dictionary(..), Implementation(..), Instances(..), loadInstances, dictionaryKey, bindParameters)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Decl(..), Def(..))
+import types.datatypes (DataTable(..))
+import types.classes (ClassTable(..), ClassInfo(..), Member(..))
+import types.schemes (InstanceHead(..), instanceHead, Poly(..), substitute)
+import types.kinds (K(..), Kinds(..))
+import types.unify (TypeTerm(..))
+
+data Implementation = Implementation Def Poly
+data Dictionary = Dictionary Nat Text Text (List TypeTerm) (List TypeTerm) (List Implementation) At
+data Instances = Instances Kinds Nat (Map Text Dictionary) (List Dictionary)
+
+dictionaryKey : Text -> Text -> Text
+dictionaryKey name h = name ++ " " ++ h
+
+bindParameters : List TypeTerm -> List TypeTerm -> Map Nat TypeTerm -> Map Nat TypeTerm
+bindParameters ps args bound = match ps with
+  | Cons (Rigid id _) rest -> match args with
+    | Cons t ts -> bindParameters rest ts (mapPut bound id t)
+    | Nil -> bound
+  | _ -> bound
+
+prepend : List TypeTerm -> List TypeTerm -> List TypeTerm
+prepend xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (prepend rest ys)
+
+-- The dictionary supplies the leading class constraint. Keep any other
+-- constraints at the method's original slots relative to one another.
+specialized : List TypeTerm -> Map Nat TypeTerm -> Poly -> Poly
+specialized own bound (Poly vars given t effect) = match given with
+  | Cons _ rest -> Poly (prepend own vars) rest (substitute bound t) effect
+  | Nil -> Poly (prepend own vars) Nil (substitute bound t) effect
+
+findMember : Text -> List Member -> Option Poly
+findMember name ms = match ms with
+  | Nil -> None
+  | Cons (Member m scheme) rest -> if name == m then Some scheme else findMember name rest
+
+complete : Text -> At -> List Member -> Set Text -> List Implementation -> Result Refusal (List Implementation)
+complete key at ms seen out = match ms with
+  | Nil -> Ok (reversed out)
+  | Cons (Member m _) rest -> if setHas seen m then complete key at rest seen out else Err (Refusal at ("instance " ++ key ++ " is missing " ++ m))
+
+implement : Text -> Text -> At -> List TypeTerm -> Map Nat TypeTerm -> List Member -> List Def -> Set Text -> List Implementation -> Result Refusal (List Implementation)
+implement name key loc own bound ms ds seen out = match ds with
+  | Nil -> complete key loc ms seen out
+  | Cons (Def m pats body at) rest -> match findMember m ms with
+    | None -> Err (Refusal at (m ++ " is not a method of " ++ name))
+    | Some scheme -> if setHas seen m then Err (Refusal at (m ++ " is defined twice in this instance")) else implement name key loc own bound ms rest (setPut seen m) (Cons (Implementation (Def m pats body at) (specialized own bound scheme)) out)
+
+-- Validate parents after all heads have been indexed, allowing forward references.
+parents : Map Text Dictionary -> Text -> Text -> At -> List Text -> Result Refusal Unit
+parents index name h at supers = match supers with
+  | Nil -> Ok ()
+  | Cons sup rest -> match mapGet index (dictionaryKey sup h) with
+    | Some _ -> parents index name h at rest
+    | None -> Err (Refusal at ("instance " ++ dictionaryKey name h ++ " needs an instance " ++ dictionaryKey sup h ++ " first"))
+
+validate : Map Text ClassInfo -> Map Text Dictionary -> List Dictionary -> Result Refusal Unit
+validate infos index ds = match ds with
+  | Nil -> Ok ()
+  | Cons (Dictionary _ name h _ _ _ at) rest -> match mapGet infos name with
+    | None -> Err (Refusal at ("unknown class " ++ name))
+    | Some (ClassInfo _ supers _) -> match parents index name h at supers with
+      | Err e -> Err e
+      | Ok _ -> validate infos index rest
+
+collect : Map Text K -> ClassTable -> List Decl -> Nat -> Map Text Dictionary -> List Dictionary -> Result Refusal Instances
+collect names (ClassTable state n classes infos owners) ds slot index out = match ds with
+  | Nil -> let ordered = reversed out in match validate infos index ordered with
+    | Err e -> Err e
+    | Ok _ -> Ok (Instances state n index ordered)
+  | Cons (DInstance name args defs at) rest -> match mapGet classes name with
+    | None -> Err (Refusal at ("unknown class " ++ name))
+    | Some ks -> match instanceHead state names n at name ks args with
+      | Err e -> Err e
+      | Ok (InstanceHead next end h own ts) -> let key = dictionaryKey name h in match mapGet index key with
+        | Some _ -> Err (Refusal at ("instance " ++ key ++ " is defined twice; one instance per class and type keeps every call meaning one thing"))
+        | None -> match mapGet infos name with
+          | None -> Err (Refusal at ("unknown class " ++ name))
+          | Some (ClassInfo ps _ ms) -> match implement name key at own (bindParameters ps ts mapEmpty) ms defs setEmpty Nil with
+            | Err e -> Err e
+            | Ok methods -> let dict = Dictionary slot name h ts own methods at in collect names (ClassTable next end classes infos owners) rest (slot + 1) (mapPut index key dict) (Cons dict out)
+  | Cons _ rest -> collect names (ClassTable state n classes infos owners) rest slot index out
+
+loadInstances : DataTable -> ClassTable -> List Decl -> Result Refusal Instances
+loadInstances (DataTable _ _ names _ _) classes ds = collect names classes ds 0 mapEmpty Nil

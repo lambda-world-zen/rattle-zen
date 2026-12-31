@@ -1,0 +1,396 @@
+-- A Git repository's own objects, read without Git: loose ones, and packs (index version 2, pack version 2 or 3)
+-- with offset and reference deltas. Every object is hashed again before its bytes are used. Alternates, replace
+-- refs, grafts and settings are never read, nor is the work tree.
+export (Repository(..), openRepository, readObject)
+import std.digest (sha1)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, byteOf, noBytes, half)
+import store.bytes (readRange, readAll, sizeOf, hexOf, unhex)
+import store.inflate (Got(..), unzlib, bit, early)
+import store.text (Halves(..), halves)
+import syntax.chars (code, piece, isDigit)
+import syntax.tree (List(..))
+
+-- Where its objects are, the folders there, and its packs.
+data Repository = Repository Text (Set Text) (List Pack)
+
+-- The path without .idx or .pack, how many objects, how long the pack is, and the first mebibyte of its index.
+data Pack = Pack Text Nat Nat Bytes
+
+-- 1 a commit, 2 a tree, 3 a blob, 4 a tag; and its bytes.
+data Thing = Thing Nat Bytes
+
+data Found = Found Pack Nat
+
+long : Bytes -> Nat -> Nat
+long b at = ((code b at * 256 + code b (at + 1)) * 256 + code b (at + 2)) * 256 + code b (at + 3)
+
+slice : Bytes -> Nat -> Nat -> Bytes
+slice b from to = match bytesSlice b from to with
+  | Some s -> s
+  | None -> noBytes
+
+-- `folder` is the repository inside the lent folder; `shown` is its name in refusals.
+openRepository : Files -> Text -> Text ->{Files} Result Text Repository
+openRepository files folder shown = match listFolder files Source (folder ++ "/.git") with
+  | Ok entries -> openAt files (folder ++ "/.git/objects")
+  | Err NotGranted -> Err "no folder was lent to read repositories from"
+  | Err e -> match listFolder files Source (folder ++ "/objects") with
+    | Ok entries -> openAt files (folder ++ "/objects")
+    | Err e -> Err (shown ++ " is not a Git repository")
+
+openAt : Files -> Text ->{Files} Result Text Repository
+openAt files objects = let folders = (match listFolder files Source objects with
+    | Err e -> setEmpty
+    | Ok entries -> namesOf entries setEmpty) in match listFolder files Source (objects ++ "/pack") with
+  | Err e -> Ok (Repository objects folders Nil)
+  | Ok entries -> match packsOf files (objects ++ "/pack/") (setKeys (stems entries setEmpty)) 0 with
+    | Err e -> Err e
+    | Ok packs -> Ok (Repository objects folders packs)
+
+namesOf : Entries -> Set Text -> Set Text
+namesOf entries out = match entries with
+  | NoEntries -> out
+  | Entry name sort rest -> namesOf rest (setPut out name)
+
+-- The names of the indexes without .idx, in order.
+stems : Entries -> Set Text -> Set Text
+stems entries out = match entries with
+  | NoEntries -> out
+  | Entry name sort rest -> let n = textByteLength name in (
+    if n < 4 then stems rest out
+    else if piece (textBytes name) (n - 4) n == ".idx" then stems rest (setPut out (piece (textBytes name) 0 (n - 4)))
+    else stems rest out)
+
+packsOf : Files -> Text -> Array Text -> Nat ->{Files} Result Text (List Pack)
+packsOf files folder names i = match arrayAt names i with
+  | None -> Ok Nil
+  | Some name -> match openPack files folder name with
+    | Err e -> Err e
+    | Ok pack -> match packsOf files folder names (i + 1) with
+      | Err e -> Err e
+      | Ok rest -> Ok (Cons pack rest)
+
+openPack : Files -> Text -> Text ->{Files} Result Text Pack
+openPack files folder name = match readRange files (folder ++ name ++ ".idx") 0 kept with
+  | Err e -> Err e
+  | Ok None -> Err (name ++ ".idx: cannot be read")
+  | Ok (Some table) -> (
+    if bytesLength table < 1032 then Err (name ++ ".idx: not a version 2 pack index")
+    else if hexOf (slice table 0 8) == "ff744f6300000002" then (match indexSize files (folder ++ name ++ ".idx") table with
+      | Err e -> Err e
+      | Ok None -> Err (name ++ ".idx: index is cut short")
+      | Ok (Some size) -> let count = long table 1028 in (
+        if size < 1072 + count * 28 then Err (name ++ ".idx: index is cut short")
+        else openBody files folder name count table))
+    else Err (name ++ ".idx: not a version 2 pack index"))
+
+kept : Nat
+kept = 1048576
+
+indexSize : Files -> Text -> Bytes ->{Files} Result Text (Option Nat)
+indexSize files path start = if bytesLength start < kept then Ok (Some (bytesLength start)) else sizeOf files path
+
+-- A part of an index: from what is held of it, or read.
+indexed : Files -> Text -> Bytes -> Nat -> Nat ->{Files} Result Text (Option Bytes)
+indexed files path start at count = (
+  if bytesLength start < at + count then readRange files (path ++ ".idx") at count
+  else Ok (Some (slice start at (at + count))))
+
+openBody : Files -> Text -> Text -> Nat -> Bytes ->{Files} Result Text Pack
+openBody files folder name count table = match readRange files (folder ++ name ++ ".pack") 0 12 with
+  | Err e -> Err e
+  | Ok None -> Err (name ++ ".pack: cannot be read")
+  | Ok (Some start) -> match sizeOf files (folder ++ name ++ ".pack") with
+    | Err e -> Err e
+    | Ok None -> Err (name ++ ".pack: not a version 2 or 3 pack")
+    | Ok (Some size) -> (
+      if size < 32 then Err (name ++ ".pack: not a version 2 or 3 pack")
+      else if isPack (hexOf (slice start 0 8)) then (
+        if long start 8 == count then Ok (Pack (folder ++ name) count size table)
+        else Err (name ++ ".pack: object count differs from its index"))
+      else Err (name ++ ".pack: not a version 2 or 3 pack"))
+
+isPack : Text -> Bool
+isPack start = match start with
+  | "5041434b00000002" | "5041434b00000003" -> True
+  | _ -> False
+
+-- The object's bytes, once they hash to `id` and it is what was wanted.
+readObject : Files -> Repository -> Text -> Text ->{Files} Result Text Bytes
+readObject files repository id want = match repository with
+  | Repository objects folders packs -> match loose files objects folders id with
+    | Err e -> Err (corrupt id e)
+    | Ok (Some thing) -> judged id want thing
+    | Ok None -> match find files packs (unhex id) with
+      | Err e -> Err e
+      | Ok None -> Err ("missing " ++ want ++ " " ++ id)
+      | Ok (Some (Found pack at)) -> match packed files repository pack at 0 with
+        | Err e -> Err (corrupt id e)
+        | Ok thing -> judged id want thing
+
+corrupt : Text -> Text -> Text
+corrupt id why = "corrupt object " ++ id ++ ": " ++ why
+
+judged : Text -> Text -> Thing -> Result Text Bytes
+judged id want thing = match thing with
+  | Thing sort bytes -> (
+    let name = nameOf sort in
+    let hash = sha1 (bytesConcat (bytesConcat (textBytes (name ++ " " ++ showNat (bytesLength bytes))) (byteOf 0)) bytes) in
+    if hash == id then (if name == want then Ok bytes else Err (id ++ " is a " ++ name ++ ", not a " ++ want))
+    else Err (corrupt id ("its bytes hash to " ++ hash)))
+
+nameOf : Nat -> Text
+nameOf sort = match sort with
+  | 1 -> "commit"
+  | 2 -> "tree"
+  | 3 -> "blob"
+  | 4 -> "tag"
+  | _ -> "unknown"
+
+loose : Files -> Text -> Set Text -> Text ->{Files} Result Text (Option Thing)
+loose files objects folders id = if setHas folders (piece (textBytes id) 0 2) then looseIn files objects id else Ok None
+
+looseIn : Files -> Text -> Text ->{Files} Result Text (Option Thing)
+looseIn files objects id = match readAll files (objects ++ "/" ++ piece (textBytes id) 0 2 ++ "/" ++ piece (textBytes id) 2 40) with
+  | Err e -> Err e
+  | Ok None -> Ok None
+  | Ok (Some raw) -> match unzlib raw 0 with
+    | Err e -> Err e
+    | Ok all -> match framed all (zeroFrom all 0) with
+      | Err e -> Err e
+      | Ok thing -> Ok (Some thing)
+
+zeroFrom : Bytes -> Nat -> Nat
+zeroFrom b i = if i < bytesLength b then (if code b i == 0 then i else zeroFrom b (i + 1)) else i
+
+-- "blob 12", a zero, and twelve bytes.
+framed : Bytes -> Nat -> Result Text Thing
+framed all zero = (
+  if zero == bytesLength all then Err "no header"
+  else match halves (piece all 0 zero) " " with
+    | None -> (if sortOf (piece all 0 zero) == 0 then Err "unknown object type" else Err "bad size")
+    | Some (Halves name size) -> (
+      let sort = sortOf name in
+      if sort == 0 then Err "unknown object type"
+      else match halves size " " with
+        | None -> sized all zero sort (textBytes size)
+        | Some (Halves first more) -> if isNumber (textBytes first) then Err "size differs from header" else Err "bad size"))
+
+sized : Bytes -> Nat -> Nat -> Bytes -> Result Text Thing
+sized all zero sort size = (
+  if isNumber size then (
+    if decimal size 0 0 == bytesLength all - zero - 1 then Ok (Thing sort (slice all (zero + 1) (bytesLength all)))
+    else Err "size differs from header")
+  else Err "bad size")
+
+sortOf : Text -> Nat
+sortOf name = match name with
+  | "commit" -> 1
+  | "tree" -> 2
+  | "blob" -> 3
+  | "tag" -> 4
+  | _ -> 0
+
+-- One to nineteen digits.
+isNumber : Bytes -> Bool
+isNumber b = if bytesLength b == 0 then False else if 19 < bytesLength b then False else allDigits b 0
+
+allDigits : Bytes -> Nat -> Bool
+allDigits b i = if i < bytesLength b then (if isDigit (code b i) then allDigits b (i + 1) else False) else True
+
+decimal : Bytes -> Nat -> Nat -> Nat
+decimal b i n = if i < bytesLength b then decimal b (i + 1) (n * 10 + (code b i - 48)) else n
+
+-- The pack that has the object, and where it stands in it.
+find : Files -> List Pack -> Bytes ->{Files} Result Text (Option Found)
+find files packs id = match packs with
+  | Nil -> Ok None
+  | Cons pack rest -> match findIn files pack id with
+    | Err e -> Err e
+    | Ok (Some at) -> Ok (Some (Found pack at))
+    | Ok None -> find files rest id
+
+findIn : Files -> Pack -> Bytes ->{Files} Result Text (Option Nat)
+findIn files pack id = match pack with
+  | Pack path count size table -> (
+    let first = code id 0 in
+    let low = if first == 0 then 0 else long table (4 + first * 4) in
+    let high = long table (8 + first * 4) in
+    if high < low + 1 then Ok None
+    else if count < high then Err (path ++ ".idx: its first table does not fit")
+    else match indexed files path table (1032 + low * 20) ((high - low) * 20) with
+      | Err e -> Err e
+      | Ok None -> Err (path ++ ".idx: cannot be read")
+      | Ok (Some names) -> match among names id 0 (high - low) with
+        | None -> Ok None
+        | Some i -> placeOf files path table count (low + i))
+
+among : Bytes -> Bytes -> Nat -> Nat -> Option Nat
+among names id low high = (
+  if low < high then (
+    let mid = half (low + high) in
+    match bytesCompare (slice names (mid * 20) (mid * 20 + 20)) id with
+      | Equal -> Some mid
+      | Less -> among names id (mid + 1) high
+      | Greater -> among names id low mid)
+  else None)
+
+-- After the names stand four bytes of checksum each, then the places; one from 2^31 on stands in a last table.
+placeOf : Files -> Text -> Bytes -> Nat -> Nat ->{Files} Result Text (Option Nat)
+placeOf files path table count i = match indexed files path table (1032 + count * 24 + i * 4) 4 with
+  | Err e -> Err e
+  | Ok None -> Err (path ++ ".idx: cannot be read")
+  | Ok (Some b) -> let at = long b 0 in (
+    if at < 2147483648 then Ok (Some at)
+    else match indexed files path table (1032 + count * 28 + (at - 2147483648) * 8) 8 with
+      | Err e -> Err e
+      | Ok None -> Err (path ++ ".idx: cannot be read")
+      | Ok (Some far) -> (
+        if bytesLength far < 8 then Ok None
+        else if long far 0 < 1048576 then Ok (Some (long far 0 * 4294967296 + long far 4))
+        else Ok None))
+
+-- The object at a place in a pack, its deltas applied.
+packed : Files -> Repository -> Pack -> Nat -> Nat ->{Files} Result Text Thing
+packed files repository pack at depth = match pack with
+  | Pack path count size table -> (
+    if 4096 < depth then Err "delta chain too long"
+    else if size < at + 21 then Err "offset outside the pack"
+    else match readRange files (path ++ ".pack") at 4096 with
+      | Err e -> Err e
+      | Ok None -> Err "the pack cannot be read"
+      | Ok (Some b) -> let c = code b 0 in (
+        let sort = highPart c in
+        match lengthOf b 0 (size - 20 - at) 16 (c - (if c < 128 then sort else sort + 8) * 16) with
+          | Err e -> Err e
+          | Ok (Got length next j) -> match sort with
+            | 1 | 2 | 3 | 4 -> (match body files path size at b next length with
+              | Err e -> Err e
+              | Ok bytes -> Ok (Thing sort bytes))
+            | 6 -> (match backFrom b next (size - at) with
+              | Err e -> Err e
+              | Ok (Got back after i) -> (
+                if back == 0 then Err "delta base outside the pack"
+                else if at < back then Err "delta base outside the pack"
+                else match body files path size at b after length with
+                  | Err e -> Err e
+                  | Ok delta -> match packed files repository pack (at - back) (depth + 1) with
+                    | Err e -> Err e
+                    | Ok base -> changed base delta))
+            | 7 -> (
+              if size - at < next + 20 then Err "bad delta base"
+              else match body files path size at b (next + 20) length with
+                | Err e -> Err e
+                | Ok delta -> match named files repository (slice b next (next + 20)) depth with
+                  | Err e -> Err e
+                  | Ok base -> changed base delta)
+            | _ -> Err ("unknown object type " ++ showNat sort ++ " in pack")))
+
+-- Bits 4 to 6.
+highPart : Nat -> Nat
+highPart c = sixteens (if c < 128 then c else c - 128) 0
+
+sixteens : Nat -> Nat -> Nat
+sixteens c n = if c < 16 then n else sixteens (c - 16) (n + 1)
+
+-- A length goes on, seven bits at a time, while a byte is 128 or more.
+lengthOf : Bytes -> Nat -> Nat -> Nat -> Nat -> Result Text Got
+lengthOf b i end weight sum = (
+  if code b i < 128 then Ok (Got sum (i + 1) 0)
+  else if i + 1 < end then (
+    if 72057594037927936 < weight then Err "bad object header in pack"
+    else let c = code b (i + 1) in lengthOf b (i + 1) end (weight * 128) (sum + (if c < 128 then c else c - 128) * weight))
+  else Err "bad object header in pack")
+
+-- How far back an offset delta's base stands.
+backFrom : Bytes -> Nat -> Nat -> Result Text Got
+backFrom b i end = (
+  if i < end then let c = code b i in (if c < 128 then Ok (Got c (i + 1) 0) else backMore b (i + 1) end (c - 128))
+  else Err "bad delta offset")
+
+backMore : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+backMore b i end back = (
+  if i < end then (
+    if 72057594037927935 < back then Err "bad delta offset"
+    else let c = code b i in (
+      if c < 128 then Ok (Got ((back + 1) * 128 + c) (i + 1) 0)
+      else backMore b (i + 1) end ((back + 1) * 128 + (c - 128))))
+  else Err "bad delta offset")
+
+-- The base a reference delta names, in any pack or loose.
+named : Files -> Repository -> Bytes -> Nat ->{Files} Result Text Thing
+named files repository id depth = match repository with
+  | Repository objects folders packs -> match find files packs id with
+    | Err e -> Err e
+    | Ok (Some (Found pack at)) -> packed files repository pack at (depth + 1)
+    | Ok None -> match loose files objects folders (hexOf id) with
+      | Err e -> Err e
+      | Ok (Some thing) -> Ok thing
+      | Ok None -> Err ("delta base " ++ hexOf id ++ " is missing")
+
+-- The compressed bytes `from` bytes into an object whose start is held. How many there are is not written, so what is
+-- held is tried first, and more is read if it ends early.
+body : Files -> Text -> Nat -> Nat -> Bytes -> Nat -> Nat ->{Files} Result Text Bytes
+body files path size at held from length = match unzlib held from with
+  | Ok bytes -> if bytesLength bytes == length then Ok bytes else Err "packed size differs"
+  | Err why -> (
+    if endsEarly why then bodyIn files path size (at + from) length (8192 + half (half (if 268435456 < length then 268435456 else length)))
+    else Err why)
+
+bodyIn : Files -> Text -> Nat -> Nat -> Nat -> Nat ->{Files} Result Text Bytes
+bodyIn files path size at length some = match readRange files (path ++ ".pack") at (if size < at + some then size - at else some) with
+  | Err e -> Err e
+  | Ok None -> Err "the pack cannot be read"
+  | Ok (Some b) -> match unzlib b 0 with
+    | Ok bytes -> if bytesLength bytes == length then Ok bytes else Err "packed size differs"
+    | Err why -> if endsEarly why then (if at + some < size then bodyIn files path size at length (some * 4) else Err why) else Err why
+
+endsEarly : Text -> Bool
+endsEarly why = if why == early then True else why == "zlib checksum missing"
+
+-- A delta: the length of its base and of its result, then copies from the base and bytes of its own.
+changed : Thing -> Bytes -> Result Text Thing
+changed thing delta = match thing with
+  | Thing sort base -> match varied delta 0 1 0 with
+    | Err e -> Err e
+    | Ok (Got from at j) -> match varied delta at 1 0 with
+      | Err e -> Err e
+      | Ok (Got to next i) -> (
+        if from == bytesLength base then (match steps base delta next emptyBuffer with
+          | Err e -> Err e
+          | Ok out -> if bytesLength out == to then Ok (Thing sort out) else Err "delta result has the wrong size")
+        else Err "delta base has the wrong size")
+
+varied : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+varied d at weight sum = (
+  if at < bytesLength d then (
+    if 72057594037927936 < weight then Err "bad delta header"
+    else let c = code d at in (
+      if c < 128 then Ok (Got (sum + c * weight) (at + 1) 0)
+      else varied d (at + 1) (weight * 128) (sum + (c - 128) * weight)))
+  else Err "bad delta header")
+
+steps : Bytes -> Bytes -> Nat -> Buffer -> Result Text Bytes
+steps base d at out = (
+  if at < bytesLength d then let c = code d at in (
+    if c == 0 then Err "reserved delta command"
+    else if c < 128 then (match bytesSlice d (at + 1) (at + 1 + c) with
+      | None -> Err "delta ends early"
+      | Some own -> steps base d (at + 1 + c) (grown out own))
+    else match flagged d at 0 4 (at + 1) 1 0 with
+      | Err e -> Err e
+      | Ok (Got from next j) -> match flagged d at 4 7 next 1 0 with
+        | Err e -> Err e
+        | Ok (Got count after i) -> match bytesSlice base from (from + (if count == 0 then 65536 else count)) with
+          | None -> Err "delta copies past its base"
+          | Some copy -> steps base d after (grown out copy))
+  else Ok (whole out))
+
+-- A number of which only the bytes flagged in the command at `command` are written.
+flagged : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Result Text Got
+flagged d command k end at weight sum = (
+  if k == end then Ok (Got sum at 0)
+  else if bit d command k == 1 then (
+    if at < bytesLength d then flagged d command (k + 1) end (at + 1) (weight * 256) (sum + code d at * weight)
+    else Err "delta ends early")
+  else flagged d command (k + 1) end at (weight * 256) sum)

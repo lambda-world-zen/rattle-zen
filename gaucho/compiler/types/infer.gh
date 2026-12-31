@@ -1,0 +1,240 @@
+export (Context(..), Scope(..), emptyScope, bindLocal, infer)
+import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..))
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType)
+import types.diagnostics (unify)
+import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
+import types.names (Reference(..), lookupGlobal)
+import types.globals (Globals(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.schemes (Poly(..))
+import types.grants (Builtin(..))
+import types.constructors (Constructor(..), Applied(..), findConstructor, applyConstructor, constructorType)
+import types.locals (closedLambda)
+import types.abilities (Call(..))
+import types.applications (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
+
+data Context = Context DataTable Globals Bool Bool (Map Text Poly)
+data Scope = Scope (Map Text TypeTerm) (Map Text Expr) (Set Text)
+
+emptyScope : Scope
+emptyScope = Scope mapEmpty mapEmpty setEmpty
+
+bindLocal : Scope -> Text -> TypeTerm -> Scope
+bindLocal (Scope mono copies names) key t = Scope (mapPut mono key t) (mapCut copies key) (setPut names key)
+
+stateOf : Work -> Solution
+stateOf (Work state _ _) = state
+
+variable : Context -> Work -> At -> Text -> Result Refusal Inferred
+variable (Context table globals host console library) (Work s n (Pending calls loans kept wants tests specs)) at name =
+  let work = Work s n (Pending calls loans kept wants tests specs)
+  match lookupGlobal globals s host console at name (mapGet library name) with
+    | Err e -> Err e
+    | Ok Unbound -> Err (Refusal at ("unknown name " ++ name))
+    | Ok (DefinitionUse u) -> Ok (recordUse work at (EVar name) True u)
+    | Ok (MethodUse u) -> Ok (recordUse work at (EVar name) False u)
+    | Ok (PrimitiveUse (Builtin next t None)) -> Ok (finish (changeSolution work next) at t (EVar name))
+    | Ok (PrimitiveUse (Builtin next t (Some loan))) -> Ok (finish (Work next n (Pending calls (Cons loan loans) kept wants tests specs)) at t (EVar name))
+
+infer : Context -> Scope -> TypeTerm -> Work -> Expr -> Result Refusal Inferred
+infer ctx scope row work (Expr at form) = match form with
+  | ENat x -> Ok (finish work at (Con "Nat") (ENat x))
+  | EText x -> Ok (finish work at (Con "Text") (EText x))
+  | EBool x -> Ok (finish work at (Con "Bool") (EBool x))
+  | EUnit -> Ok (finish work at (Con "Unit") EUnit)
+  | ECon name -> match ctx with
+    | Context table _ _ _ _ -> match constructorType table (stateOf work) at name with
+      | Err e -> Err e
+      | Ok u -> Ok (recordUse work at (ECon name) False u)
+  | EVar name -> match scope with
+    | Scope mono copies names -> match mapGet mono name with
+      | Some t -> Ok (finish work at t (EVar name))
+      | None -> match mapGet copies name with
+        | Some value -> infer ctx emptyScope row work value
+        | None -> if marked ctx name then sighted ctx scope row work at name else variable ctx work at name
+  | ELam name body -> match newMeta (stateOf work) with
+    | Fresh first arg -> match newMeta first with
+      | Fresh next inner -> match infer ctx (bindLocal scope name arg) inner (changeSolution work next) body with
+        | Err e -> Err e
+        | Ok (Inferred done b) -> Ok (finish done at (functionType arg (typeOf b) inner) (ELam name b))
+  | ELet name value body -> match infer ctx scope row work value with
+    | Err e -> Err e
+    | Ok (Inferred next v) -> letBody ctx scope row next at name value v body
+  | ESeq a b -> match expect ctx scope row work a (Con "Unit") "a step before the last one: " with
+    | Err e -> Err e
+    | Ok (Inferred next first) -> match infer ctx scope row next b with
+      | Err e -> Err e
+      | Ok (Inferred done last) -> Ok (finish done at (typeOf last) (ESeq first last))
+  | EIf cond yes no -> match expect ctx scope row work cond (Con "Bool") "condition: " with
+    | Err e -> Err e
+    | Ok (Inferred next c) -> match infer ctx scope row next yes with
+      | Err e -> Err e
+      | Ok (Inferred middle y) -> match expect ctx scope row middle no (typeOf y) "both branches have one type: " with
+        | Err e -> Err e
+        | Ok (Inferred done z) -> Ok (finish done at (typeOf y) (EIf c y z))
+  | EOp op a b -> match infer ctx scope row work a with
+    | Err e -> Err e
+    | Ok (Inferred next x) -> match infer ctx scope row next b with
+      | Err e -> Err e
+      | Ok (Inferred done y) -> operation done at op x y
+  | EApp h args -> if isPrint scope h then printing ctx scope row work at h args else application ctx scope row work at h args
+  | EMatch scrut arms -> match infer ctx scope row work scrut with
+    | Err e -> Err e
+    | Ok (Inferred next x) -> match newMeta (stateOf next) with
+      | Fresh s result -> inferArms ctx scope row (changeSolution next s) at x result (Coverage False "" setEmpty) arms Nil
+  | _ -> Err (Refusal at "expected a normalized expression")
+
+expect : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm -> Text -> Result Refusal Inferred
+expect ctx scope row work expr t reason = match infer ctx scope row work expr with
+  | Err e -> Err e
+  | Ok (Inferred next x) -> match unify (stateOf next) t (typeOf x) (placeOf x) reason with
+    | Err e -> Err e
+    | Ok s -> Ok (Inferred (changeSolution next s) x)
+
+letBody : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Expr -> Typed -> Expr -> Result Refusal Inferred
+letBody ctx (Scope mono copies names) row work at name value v body =
+  let scope = Scope mono copies names
+  let inner = Scope (mapCut mono name) (mapPut copies name value) (setPut names name)
+  if closedLambda names name value then infer ctx inner row work body else match infer ctx (bindLocal scope name (typeOf v)) row work body with
+    | Err e -> Err e
+    | Ok (Inferred done b) -> Ok (finish done at (typeOf b) (ELet name v b))
+
+addTest : Work -> Typed -> Option Text -> Work
+addTest (Work s n (Pending calls loans kept wants tests specs)) (Typed _ at t _) reason = match reason with
+  | None -> Work s n (Pending calls loans kept wants tests specs)
+  | Some msg -> Work s n (Pending calls loans kept wants (Cons (Test at t msg) tests) specs)
+
+operation : Work -> At -> Text -> Typed -> Typed -> Result Refusal Inferred
+operation work at op x y = match operatorType (stateOf work) op (typeOf x) (placeOf x) (typeOf y) (placeOf y) with
+  | Err e -> Err e
+  | Ok (Operation s t reason) -> Ok (finish (addTest (changeSolution work s) x reason) at t (EOp op x y))
+
+addCall : Work -> Solution -> Call -> Work
+addCall (Work _ n (Pending calls loans kept wants tests specs)) s call = Work s n (Pending (Cons call calls) loans kept wants tests specs)
+
+isPrint : Scope -> Expr -> Bool
+isPrint (Scope _ _ names) (Expr _ (EVar "print")) = if setHas names "print" then False else True
+isPrint _ _ = False
+
+printing : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr -> Result Refusal Inferred
+printing ctx scope row work at h args = match ctx with
+  | Context _ _ _ console _ -> match args with
+    | Cons arg Nil -> match checkPrint console 1 at with
+      | Err e -> Err e
+      | Ok _ -> match infer ctx scope row work arg with
+        | Err e -> Err e
+        | Ok (Inferred next x) -> printed next row at h x
+    | _ -> match checkPrint console 0 at with
+      | Err e -> Err e
+      | Ok _ -> Err (Refusal at "print takes one value")
+
+printed : Work -> TypeTerm -> At -> Expr -> Typed -> Result Refusal Inferred
+printed work row at (Expr loc _) x = match printType (stateOf work) row (typeOf x) at with
+  | Application s t call -> match finish (addCall work s call) loc t (EVar "print") with
+    | Inferred next h -> Ok (finish (addTest next x (Some "print shows")) at (Con "Unit") (EApp h (Cons x Nil)))
+
+application : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr -> Result Refusal Inferred
+application ctx scope row work at h args = match infer ctx scope row work h with
+  | Err e -> Err e
+  | Ok (Inferred next head) -> arguments ctx scope row next at head (typeOf head) args Nil
+
+arguments : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> List Expr -> List Typed -> Result Refusal Inferred
+arguments ctx scope row work at head t args acc = match args with
+  | Nil -> Ok (finish work at t (EApp head (reversed acc)))
+  | Cons a rest -> match infer ctx scope row work a with
+    | Err e -> Err e
+    | Ok (Inferred next x) -> match applyArgument (stateOf next) row t (typeOf x) (placeOf x) with
+      | Err e -> Err e
+      | Ok (Application s result call) -> arguments ctx scope row (addCall next s call) at head result rest (Cons x acc)
+
+-- Matrix normalization has already removed guards and nested patterns.
+data Coverage = Coverage Bool Text (Set Text)
+data Branch = Branch Scope Solution Coverage
+
+fieldCount : List a -> Nat
+fieldCount Nil = 0
+fieldCount (Cons _ rest) = 1 + fieldCount rest
+
+fieldScope : Scope -> List Pat -> List TypeTerm -> Result Refusal Scope
+fieldScope scope (Cons (Pat at pat) rest) (Cons t ts) = match pat with
+  | PWild | PVar "_" -> fieldScope scope rest ts
+  | PVar name -> fieldScope (bindLocal scope name t) rest ts
+  | _ -> Err (Refusal at "expected a flat field")
+fieldScope scope _ _ = Ok scope
+
+patternScope : DataTable -> Scope -> Solution -> TypeTerm -> Coverage -> Pat -> Result Refusal Branch
+patternScope table scope s t (Coverage total owner seen) (Pat at pat) =
+  let dead = Refusal at "this arm can never be reached"
+  let all = Coverage True owner seen
+  match pat with
+    | PWild | PVar "_" -> if total then Err dead else Ok (Branch scope s all)
+    | PVar name -> if total then Err dead else Ok (Branch (bindLocal scope name t) s all)
+    | PCon name fields -> match findConstructor table name with
+      | None -> Err (Refusal at ("unknown constructor " ++ name))
+      | Some (Constructor family params types) -> if total then Err dead else if setHas seen name then Err dead else if fieldCount fields == fieldCount types then checkFields scope s t seen name fields at family params types else Err (Refusal at (name ++ " has " ++ showNat (fieldCount types) ++ " field(s), the pattern names " ++ showNat (fieldCount fields)))
+    | _ -> Err (Refusal at "expected a flat pattern")
+
+omitted : Set Text -> List Variant -> Text -> Text
+omitted seen Nil acc = acc
+omitted seen (Cons (Variant name _) rest) acc = if setHas seen name then omitted seen rest acc else omitted seen rest (if acc == "" then name else acc ++ ", " ++ name)
+
+missingCases : DataTable -> Coverage -> Text
+missingCases (DataTable _ _ _ families _) (Coverage total owner seen) = if total then "" else match mapGet families owner with
+  | None -> ""
+  | Some (Family _ variants) -> omitted seen variants ""
+
+inferArms : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> Coverage -> List (Arm Expr) -> List (Arm Typed) -> Result Refusal Inferred
+inferArms ctx scope row work at x result covered arms acc = match ctx with
+  | Context table _ _ _ _ -> match arms with
+    | Nil -> let missing = missingCases table covered in if missing == "" then Ok (finish work at result (EMatch x (reversed acc))) else Err (Refusal at ("this match does not cover " ++ missing ++ ": every case is handled, there is no default value"))
+    | Cons (Arm pat None body) rest -> match patternScope table scope (stateOf work) (typeOf x) covered pat with
+      | Err e -> Err e
+      | Ok (Branch inner s more) -> match expect ctx inner row (changeSolution work s) body result "every arm has one type: " with
+        | Err e -> Err e
+        | Ok (Inferred next b) -> inferArms ctx scope row next at x result more rest (Cons (Arm pat None b) acc)
+    | _ -> Err (Refusal at "expected an unguarded arm")
+
+checkFields : Scope -> Solution -> TypeTerm -> Set Text -> Text -> List Pat -> At -> Text -> List TypeTerm -> List TypeTerm -> Result Refusal Branch
+checkFields scope s t seen name fields at family params types = match applyConstructor s (Constructor family params types) with
+  | Applied next whole args _ -> match unify next whole t at "pattern: " with
+    | Err e -> Err e
+    | Ok done -> match fieldScope scope fields args with
+      | Err e -> Err e
+      | Ok inner -> Ok (Branch inner done (Coverage False family (setPut seen name)))
+
+-- ---------------------------------------------------------------- typed holes
+-- A hole, renamed by the hole reporter to a name it marked in the library table, is a fresh unknown. Its node keeps
+-- the locals in scope beside it, each a node of its own name and type, so the report reads them after checking.
+marked : Context -> Text -> Bool
+marked (Context _ _ _ _ library) name = match mapGet library name with
+  | Some (Poly Nil Nil (Con "{hole}") False) -> True
+  | _ -> False
+
+sighted : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Result Refusal Inferred
+sighted ctx (Scope mono copies names) row work at name = match newMeta (stateOf work) with
+  | Fresh next t -> match monoLocals (changeSolution work next) at mono (mapKeys mono) 0 Nil with
+    | Locals w0 ls0 -> match copyLocals ctx row w0 at copies (mapKeys copies) 0 ls0 with
+      | Err e -> Err e
+      | Ok (Locals w1 ls) -> match finish w1 at t (EVar name) with
+        | Inferred w2 h -> Ok (finish w2 at t (EApp h (reversed ls)))
+
+data Locals = Locals Work (List Typed)
+
+monoLocals : Work -> At -> Map Text TypeTerm -> Array Text -> Nat -> List Typed -> Locals
+monoLocals work at mono keys i acc = match arrayAt keys i with
+  | None -> Locals work acc
+  | Some k -> match mapGet mono k with
+    | None -> monoLocals work at mono keys (i + 1) acc
+    | Some t -> match finish work at t (EVar k) with
+      | Inferred next x -> monoLocals next at mono keys (i + 1) (Cons x acc)
+
+copyLocals : Context -> TypeTerm -> Work -> At -> Map Text Expr -> Array Text -> Nat -> List Typed -> Result Refusal Locals
+copyLocals ctx row work at copies keys i acc = match arrayAt keys i with
+  | None -> Ok (Locals work acc)
+  | Some k -> match mapGet copies k with
+    | None -> copyLocals ctx row work at copies keys (i + 1) acc
+    | Some value -> match infer ctx emptyScope row work value with
+      | Err e -> Err e
+      | Ok (Inferred next v) -> match finish next at (typeOf v) (EVar k) with
+        | Inferred last x -> copyLocals ctx row last at copies keys (i + 1) (Cons x acc)

@@ -1,0 +1,122 @@
+-- What a receiver's own compiler makes of a remote program, as a native program lent two folders. The source folder
+-- holds `entry` (its name), `program` (the call's sources, joined) and library/. It prints
+--   verified, then the entry's identity, its parameters' types with a space between, and its result's type; or
+--   refused, then why.
+-- The type is read from the entry's own signature, never from the caller. Only a pure entry of one or two Nat or
+-- Text with a Nat or Text result is taken, and sources that import files are not: nothing but the library is here.
+import syntax.token (Refusal(..))
+import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty(..), TyForm(..))
+import syntax.spans (SourceFile(..))
+import syntax.load (Load(..), load)
+import syntax.program (parseFiles)
+import core.stage (Failure(..), libraryOf, compile)
+import core.report (report)
+import store.identity (Identity(..), identify, identifyOne)
+import remote.wrap (standIn)
+
+data Shape = Shape (List Text) Text
+
+read : Files -> Text ->{Files} Result Text Text
+read files name = match readFile files Source name 60000000 with
+  | Err e -> Err ("this receiver cannot read its file " ++ name)
+  | Ok t -> Ok t
+
+library : Files -> List Text -> List SourceFile ->{Files} Result Text (List SourceFile)
+library files names out = match names with
+  | Nil -> Ok (reversed out)
+  | Cons name rest -> let path = "library/" ++ name ++ ".gh" in match read files path with
+    | Err why -> Err why
+    | Ok text -> library files rest (Cons (SourceFile path text True) out)
+
+append : List SourceFile -> List SourceFile -> List SourceFile
+append xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (append rest ys)
+
+-- The files a program of this one text is checked with.
+files : List SourceFile -> Text -> Result Text (List SourceFile)
+files offered text = match load "program.gh" text 0 with
+  | Need path pending -> Err "a remote program cannot import files"
+  | Stopped (Refusal at message) read -> Err message
+  | Loaded own -> Ok (append (libraryOf offered text own) own)
+
+plain : Ty -> Result Text Text
+plain t = match t with
+  | Ty at (TCon "Nat") -> Ok "Nat"
+  | Ty at (TCon "Text") -> Ok "Text"
+  | _ -> Err "only Nat and Text parameters and results are callable remotely yet"
+
+shaped : Text -> Ty -> List Text -> Result Text Shape
+shaped entry t params = match t with
+  | Ty at (TFun a b uses) -> (match uses with
+    | Some labels -> Err (entry ++ " uses abilities; a remote entry must be pure")
+    | None -> match plain a with
+      | Err why -> Err why
+      | Ok p -> shaped entry b (Cons p params))
+  | _ -> match plain t with
+    | Err why -> Err why
+    | Ok output -> match params with
+      | Cons a Nil -> Ok (Shape (reversed params) output)
+      | Cons a (Cons b Nil) -> Ok (Shape (reversed params) output)
+      | _ -> Err (entry ++ " must take one or two parameters")
+
+shapeOf : Text -> List Decl -> Result Text Shape
+shapeOf entry ds = match ds with
+  | Nil -> Err ("no signature for " ++ entry)
+  | Cons (DSig name (Scheme given t) at) rest -> (if name == entry then (match given with
+      | Nil -> shaped entry t Nil
+      | _ -> Err (entry ++ " needs class evidence; a remote entry must be monomorphic")) else shapeOf entry rest)
+  | Cons other rest -> shapeOf entry rest
+
+why : List SourceFile -> Failure -> Text
+why all f = match f with
+  | Mistake r -> report all r
+  | Unlinked message -> message
+
+words : List Text -> Text
+words ts = match ts with
+  | Nil -> ""
+  | Cons t Nil -> t
+  | Cons t rest -> t ++ " " ++ words rest
+
+-- The files' numbers: the library's alone, or all, every one of which may leave out signatures.
+numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
+numbered all i libraryOnly out = match all with
+  | Nil -> out
+  | Cons (SourceFile path text lib) rest -> numbered rest (i + 1) libraryOnly (if (if libraryOnly then lib else True) then setPut out i else out)
+
+judged : List SourceFile -> Text -> Text -> Shape -> Result Text Text
+judged offered entry text shape = match shape with
+  | Shape params output -> match files offered (text ++ standIn entry params) with
+    | Err e -> Err e
+    | Ok all -> match compile all with
+      | Err f -> Err (why all f)
+      | Ok ready -> match parseFiles all with
+        | Err (Refusal at message) -> Err message
+        | Ok ds -> match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
+          | Err e -> Err e
+          | Ok found -> match identifyOne found entry with
+            | Err e -> Err e
+            | Ok (Identity name id bytes) -> Ok (id ++ "\n" ++ words params ++ "\n" ++ output)
+
+verified : Files ->{Files} Result Text Text
+verified lent = match read lent "entry" with
+  | Err e -> Err e
+  | Ok entry -> match read lent "program" with
+    | Err e -> Err e
+    | Ok text -> match library lent (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+      | Err e -> Err e
+      | Ok offered -> match files offered text with
+        | Err e -> Err e
+        | Ok all -> match parseFiles all with
+          | Err (Refusal at message) -> Err message
+          | Ok ds -> match shapeOf entry ds with
+            | Err e -> Err e
+            | Ok shape -> judged offered entry text shape
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles verified with
+  | Err e -> print "refused\nthis receiver's checker was lent no folders"
+  | Ok answer -> match answer with
+    | Err e -> print ("refused\n" ++ e)
+    | Ok t -> print ("verified\n" ++ t)

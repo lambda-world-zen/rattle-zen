@@ -1,0 +1,6 @@
+-- refused: ?
+-- The runtime may not make its own Atom.
+data Atom = Atom Nat
+
+main : Unit ->{Console} Unit
+main = print "no"

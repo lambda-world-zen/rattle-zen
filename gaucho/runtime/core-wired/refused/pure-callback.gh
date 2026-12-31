@@ -1,0 +1,7 @@
+-- refused: ?
+-- A thread's function runs core code, so a callback without Trusted does not fit.
+run : (Unit -> Unit) ->{Trusted} Thread
+run f = threadStart f
+
+main : Unit ->{Trusted, Console} Unit
+main = print "no"

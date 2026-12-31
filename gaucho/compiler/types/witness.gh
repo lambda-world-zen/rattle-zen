@@ -1,0 +1,56 @@
+export (checkCoverage)
+import syntax.tree (List(..), Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.matrix (Pattern(..), Lit(..), Row(..), Sigs(..), MatchError(..), check)
+
+nth : List a -> Nat -> Option a
+nth Nil _ = None
+nth (Cons x xs) i = if i == 0 then Some x else nth xs (i - 1)
+
+start : At -> List Pat -> At
+start fallback Nil = fallback
+start _ (Cons (Pat at _) _) = at
+
+alternative : At -> Nat -> Pat -> At
+alternative fallback i (Pat _ (PAs _ inner)) = alternative fallback i inner
+alternative fallback i (Pat _ (POr ps)) = match nth ps i with
+  | Some (Pat at _) -> at
+  | None -> fallback
+alternative fallback _ _ = fallback
+
+showPart : Map Nat Text -> Bool -> Pattern -> Text
+showPart names top p = match p with
+  | Lit (LNat n) -> showNat n
+  | Lit (LText s) -> "\"" ++ s ++ "\""
+  | Con id args -> match mapGet names id with
+    | None -> "_"
+    | Some name -> match args with
+      | Nil -> name
+      | _ -> let full = parts names False args name in if top then full else "(" ++ full ++ ")"
+  | _ -> "_"
+
+parts : Map Nat Text -> Bool -> List Pattern -> Text -> Text
+parts names top Nil acc = acc
+parts names top (Cons p rest) acc = parts names top rest ((if acc == "" then "" else acc ++ " ") ++ showPart names top p)
+
+witness : Map Nat Text -> Option Text -> List Pattern -> Text
+witness names (Some call) ps = parts names False ps call
+witness names None (Cons p Nil) = showPart names True p
+witness names None ps = parts names False ps ""
+
+rowAt : List (List Pat) -> Nat -> List Pat
+rowAt rows i = match nth rows i with
+  | None -> Nil
+  | Some ps -> ps
+
+-- Mixed columns receive a more specific error at the next pass.
+checkCoverage : Sigs -> Map Nat Text -> List Row -> Nat -> List (List Pat) -> At -> Text -> Option Text -> Result Refusal Unit
+checkCoverage table names rows width source at what call = match check table rows width with
+  | Ok _ -> Ok ()
+  | Err Mixed -> Ok ()
+  | Err (Unreachable i) -> Err (Refusal (start at (rowAt source i)) "this arm can never be reached")
+  | Err (DeadAlternative i col alt) -> let ps = rowAt source i in let first = start at ps in match nth ps col with
+    | None -> Err (Refusal first "invalid resolved constructor")
+    | Some p -> Err (Refusal (alternative first alt p) "this alternative can never match: an earlier pattern takes it")
+  | Err (Missing ps) -> Err (Refusal at (what ++ " not cover " ++ witness names call ps ++ ": every case is handled, there is no default value"))
+  | _ -> Err (Refusal at "invalid resolved constructor")

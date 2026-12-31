@@ -1,0 +1,110 @@
+export (lower, lowerFor)
+import syntax.tree (List(..))
+import arm64.counts (silent)
+import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
+import arm64.slots (Homes(..), homesFor, countArgs)
+import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
+import arm64.words (Reg(..))
+import arm64.ops (primitive, transfer, fetch, copyValue)
+import arm64.text (literalName)
+import arm64.io (IoShape(..), ioShape)
+import arm64.closure (past, entryName, routineName, allocate, field, applyOne)
+
+data Built = Built Nat Machine
+
+load : Homes -> Atom -> Reg -> Machine -> Machine
+load (Homes f _ table) a r c = match a with
+  | Slot s -> match mapGet table s with
+    | Some i -> readSlot f i r c
+    | None -> Invalid "unknown local"
+  | Number n -> literal r n c
+  | Truth b -> literal r (if b then 1 else 0) c
+  | Nothing -> literal r 0 c
+  | Words t -> past r (address r (literalName t) c)
+
+save : Homes -> Nat -> Reg -> Machine -> Machine
+save (Homes f _ table) s r c = match mapGet table s with
+  | Some i -> writeSlot f i r c
+  | None -> Invalid "unknown destination"
+
+args : Homes -> List Atom -> Nat -> Machine -> Machine
+args (Homes f n t) xs i c =
+  let h = Homes f n t
+  match xs with
+    | Nil -> c
+    | Cons a rest -> args h rest (i + 1) (argument f i (X 9) (load h a (X 9) c))
+
+fill : Homes -> List Atom -> Nat -> Machine -> Machine
+fill h xs i c = match xs with
+  | Nil -> c
+  | Cons a rest -> fill h rest (i + 1) (field i (X 9) (load h a (X 9) c))
+
+applyArgs : Homes -> Bool -> List Atom -> Machine -> Machine
+applyArgs (Homes f n t) tail xs c =
+  let h = Homes f n t
+  match xs with
+    | Nil -> if tail then leave f c else c
+    | Cons a Nil -> applyOne tail f (load h a (X 1) c)
+    | Cons a rest -> applyArgs h tail rest (applyOne False f (load h a (X 1) c))
+
+perform : Homes -> Step -> Machine -> Machine
+perform h step c = match step with
+  | Same a -> load h a (X 0) c
+  | Call i xs -> invoke (routineName i) (args h xs 0 c)
+  | Native name xs -> match ioShape name with
+    | Some (Descriptor tag fields) -> if countArgs xs == fields then perform h (Make tag name xs) c else Invalid ("wrong operand count for " ++ name)
+    | Some RunIo -> if countArgs xs == 1 then invoke "_gh_io_run" (args h xs 0 c) else Invalid "ioRun expects one operand"
+    | None -> primitive name (args h xs 0 c)
+  | Close i xs -> fill h xs 1 (field 0 (X 9) (address (X 9) (entryName i (countArgs xs)) (allocate (1 + countArgs xs) c)))
+  | Make tag _ xs -> fill h xs 1 (field 0 (X 9) (literal (X 9) tag (allocate (1 + countArgs xs) c)))
+  | Enter a xs -> applyArgs h False xs (load h a (X 0) c)
+
+result : Homes -> Option Nat -> Machine -> Machine
+result (Homes f _ _) dest c = match dest with
+  | None -> leave f c
+  | Some k -> Go k c
+
+compile : Homes -> Option Nat -> Code -> Built -> Built
+compile (Homes f n t) dest body (Built k c) =
+  let h = Homes f n t
+  match body with
+    | Give a -> Built k (result h dest (load h a (X 0) c))
+    | Do s step rest -> compile h dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
+    | Jump i xs -> Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
+    | Leap a xs -> Built k (applyArgs h True xs (load h a (X 0) c))
+    | Join s first rest -> match compile h (Some k) first (Built (k + 1) c) with
+      | Built j one -> compile h dest rest (Built j (save h s (X 0) (Mark k one)))
+    | Choose a yes no -> match compile h dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
+      | Built j one -> compile h dest no (Built j (Mark k one))
+    | Switch a arms other -> selectArm h dest arms other (Built k (load h a (X 10) c))
+
+lower : Routine -> Result Text Encoded
+lower routine = lowerFor 0 routine
+
+lowerFor : Nat -> Routine -> Result Text Encoded
+lowerFor width (Routine name params body) = match homesFor width (Routine name params body) with
+  | Err why -> Err why
+  | Ok (Homes f n t) -> match compile (Homes f (if n < width then width else n) t) None body (Built 0 (enter f n)) with
+    | Built _ c -> finish c
+
+-- X10 stays live across the failed tests only. No call precedes extraction.
+extract : Homes -> List (Option Nat) -> Nat -> Machine -> Machine
+extract h xs i c = match xs with
+  | Nil -> c
+  | Cons None rest -> extract h rest (i + 1) c
+  | Cons (Some s) rest -> extract h rest (i + 1) (save h s (X 9) (fetch (X 9) (X 10) i c))
+
+selectArm : Homes -> Option Nat -> List (Case Code) -> Option Code -> Built -> Built
+selectArm h dest arms other (Built k c) = match arms with
+  | Nil -> match other with
+    | Some body -> compile h dest body (Built k c)
+    | None -> Built k (invoke "_abort" c)
+  | Cons (Case tag name xs body) rest -> match compile h dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
+    | Built j one -> selectArm h dest rest other (Built j (Mark k one))
+
+testTag : Text -> Nat -> Machine -> Machine
+testTag name tag c = match name with
+  | "True" -> primitive "== Bool" (literal (X 1) 1 (copyValue c))
+  | "False" -> primitive "== Bool" (literal (X 1) 0 (copyValue c))
+  | "()" -> literal (X 0) 1 c
+  | _ -> primitive "== Nat" (literal (X 1) tag (fetch (X 0) (X 10) 0 c))

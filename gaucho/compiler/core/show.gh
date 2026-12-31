@@ -1,0 +1,105 @@
+-- A resolved body as text, word for word as the seed's bindings.rs shows it: a local is name#slot, a global
+-- @name, and a lambda lists what it captures.
+export (Pieces(..), added, joined, showBody, showSlots)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import syntax.chars (code, piece, charEnd)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
+
+-- Texts to join, last first, each at least as long as the one after it, so a long text is copied few times.
+data Pieces = Empty | Piece Text Pieces
+
+added : Text -> Pieces -> Pieces
+added t ps = match ps with
+  | Empty -> Piece t ps
+  | Piece before rest -> (
+    if textByteLength t < textByteLength before then Piece t ps
+    else added (before ++ t) rest)
+
+joined : Pieces -> Text -> Text
+joined ps after = match ps with
+  | Empty -> after
+  | Piece t rest -> joined rest (t ++ after)
+
+quoted : Bytes -> Nat -> Pieces -> Pieces
+quoted b i out = if i == bytesLength b then added "\"" out else quoted b (charEnd b i) (added (escaped (code b i) (piece b i (charEnd b i))) out)
+
+escaped : Nat -> Text -> Text
+escaped c t = match c with
+  | 34 -> "\\\""
+  | 92 -> "\\\\"
+  | 10 -> "\\n"
+  | 13 -> "\\r"
+  | 9 -> "\\t"
+  | 0 -> "\\0"
+  | _ -> t
+
+names : List Slot -> Nat -> Map Nat Text -> Map Nat Text
+names slots i out = match slots with
+  | Nil -> out
+  | Cons (Slot name _ _ _) rest -> names rest (i + 1) (mapPut out i (name ++ "#" ++ showNat i))
+
+local : Map Nat Text -> Nat -> Text
+local ns slot = match mapGet ns slot with
+  | Some t -> t
+  | None -> "?#" ++ showNat slot
+
+showBody : Body -> Pieces -> Pieces
+showBody (Body _ slots core) out = shown (names slots 0 mapEmpty) core out
+
+shown : Map Nat Text -> Core -> Pieces -> Pieces
+shown ns (Core _ _ _ node) out = match node with
+  | NNat n -> added (showNat n) out
+  | NText t -> quoted (textBytes t) 0 (added "\"" out)
+  | NBool b -> added (if b then "true" else "false") out
+  | NUnit -> added "()" out
+  | NCon name -> added name out
+  | NLocal slot -> added (local ns slot) out
+  | NGlobal name -> added ("@" ++ name) out
+  | NApp f xs -> added ")" (spaced ns xs (shown ns f (added "(" out)))
+  | NLam slot caps b -> added ")" (shown ns b (added ("(\\" ++ local ns slot ++ " [" ++ locals ns caps "" ++ "] -> ") out))
+  | NLet slot a b -> added ")" (shown ns b (added " in " (shown ns a (added ("(let " ++ local ns slot ++ " = ") out))))
+  | NSeq a b -> added ")" (shown ns b (added "; " (shown ns a (added "(" out))))
+  | NIf c a b -> added ")" (shown ns b (added " else " (shown ns a (added " then " (shown ns c (added "(if " out))))))
+  | NOp op a b -> added ")" (shown ns b (added (" " ++ op ++ " ") (shown ns a (added "(" out))))
+  | NMatch x bs -> added ")" (arms ns bs "" (added " with " (shown ns x (added "(match " out))))
+
+spaced : Map Nat Text -> List Core -> Pieces -> Pieces
+spaced ns xs out = match xs with
+  | Nil -> out
+  | Cons x rest -> spaced ns rest (shown ns x (added " " out))
+
+locals : Map Nat Text -> List Nat -> Text -> Text
+locals ns slots out = match slots with
+  | Nil -> out
+  | Cons s rest -> locals ns rest (if out == "" then local ns s else out ++ " " ++ local ns s)
+
+field : Map Nat Text -> Option Nat -> Text
+field ns f = match f with
+  | None -> "_"
+  | Some s -> local ns s
+
+fields : Map Nat Text -> List (Option Nat) -> Text -> Text
+fields ns fs out = match fs with
+  | Nil -> out
+  | Cons f rest -> fields ns rest (out ++ " " ++ field ns f)
+
+arms : Map Nat Text -> List (Branch Core) -> Text -> Pieces -> Pieces
+arms ns bs between out = match bs with
+  | Nil -> out
+  | Cons (Branch s b) rest -> arms ns rest " | " (shown ns b (added (between ++ (match s with
+    | Whole f -> field ns f
+    | Fields name fs -> name ++ fields ns fs "") ++ " -> ") out))
+
+binder : Binder -> Text
+binder b = match b with
+  | OfParameter -> "parameter"
+  | OfLambda -> "lambda"
+  | OfLet -> "let"
+  | OfArm -> "arm"
+
+-- One slot a line: number, binder, name and place.
+showSlots : List Slot -> Nat -> Pieces -> Pieces
+showSlots slots i out = match slots with
+  | Nil -> out
+  | Cons (Slot name (At file line col) b _) rest -> showSlots rest (i + 1) (added ("  " ++ showNat i ++ " " ++ binder b ++ " " ++ name ++ " " ++ showNat file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ "\n") out)

@@ -1,0 +1,244 @@
+-- The types of the library primitives, written as the frozen compiler's check.rs (838259b) gives them in
+-- fixed_builtin and std_builtin: 88 fixed-width number operations (a width prefix u8, u32, u64 or i64 and one of
+-- 22 operations) and 35 bytes, text, array, map and set operations. None has an ability: every arrow is pure.
+-- A primitive that can fail answers Result NumberError r. A collection primitive's type variables are rigid here
+-- and become fresh unknowns at each use (types.instantiate freshen), as the seed makes a fresh unknown per
+-- variable each time it reads the signature.
+export (libraryPrimitive, primitiveNames)
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece)
+import types.unify (TypeTerm(..), functionType)
+import types.schemes (Poly(..))
+
+pureArrow : TypeTerm -> TypeTerm -> TypeTerm
+pureArrow a b = functionType a b (Con "pure")
+
+-- ---------------------------------------------------------------- fixed-width numbers
+
+-- The argument types, the answer and whether it can fail.
+data Fixed = Fixed (List Text) Text Bool
+
+two : Text -> Text -> List Text
+two a b = Cons a (Cons b Nil)
+
+one : Text -> List Text
+one a = Cons a Nil
+
+fixedOp : Text -> Text -> Option Fixed
+fixedOp t op =
+  (if op == "CheckedAdd" then Some (Fixed (two t t) t True)
+  else if op == "CheckedSub" then Some (Fixed (two t t) t True)
+  else if op == "CheckedMul" then Some (Fixed (two t t) t True)
+  else if op == "Divide" then Some (Fixed (two t t) t True)
+  else if op == "Remainder" then Some (Fixed (two t t) t True)
+  else if op == "WrappingAdd" then Some (Fixed (two t t) t False)
+  else if op == "WrappingSub" then Some (Fixed (two t t) t False)
+  else if op == "WrappingMul" then Some (Fixed (two t t) t False)
+  else if op == "BitAnd" then Some (Fixed (two t t) t False)
+  else if op == "BitOr" then Some (Fixed (two t t) t False)
+  else if op == "BitXor" then Some (Fixed (two t t) t False)
+  else if op == "ShiftLeft" then Some (Fixed (two t "Nat") t True)
+  else if op == "ShiftRight" then Some (Fixed (two t "Nat") t True)
+  else if op == "Less" then Some (Fixed (two t t) "Bool" False)
+  else if op == "Same" then Some (Fixed (two t t) "Bool" False)
+  else if op == "ToU8" then Some (Fixed (one t) "U8" True)
+  else if op == "ToU32" then Some (Fixed (one t) "U32" True)
+  else if op == "ToU64" then Some (Fixed (one t) "U64" True)
+  else if op == "ToI64" then Some (Fixed (one t) "I64" True)
+  else if op == "ToNat" then Some (Fixed (one t) "Nat" True)
+  else if op == "FromNat" then Some (Fixed (one "Nat") t True)
+  else if op == "ShowFixed" then Some (Fixed (one t) "Text" False)
+  else None)
+
+operations : List Text
+operations = Cons "CheckedAdd" (Cons "CheckedSub" (Cons "CheckedMul" (Cons "WrappingAdd" (Cons "WrappingSub"
+  (Cons "WrappingMul" (Cons "Divide" (Cons "Remainder" (Cons "BitAnd" (Cons "BitOr" (Cons "BitXor"
+  (Cons "ShiftLeft" (Cons "ShiftRight" (Cons "Less" (Cons "Same" (Cons "ToU8" (Cons "ToU32" (Cons "ToU64"
+  (Cons "ToI64" (Cons "ToNat" (Cons "FromNat" (Cons "ShowFixed" Nil)))))))))))))))))))))
+
+-- What follows the prefix when the name starts with it, and the rest starts with a capital letter.
+after : Text -> Text -> Option Text
+after prefix name =
+  let b = textBytes name
+  let n = textByteLength prefix
+  match textSlice name 0 n with
+    | None -> None
+    | Some start -> if start == prefix then (if code b n < 65 then None else if 90 < code b n then None else Some (piece b n (textByteLength name))) else None
+
+-- The width prefixes in the seed's order; the first that fits decides.
+widthOf : Text -> Option Fixed
+widthOf name = match after "u8" name with
+  | Some op -> fixedOp "U8" op
+  | None -> match after "u32" name with
+    | Some op -> fixedOp "U32" op
+    | None -> match after "u64" name with
+      | Some op -> fixedOp "U64" op
+      | None -> match after "i64" name with
+        | Some op -> fixedOp "I64" op
+        | None -> None
+
+fixedType : Fixed -> TypeTerm
+fixedType (Fixed args answer fails) =
+  let value = Con answer
+  let t = if fails then Apply (Apply (Con "Result") (Con "NumberError")) value else value
+  arrows (reversed args) t
+
+arrows : List Text -> TypeTerm -> TypeTerm
+arrows args t = match args with
+  | Nil -> t
+  | Cons a rest -> arrows rest (pureArrow (Con a) t)
+
+-- ---------------------------------------------------------------- bytes, text and collections
+
+data Sig = Sig Text Text
+
+stdPrims : List Sig
+stdPrims =
+  (Cons (Sig "bytesOne" "U8 -> Bytes")
+  (Cons (Sig "bytesLength" "Bytes -> Nat")
+  (Cons (Sig "bytesAt" "Bytes -> Nat -> Option U8")
+  (Cons (Sig "bytesSlice" "Bytes -> Nat -> Nat -> Option Bytes")
+  (Cons (Sig "bytesConcat" "Bytes -> Bytes -> Bytes")
+  (Cons (Sig "bytesCompare" "Bytes -> Bytes -> Order")
+  (Cons (Sig "textFromBytes" "Bytes -> Result TextError Text")
+  (Cons (Sig "textBytes" "Text -> Bytes")
+  (Cons (Sig "textLength" "Text -> Nat")
+  (Cons (Sig "textByteLength" "Text -> Nat")
+  (Cons (Sig "textSlice" "Text -> Nat -> Nat -> Option Text")
+  (Cons (Sig "textConcat" "Text -> Text -> Text")
+  (Cons (Sig "textCompare" "Text -> Text -> Order")
+  (Cons (Sig "arrayEmpty" "Array a")
+  (Cons (Sig "arrayLength" "Array a -> Nat")
+  (Cons (Sig "arrayAt" "Array a -> Nat -> Option a")
+  (Cons (Sig "arrayPush" "Array a -> a -> Array a")
+  (Cons (Sig "arraySet" "Array a -> Nat -> a -> Option (Array a)")
+  (Cons (Sig "arraySlice" "Array a -> Nat -> Nat -> Option (Array a)")
+  (Cons (Sig "arrayDistinct" "Array a -> Array a")
+  (Cons (Sig "mapEmpty" "Map k v")
+  (Cons (Sig "mapLength" "Map k v -> Nat")
+  (Cons (Sig "mapGet" "Map k v -> k -> Option v")
+  (Cons (Sig "mapPut" "Map k v -> k -> v -> Map k v")
+  (Cons (Sig "mapCut" "Map k v -> k -> Map k v")
+  (Cons (Sig "mapKeys" "Map k v -> Array k")
+  (Cons (Sig "setEmpty" "Set k")
+  (Cons (Sig "setLength" "Set k -> Nat")
+  (Cons (Sig "setHas" "Set k -> k -> Bool")
+  (Cons (Sig "setPut" "Set k -> k -> Set k")
+  (Cons (Sig "setCut" "Set k -> k -> Set k")
+  (Cons (Sig "setKeys" "Set k -> Array k")
+  (Cons (Sig "setUnion" "Set k -> Set k -> Set k")
+  (Cons (Sig "setBoth" "Set k -> Set k -> Set k")
+  (Cons (Sig "setMinus" "Set k -> Set k -> Set k")
+  Nil)))))))))))))))))))))))))))))))))))
+
+stdSig : Text -> List Sig -> Option Text
+stdSig name sigs = match sigs with
+  | Nil -> None
+  | Cons (Sig n s) rest -> if n == name then Some s else stdSig name rest
+
+-- A signature's words: parentheses alone, the rest split at spaces.
+words : Bytes -> Nat -> Nat -> List Text -> List Text
+words b i start acc =
+  let c = code b i
+  let flushed = if start < i then Cons (piece b start i) acc else acc
+  (if c == 0 then reversed flushed
+  else if c == 32 then words b (i + 1) (i + 1) flushed
+  else if c == 40 then words b (i + 1) (i + 1) (Cons "(" flushed)
+  else if c == 41 then words b (i + 1) (i + 1) (Cons ")" flushed)
+  else words b (i + 1) start acc)
+
+-- The variables met so far: the next id, the id of each name and the rigid variables in reverse order.
+data Vars = Vars Nat (Map Text Nat) (List TypeTerm)
+data Read = Read TypeTerm (List Text) Vars | Unread
+
+variable : Text -> Vars -> Read
+variable w (Vars n ids own) = match mapGet ids w with
+  | Some i -> Read (Rigid i w) Nil (Vars n ids own)
+  | None -> Read (Rigid n w) Nil (Vars (n + 1) (mapPut ids w n) (Cons (Rigid n w) own))
+
+joined : Option TypeTerm -> TypeTerm -> TypeTerm
+joined acc a = match acc with
+  | None -> a
+  | Some f -> Apply f a
+
+-- Application to the left, arrows to the right, as std_type.
+stdType : List Text -> Vars -> Read
+stdType toks vars = applied None toks vars
+
+applied : Option TypeTerm -> List Text -> Vars -> Read
+applied acc toks vars = match toks with
+  | Nil -> finish acc toks vars
+  | Cons w rest -> word acc w rest toks vars
+
+word : Option TypeTerm -> Text -> List Text -> List Text -> Vars -> Read
+word acc w rest toks vars =
+  (if w == ")" then finish acc toks vars
+  else if w == "->" then finish acc toks vars
+  else if w == "(" then grouped acc (stdType rest vars)
+  else if lowerStart w then named acc (variable w vars) rest
+  else applied (Some (joined acc (Con w))) rest vars)
+
+lowerStart : Text -> Bool
+lowerStart w = let c = code (textBytes w) 0 in (if c < 97 then False else c < 123)
+
+grouped : Option TypeTerm -> Read -> Read
+grouped acc r = match r with
+  | Unread -> Unread
+  | Read inner more next -> match more with
+    | Cons _ beyond -> applied (Some (joined acc inner)) beyond next
+    | Nil -> Unread
+
+named : Option TypeTerm -> Read -> List Text -> Read
+named acc r rest = match r with
+  | Read v _ next -> applied (Some (joined acc v)) rest next
+  | Unread -> Unread
+
+finish : Option TypeTerm -> List Text -> Vars -> Read
+finish acc toks vars = match acc with
+  | None -> Unread
+  | Some t -> rightOf t toks vars
+
+rightOf : TypeTerm -> List Text -> Vars -> Read
+rightOf t toks vars = match toks with
+  | Nil -> Read t toks vars
+  | Cons w rest -> if w == "->" then arrowed t (stdType rest vars) else Read t toks vars
+
+arrowed : TypeTerm -> Read -> Read
+arrowed t r = match r with
+  | Read right more next -> Read (pureArrow t right) more next
+  | Unread -> Unread
+
+stdPoly : Text -> Option Poly
+stdPoly sig = match stdType (words (textBytes sig) 0 0 Nil) (Vars 0 mapEmpty Nil) with
+  | Unread -> None
+  | Read t rest (Vars _ _ own) -> match rest with
+    | Nil -> Some (Poly (reversed own) Nil t False)
+    | Cons _ _ -> None
+
+-- ---------------------------------------------------------------- the two together
+
+libraryPrimitive : Text -> Option Poly
+libraryPrimitive name = match widthOf name with
+  | Some p -> Some (Poly Nil Nil (fixedType p) False)
+  | None -> match stdSig name stdPrims with
+    | Some sig -> stdPoly sig
+    | None -> None
+
+-- Every primitive name, fixed-width ones first in the seed's order.
+primitiveNames : List Text
+primitiveNames = widths (Cons "u8" (Cons "u32" (Cons "u64" (Cons "i64" Nil)))) (stdNames stdPrims)
+
+stdNames : List Sig -> List Text
+stdNames sigs = match sigs with
+  | Nil -> Nil
+  | Cons (Sig n _) rest -> Cons n (stdNames rest)
+
+widths : List Text -> List Text -> List Text
+widths ps tail = match ps with
+  | Nil -> tail
+  | Cons p rest -> ops p operations (widths rest tail)
+
+ops : Text -> List Text -> List Text -> List Text
+ops p os tail = match os with
+  | Nil -> tail
+  | Cons o rest -> Cons (p ++ o) (ops p rest tail)

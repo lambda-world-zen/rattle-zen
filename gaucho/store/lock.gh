@@ -1,0 +1,136 @@
+-- Imports by hash, and the lock that pins them. An import is a line `import ALIAS = #PREFIX`; two aliases may name
+-- two versions of one definition side by side. The lock is `gaucho-lock 1`, then `ALIAS ID` for each import in the
+-- order of the aliases, so the same imports in any order give the same bytes.
+export (imports, lockOf, verified)
+import std.digest (isHex)
+import store.objects (Trouble(..), matching, readObject, troubled)
+import store.text (Halves(..), lines, trim, starts, dropped, halves)
+import syntax.chars (code, inName)
+import syntax.tree (List(..))
+
+-- Alias to prefix. name is the file's, for refusals.
+imports : Text -> Text -> Result Text (Map Text Text)
+imports name text = importsFrom name 1 (lines text) mapEmpty
+
+importsFrom : Text -> Nat -> List Text -> Map Text Text -> Result Text (Map Text Text)
+importsFrom name n rows out = match rows with
+  | Nil -> Ok out
+  | Cons row rest -> let line = trim (uncommented row) in (
+    if line == "" then importsFrom name (n + 1) rest out
+    else match importOf line with
+      | None -> wrong name n "expected import ALIAS = #PREFIX"
+      | Some (Halves alias prefix) -> (
+        if isAlias (textBytes alias) 0 True then (
+          if isPrefix prefix then (match mapGet out alias with
+            | Some before -> wrong name n ("alias " ++ alias ++ " imported twice")
+            | None -> importsFrom name (n + 1) rest (mapPut out alias prefix))
+          else wrong name n ("invalid hash prefix #" ++ prefix))
+        else wrong name n ("invalid alias " ++ alias)))
+
+wrong : Text -> Nat -> Text -> Result Text a
+wrong name n why = Err (name ++ ":" ++ showNat n ++ ": " ++ why)
+
+uncommented : Text -> Text
+uncommented row = match halves row "--" with
+  | None -> row
+  | Some (Halves before after) -> before
+
+importOf : Text -> Option Halves
+importOf line = match dropped line "import " with
+  | None -> None
+  | Some rest -> match halves rest "=" with
+    | None -> None
+    | Some (Halves alias target) -> match dropped (trim target) "#" with
+      | None -> None
+      | Some prefix -> Some (Halves (trim alias) prefix)
+
+isPrefix : Text -> Bool
+isPrefix p = if textByteLength p == 0 then False else if 64 < textByteLength p then False else isHex p
+
+-- Names joined by dots, each starting with a small letter.
+isAlias : Bytes -> Nat -> Bool -> Bool
+isAlias b i first = (
+  if i < bytesLength b then (
+    let c = code b i in
+    if first then (if isSmall c then isAlias b (i + 1) False else False)
+    else if c == 46 then isAlias b (i + 1) True
+    else if inName c then isAlias b (i + 1) False
+    else False)
+  else if first then False else True)
+
+isSmall : Nat -> Bool
+isSmall c = if c < 97 then False else c < 123
+
+lockOf : Files -> Place -> Text -> Map Text Text ->{Files} Result Text Text
+lockOf files place store wanted = lockFrom files place store wanted (mapKeys wanted) 0 "gaucho-lock 1\n"
+
+lockFrom : Files -> Place -> Text -> Map Text Text -> Array Text -> Nat -> Text ->{Files} Result Text Text
+lockFrom files place store wanted aliases i out = match arrayAt aliases i with
+  | None -> Ok out
+  | Some alias -> let prefix = prefixOf wanted alias in match matching files place store prefix with
+    | Err t -> Err (troubled t)
+    | Ok Nil -> Err (alias ++ ": no object for #" ++ prefix)
+    | Ok (Cons id Nil) -> (match readObject files place store id with
+      | Err t -> Err (unread t)
+      | Ok bytes -> lockFrom files place store wanted aliases (i + 1) (out ++ alias ++ " " ++ id ++ "\n"))
+    | Ok ids -> Err (alias ++ ": #" ++ prefix ++ " is ambiguous, " ++ showNat (count ids 0) ++ " objects match")
+
+prefixOf : Map Text Text -> Text -> Text
+prefixOf wanted alias = match mapGet wanted alias with
+  | Some prefix -> prefix
+  | None -> ""
+
+count : List Text -> Nat -> Nat
+count ts n = match ts with
+  | Nil -> n
+  | Cons t rest -> count rest (n + 1)
+
+unread : Trouble -> Text
+unread t = match t with
+  | NoObject id -> "missing object " ++ id
+  | NotPlain id -> "object " ++ id ++ " is not a plain file"
+  | Corrupt id -> "corrupt object " ++ id
+  | other -> troubled other
+
+-- Alias to full id, when the lock still fits the imports and the store.
+verified : Files -> Place -> Text -> Map Text Text -> Text -> Text ->{Files} Result Text (Map Text Text)
+verified files place store wanted name text = match lines text with
+  | Cons "gaucho-lock 1" rows -> (match rowsOf name rows mapEmpty with
+    | Err e -> Err e
+    | Ok locked -> fits files place store wanted locked (mapKeys wanted) 0)
+  | _ -> Err (name ++ ": not a gaucho lock")
+
+rowsOf : Text -> List Text -> Map Text Text -> Result Text (Map Text Text)
+rowsOf name rows out = match rows with
+  | Nil -> Ok out
+  | Cons row rest -> match halves row " " with
+    | None -> Err (name ++ ": malformed line " ++ row)
+    | Some (Halves alias id) -> (
+      if isId id then (match mapGet out alias with
+        | Some before -> badRow name alias
+        | None -> rowsOf name rest (mapPut out alias id))
+      else badRow name alias)
+
+badRow : Text -> Text -> Result Text a
+badRow name alias = Err (name ++ ": malformed or repeated entry " ++ alias)
+
+isId : Text -> Bool
+isId id = if textByteLength id == 64 then isHex id else False
+
+fits : Files -> Place -> Text -> Map Text Text -> Map Text Text -> Array Text -> Nat ->{Files} Result Text (Map Text Text)
+fits files place store wanted locked aliases i = match arrayAt aliases i with
+  | None -> extra wanted locked (mapKeys locked) 0
+  | Some alias -> match mapGet locked alias with
+    | None -> Err (alias ++ ": not in the lock")
+    | Some id -> let prefix = prefixOf wanted alias in (
+      if starts id prefix then (match readObject files place store id with
+        | Err t -> Err (unread t)
+        | Ok bytes -> fits files place store wanted locked aliases (i + 1))
+      else Err (alias ++ ": stale lock, " ++ id ++ " does not match #" ++ prefix))
+
+extra : Map Text Text -> Map Text Text -> Array Text -> Nat -> Result Text (Map Text Text)
+extra wanted locked aliases i = match arrayAt aliases i with
+  | None -> Ok locked
+  | Some alias -> match mapGet wanted alias with
+    | Some prefix -> extra wanted locked aliases (i + 1)
+    | None -> Err (alias ++ ": in the lock but no longer imported")

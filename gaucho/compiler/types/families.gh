@@ -1,0 +1,22 @@
+export (Family(..), Variant(..), families)
+import syntax.tree (List(..), reversed, Decl(..), Ctor(..))
+
+data Family = Family Text (List Variant)
+data Variant = Variant Text Nat
+
+count : List a -> Nat -> Nat
+count Nil n = n
+count (Cons _ xs) n = count xs (n + 1)
+
+variants : List Ctor -> List Variant
+variants Nil = Nil
+variants (Cons (Ctor name fields _) rest) = Cons (Variant name (count fields 0)) (variants rest)
+
+collect : List Decl -> List Family -> List Family
+collect Nil acc = reversed acc
+collect (Cons d rest) acc = match d with
+  | DData name _ cs _ -> collect rest (Cons (Family name (variants cs)) acc)
+  | _ -> collect rest acc
+
+families : List Decl -> List Family
+families ds = collect ds (Cons (Family "Unit" (Cons (Variant "()" 0) Nil)) (Cons (Family "Bool" (Cons (Variant "True" 0) (Cons (Variant "False" 0) Nil))) Nil))

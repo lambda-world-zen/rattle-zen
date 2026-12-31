@@ -1,0 +1,158 @@
+export (InstanceHead(..), instanceHead, Predicate(..), Poly(..), Variables(..), Written(..), Converted(..), written, convert, abilityRow, substitute, substituteArgs)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Scheme(..), Constraint(..), Ty(..), TyForm(..))
+import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), kindOf, requireKind, defaultKind, showTy)
+import types.unify (TypeTerm(..), functionType)
+
+data Predicate = Predicate Text (List TypeTerm) At
+data Poly = Poly (List TypeTerm) (List Predicate) TypeTerm Bool
+data Written = Written Kinds Nat Poly
+
+-- The map includes enclosing class parameters. Only newly encountered
+-- variables are quantified, in first occurrence order across givens and body.
+data Variables = Variables Nat (Map Text TypeTerm) (List TypeTerm)
+data Converted = Converted Variables TypeTerm
+data Arguments = Arguments Variables (List TypeTerm)
+data Givens = Givens Variables (List Predicate)
+
+labels : Text -> Nat -> Nat -> Set Text -> Set Text
+labels text start i seen = if i == textByteLength text then addLabel text start i seen else match textSlice text i (i + 2) with
+  | Some ", " -> labels text (i + 2) (i + 2) (addLabel text start i seen)
+  | _ -> labels text start (i + 1) seen
+
+addLabel : Text -> Nat -> Nat -> Set Text -> Set Text
+addLabel text start i seen = match textSlice text start i with
+  | Some label -> setPut seen label
+  | None -> seen
+
+extendRow : Set Text -> Text -> TypeTerm -> TypeTerm
+extendRow names name row = if setHas names name then Apply (Con name) row else row
+
+abilityRow : Option Text -> TypeTerm
+abilityRow ab = match ab with
+  | None -> Con "pure"
+  | Some text -> trackedRow (labels text 0 0 setEmpty)
+
+trackedRow : Set Text -> TypeTerm
+trackedRow names = extendRow names "Console" (extendRow names "Files" (extendRow names "Grant" (extendRow names "Process" (extendRow names "Input" (extendRow names "Net" (Con "pure"))))))
+
+console : Ty -> Bool
+console (Ty _ form) = match form with
+  | TFun _ b ab -> match abilityRow ab with
+    | Apply (Con "Console") _ -> True
+    | _ -> console b
+  | _ -> False
+
+convert : Variables -> Ty -> Converted
+convert vars (Ty _ form) = match form with
+  | TCon name -> Converted vars (Con name)
+  | TVar name -> match vars with
+    | Variables n names own -> match mapGet names name with
+      | Some t -> Converted vars t
+      | None -> let t = Rigid n name in Converted (Variables (n + 1) (mapPut names name t) (Cons t own)) t
+  | TApp f a -> match convert vars f with
+    | Converted next x -> match convert next a with
+      | Converted final y -> Converted final (Apply x y)
+  | TFun a b ab -> match convert vars a with
+    | Converted next x -> match convert next b with
+      | Converted final y -> Converted final (functionType x y (abilityRow ab))
+
+arguments : Variables -> List Ty -> List TypeTerm -> Arguments
+arguments vars xs acc = match xs with
+  | Nil -> Arguments vars (reversed acc)
+  | Cons x rest -> match convert vars x with
+    | Converted next t -> arguments next rest (Cons t acc)
+
+givens : Variables -> List Constraint -> List Predicate -> Givens
+givens vars cs acc = match cs with
+  | Nil -> Givens vars (reversed acc)
+  | Cons (Constraint name xs at) rest -> match arguments vars xs Nil with
+    | Arguments next args -> givens next rest (Cons (Predicate name args at) acc)
+
+count : List a -> Nat
+count xs = match xs with
+  | Nil -> 0
+  | Cons _ rest -> 1 + count rest
+
+checkArgs : Inferred -> At -> List K -> List Ty -> Result Refusal Inferred
+checkArgs current at ks xs = match ks with
+  | Nil -> Ok current
+  | Cons expected more -> match xs with
+    | Nil -> Err (Refusal at "missing type argument")
+    | Cons arg rest -> match current with
+      | Inferred state scope _ -> match kindOf state scope arg with
+        | Err e -> Err e
+        | Ok (Inferred next localScope actual) -> match requireKind next expected actual at (showTy arg) with
+          | Err e -> Err e
+          | Ok solved -> checkArgs (Inferred solved localScope Star) at more rest
+
+checkGivens : Map Text (List K) -> Inferred -> List Constraint -> Result Refusal Inferred
+checkGivens classes current cs = match cs with
+  | Nil -> Ok current
+  | Cons (Constraint name args at) rest -> match mapGet classes name with
+    | None -> Err (Refusal at ("unknown class " ++ name))
+    | Some ks -> if count args == count ks then checkNext classes (checkArgs current at ks args) rest else Err (Refusal at (name ++ " takes " ++ showNat (count ks) ++ " type argument(s)"))
+
+checkNext : Map Text (List K) -> Result Refusal Inferred -> List Constraint -> Result Refusal Inferred
+checkNext classes checked rest = match checked with
+  | Err e -> Err e
+  | Ok next -> checkGivens classes next rest
+
+defaults : Kinds -> Map Text K -> List TypeTerm -> Kinds
+defaults state locals own = match own with
+  | Nil -> state
+  | Cons (Rigid _ name) rest -> match mapGet locals name with
+    | None -> defaults state locals rest
+    | Some k -> defaults (defaultKind state k) locals rest
+  | Cons _ rest -> defaults state locals rest
+
+written : Kinds -> Scope -> Map Text (List K) -> Nat -> Map Text TypeTerm -> At -> Scheme -> Result Refusal Written
+written state scope classes n fixed at (Scheme cs ty) = match checkGivens classes (Inferred state scope Star) cs with
+  | Err e -> Err e
+  | Ok (Inferred s ctx _) -> match kindOf s ctx ty with
+    | Err e -> Err e
+    | Ok (Inferred next (Scope _ locals) k) -> match requireKind next Star k at (showTy ty) with
+      | Err e -> Err e
+      | Ok solved -> match givens (Variables n fixed Nil) cs Nil with
+        | Givens vars preds -> match convert vars ty with
+          | Converted (Variables end _ own) t -> Ok (Written (defaults solved locals (reversed own)) end (Poly (reversed own) preds t (console ty)))
+
+substitute : Map Nat TypeTerm -> TypeTerm -> TypeTerm
+substitute bindings t = match t with
+  | Rigid id _ -> match mapGet bindings id with
+    | None -> t
+    | Some replacement -> replacement
+  | Apply f a -> Apply (substitute bindings f) (substitute bindings a)
+  | _ -> t
+
+substituteArgs : Map Nat TypeTerm -> List TypeTerm -> List TypeTerm
+substituteArgs bindings xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (substitute bindings x) (substituteArgs bindings rest)
+
+data InstanceHead = InstanceHead Kinds Nat Text (List TypeTerm) (List TypeTerm)
+
+headName : At -> Text -> TypeTerm -> Result Refusal Text
+headName at name t = match t with
+  | Apply (Apply (Apply (Con "->") _) _) _ -> Err (Refusal at ("an instance of " ++ name ++ " names a type constructor, not a function type"))
+  | Apply f _ -> headName at name f
+  | Con n -> Ok n
+  | Rigid _ n -> Ok n
+  | Meta _ -> Err (Refusal at ("an instance of " ++ name ++ " names a type constructor, not a variable"))
+
+instanceHead : Kinds -> Map Text K -> Nat -> At -> Text -> List K -> List Ty -> Result Refusal InstanceHead
+instanceHead state names n at name ks xs =
+  let arity = Refusal at (name ++ " takes " ++ showNat (count ks) ++ " type argument(s)")
+  if count xs == count ks then checkedHead state names n at name ks xs arity else Err arity
+
+checkedHead : Kinds -> Map Text K -> Nat -> At -> Text -> List K -> List Ty -> Refusal -> Result Refusal InstanceHead
+checkedHead state names n at name ks xs arity = match xs with
+  | Nil -> Err arity
+  | Cons (Ty _ (TVar _)) _ -> Err (Refusal at ("an instance of " ++ name ++ " names a type constructor, not a variable"))
+  | Cons _ _ -> match checkArgs (Inferred state (Scope names mapEmpty) Star) at ks xs with
+    | Err e -> Err e
+    | Ok (Inferred next (Scope _ locals) _) -> match arguments (Variables n mapEmpty Nil) xs Nil with
+      | Arguments _ Nil -> Err arity
+      | Arguments (Variables end _ own) (Cons t rest) -> match headName at name t with
+        | Err e -> Err e
+        | Ok h -> Ok (InstanceHead (defaults next locals own) end h (reversed own) (Cons t rest))

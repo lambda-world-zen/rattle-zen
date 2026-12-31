@@ -1,0 +1,26 @@
+-- Keys that can be put in order. compare answers for the left key beside the right one.
+export (Ordered(..))
+
+class Ordered (k : Type)
+  compare : k -> k -> Order
+
+instance Ordered Nat
+  compare a b = if a < b then Less else if b < a then Greater else Equal
+
+instance Ordered Text
+  compare a b = textCompare a b
+
+instance Ordered Bytes
+  compare a b = bytesCompare a b
+
+instance Ordered U8
+  compare a b = if u8Less a b then Less else if u8Less b a then Greater else Equal
+
+instance Ordered U32
+  compare a b = if u32Less a b then Less else if u32Less b a then Greater else Equal
+
+instance Ordered U64
+  compare a b = if u64Less a b then Less else if u64Less b a then Greater else Equal
+
+instance Ordered I64
+  compare a b = if i64Less a b then Less else if i64Less b a then Greater else Equal

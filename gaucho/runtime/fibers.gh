@@ -1,0 +1,51 @@
+-- A fiber owns its releases from acquisition until completion. A blocked fiber
+-- has no worker. A cancellation racing acquisition leaves cleanup to the worker.
+export (Handle, Outcome(..), Releases(..), onRelease, spawnFiber, cancelFiber, joinFiber, pollFiber)
+import workers (Pool, submit)
+
+data Outcome = Finished Nat | Stopped
+data Releases = Clear | Release (Unit ->{Trusted} Unit) Releases
+data Handle = Handle Atom (Slot Releases) (Slot (Option Outcome)) Parker
+
+onRelease : (Unit ->{Trusted} Unit) -> Releases -> Releases
+onRelease f stack = Release f stack
+
+unwind : Releases ->{Trusted} Unit
+unwind stack = match stack with
+  | Clear -> ()
+  | Release f rest -> let ran = f () in unwind rest
+
+-- 0 acquiring/running, 1 cancellation requested, 2 suspended, 3 completing.
+-- Only the winner of the transition to 3 runs the finalisers. Publish the
+-- outcome after the last one returns, so joining also waits for cleanup.
+finishFiber : Handle -> Outcome ->{Trusted} Unit
+finishFiber (Handle phase stack result signal) answer =
+  let done = unwind (slotSwap stack Clear) in let saved = slotSet result (Some answer) in parkerWake signal
+
+settle : Handle -> Option Nat ->{Trusted} Unit
+settle h answer = match h with
+  | Handle phase stack result signal -> match answer with
+    | Some n -> if atomCas phase 0 3 then finishFiber h (Finished n) else let claimed = atomStore phase 3 in finishFiber h Stopped
+    | None -> if atomCas phase 0 2 then () else let claimed = atomStore phase 3 in finishFiber h Stopped
+
+runFiber : Handle -> (Unit ->{Trusted} Releases) -> (Unit ->{Trusted} Option Nat) ->{Trusted} Unit
+runFiber h acquire use = match h with
+  | Handle phase stack result signal -> if atomLoad phase == 1 then settle h None else let saved = slotSet stack (acquire ()) in if atomLoad phase == 1 then settle h None else settle h (use ())
+
+spawnFiber : Pool -> Nat -> (Unit ->{Trusted} Releases) -> (Unit ->{Trusted} Option Nat) ->{Trusted} Handle
+spawnFiber pool i acquire use =
+  let h = Handle (atomNew 0) (slotNew Clear) (slotNew None) (parkerNew ()) in let sent = submit pool i (\u -> runFiber h acquire use) in h
+
+cancelFiber : Pool -> Nat -> Handle ->{Trusted} Unit
+cancelFiber pool i h = match h with
+  | Handle phase stack result signal -> if atomCas phase 0 1 then () else if atomCas phase 2 3 then submit pool i (\u -> finishFiber h Stopped) else ()
+
+pollFiber : Handle ->{Trusted} Option Outcome
+pollFiber (Handle phase stack result signal) = slotGet result
+
+-- Blocking join is for a driver outside the pool. Workers can poll instead.
+joinFiber : Handle ->{Trusted} Outcome
+joinFiber h = match pollFiber h with
+  | Some answer -> answer
+  | None -> match h with
+    | Handle phase stack result signal -> let woke = parkerWait signal (clockNs () + 1000000) in joinFiber h

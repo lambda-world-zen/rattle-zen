@@ -1,0 +1,107 @@
+-- The instance and class tables that close a group's bytes, as the frozen 838259b compiler writes them
+-- (identity/encode.rs tables). For each instance the group used, in the order first used: J, its class's slot,
+-- then its head: a data type as eight 255 bytes and the type's 32-byte identity, a built-in type by its name.
+-- Then for each class met so far, the list growing as superclasses and constraints meet more: K, how many
+-- parameters, the superclasses' slots, and each method's written signature, its variables numbered by first
+-- occurrence after the class's own parameters.
+export (tables)
+import syntax.tree (List(..), Ty(..), TyForm(..), Constraint(..), Scheme(..), Method(..), Param(..), Decl(..))
+import syntax.chars (code, piece)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, after)
+
+data Vars = Vars Writing (Map Text Nat)
+
+primitive : Text -> Bool
+primitive name = match name with
+  | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" -> True
+  | "U8" | "U32" | "U64" | "I64" | "Bytes" | "Array" | "Set" | "Map" -> True
+  | _ -> False
+
+-- The largest eight-byte number: no name is that long, so it cannot be read as a built-in's name.
+allOnes : Nat -> Bytes -> Bytes
+allOnes n out = if n == 0 then out else allOnes (n - 1) (bytesConcat out (byteOf 255))
+
+spaceAt : Bytes -> Nat -> Nat
+spaceAt b i = if i < bytesLength b then (if code b i == 32 then i else spaceAt b (i + 1)) else i
+
+used : Map Text Bytes -> Text -> Writing -> Result Text Writing
+used ids key w =
+  let b = textBytes key
+  let cut = spaceAt b 0
+  let cls = piece b 0 cut
+  let head = piece b (cut + 1) (bytesLength b)
+  let start = slotted (put w (textBytes "J")) cls
+  match mapGet ids head with
+    | Some h -> Ok (put (put start (allOnes 8 (textBytes ""))) h)
+    | None -> if primitive head then Ok (counted start head) else Err ("unknown instance head " ++ head)
+
+instances : Map Text Bytes -> Array Text -> Nat -> Writing -> Result Text Writing
+instances ids keys pos w = match arrayAt keys pos with
+  | None -> Ok w
+  | Some key -> after (used ids key w) (\next -> instances ids keys (pos + 1) next)
+
+signature : Map Text Bytes -> Ty -> Vars -> Result Text Vars
+signature ids (Ty _ form) (Vars w vars) = match form with
+  | TCon n -> (if primitive n then Ok (Vars (counted (put w (textBytes "T")) n) vars) else match mapGet ids n with
+    | Some h -> Ok (Vars (put (put w (textBytes "W")) h) vars)
+    | None -> Err "unsupported type")
+  | TVar v -> (let tagged = put w (textBytes "V") in match mapGet vars v with
+    | Some i -> Ok (Vars (put tagged (eight i)) vars)
+    | None -> let i = mapLength vars in Ok (Vars (put tagged (eight i)) (mapPut vars v i)))
+  | TApp f a -> after (signature ids f (Vars (put w (textBytes "Y")) vars)) (\next -> signature ids a next)
+  | TFun a b ab -> arrow ids a b (abilityNames ab) (Vars w vars)
+
+arrow : Map Text Bytes -> Ty -> Ty -> List Text -> Vars -> Result Text Vars
+arrow ids a b names (Vars w vars) = after (signature ids a (Vars (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars)) (\next -> signature ids b next)
+
+arguments : Map Text Bytes -> List Ty -> Vars -> Result Text Vars
+arguments ids args state = match args with
+  | Nil -> Ok state
+  | Cons t more -> after (signature ids t state) (\next -> arguments ids more next)
+
+constraints : Map Text Bytes -> List Constraint -> Vars -> Result Text Vars
+constraints ids cs (Vars w vars) = match cs with
+  | Nil -> Ok (Vars w vars)
+  | Cons (Constraint cls args _) more -> after (arguments ids args (Vars (put (slotted w cls) (eight (length args))) vars)) (\next -> constraints ids more next)
+
+scheme : Map Text Bytes -> Scheme -> Map Text Nat -> Writing -> Result Text Writing
+scheme ids (Scheme cs ty) vars w = match constraints ids cs (Vars (put w (eight (length cs))) vars) with
+  | Err why -> Err why
+  | Ok state -> match signature ids ty state with
+    | Err why -> Err why
+    | Ok (Vars out _) -> Ok out
+
+parameters : List Param -> Map Text Nat -> Map Text Nat
+parameters ps vars = match ps with
+  | Nil -> vars
+  | Cons (Param name _) more -> parameters more (match mapGet vars name with
+    | Some i -> vars
+    | None -> mapPut vars name (mapLength vars))
+
+methods : Map Text Bytes -> List Param -> List Method -> Writing -> Result Text Writing
+methods ids ps ms w = match ms with
+  | Nil -> Ok w
+  | Cons (Method _ s _) more -> after (scheme ids s (parameters ps mapEmpty) w) (\next -> methods ids ps more next)
+
+supers : List Text -> Writing -> Writing
+supers names w = match names with
+  | Nil -> w
+  | Cons name more -> supers more (slotted w name)
+
+declared : List Decl -> Text -> Option Decl
+declared ds name = match ds with
+  | Nil -> None
+  | Cons d more -> match d with
+    | DClass n _ _ _ _ -> if n == name then Some d else declared more name
+    | _ -> declared more name
+
+classes : List Decl -> Map Text Bytes -> Nat -> Writing -> Result Text Writing
+classes ds ids pos w = match w with
+  | Writing _ order _ -> match arrayAt order pos with
+    | None -> Ok w
+    | Some name -> match declared ds name with
+      | Some (DClass _ ps sups ms _) -> after (methods ids ps ms (put (supers sups (put (put (put w (textBytes "K")) (eight (length ps))) (eight (length sups)))) (eight (length ms)))) (\done -> classes ds ids (pos + 1) done)
+      | _ -> Err ("missing class " ++ name)
+
+tables : List Decl -> Map Text Bytes -> Array Text -> Writing -> Result Text Writing
+tables ds ids keys w = after (instances ids keys 0 w) (\next -> classes ds ids 0 next)

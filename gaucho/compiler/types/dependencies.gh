@@ -1,0 +1,49 @@
+export (Dependencies(..), dependencies)
+import syntax.tree (Def(..), List(..), Expr(..), Form(..), Arm(..))
+import types.schemes (Poly(..))
+import types.globals (Globals(..))
+
+data Dependencies = Dependencies (Array Def) (Array (Array Nat)) (Set Nat) (Set Text)
+data Index = Index (Array Def) (Map Text Nat) (Set Text)
+data Uses = Uses (Set Nat) Bool
+
+indexDefs : Map Text Poly -> List Def -> Index -> Index
+indexDefs polys Nil acc = acc
+indexDefs polys (Cons (Def n ps body at) rest) (Index ds ids names) = match mapGet polys n with
+  | Some _ -> indexDefs polys rest (Index ds ids names)
+  | None -> indexDefs polys rest (Index (arrayPush ds (Def n ps body at)) (mapPut ids n (arrayLength ds)) (setPut names n))
+
+-- Match the seed's syntactic scan, including occurrences under binders.
+scan : Map Text Poly -> Map Text Nat -> Expr -> Uses -> Uses
+scan polys ids (Expr _ form) acc = match form with
+  | EVar n -> match acc with
+    | Uses edges prints -> match mapGet ids n with
+      | Some i -> Uses (setPut edges i) (if prints then True else n == "print")
+      | None -> match mapGet polys n with
+        | Some (Poly _ _ _ True) -> Uses edges True
+        | _ -> Uses edges (if prints then True else n == "print")
+  | EApp h args -> scanList polys ids args (scan polys ids h acc)
+  | ELam _ b -> scan polys ids b acc
+  | ELet _ a b -> scan polys ids b (scan polys ids a acc)
+  | ESeq a b -> scan polys ids b (scan polys ids a acc)
+  | EOp _ a b -> scan polys ids b (scan polys ids a acc)
+  | EIf a b c -> scan polys ids c (scan polys ids b (scan polys ids a acc))
+  | EMatch s arms -> scanArms polys ids arms (scan polys ids s acc)
+  | _ -> acc
+
+scanList : Map Text Poly -> Map Text Nat -> List Expr -> Uses -> Uses
+scanList polys ids Nil acc = acc
+scanList polys ids (Cons x xs) acc = scanList polys ids xs (scan polys ids x acc)
+
+scanArms : Map Text Poly -> Map Text Nat -> List (Arm Expr) -> Uses -> Uses
+scanArms polys ids Nil acc = acc
+scanArms polys ids (Cons (Arm _ _ x) xs) acc = scanArms polys ids xs (scan polys ids x acc)
+
+collect : Map Text Poly -> Index -> Nat -> Array (Array Nat) -> Set Nat -> Dependencies
+collect polys (Index ds ids names) i graph prints = match arrayAt ds i with
+  | None -> Dependencies ds graph prints names
+  | Some (Def _ _ x _) -> match scan polys ids x (Uses setEmpty False) with
+    | Uses edges yes -> collect polys (Index ds ids names) (i + 1) (arrayPush graph (setKeys edges)) (if yes then setPut prints i else prints)
+
+dependencies : Globals -> Dependencies
+dependencies (Globals _ defs polys) = collect polys (indexDefs polys defs (Index arrayEmpty mapEmpty setEmpty)) 0 arrayEmpty setEmpty

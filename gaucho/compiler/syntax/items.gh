@@ -1,0 +1,66 @@
+-- The contents of an import or export list, after removing its outer parentheses.
+export (Part(..), Item(..), items, capital)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.chars (inName, isDigit, code)
+
+data Part = Part At Text
+data Item = Item At Text Bool (Option Text)
+
+capital : Text -> Bool
+capital name =
+  let c = code (textBytes name) 0
+  if c < 65 then False else c < 91
+
+plain : Bytes -> Nat -> Bool
+plain b i = if i == bytesLength b then True else if inName (code b i) then plain b (i + 1) else False
+
+items : At -> Bool -> List Part -> Result Refusal (List Item)
+items at importing parts = match parts with
+  | Nil -> Err (Refusal at "this list names nothing")
+  | Cons first rest -> collect importing parts Nil
+
+collect : Bool -> List Part -> List Item -> Result Refusal (List Item)
+collect importing parts done = match parts with
+  | Nil -> Ok (reversed done)
+  | Cons (Part at name) rest -> (
+    if (if isDigit (code (textBytes name) 0) then False else plain (textBytes name) 0) then (match rest with
+      | Cons (Part a "(") more -> (match more with
+        | Cons (Part b "..") (Cons (Part c ")") after) -> (
+          if capital name then alias importing at name True after done else badAll at name)
+        | _ -> badAll at name)
+      | _ -> alias importing at name False rest done)
+    else Err (Refusal at ("expected a name in this list, found " ++ name)))
+
+badAll : At -> Text -> Result Refusal (List Item)
+badAll at name = Err (Refusal at ("write " ++ name ++ "(..) to include every constructor or method"))
+
+alias : Bool -> At -> Text -> Bool -> List Part -> List Item -> Result Refusal (List Item)
+alias importing at name all parts done = (
+  if importing then (match parts with
+    | Cons (Part a "as") rest -> (match rest with
+      | Cons (Part b new) more -> (
+        if (if plain (textBytes new) 0 then capital new == capital name else False)
+        then comma importing at name all (Some new) more done else badAlias at name)
+      | Nil -> badAlias at name)
+    | _ -> comma importing at name all None parts done)
+  else comma importing at name all None parts done)
+
+badAlias : At -> Text -> Result Refusal (List Item)
+badAlias at name = Err (Refusal at (name ++ " as needs a name of the same kind"))
+
+comma : Bool -> At -> Text -> Bool -> Option Text -> List Part -> List Item -> Result Refusal (List Item)
+comma importing at name all rename parts done = match parts with
+  | Nil -> addItem importing at name all rename Nil done
+  | Cons (Part a ",") rest -> addItem importing at name all rename rest done
+  | Cons (Part a other) rest -> Err (Refusal a ("expected , or ) in this list, found " ++ other))
+
+seen : Text -> List Item -> Bool
+seen name done = match done with
+  | Nil -> False
+  | Cons (Item a n all rename) rest -> if n == name then True else seen name rest
+
+addItem : Bool -> At -> Text -> Bool -> Option Text -> List Part -> List Item -> Result Refusal (List Item)
+addItem importing at name all rename rest done = (
+  if seen name done then Err (Refusal at (name ++ " is in this list twice"))
+  else collect importing rest (Cons (Item at name all rename) done))

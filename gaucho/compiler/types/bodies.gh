@@ -1,0 +1,68 @@
+export (Program(..), checkBodies)
+import syntax.tree (List(..), Def(..), reversed)
+import syntax.token (Refusal(..), At(..))
+import types.schemes (Poly(..))
+import types.globals (Globals(..))
+import types.instances (Instances(..))
+import types.infer (Context(..))
+import types.unify (emptySolution)
+import types.dependencies (Dependencies(..), dependencies)
+import types.groups (groups, consoleUsers)
+import types.unsigned (Provisional(..), provisional)
+import types.generalise (Generalised(..), generalise)
+import types.signed (Bodies(..), Checked(..), checkOne, checkSigned, checkMain)
+import types.growth (checkGrowth)
+
+data Program = Program Globals Bodies
+data Progress = Progress Nat (Map Text Poly) Bodies
+
+-- Give every recursive reference a shared monomorphic type before any
+-- member is checked. Keep allocation in source order, even across groups.
+prepare : Array Def -> Set Nat -> Nat -> Progress -> Progress
+prepare defs console i (Progress next polys (Bodies s acc)) = match arrayAt defs i with
+  | None -> Progress next polys (Bodies s acc)
+  | Some (Def name ps x at) -> match provisional s (Def name ps x at) (setHas console i) with
+    | Provisional more poly -> prepare defs console (i + 1) (Progress next (mapPut polys name poly) (Bodies more acc))
+
+checkGroup : Context -> Instances -> Array Def -> Array Nat -> Nat -> Bodies -> Result Refusal Bodies
+checkGroup ctx dicts defs ids i state = match arrayAt ids i with
+  | None -> Ok state
+  | Some j -> match arrayAt defs j with
+    | None -> Err (Refusal (At 0 0 0) "invalid definition index")
+    | Some (Def name ps x at) -> match ctx with
+      | Context _ (Globals _ _ polys) _ _ _ -> match mapGet polys name with
+        | None -> Err (Refusal at (name ++ " needs a signature"))
+        | Some poly -> match checkOne ctx dicts state name (Def name ps x at) poly with
+          | Err e -> Err e
+          | Ok more -> checkGroup ctx dicts defs ids (i + 1) more
+
+-- No caller outside the group sees a half-inferred signature.
+publish : List Checked -> Progress -> Progress
+publish Nil state = state
+publish (Cons (Checked name d (Poly _ _ t console) body pending) rest) (Progress next polys (Bodies s acc)) = match generalise s next console t with
+  | Generalised more end poly -> publish rest (Progress end (mapPut polys name poly) (Bodies more (Cons (Checked name d poly body pending) acc)))
+
+finish : Globals -> Bodies -> Result Refusal Program
+finish globals (Bodies s checked) = match checkGrowth (Bodies s checked) with
+  | Err e -> Err e
+  | Ok _ -> match checkMain globals s with
+    | Err e -> Err e
+    | Ok _ -> Ok (Program globals (Bodies s checked))
+
+visit : Context -> Instances -> Array Def -> Set Text -> List (Array Nat) -> Progress -> Result Refusal Program
+visit (Context table (Globals cs all _) host console lib) dicts defs names todo (Progress next polys (Bodies s acc)) =
+  let globals = Globals cs all polys
+  let ctx = Context table globals host console lib
+  match todo with
+    | Nil -> match checkSigned ctx dicts names (Bodies s acc) with
+      | Err e -> Err e
+      | Ok done -> finish globals done
+    | Cons ids rest -> match checkGroup ctx dicts defs ids 0 (Bodies s Nil) with
+      | Err e -> Err e
+      | Ok (Bodies more checked) -> visit ctx dicts defs names rest (publish (reversed checked) (Progress next polys (Bodies more acc)))
+
+checkBodies : Context -> Instances -> Result Refusal Program
+checkBodies (Context table (Globals cs all polys) host console lib) (Instances ks next index ordered) =
+  let globals = Globals cs all polys
+  match dependencies globals with
+    | Dependencies defs graph prints names -> let initial = Progress next polys (Bodies emptySolution Nil) in visit (Context table globals host console lib) (Instances ks next index ordered) defs names (groups graph) (prepare defs (consoleUsers graph prints) 0 initial)

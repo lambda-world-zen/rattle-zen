@@ -1,0 +1,116 @@
+-- Runs the store over the cases check.py wrote: `plan` in the source folder has one command a line, and the answer
+-- to the n-th goes to the output file n, `ok` and the text or `refused` and the reason.
+import store.data (typesOf, dataObject, constructorObject, declarations, merged)
+import store.invalidate (graph, affected)
+import store.lock (imports, lockOf, verified)
+import store.objects (Object(..), getObject, putObject, troubled)
+import store.text (lines, words)
+import syntax.tree (List(..), reversed)
+
+read : Files -> Text ->{Files} Result Text Text
+read files name = match readFile files Source name 60000000 with
+  | Err e -> Err ("cannot read " ++ name)
+  | Ok t -> Ok t
+
+plain : Bytes -> Text
+plain b = match textFromBytes b with
+  | Ok t -> t
+  | Err e -> "not text"
+
+locked : Files -> Text ->{Files} Result Text Text
+locked files name = match read files name with
+  | Err e -> Err e
+  | Ok text -> match imports name text with
+    | Err e -> Err e
+    | Ok wanted -> lockOf files Source "objects" wanted
+
+holds : Files -> Text -> Text ->{Files} Result Text Text
+holds files name lock = match read files name with
+  | Err e -> Err e
+  | Ok text -> match imports name text with
+    | Err e -> Err e
+    | Ok wanted -> match read files lock with
+      | Err e -> Err e
+      | Ok pinned -> match verified files Source "objects" wanted lock pinned with
+        | Err e -> Err e
+        | Ok found -> Ok ("lock holds: " ++ showNat (mapLength wanted) ++ " imports verified\n")
+
+stale : Files -> Text -> Text ->{Files} Result Text Text
+stale files one two = match read files one with
+  | Err e -> Err e
+  | Ok a -> match read files two with
+    | Err e -> Err e
+    | Ok b -> match graph a with
+      | Err e -> Err e
+      | Ok before -> match graph b with
+        | Err e -> Err e
+        | Ok after -> let found = affected before after in Ok (rows found (mapKeys found) 0 "")
+
+rows : Map Text Text -> Array Text -> Nat -> Text -> Text
+rows found keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet found key with
+    | None -> out
+    | Some why -> rows found keys (i + 1) (out ++ why ++ " " ++ key ++ "\n")
+
+encoded : Files -> Text -> Text -> Bool ->{Files} Result Text Text
+encoded files name wanted isType = match read files name with
+  | Err e -> Err e
+  | Ok source -> match typesOf source with
+    | Err e -> Err e
+    | Ok types -> match (if isType then dataObject types wanted else constructorObject types wanted) with
+      | Err e -> Err e
+      | Ok b -> Ok (plain b)
+
+decoded : Files -> Text ->{Files} Result Text Text
+decoded files prefix = match getObject files Source "objects" prefix with
+  | Err t -> Err (troubled t)
+  | Ok (Object id b) -> declarations id b
+
+together : Files -> List Text -> List Text -> List Bytes ->{Files} Result Text Text
+together files prefixes ids objects = match prefixes with
+  | Nil -> merged (reversed ids) (reversed objects)
+  | Cons prefix rest -> match getObject files Source "objects" prefix with
+    | Err t -> Err (troubled t)
+    | Ok (Object id b) -> together files rest (Cons id ids) (Cons b objects)
+
+stored : Files -> Text ->{Files} Result Text Text
+stored files name = match read files name with
+  | Err e -> Err e
+  | Ok t -> match putObject files "stored" (textBytes t) with
+    | Err e -> Err (troubled e)
+    | Ok id -> Ok (id ++ "\n")
+
+answer : Files -> List Text ->{Files} Result Text Text
+answer files command = match command with
+  | Cons "lock" (Cons a Nil) -> locked files a
+  | Cons "verify" (Cons a (Cons b Nil)) -> holds files a b
+  | Cons "invalidate" (Cons a (Cons b Nil)) -> stale files a b
+  | Cons "type" (Cons a (Cons b Nil)) -> encoded files a b True
+  | Cons "ctor" (Cons a (Cons b Nil)) -> encoded files a b False
+  | Cons "decode" (Cons a Nil) -> decoded files a
+  | Cons "merge" prefixes -> together files prefixes Nil Nil
+  | Cons "put" (Cons a Nil) -> stored files a
+  | _ -> Err "unknown command"
+
+shown : Result Text Text -> Text
+shown r = match r with
+  | Ok t -> "ok\n" ++ t
+  | Err e -> "refused " ++ e
+
+each : Files -> List Text -> Nat ->{Files} Nat
+each files plan n = match plan with
+  | Nil -> n
+  | Cons row rest -> match writeFile files (showNat n) (shown (answer files (words row))) with
+    | Err e -> n
+    | Ok u -> each files rest (n + 1)
+
+every : Files ->{Files} Nat
+every files = match read files "plan" with
+  | Err e -> 0
+  | Ok plan -> each files (lines plan) 0
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> every files) with
+  | Err e -> print "no folders were lent"
+  | Ok n -> print (showNat n ++ " cases")

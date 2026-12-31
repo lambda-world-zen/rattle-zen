@@ -1,0 +1,40 @@
+export (Globals(..), loadGlobals)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Decl(..), Def(..), Scheme(..))
+import types.datatypes (DataTable(..))
+import types.classes (ClassTable(..))
+import types.schemes (Poly(..), Written(..), written)
+import types.kinds (Kinds(..), Scope(..), K(..))
+
+data Globals = Globals ClassTable (List Def) (Map Text Poly)
+data Index = Index (Set Text) (Set Text) (List Def) (List Decl)
+
+-- A required signature must precede the definition. In files allowing
+-- inference a later signature still makes the definition signed.
+indexDecls : Set Nat -> Map Text Text -> List Decl -> Index -> Result Refusal Index
+indexDecls infer methods ds (Index seen defined defs sigs) = match ds with
+  | Nil -> Ok (Index seen defined (reversed defs) (reversed sigs))
+  | Cons (DSig name sig at) rest -> let duplicate = Err (Refusal at (name ++ " already has a signature")) in if setHas seen name then duplicate else match mapGet methods name with
+      | Some _ -> duplicate
+      | None -> indexDecls infer methods rest (Index (setPut seen name) defined defs (Cons (DSig name sig at) sigs))
+  | Cons (DDef (Def name ps body (At file line col))) rest -> let at = At file line col in let next = Index seen (setPut defined name) (Cons (Def name ps body at) defs) sigs in if setHas defined name then Err (Refusal at (name ++ " is defined twice")) else if setHas seen name then indexDecls infer methods rest next else if setHas infer file then indexDecls infer methods rest next else Err (Refusal at (name ++ " needs a signature, such as " ++ name ++ " : Nat -> Nat"))
+  | Cons _ rest -> indexDecls infer methods rest (Index seen defined defs sigs)
+
+runtime : Text -> Bool
+runtime name = match name with
+  | "ioPure" | "ioBind" | "ioBoth" | "ioRace" | "ioTimeout" | "ioSleep" | "ioGuarantee" -> True
+  | "ioPrint" | "ioNever" | "ioStart" | "ioJoin" | "ioCancel" | "ioRun" -> True
+  | _ -> False
+
+signatures : Set Nat -> Map Text K -> Set Text -> List Decl -> Globals -> Result Refusal Globals
+signatures std names defined ds (Globals (ClassTable state n classes infos methods) defs polys) = match ds with
+  | Nil -> Ok (Globals (ClassTable state n classes infos methods) defs polys)
+  | Cons (DSig name sig (At file line col)) rest -> let at = At file line col in let allowed = if setHas defined name then True else if setHas std file then runtime name else False in if (if allowed then False else True) then Err (Refusal at (name ++ " has a signature but no definition")) else match written state (Scope names mapEmpty) classes n mapEmpty at sig with
+      | Err e -> Err e
+      | Ok (Written s next poly) -> signatures std names defined rest (Globals (ClassTable s next classes infos methods) defs (mapPut polys name poly))
+  | Cons _ rest -> signatures std names defined rest (Globals (ClassTable state n classes infos methods) defs polys)
+
+loadGlobals : Set Nat -> Set Nat -> DataTable -> ClassTable -> List Decl -> Result Refusal Globals
+loadGlobals std infer (DataTable _ _ names _ _) (ClassTable state n classes infos methods) ds = match indexDecls infer methods ds (Index setEmpty setEmpty Nil Nil) with
+  | Err e -> Err e
+  | Ok (Index _ defined defs sigs) -> signatures std names defined sigs (Globals (ClassTable state n classes infos methods) defs mapEmpty)

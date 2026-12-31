@@ -1,0 +1,70 @@
+-- Function objects number classes across the object, but variables only
+-- within one scheme. The first occurrence can be in a constraint.
+export (schemeBytes)
+import syntax.tree (List(..), Ty(..), TyForm(..))
+import types.schemes (Poly(..), Predicate(..))
+import types.unify (TypeTerm(..))
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder, after)
+
+data Scope = Scope Writing (Map Nat Nat)
+
+primitive : Text -> Bool
+primitive name = match name with
+  | "Nat" | "Unit" | "Bool" | "Text" | "Io" | "Fiber" -> True
+  | "U8" | "U32" | "U64" | "I64" | "Bytes" | "Array" | "Set" | "Map" -> True
+  | _ -> False
+
+includeNames : List Text -> Set Text -> Set Text
+includeNames names acc = match names with
+  | Nil -> acc
+  | Cons name more -> includeNames more (setPut acc name)
+
+rowNames : TypeTerm -> Set Text -> Result Text (List Text)
+rowNames row acc = match row with
+  | Con "pure" -> Ok (inOrder (setKeys acc) 0)
+  | Apply (Con name) tail -> rowNames tail (setPut acc name)
+  | _ -> Err "open ability row in a scheme"
+
+pair : Map Text Bytes -> TypeTerm -> TypeTerm -> Option Ty -> Option Ty -> Scope -> Result Text Scope
+pair ids a b left right state = after (term ids a left state) (\next -> term ids b right next)
+
+arrow : Map Text Bytes -> TypeTerm -> TypeTerm -> TypeTerm -> Option Ty -> Option Ty -> Option Text -> Scope -> Result Text Scope
+arrow ids row a b left right ab (Scope w vars) =
+  after (rowNames row (includeNames (abilityNames ab) setEmpty)) (\names -> pair ids a b left right (Scope (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars))
+
+term : Map Text Bytes -> TypeTerm -> Option Ty -> Scope -> Result Text Scope
+term ids t syn (Scope w vars) = match t with
+  | Meta _ -> Err "unsolved type in a scheme"
+  | Rigid n _ -> (let v = put w (textBytes "V") in match mapGet vars n with
+    | Some i -> Ok (Scope (put v (eight i)) vars)
+    | None -> let i = mapLength vars in Ok (Scope (put v (eight i)) (mapPut vars n i)))
+  | Con name -> (if primitive name then Ok (Scope (counted (put w (textBytes "T")) name) vars) else match mapGet ids name with
+    | None -> Err ("unknown type " ++ name)
+    | Some digest -> if bytesLength digest == 32 then Ok (Scope (put (put w (textBytes "W")) digest) vars) else Err "invalid type identity")
+  | Apply (Apply (Apply (Con "->") row) a) b -> (match syn with
+    | None -> arrow ids row a b None None None (Scope w vars)
+    | Some (Ty _ (TFun x y ab)) -> arrow ids row a b (Some x) (Some y) ab (Scope w vars)
+    | _ -> Err "written signature and checked type disagree")
+  | Apply f a -> (let next = Scope (put w (textBytes "Y")) vars in match syn with
+    | None -> pair ids f a None None next
+    | Some (Ty _ (TApp x y)) -> pair ids f a (Some x) (Some y) next
+    | _ -> Err "written signature and checked type disagree")
+
+arguments : Map Text Bytes -> List TypeTerm -> Scope -> Result Text Scope
+arguments ids args state = match args with
+  | Nil -> Ok state
+  | Cons t more -> after (term ids t None state) (\next -> arguments ids more next)
+
+constraints : Map Text Bytes -> List Predicate -> Scope -> Result Text Scope
+constraints ids ps (Scope w vars) = match ps with
+  | Nil -> Ok (Scope w vars)
+  | Cons (Predicate name args _) more -> after (arguments ids args (Scope (put (slotted w name) (eight (length args))) vars)) (\next -> constraints ids more next)
+
+schemeBytes : Map Text Bytes -> Poly -> Option Ty -> Writing -> Result Text Writing
+schemeBytes ids (Poly _ ps t _) syn w =
+  let start = Scope (put w (eight (length ps))) mapEmpty
+  match constraints ids ps start with
+    | Err why -> Err why
+    | Ok state -> match term ids t syn state with
+      | Err why -> Err why
+      | Ok (Scope out _) -> Ok out

@@ -1,0 +1,188 @@
+-- What the proof kernel reads of a program, gaucho-core-v1: each body as linked, or fused, one that cannot be
+-- fused keeping its linked form with the reason. Node ids belong to a body.
+export (proofExport, fusedExport)
+import syntax.tree (List(..), Def(..), reversed)
+import syntax.chars (code, piece, charEnd)
+import types.check (CheckedUnit(..))
+import types.unify (Solution(..), TypeTerm(..), resolve)
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.instances (Instances(..), Dictionary(..), Implementation(..), dictionaryKey)
+import types.schemes (Poly(..), Predicate(..))
+import types.bodies (Program(..))
+import types.signed (Bodies(..), Checked(..))
+import core.tree (Core(..), Node(..), Body(..), Shape(..), Branch(..))
+import core.linked (Function(..))
+import core.fuse (Plan(..), Optimised(..))
+import core.show (Pieces(..), added, joined)
+
+escape : Nat -> Text -> Text
+escape c x = match c with
+  | 34 -> "\\\""
+  | 92 -> "\\\\"
+  | _ -> if c < 32 then let i = if c < 16 then c else c - 16 in (if c < 16 then "\\u000" else "\\u001") ++ piece (textBytes "0123456789abcdef") i (i + 1) else x
+
+quoted : Bytes -> Nat -> Pieces -> Text
+quoted b i out = if i == bytesLength b then joined out "\"" else let end = charEnd b i in quoted b end (added (escape (code b i) (piece b i end)) out)
+
+q : Text -> Text
+q x = quoted (textBytes x) 0 (Piece "\"" Empty)
+
+comma : List a -> Text
+comma xs = match xs with | Nil -> "" | Cons _ _ -> ","
+
+typ : TypeTerm -> Text
+typ t = match t with
+  | Con name -> q name
+  | Rigid i _ -> "[\"v\"," ++ showNat i ++ "]"
+  | Meta i -> "[\"m\"," ++ showNat i ++ "]"
+  | Apply (Apply (Apply (Con "->") _) a) b -> "[\"fn\"," ++ typ a ++ "," ++ typ b ++ "]"
+  | Apply a b -> "[\"app\"," ++ typ a ++ "," ++ typ b ++ "]"
+
+types : Solution -> List TypeTerm -> Text
+types s xs = match xs with
+  | Nil -> ""
+  | Cons t rest -> typ (resolve s t) ++ comma rest ++ types s rest
+
+variants : Solution -> List Variant -> Text
+variants s xs = match xs with
+  | Nil -> ""
+  | Cons (Variant name fields) rest -> "[" ++ q name ++ ",[" ++ types s fields ++ "]]" ++ comma rest ++ variants s rest
+
+families : Solution -> Map Text Family -> Array Text -> Nat -> Pieces -> Text
+families s table keys i out = match arrayAt keys i with
+  | None -> joined out "]"
+  | Some key -> match mapGet table key with
+    | None -> "missing family"
+    | Some (Family ps vs) -> families s table keys (i + 1) (added ((if i == 0 then "[" else ",[") ++ q key ++ ",[" ++ types s ps ++ "],[" ++ variants s vs ++ "]]") out)
+
+numbers : List Nat -> Text
+numbers xs = match xs with | Nil -> "" | Cons n rest -> showNat n ++ comma rest ++ numbers rest
+
+slots : List (Option Nat) -> Text
+slots xs = match xs with
+  | Nil -> ""
+  | Cons x rest -> (match x with | None -> "null" | Some n -> showNat n) ++ comma rest ++ slots rest
+
+shape : Shape -> Text
+shape pat = match pat with
+  | Whole x -> "null,[" ++ slots (Cons x Nil) ++ "]"
+  | Fields name xs -> q name ++ ",[" ++ slots xs ++ "]"
+
+-- Links by node, and by match the constructor that passes through unchanged.
+data Context = Context Solution (Map Nat Nat) (Map Nat Text)
+data Output = Output Pieces | Concurrent
+
+push : Text -> Output -> Output
+push t out = match out with | Concurrent -> Concurrent | Output ps -> Output (added t ps)
+
+ioName : Text -> Bool
+ioName name = match name with
+  | "ioPure" -> True
+  | "ioBind" -> True
+  | "ioBoth" -> True
+  | "ioPrint" -> True
+  | "ioRace" -> True
+  | "ioTimeout" -> True
+  | "ioSleep" -> True
+  | "ioGuarantee" -> True
+  | "ioNever" -> True
+  | "ioStart" -> True
+  | "ioJoin" -> True
+  | "ioCancel" -> True
+  | "ioRun" -> True
+  | _ -> False
+
+nodes : Context -> List Core -> Output -> Output
+nodes ctx xs out = match xs with
+  | Nil -> out
+  | Cons x rest -> nodes ctx rest (push (comma rest) (node ctx x out))
+
+arms : Context -> List (Branch Core) -> Output -> Output
+arms ctx xs out = match xs with
+  | Nil -> out
+  | Cons (Branch pat x) rest -> arms ctx rest (push ("]" ++ comma rest) (node ctx x (push ("[" ++ shape pat ++ ",") out)))
+
+node : Context -> Core -> Output -> Output
+node (Context s links pass) (Core i _ t op) before =
+  let ctx = Context s links pass
+  let out = push ("[" ++ showNat i ++ "," ++ typ (resolve s t) ++ ",") before
+  push "]" (match op with
+    | NNat n -> push ("\"nat\"," ++ showNat n) out
+    | NBool b -> push (if b then "\"bool\",true" else "\"bool\",false") out
+    | NText x -> push ("\"text\"," ++ q x) out
+    | NUnit -> push "\"unit\"" out
+    | NCon name -> push ("\"con\"," ++ q name) out
+    | NLocal n -> push ("\"local\"," ++ showNat n) out
+    | NGlobal name -> if ioName name then Concurrent else (match mapGet links i with
+      | None -> push ("\"intrinsic\"," ++ q name) out
+      | Some n -> push ("\"global\"," ++ showNat n) out)
+    | NApp h xs -> push "]" (nodes ctx xs (push ",[" (node ctx h (push "\"app\"," out))))
+    | NLam n _ b -> node ctx b (push ("\"lam\"," ++ showNat n ++ ",") out)
+    | NLet n a b -> nodes ctx (Cons a (Cons b Nil)) (push ("\"let\"," ++ showNat n ++ ",") out)
+    | NSeq a b -> nodes ctx (Cons a (Cons b Nil)) (push "\"seq\"," out)
+    | NIf a b d -> nodes ctx (Cons a (Cons b (Cons d Nil))) (push "\"if\"," out)
+    | NOp x a b -> nodes ctx (Cons a (Cons b Nil)) (push ("\"op\"," ++ q x ++ ",") out)
+    | NMatch x bs -> push ("]," ++ (match mapGet pass i with | None -> "null" | Some name -> q name)) (arms ctx bs (push ",[" (node ctx x (push "\"match\"," out)))))
+
+data Tables = Tables (Map Nat (List TypeTerm)) (Map Text Text)
+
+methods : Text -> Text -> List Implementation -> Nat -> Map Text Text -> Map Text Text
+methods prefix key xs i out = match xs with
+  | Nil -> out
+  | Cons (Implementation (Def name _ _ _) _) rest -> methods prefix key rest (i + 1) (mapPut out (key ++ "." ++ name) (prefix ++ showNat i))
+
+tables : List Dictionary -> Tables -> Tables
+tables xs (Tables args names) = match xs with
+  | Nil -> Tables args names
+  | Cons (Dictionary id cls h ts _ ms _) rest -> tables rest (Tables (mapPut args id ts) (methods ("#" ++ showNat id ++ ".") (dictionaryKey cls h) ms 0 names))
+
+constraints : Solution -> Map Nat (List TypeTerm) -> List Predicate -> List Nat -> Text
+constraints s args ps ids = match ids with
+  | Nil -> ""
+  | Cons id rest -> match ps with
+    | Nil -> "missing constraint"
+    | Cons (Predicate _ ts _) more -> match mapGet args id with
+      | None -> "missing dictionary"
+      | Some actual -> "[[" ++ types s ts ++ "],[" ++ types s actual ++ "]]" ++ comma rest ++ constraints s args more rest
+
+schemes : List Checked -> Map Text Poly -> Map Text Poly
+schemes xs out = match xs with
+  | Nil -> out
+  | Cons (Checked name _ poly _ _) rest -> schemes rest (mapPut out name poly)
+
+-- A body as it goes out: its limit, and what passes through its matches.
+data Given = Given Function Text (Map Nat Text)
+
+linkedOnly : List Function -> List Given -> List Given
+linkedOnly fs out = match fs with
+  | Nil -> reversed out
+  | Cons f rest -> linkedOnly rest (Cons (Given f "null" mapEmpty) out)
+
+fusedOnes : List Function -> List (Result Text Optimised) -> List Given -> List Given
+fusedOnes fs results out = match fs with
+  | Nil -> reversed out
+  | Cons f rest -> match results with
+    | Nil -> reversed out
+    | Cons (Ok (Optimised g (Plan _ _ _ pass))) more -> fusedOnes rest more (Cons (Given g "null" pass) out)
+    | Cons (Err why) more -> fusedOnes rest more (Cons (Given f (q ("not lowered yet: " ++ why)) mapEmpty) out)
+
+functions : Solution -> Map Text Poly -> Tables -> List Given -> Pieces -> Result Text Text
+functions s polys (Tables args names) fs out = match fs with
+  | Nil -> Ok (joined out "]}")
+  | Cons (Given (Function name ids (Body params _ body) links) limit pass) rest -> match mapGet polys name with
+    | None -> Err ("missing signature for " ++ name)
+    | Some (Poly _ ps t _) -> let label = (match mapGet names name with | None -> name | Some m -> m) in let start = "{\"name\":" ++ q label ++ ",\"dicts\":[" ++ numbers ids ++ "],\"constraints\":[" ++ constraints s args ps ids ++ "],\"params\":[" ++ numbers params ++ "],\"type\":" ++ typ (resolve s t) ++ ",\"fusion_limit\":" ++ limit ++ ",\"body\":" in match node (Context s links pass) body (Output (added start out)) with
+        | Concurrent -> Err "Io outside sequential proof"
+        | Output next -> functions s polys (Tables args names) rest (added ("}" ++ comma rest) next)
+
+proofExport : CheckedUnit -> List Function -> Result Text Text
+proofExport unit fs = whole unit (linkedOnly fs Nil)
+
+-- The results are optimiseBody's, one for each function in order.
+fusedExport : CheckedUnit -> List Function -> List (Result Text Optimised) -> Result Text Text
+fusedExport unit fs results = whole unit (fusedOnes fs results Nil)
+
+whole : CheckedUnit -> List Given -> Result Text Text
+whole (CheckedUnit (DataTable _ _ _ ds _) (Instances _ _ _ ordered) _ (Program _ (Bodies s checked))) fs =
+  let declarations = families s ds (mapKeys ds) 0 (Piece "[" Empty)
+  functions s (schemes checked mapEmpty) (tables ordered (Tables mapEmpty mapEmpty)) fs (Piece ("{\"format\":\"gaucho-core-v1\",\"data\":" ++ declarations ++ ",\"functions\":[") Empty)

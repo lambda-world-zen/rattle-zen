@@ -1,0 +1,137 @@
+-- Private, word-sized worker ABI. A thread and a slot each occupy one
+-- aligned cell. A parker holds a binary pending flag and a semaphore.
+export (workerRoutines, actionRoutines)
+import syntax.tree (List(..))
+import arm64.atomics (atomicRoutines)
+import arm64.frame (Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Offset(..), Shift(..), Condition(..), Transfer(..), Size(..), Mode(..))
+import macho.pack (Named(..))
+
+move : Nat -> Nat -> Machine -> Machine
+move dst src code = emit (Shifted Add (X dst) XZR (X src) Lsl 0) code
+
+zero : Nat -> Machine -> Machine
+zero i code = literal (X i) 0 code
+
+checked : Machine -> Machine
+checked code = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) code)
+
+success : Machine -> Machine
+success code = invoke "_abort" (emit (Cbz (W 0) (Plus 8)) code)
+
+-- Zeros before it too: as every object of a program that runs an Io, it has count 0 and is never given back.
+cell : Nat -> Machine -> Machine
+cell size code = emit (Immediate Add (X 0) (X 0) 16 0) (checked (invoke "_calloc" (literal (X 1) (size + 16) (literal (X 0) 1 code))))
+
+swap : Machine -> Machine
+swap code =
+  let start = Mark 1 code
+  let old = invoke "_atomLoad" (move 0 19 start)
+  let value = move 21 0 old
+  let won = invoke "_atomCas" (move 2 20 (move 1 21 (move 0 19 value)))
+  move 0 21 (IfZero (X 0) 1 won)
+
+attempt : Machine -> Machine
+attempt code = invoke "_atomCas" (literal (X 2) 1 (zero 1 (move 0 19 code)))
+
+take : Machine -> Machine
+take code =
+  let first = Go 2 code
+  let retry = invoke "_sched_yield" (Mark 1 first)
+  zero 0 (IfZero (X 0) 1 (attempt (Mark 2 retry)))
+
+-- The entry receives a Gaucho closure as its only pthread argument.
+launch : Machine -> Machine
+launch code =
+  let handle = move 20 0 (cell 8 code)
+  let args = move 3 19 (Address (X 2) "_gh_worker_entry" (zero 1 handle))
+  move 0 20 (success (invoke "_pthread_create" args))
+
+waitThread : Machine -> Machine
+waitThread code =
+  let handle = invoke "_slotSwap" (zero 1 code)
+  let joined = success (invoke "_pthread_join" (zero 1 (IfZero (X 0) 1 handle)))
+  zero 0 (Mark 1 joined)
+
+semaphore : Machine -> Machine
+semaphore code = emit (Memory Load Full (X 0) (X 19) Plain (Plus 8)) code
+
+parker : Machine -> Machine
+parker code =
+  let saved = move 19 0 (cell 16 code)
+  let sem = checked (invoke "_dispatch_semaphore_create" (zero 0 saved))
+  move 0 19 (emit (Memory Store Full (X 0) (X 19) Plain (Plus 8)) sem)
+
+wake : Machine -> Machine
+wake code =
+  let pending = IfZero (X 0) 1 (attempt code)
+  zero 0 (Mark 1 (invoke "_dispatch_semaphore_signal" (semaphore pending)))
+
+-- CLOCK_UPTIME_RAW in nanoseconds. Clamp expired deadlines to DISPATCH_TIME_NOW
+-- so an earlier signal can still be consumed. Cap deltas at INT64_MAX.
+clock : Machine -> Machine
+clock code = invoke "_clock_gettime_nsec_np" (literal (X 0) 8 code)
+
+park : Machine -> Machine
+park code =
+  let diff = emit (Shifted Subs (X 1) (X 20) (X 0) Lsl 0) (clock code)
+  let delta = emit (Csel (X 1) (X 1) XZR (Cond 2)) diff
+  let limit = literal (X 9) 9223372036854775807 delta
+  let cmp = emit (Shifted Subs XZR (X 1) (X 9) Lsl 0) limit
+  let bounded = emit (Csel (X 1) (X 1) (X 9) (Cond 3)) cmp
+  let until = invoke "_dispatch_time" (zero 0 bounded)
+  let waited = invoke "_dispatch_semaphore_wait" (semaphore (move 1 0 until))
+  let missed = Go 2 (zero 0 (IfZero (X 0) 1 waited))
+  let cleared = invoke "_atomStore" (zero 1 (move 0 19 (Mark 1 missed)))
+  Mark 2 (literal (X 0) 1 cleared)
+
+body : Text -> Machine -> Machine
+body name code = match name with
+  | "_ioWord" -> code
+  | "_applyAction" -> invoke "_appApply" code
+  | "_sayAction" -> invoke "_gtext_say" code
+  | "_atomNew" -> emit (Memory Store Full (X 19) (X 0) Plain (Plus 0)) (cell 8 code)
+  | "_slotNew" -> invoke "_atomNew" code
+  | "_slotGet" -> invoke "_atomLoad" code
+  | "_slotSet" -> invoke "_atomStore" code
+  | "_slotSwap" -> swap code
+  | "_lockNew" -> cell 8 code
+  | "_lockTry" -> attempt code
+  | "_lockTake" -> take code
+  | "_lockGive" -> invoke "_atomStore" (zero 1 code)
+  | "_threadStart" -> launch code
+  | "_gh_worker_entry" -> zero 0 (invoke "_gh_apply" (zero 1 code))
+  | "_threadWait" -> waitThread code
+  | "_threadYield" -> zero 0 (invoke "_sched_yield" code)
+  | "_clockNs" -> clock code
+  | "_parkerNew" -> parker code
+  | "_parkerWake" -> wake code
+  | "_parkerWait" -> park code
+  | _ -> Invalid "unknown worker operation"
+
+build : Frame -> List Text -> List Named -> Result Text (List Named)
+build f names out = match names with
+  | Nil -> Ok out
+  | Cons name rest -> match finish (leave f (body name (enter f 2))) with
+    | Err e -> Err e
+    | Ok routine -> build f rest (Cons (Named name routine) out)
+
+bindings : Frame -> Result Text (List Named)
+bindings f =
+  let timers = Cons "_clockNs" (Cons "_parkerNew" (Cons "_parkerWake" (Cons "_parkerWait" Nil)))
+  let threads = Cons "_threadStart" (Cons "_gh_worker_entry" (Cons "_threadWait" (Cons "_threadYield" timers)))
+  let locks = Cons "_lockNew" (Cons "_lockTry" (Cons "_lockTake" (Cons "_lockGive" threads)))
+  let slots = Cons "_slotNew" (Cons "_slotGet" (Cons "_slotSet" (Cons "_slotSwap" locks)))
+  build f (Cons "_atomNew" slots) atomicRoutines
+
+workerRoutines : Result Text (List Named)
+workerRoutines = match frame 3 2 with
+  | Err e -> Err e
+  | Ok f -> bindings f
+
+actionRoutines : Result Text (List Named)
+actionRoutines = match frame 3 2 with
+  | Err e -> Err e
+  | Ok f -> match bindings f with
+    | Err why -> Err why
+    | Ok workers -> build f (Cons "_ioWord" (Cons "_applyAction" (Cons "_sayAction" Nil))) workers

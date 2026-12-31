@@ -1,0 +1,112 @@
+export (Evidence(..), Wanted(..), Resolution(..), solveWanted)
+import syntax.tree (List(..), reversed)
+import syntax.token (At(..), Refusal(..))
+import types.unify (TypeTerm(..), Solution(..), Fresh(..), newMeta, resolve)
+import types.diagnostics (unify, render)
+import types.schemes (Predicate(..), substituteArgs)
+import types.classes (ClassTable(..), ClassInfo(..))
+import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.instantiate (Bindings(..), freshen)
+
+data Evidence = Instance Nat | Given Nat (List Nat)
+data Wanted = Wanted Nat Predicate (Option Evidence)
+data Resolution = Resolution Solution (List Wanted)
+data Route = Route Text TypeTerm (List TypeTerm) Nat (List Nat)
+data Expansion = Expansion Solution (List Route)
+data Extras = Extras Solution (List TypeTerm)
+data Choice = Choice Solution (Option Evidence)
+
+roots : List Predicate -> Nat -> List Route -> List Route
+roots given slot todo = match given with
+  | Nil -> todo
+  | Cons (Predicate name (Cons t args) _) rest -> roots rest (slot + 1) (Cons (Route name t args slot Nil) todo)
+  | Cons _ rest -> roots rest (slot + 1) todo
+
+extras : Solution -> List TypeTerm -> List TypeTerm -> Extras
+extras state params out = match params with
+  | Nil -> Extras state (reversed out)
+  | Cons _ rest -> match newMeta state with
+    | Fresh next t -> extras next rest (Cons t out)
+
+pushParents : Map Text ClassInfo -> TypeTerm -> Nat -> List Nat -> List Text -> Nat -> Expansion -> Expansion
+pushParents infos t arg path names slot (Expansion state todo) = match names with
+  | Nil -> Expansion state todo
+  | Cons name rest -> match mapGet infos name with
+    | Some (ClassInfo (Cons _ params) _ _) -> match extras state params Nil with
+      | Extras next args -> pushParents infos t arg path rest (slot + 1) (Expansion next (Cons (Route name t args arg (Cons slot path)) todo))
+    | _ -> pushParents infos t arg path rest (slot + 1) (Expansion state todo)
+
+-- A shared ancestor is reached through the last pushed parent first.
+-- Preserve that route and share its extra type variables across uses.
+visitKey : Text -> TypeTerm -> Nat -> Text
+visitKey name t arg = match t with
+  | Rigid id _ -> name ++ " r" ++ showNat id
+  | _ -> name ++ " a" ++ showNat arg
+
+expand : Map Text ClassInfo -> Expansion -> Set Text -> List Route -> Expansion
+expand infos (Expansion state todo) seen out = match todo with
+  | Nil -> Expansion state (reversed out)
+  | Cons (Route name t args arg path) rest -> let key = visitKey name t arg in if setHas seen key then expand infos (Expansion state rest) seen out else match mapGet infos name with
+    | None -> expand infos (Expansion state rest) seen out
+    | Some (ClassInfo _ supers _) -> expand infos (pushParents infos t arg path supers 0 (Expansion state rest)) (setPut seen key) (Cons (Route name t args arg path) out)
+
+same : TypeTerm -> TypeTerm -> Bool
+same a b = match a with
+  | Rigid i _ -> match b with
+    | Rigid j _ -> i == j
+    | _ -> False
+  | Meta i -> match b with
+    | Meta j -> i == j
+    | _ -> False
+  | Con x -> match b with
+    | Con y -> x == y
+    | _ -> False
+  | Apply (Apply (Apply (Con "->") _) x) y -> match b with
+    | Apply (Apply (Apply (Con "->") _) u) v -> if same x u then same y v else False
+    | _ -> False
+  | Apply f x -> match b with
+    | Apply g y -> if same f g then same x y else False
+    | _ -> False
+
+matchArgs : Solution -> List TypeTerm -> List TypeTerm -> At -> Text -> Evidence -> Result Refusal Choice
+matchArgs state xs ys at context proof = match xs with
+  | Nil -> Ok (Choice state (Some proof))
+  | Cons x rest -> match ys with
+    | Nil -> Err (Refusal at "missing class argument")
+    | Cons y tail -> match unify state x y at context with
+      | Err e -> Err e
+      | Ok next -> matchArgs next rest tail at context proof
+
+project : Solution -> List Route -> Text -> TypeTerm -> List TypeTerm -> At -> Result Refusal Choice
+project state routes name t args at = match routes with
+  | Nil -> let label = name ++ " " ++ render t True in Err (Refusal at ("no instance " ++ label ++ ": add " ++ label ++ " to the signature"))
+  | Cons (Route c x ys arg path) rest -> if (if name == c then same (resolve state x) t else False) then matchArgs state ys args at "" (Given arg (reversed path)) else project state rest name t args at
+
+typeHead : TypeTerm -> TypeTerm
+typeHead t = match t with
+  | Apply f _ -> typeHead f
+  | _ -> t
+
+choose : Solution -> List Route -> Map Text Dictionary -> Bool -> Predicate -> Result Refusal Choice
+choose state routes index final (Predicate name args at) = match args with
+  | Nil -> Err (Refusal at "missing class argument")
+  | Cons x rest -> let t = resolve state x in match typeHead t with
+    | Rigid _ _ -> project state routes name t rest at
+    | Meta _ -> if final then Err (Refusal at ("ambiguous: which " ++ name ++ " is meant here? Give the value a type, such as (x : Option Nat), or use it where the type is known")) else Ok (Choice state None)
+    | Con h -> let key = dictionaryKey name h in match mapGet index key with
+      | None -> Err (Refusal at ("no instance " ++ name ++ " " ++ render t False))
+      | Some (Dictionary id _ _ patterns params _ _) -> match freshen state mapEmpty params with
+        | Bindings next bound -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id)
+    | Apply _ _ -> Err (Refusal at ("no instance " ++ name ++ " " ++ render t False))
+
+solveAll : Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> List Wanted -> Result Refusal Resolution
+solveAll state routes index final pending out = match pending with
+  | Nil -> Ok (Resolution state (reversed out))
+  | Cons (Wanted node pred None) rest -> match choose state routes index final pred with
+    | Err e -> Err e
+    | Ok (Choice next found) -> solveAll next routes index final rest (Cons (Wanted node pred found) out)
+  | Cons done rest -> solveAll state routes index final rest (Cons done out)
+
+solveWanted : Solution -> ClassTable -> Instances -> List Predicate -> List Wanted -> Bool -> Result Refusal Resolution
+solveWanted state (ClassTable _ _ _ infos _) (Instances _ _ index _) given pending final = match expand infos (Expansion state (roots given 0 Nil)) setEmpty Nil with
+  | Expansion next routes -> solveAll next routes index final pending Nil

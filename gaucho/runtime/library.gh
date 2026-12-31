@@ -1,0 +1,587 @@
+-- The library built-ins of Gaucho for the ARM64 back end, written in Gaucho. object.gh compiles this file into an
+-- object of its own: every std_ function becomes the symbol _gstd_NAME, and every raw function, which here only
+-- calls itself so that the checker has its type, is replaced by the machine routine of the same name in
+-- arm64/std.gh. All values are one word: numbers of every width, texts and bytes as arm64/text.gh lays them out.
+-- Fixed-width numbers are Nat here; an I64 is its two's complement word. What holds
+-- elements is generic, and the built-ins for it are given once for plain elements (u) and once for boxed ones (b), so
+-- that arm64/counts.gh knows what each word is: std_mapPut_bu puts a boxed key with a plain value.
+
+rawAdd : Nat -> Nat -> Nat
+rawAdd a b = rawAdd a b
+rawSub : Nat -> Nat -> Nat
+rawSub a b = rawSub a b
+rawMul : Nat -> Nat -> Nat
+rawMul a b = rawMul a b
+-- The high word of the product, without and with sign.
+rawHigh : Nat -> Nat -> Nat
+rawHigh a b = rawHigh a b
+rawHighSigned : Nat -> Nat -> Nat
+rawHighSigned a b = rawHighSigned a b
+rawDivide : Nat -> Nat -> Nat
+rawDivide a b = rawDivide a b
+rawDivideSigned : Nat -> Nat -> Nat
+rawDivideSigned a b = rawDivideSigned a b
+rawAnd : Nat -> Nat -> Nat
+rawAnd a b = rawAnd a b
+rawOr : Nat -> Nat -> Nat
+rawOr a b = rawOr a b
+rawXor : Nat -> Nat -> Nat
+rawXor a b = rawXor a b
+rawLeft : Nat -> Nat -> Nat
+rawLeft a n = rawLeft a n
+rawRight : Nat -> Nat -> Nat
+rawRight a n = rawRight a n
+rawRightSigned : Nat -> Nat -> Nat
+rawRightSigned a n = rawRightSigned a n
+rawLessSigned : Nat -> Nat -> Bool
+rawLessSigned a b = rawLessSigned a b
+-- The same word under another type.
+rawWord : a -> Nat
+rawWord x = rawWord x
+-- Bytes are the address of their length. Read without a bound: the caller has checked.
+rawLength : a -> Nat
+rawLength b = rawLength b
+rawByte : a -> Nat -> Nat
+rawByte b i = rawByte b i
+rawOne : Nat -> Text
+rawOne v = rawOne v
+-- n bytes from i, copied.
+rawPiece : Bytes -> Nat -> Nat -> Bytes
+rawPiece b i n = rawPiece b i n
+-- The first n bytes of both: 0 less, 1 equal, 2 greater.
+rawMatch : a -> a -> Nat -> Nat
+rawMatch a b n = rawMatch a b n
+-- A buffer: how many places are taken, how many there are, then the places.
+rawBuffer : Nat -> Buffer a
+rawBuffer room = rawBuffer room
+rawTaken : Buffer a -> Nat
+rawTaken b = rawTaken b
+rawRoom : Buffer a -> Nat
+rawRoom b = rawRoom b
+rawRead : Buffer a -> Nat -> a
+rawRead b i = rawRead b i
+-- Writes place i, counts it as taken, answers with the same buffer.
+rawStore : Buffer a -> Nat -> a -> Buffer a
+rawStore b i x = rawStore b i x
+-- The same on a place that is taken: what stood there is given back.
+rawOver : Buffer a -> Nat -> a -> Buffer a
+rawOver b i x = rawOver b i x
+-- Whether nobody else holds the buffer.
+rawSole : Buffer a -> Bool
+rawSole b = rawSole b
+-- n places of the second from i to the start of the first, an empty one; answers with the first.
+rawCopy : Buffer a -> Buffer a -> Nat -> Nat -> Buffer a
+rawCopy to b i n = rawCopy to b i n
+
+-- ---------------------------------------------------------------- numbers; most is the width's highest number
+
+within : Nat -> Nat -> NumberError -> Result NumberError Nat
+within most a why = if most < a then Err why else Ok a
+
+std_add : Nat -> Nat -> Nat -> Result NumberError Nat
+std_add a b most = let r = rawAdd a b in if r < a then Err Overflow else within most r Overflow
+
+std_sub : Nat -> Nat -> Result NumberError Nat
+std_sub a b = if a < b then Err Overflow else Ok (rawSub a b)
+
+std_mul : Nat -> Nat -> Nat -> Result NumberError Nat
+std_mul a b most = if rawHigh a b == 0 then within most (rawMul a b) Overflow else Err Overflow
+
+std_wrapAdd : Nat -> Nat -> Nat -> Nat
+std_wrapAdd a b most = rawAnd (rawAdd a b) most
+
+std_wrapSub : Nat -> Nat -> Nat -> Nat
+std_wrapSub a b most = rawAnd (rawSub a b) most
+
+std_wrapMul : Nat -> Nat -> Nat -> Nat
+std_wrapMul a b most = rawAnd (rawMul a b) most
+
+std_divide : Nat -> Nat -> Result NumberError Nat
+std_divide a b = if b == 0 then Err DivideByZero else Ok (rawDivide a b)
+
+std_remainder : Nat -> Nat -> Result NumberError Nat
+std_remainder a b = if b == 0 then Err DivideByZero else Ok (rawSub a (rawMul (rawDivide a b) b))
+
+std_and : Nat -> Nat -> Nat
+std_and a b = rawAnd a b
+
+std_or : Nat -> Nat -> Nat
+std_or a b = rawOr a b
+
+std_xor : Nat -> Nat -> Nat
+std_xor a b = rawXor a b
+
+bits : Nat -> Nat
+bits most = if most == 255 then 8 else if most == 4294967295 then 32 else 64
+
+std_left : Nat -> Nat -> Nat -> Result NumberError Nat
+std_left a n most = if n < bits most then Ok (rawAnd (rawLeft a n) most) else Err ShiftTooLarge
+
+std_right : Nat -> Nat -> Nat -> Result NumberError Nat
+std_right a n most = if n < bits most then Ok (rawRight a n) else Err ShiftTooLarge
+
+std_less : Nat -> Nat -> Bool
+std_less a b = a < b
+
+std_same : Nat -> Nat -> Bool
+std_same a b = a == b
+
+-- From a number without sign to a type whose highest is most.
+std_to : Nat -> Nat -> Result NumberError Nat
+std_to a most = within most a OutOfRange
+
+std_show : Nat -> Text
+std_show a = showNat a
+
+negative : Nat -> Bool
+negative a = 9223372036854775807 < a
+
+std_addSigned : Nat -> Nat -> Result NumberError Nat
+std_addSigned a b = let r = rawAdd a b in if negative (rawAnd (rawXor a r) (rawXor b r)) then Err Overflow else Ok r
+
+std_subSigned : Nat -> Nat -> Result NumberError Nat
+std_subSigned a b = let r = rawSub a b in if negative (rawAnd (rawXor a b) (rawXor a r)) then Err Overflow else Ok r
+
+std_mulSigned : Nat -> Nat -> Result NumberError Nat
+std_mulSigned a b = let r = rawMul a b in if rawHighSigned a b == rawRightSigned r 63 then Ok r else Err Overflow
+
+-- The lowest number divided by -1 is one more than the highest.
+std_divideSigned : Nat -> Nat -> Result NumberError Nat
+std_divideSigned a b = if b == 0 then Err DivideByZero else let q = rawDivideSigned a b in if b == 18446744073709551615 then (if a == 9223372036854775808 then Err Overflow else Ok q) else Ok q
+
+std_remainderSigned : Nat -> Nat -> Result NumberError Nat
+std_remainderSigned a b = if b == 0 then Err DivideByZero else Ok (rawSub a (rawMul (rawDivideSigned a b) b))
+
+std_rightSigned : Nat -> Nat -> Result NumberError Nat
+std_rightSigned a n = if n < 64 then Ok (rawRightSigned a n) else Err ShiftTooLarge
+
+std_lessSigned : Nat -> Nat -> Bool
+std_lessSigned a b = rawLessSigned a b
+
+std_fromSigned : Nat -> Nat -> Result NumberError Nat
+std_fromSigned a most = if negative a then Err OutOfRange else within most a OutOfRange
+
+std_signed : Nat -> Result NumberError Nat
+std_signed a = Ok a
+
+std_showSigned : Nat -> Text
+std_showSigned a = if negative a then rawOne 45 ++ showNat (rawSub 0 a) else showNat a
+
+-- ---------------------------------------------------------------- bytes and texts
+
+std_word : Bytes -> Bytes
+std_word a = a
+
+std_length : Bytes -> Nat
+std_length b = rawLength b
+
+std_one : Nat -> Text
+std_one v = rawOne v
+
+std_byteAt : Bytes -> Nat -> Option Nat
+std_byteAt b i = if i < rawLength b then Some (rawByte b i) else None
+
+std_slice : Bytes -> Nat -> Nat -> Option Bytes
+std_slice b i j = if j < i then None else if rawLength b < j then None else Some (rawPiece b i (rawSub j i))
+
+-- 0 less, 1 equal, 2 greater; a prefix comes first.
+bytesOrder : a -> a -> Nat
+bytesOrder a b =
+  let m = rawLength a
+  let n = rawLength b
+  let first = rawMatch a b (if m < n then m else n)
+  if first == 1 then numbersOrder m n else first
+
+numbersOrder : Nat -> Nat -> Nat
+numbersOrder a b = if a < b then 0 else if b < a then 2 else 1
+
+std_compare : Bytes -> Bytes -> Order
+std_compare a b = let o = bytesOrder a b in if o == 0 then Less else if o == 1 then Equal else Greater
+
+continues : Nat -> Bool
+continues v = rawAnd v 192 == 128
+
+starts : Bytes -> Nat -> Nat -> Nat -> Nat
+starts b i n count = if i == n then count else starts b (i + 1) n (if continues (rawByte b i) then count else count + 1)
+
+std_textLength : Bytes -> Nat
+std_textLength t = starts t 0 (rawLength t) 0
+
+-- An offset inside a character cuts it.
+cuts : Bytes -> Nat -> Bool
+cuts t i = if i < rawLength t then continues (rawByte t i) else False
+
+std_textSlice : Bytes -> Nat -> Nat -> Option Bytes
+std_textSlice t i j = if cuts t i then None else if cuts t j then None else std_slice t i j
+
+-- How many bytes the character takes that starts with this byte, 0 if none does.
+takes : Nat -> Nat
+takes v = if v < 128 then 1 else if v < 194 then 0 else if v < 224 then 2 else if v < 240 then 3 else if v < 245 then 4 else 0
+
+-- The second byte's own bounds rule out overlong forms, surrogates and all past 10ffff.
+second : Nat -> Nat -> Bool
+second lead v = if lead == 224 then 159 < v else if lead == 237 then v < 160 else if lead == 240 then 143 < v else if lead == 244 then v < 144 else True
+
+follow : Bytes -> Nat -> Nat -> Bool
+follow b i end = if i == end then True else if continues (rawByte b i) then follow b (i + 1) end else False
+
+character : Bytes -> Nat -> Nat -> Bool
+character b i k = if k == 1 then True else if follow b (i + 1) (i + k) then second (rawByte b i) (rawByte b (i + 1)) else False
+
+valid : Bytes -> Nat -> Nat -> Result TextError Bytes
+valid b i n = if i == n then Ok b else let k = takes (rawByte b i) in if k == 0 then Err (InvalidUtf8 i) else if n < i + k then Err (InvalidUtf8 i) else if character b i k then valid b (i + k) n else Err (InvalidUtf8 i)
+
+std_textFrom : Bytes -> Result TextError Bytes
+std_textFrom b = valid b 0 (rawLength b)
+
+-- ---------------------------------------------------------------- arrays
+
+data Buffer a = Buffer a
+
+-- The first places of a buffer. A push writes in place while no longer array has taken the next one, so older
+-- arrays stay as they were and a loop of pushes copies little. Two threads must not push to one array at once.
+data Vec a = Vec Nat (Buffer a)
+
+vecEmpty : Nat -> Vec a
+vecEmpty room = Vec 0 (rawBuffer room)
+
+-- With room for one more.
+vecPush : Vec a -> a -> Vec a
+vecPush v x = match v with
+  | Vec n b -> let own = (if rawTaken b == n then n < rawRoom b else False) in Vec (n + 1) (rawStore (if own then b else rawCopy (rawBuffer (n + n + 4)) b 0 n) n x)
+
+arrayEmptyOf : Vec a
+arrayEmptyOf = Vec 0 (rawBuffer 0)
+
+arrayLengthOf : Vec a -> Nat
+arrayLengthOf v = match v with
+  | Vec n _ -> n
+
+arrayAtOf : Vec a -> Nat -> Option a
+arrayAtOf v i = match v with
+  | Vec n b -> if i < n then Some (rawRead b i) else None
+
+arrayPushOf : Vec a -> a -> Vec a
+arrayPushOf v x = vecPush v x
+
+-- In place when nobody else holds the array, else in a copy.
+arraySetOf : Vec a -> Nat -> a -> Option (Vec a)
+arraySetOf v i x = match v with
+  | Vec n b -> if i < n then Some (Vec n (rawOver (if rawSole b then b else rawCopy (rawBuffer n) b 0 n) i x)) else None
+
+arraySliceOf : Vec a -> Nat -> Nat -> Option (Vec a)
+arraySliceOf v i j = match v with
+  | Vec n b -> if j < i then None else if n < j then None else let size = rawSub j i in Some (Vec size (rawCopy (rawBuffer size) b i size))
+
+-- ---------------------------------------------------------------- maps and sets: balanced trees, never changed
+
+-- Height, how many keys, the key, its value, what comes before and after.
+data Tree k v = Leaf | Tree Nat Nat k v (Tree k v) (Tree k v)
+
+-- How keys are ordered: 0 as numbers, 1 as signed numbers, 2 as bytes.
+order : Nat -> k -> k -> Nat
+order kind a b = if kind == 2 then bytesOrder a b else numbers kind (rawWord a) (rawWord b)
+
+numbers : Nat -> Nat -> Nat -> Nat
+numbers kind a b = if kind == 0 then numbersOrder a b else if rawLessSigned a b then 0 else if a == b then 1 else 2
+
+height : Tree k v -> Nat
+height t = match t with
+  | Leaf -> 0
+  | Tree h _ _ _ _ _ -> h
+
+mapLengthOf : Tree k v -> Nat
+mapLengthOf t = match t with
+  | Leaf -> 0
+  | Tree _ n _ _ _ _ -> n
+
+tree : Tree k v -> k -> v -> Tree k v -> Tree k v
+tree l k v r =
+  let a = height l
+  let b = height r
+  Tree (1 + (if a < b then b else a)) (1 + mapLengthOf l + mapLengthOf r) k v l r
+
+balance : Tree k v -> k -> v -> Tree k v -> Tree k v
+balance l k v r =
+  let a = height l
+  let b = height r
+  if b + 1 < a then leanLeft l k v r else if a + 1 < b then leanRight l k v r else tree l k v r
+
+leanLeft : Tree k v -> k -> v -> Tree k v -> Tree k v
+leanLeft l k v r = match l with
+  | Leaf -> tree l k v r
+  | Tree _ _ lk lv ll lr -> match lr with
+    | Leaf -> tree ll lk lv (tree lr k v r)
+    | Tree _ _ mk mv ml mr -> if height ll < height lr then tree (tree ll lk lv ml) mk mv (tree mr k v r) else tree ll lk lv (tree lr k v r)
+
+leanRight : Tree k v -> k -> v -> Tree k v -> Tree k v
+leanRight l k v r = match r with
+  | Leaf -> tree l k v r
+  | Tree _ _ rk rv rl rr -> match rl with
+    | Leaf -> tree (tree l k v rl) rk rv rr
+    | Tree _ _ mk mv ml mr -> if height rr < height rl then tree (tree l k v ml) mk mv (tree mr rk rv rr) else tree (tree l k v rl) rk rv rr
+
+mapEmptyOf : Tree k v
+mapEmptyOf = Leaf
+
+mapGetOf : Tree k v -> k -> Nat -> Option v
+mapGetOf t k kind = match t with
+  | Leaf -> None
+  | Tree _ _ key v l r -> let o = order kind k key in if o == 0 then mapGetOf l k kind else if o == 1 then Some v else mapGetOf r k kind
+
+mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
+mapPutOf t k v kind = match t with
+  | Leaf -> Tree 1 1 k v Leaf Leaf
+  | Tree h n key old l r -> let o = order kind k key in if o == 0 then balance (mapPutOf l k v kind) key old r else if o == 1 then Tree h n k v l r else balance l key old (mapPutOf r k v kind)
+
+mapCutOf : Tree k v -> k -> Nat -> Tree k v
+mapCutOf t k kind = match t with
+  | Leaf -> Leaf
+  | Tree _ _ key v l r -> let o = order kind k key in if o == 0 then balance (mapCutOf l k kind) key v r else if o == 1 then joined l r else balance l key v (mapCutOf r k kind)
+
+-- Both without the key that stood between them.
+joined : Tree k v -> Tree k v -> Tree k v
+joined l r = match r with
+  | Leaf -> l
+  | Tree _ _ _ _ _ _ -> match least r with
+    | Nothing -> l
+    | Least k v rest -> balance l k v rest
+
+data Least k v = Nothing | Least k v (Tree k v)
+
+least : Tree k v -> Least k v
+least t = match t with
+  | Leaf -> Nothing
+  | Tree _ _ k v l r -> match l with
+    | Leaf -> Least k v r
+    | Tree _ _ _ _ _ _ -> match least l with
+      | Nothing -> Nothing
+      | Least lk lv rest -> Least lk lv (balance rest k v r)
+
+keys : Tree k v -> Vec k -> Vec k
+keys t out = match t with
+  | Leaf -> out
+  | Tree _ _ k _ l r -> keys r (vecPush (keys l out) k)
+
+mapKeysOf : Tree k v -> Vec k
+mapKeysOf t = keys t (vecEmpty (mapLengthOf t))
+
+setHasOf : Tree k v -> k -> Nat -> Bool
+setHasOf t k kind = match t with
+  | Leaf -> False
+  | Tree _ _ key _ l r -> let o = order kind k key in if o == 0 then setHasOf l k kind else if o == 1 then True else setHasOf r k kind
+
+setPutOf : Tree k Nat -> k -> Nat -> Tree k Nat
+setPutOf t k kind = mapPutOf t k 0 kind
+
+-- Every key of the second, put into or cut out of the first.
+setUnionOf : Tree k Nat -> Tree k Nat -> Nat -> Tree k Nat
+setUnionOf a b kind = match b with
+  | Leaf -> a
+  | Tree _ _ k _ l r -> setUnionOf (setPutOf (setUnionOf a l kind) k kind) r kind
+
+setMinusOf : Tree k Nat -> Tree k Nat -> Nat -> Tree k Nat
+setMinusOf a b kind = match b with
+  | Leaf -> a
+  | Tree _ _ k _ l r -> setMinusOf (mapCutOf (setMinusOf a l kind) k kind) r kind
+
+setBothOf : Tree k Nat -> Tree k Nat -> Nat -> Tree k Nat
+setBothOf a b kind = shared a b kind Leaf
+
+shared : Tree k Nat -> Tree k Nat -> Nat -> Tree k Nat -> Tree k Nat
+shared a b kind out = match a with
+  | Leaf -> out
+  | Tree _ _ k _ l r -> let before = shared l b kind out in shared r b kind (if setHasOf b k kind then setPutOf before k kind else before)
+
+-- The first of each, in the order they came.
+arrayDistinctOf : Vec k -> Nat -> Vec k
+arrayDistinctOf v kind = distinct v 0 kind Leaf (vecEmpty 0)
+
+distinct : Vec k -> Nat -> Nat -> Tree k Nat -> Vec k -> Vec k
+distinct v i kind seen out = match arrayAtOf v i with
+  | None -> out
+  | Some x -> if setHasOf seen x kind then distinct v (i + 1) kind seen out else distinct v (i + 1) kind (setPutOf seen x kind) (vecPush out x)
+
+-- ---------------------------------------------------------------- the built-ins, plain and boxed
+
+-- An element that is boxed, whatever it is.
+data Held = Held
+
+std_arrayEmpty_u : Vec Nat
+std_arrayEmpty_u = arrayEmptyOf
+
+std_arrayLength_u : Vec Nat -> Nat
+std_arrayLength_u a0 = arrayLengthOf a0
+
+std_arrayAt_u : Vec Nat -> Nat -> Option Nat
+std_arrayAt_u a0 a1 = arrayAtOf a0 a1
+
+std_arrayPush_u : Vec Nat -> Nat -> Vec Nat
+std_arrayPush_u a0 a1 = arrayPushOf a0 a1
+
+std_arraySet_u : Vec Nat -> Nat -> Nat -> Option (Vec Nat)
+std_arraySet_u a0 a1 a2 = arraySetOf a0 a1 a2
+
+std_arraySlice_u : Vec Nat -> Nat -> Nat -> Option (Vec Nat)
+std_arraySlice_u a0 a1 a2 = arraySliceOf a0 a1 a2
+
+std_arrayDistinct_u : Vec Nat -> Nat -> Vec Nat
+std_arrayDistinct_u a0 a1 = arrayDistinctOf a0 a1
+
+std_setHas_u : Tree Nat Nat -> Nat -> Nat -> Bool
+std_setHas_u a0 a1 a2 = setHasOf a0 a1 a2
+
+std_setPut_u : Tree Nat Nat -> Nat -> Nat -> Tree Nat Nat
+std_setPut_u a0 a1 a2 = setPutOf a0 a1 a2
+
+std_setUnion_u : Tree Nat Nat -> Tree Nat Nat -> Nat -> Tree Nat Nat
+std_setUnion_u a0 a1 a2 = setUnionOf a0 a1 a2
+
+std_setMinus_u : Tree Nat Nat -> Tree Nat Nat -> Nat -> Tree Nat Nat
+std_setMinus_u a0 a1 a2 = setMinusOf a0 a1 a2
+
+std_setBoth_u : Tree Nat Nat -> Tree Nat Nat -> Nat -> Tree Nat Nat
+std_setBoth_u a0 a1 a2 = setBothOf a0 a1 a2
+
+std_arrayEmpty_b : Vec Held
+std_arrayEmpty_b = arrayEmptyOf
+
+std_arrayLength_b : Vec Held -> Nat
+std_arrayLength_b a0 = arrayLengthOf a0
+
+std_arrayAt_b : Vec Held -> Nat -> Option Held
+std_arrayAt_b a0 a1 = arrayAtOf a0 a1
+
+std_arrayPush_b : Vec Held -> Held -> Vec Held
+std_arrayPush_b a0 a1 = arrayPushOf a0 a1
+
+std_arraySet_b : Vec Held -> Nat -> Held -> Option (Vec Held)
+std_arraySet_b a0 a1 a2 = arraySetOf a0 a1 a2
+
+std_arraySlice_b : Vec Held -> Nat -> Nat -> Option (Vec Held)
+std_arraySlice_b a0 a1 a2 = arraySliceOf a0 a1 a2
+
+std_arrayDistinct_b : Vec Held -> Nat -> Vec Held
+std_arrayDistinct_b a0 a1 = arrayDistinctOf a0 a1
+
+std_setHas_b : Tree Held Nat -> Held -> Nat -> Bool
+std_setHas_b a0 a1 a2 = setHasOf a0 a1 a2
+
+std_setPut_b : Tree Held Nat -> Held -> Nat -> Tree Held Nat
+std_setPut_b a0 a1 a2 = setPutOf a0 a1 a2
+
+std_setUnion_b : Tree Held Nat -> Tree Held Nat -> Nat -> Tree Held Nat
+std_setUnion_b a0 a1 a2 = setUnionOf a0 a1 a2
+
+std_setMinus_b : Tree Held Nat -> Tree Held Nat -> Nat -> Tree Held Nat
+std_setMinus_b a0 a1 a2 = setMinusOf a0 a1 a2
+
+std_setBoth_b : Tree Held Nat -> Tree Held Nat -> Nat -> Tree Held Nat
+std_setBoth_b a0 a1 a2 = setBothOf a0 a1 a2
+
+std_mapEmpty_uu : Tree Nat Nat
+std_mapEmpty_uu = mapEmptyOf
+
+std_mapLength_uu : Tree Nat Nat -> Nat
+std_mapLength_uu a0 = mapLengthOf a0
+
+std_mapGet_uu : Tree Nat Nat -> Nat -> Nat -> Option Nat
+std_mapGet_uu a0 a1 a2 = mapGetOf a0 a1 a2
+
+std_mapPut_uu : Tree Nat Nat -> Nat -> Nat -> Nat -> Tree Nat Nat
+std_mapPut_uu a0 a1 a2 a3 = mapPutOf a0 a1 a2 a3
+
+std_mapCut_uu : Tree Nat Nat -> Nat -> Nat -> Tree Nat Nat
+std_mapCut_uu a0 a1 a2 = mapCutOf a0 a1 a2
+
+std_mapKeys_uu : Tree Nat Nat -> Vec Nat
+std_mapKeys_uu a0 = mapKeysOf a0
+
+std_mapEmpty_ub : Tree Nat Held
+std_mapEmpty_ub = mapEmptyOf
+
+std_mapLength_ub : Tree Nat Held -> Nat
+std_mapLength_ub a0 = mapLengthOf a0
+
+std_mapGet_ub : Tree Nat Held -> Nat -> Nat -> Option Held
+std_mapGet_ub a0 a1 a2 = mapGetOf a0 a1 a2
+
+std_mapPut_ub : Tree Nat Held -> Nat -> Held -> Nat -> Tree Nat Held
+std_mapPut_ub a0 a1 a2 a3 = mapPutOf a0 a1 a2 a3
+
+std_mapCut_ub : Tree Nat Held -> Nat -> Nat -> Tree Nat Held
+std_mapCut_ub a0 a1 a2 = mapCutOf a0 a1 a2
+
+std_mapKeys_ub : Tree Nat Held -> Vec Nat
+std_mapKeys_ub a0 = mapKeysOf a0
+
+std_mapEmpty_bu : Tree Held Nat
+std_mapEmpty_bu = mapEmptyOf
+
+std_mapLength_bu : Tree Held Nat -> Nat
+std_mapLength_bu a0 = mapLengthOf a0
+
+std_mapGet_bu : Tree Held Nat -> Held -> Nat -> Option Nat
+std_mapGet_bu a0 a1 a2 = mapGetOf a0 a1 a2
+
+std_mapPut_bu : Tree Held Nat -> Held -> Nat -> Nat -> Tree Held Nat
+std_mapPut_bu a0 a1 a2 a3 = mapPutOf a0 a1 a2 a3
+
+std_mapCut_bu : Tree Held Nat -> Held -> Nat -> Tree Held Nat
+std_mapCut_bu a0 a1 a2 = mapCutOf a0 a1 a2
+
+std_mapKeys_bu : Tree Held Nat -> Vec Held
+std_mapKeys_bu a0 = mapKeysOf a0
+
+std_mapEmpty_bb : Tree Held Held
+std_mapEmpty_bb = mapEmptyOf
+
+std_mapLength_bb : Tree Held Held -> Nat
+std_mapLength_bb a0 = mapLengthOf a0
+
+std_mapGet_bb : Tree Held Held -> Held -> Nat -> Option Held
+std_mapGet_bb a0 a1 a2 = mapGetOf a0 a1 a2
+
+std_mapPut_bb : Tree Held Held -> Held -> Held -> Nat -> Tree Held Held
+std_mapPut_bb a0 a1 a2 a3 = mapPutOf a0 a1 a2 a3
+
+std_mapCut_bb : Tree Held Held -> Held -> Nat -> Tree Held Held
+std_mapCut_bb a0 a1 a2 = mapCutOf a0 a1 a2
+
+std_mapKeys_bb : Tree Held Held -> Vec Held
+std_mapKeys_bb a0 = mapKeysOf a0
+
+-- ---------------------------------------------------------------- what is kept: a function no one reaches is dropped
+
+kept : a -> Nat -> Nat
+kept x n = n + 1
+
+numbersKept : Nat -> Nat
+numbersKept n = kept (std_add n n n) (kept (std_sub n n) (kept (std_mul n n n) (kept (std_wrapAdd n n n) (kept (std_wrapSub n n n) (kept (std_wrapMul n n n) (kept (std_divide n n) (kept (std_remainder n n) (kept (std_and n n) (kept (std_or n n) (kept (std_xor n n) (kept (std_left n n n) (kept (std_right n n n) (kept (std_less n n) (kept (std_same n n) (kept (std_to n n) (kept (std_show n) n))))))))))))))))
+
+signedKept : Nat -> Nat
+signedKept n = kept (std_addSigned n n) (kept (std_subSigned n n) (kept (std_mulSigned n n) (kept (std_divideSigned n n) (kept (std_remainderSigned n n) (kept (std_rightSigned n n) (kept (std_lessSigned n n) (kept (std_fromSigned n n) (kept (std_signed n) (kept (std_showSigned n) n)))))))))
+
+textsKept : Bytes -> Nat -> Nat
+textsKept b n = kept (std_word b) (kept (std_length b) (kept (std_one n) (kept (std_byteAt b n) (kept (std_slice b n n) (kept (std_compare b b) (kept (std_textLength b) (kept (std_textSlice b n n) (kept (std_textFrom b) n))))))))
+
+held0 : Nat -> Nat
+held0 n = kept (std_setHas_u std_mapEmpty_uu n n) (kept (std_arrayDistinct_u std_arrayEmpty_u n) (kept (std_arraySlice_u std_arrayEmpty_u n n) (kept (std_arraySet_u std_arrayEmpty_u n n) (kept (std_arrayPush_u std_arrayEmpty_u n) (kept (std_arrayAt_u std_arrayEmpty_u n) (kept (std_arrayLength_u std_arrayEmpty_u) (kept (std_arrayEmpty_u) (n))))))))
+
+held1 : Nat -> Nat
+held1 n = kept (std_arrayPush_b std_arrayEmpty_b Held) (kept (std_arrayAt_b std_arrayEmpty_b n) (kept (std_arrayLength_b std_arrayEmpty_b) (kept (std_arrayEmpty_b) (kept (std_setBoth_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setMinus_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setUnion_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setPut_u std_mapEmpty_uu n n) (n))))))))
+
+held2 : Nat -> Nat
+held2 n = kept (std_setBoth_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setMinus_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setUnion_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setPut_b std_mapEmpty_bu Held n) (kept (std_setHas_b std_mapEmpty_bu Held n) (kept (std_arrayDistinct_b std_arrayEmpty_b n) (kept (std_arraySlice_b std_arrayEmpty_b n n) (kept (std_arraySet_b std_arrayEmpty_b n Held) (n))))))))
+
+held3 : Nat -> Nat
+held3 n = kept (std_mapLength_ub std_mapEmpty_ub) (kept (std_mapEmpty_ub) (kept (std_mapKeys_uu std_mapEmpty_uu) (kept (std_mapCut_uu std_mapEmpty_uu n n) (kept (std_mapPut_uu std_mapEmpty_uu n n n) (kept (std_mapGet_uu std_mapEmpty_uu n n) (kept (std_mapLength_uu std_mapEmpty_uu) (kept (std_mapEmpty_uu) (n))))))))
+
+held4 : Nat -> Nat
+held4 n = kept (std_mapPut_bu std_mapEmpty_bu Held n n) (kept (std_mapGet_bu std_mapEmpty_bu Held n) (kept (std_mapLength_bu std_mapEmpty_bu) (kept (std_mapEmpty_bu) (kept (std_mapKeys_ub std_mapEmpty_ub) (kept (std_mapCut_ub std_mapEmpty_ub n n) (kept (std_mapPut_ub std_mapEmpty_ub n Held n) (kept (std_mapGet_ub std_mapEmpty_ub n n) (n))))))))
+
+held5 : Nat -> Nat
+held5 n = kept (std_mapKeys_bb std_mapEmpty_bb) (kept (std_mapCut_bb std_mapEmpty_bb Held n) (kept (std_mapPut_bb std_mapEmpty_bb Held Held n) (kept (std_mapGet_bb std_mapEmpty_bb Held n) (kept (std_mapLength_bb std_mapEmpty_bb) (kept (std_mapEmpty_bb) (kept (std_mapKeys_bu std_mapEmpty_bu) (kept (std_mapCut_bu std_mapEmpty_bu Held n) (n))))))))
+
+main : Unit ->{Console} Unit
+main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0)

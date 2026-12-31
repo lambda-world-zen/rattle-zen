@@ -1,0 +1,175 @@
+-- What travels for a remote program and what the receiver makes of it before building, as
+-- lang/fork/gaucho/src/remote/program.rs and peer.rs prepare decide it: a root object names the entry, the
+-- entry's canonical identity and its source objects by fingerprint (SHA-256 of their bytes). The receiver
+-- trusts none of it: it takes a root only in canonical form, a source only with its header and as UTF-8,
+-- an object only when its bytes give its name, and builds only once its own compiler gives the entry the
+-- identity the root claims.
+export (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint, rechecked)
+import std.digest (sha256Bytes)
+import syntax.tree (List(..))
+import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf)
+
+data Root = Root Text Text (List Bytes)
+
+
+
+sourceHead : Bytes
+sourceHead = textBytes "gaucho-remote-source v1\n"
+
+rootHead : Bytes
+rootHead = textBytes "gaucho-remote-root v1\n"
+
+-- A source file as it travels.
+sourceObject : Text -> Bytes
+sourceObject t = cat sourceHead (textBytes t)
+
+-- The name an object travels under.
+fingerprint : Bytes -> Bytes
+fingerprint b = sha256Bytes b
+
+startsWith : Bytes -> Bytes -> Bool
+startsWith b head = if bytesLength b < bytesLength head then False else sameBytes (slice b 0 (bytesLength head)) head
+
+past : Bytes -> Bytes -> Bytes
+past b head = slice b (bytesLength head) (bytesLength b)
+
+sourceText : Bytes -> Result Text Text
+sourceText object = if startsWith object sourceHead then decoded (past object sourceHead) else Err "not a Gaucho Remote source object"
+
+decoded : Bytes -> Result Text Text
+decoded body = match textFromBytes body with
+  | Ok t -> Ok t
+  | Err e -> Err "source object is not UTF-8"
+
+rootObject : Text -> Text -> List Bytes -> Bytes
+rootObject entry identity sources = cat rootHead (textBytes ("entry " ++ entry ++ "\nidentity " ++ identity ++ "\n" ++ sourceLines sources))
+
+sourceLines : List Bytes -> Text
+sourceLines ss = match ss with
+  | Nil -> ""
+  | Cons s rest -> "source " ++ hexOf s ++ "\n" ++ sourceLines rest
+
+-- The text's lines as Rust's lines() gives them: cut at each newline, none after a last one, a carriage
+-- return before a newline dropped (one ending the text without a newline stays).
+rustLines : Bytes -> Nat -> Nat -> List Bytes -> List Bytes
+rustLines b start i out = (
+  if i < bytesLength b then (if byteAt b i == 10 then rustLines b (i + 1) (i + 1) (Cons (lineOf b start i) out) else rustLines b start (i + 1) out)
+  else if start < bytesLength b then reversed (Cons (slice b start i) out) Nil else reversed out Nil)
+
+lineOf : Bytes -> Nat -> Nat -> Bytes
+lineOf b start end = if start < end then (if byteAt b (end - 1) == 13 then slice b start (end - 1) else slice b start end) else noBytes
+
+reversed : List a -> List a -> List a
+reversed xs out = match xs with
+  | Nil -> out
+  | Cons x rest -> reversed rest (Cons x out)
+
+-- A remote entry's name: a lower-case letter, then letters, digits or _; never main.
+isName : Bytes -> Bool
+isName b = if bytesLength b == 0 then False else if byteAt b 0 < 97 then False else if 122 < byteAt b 0 then False else if sameBytes b (textBytes "main") then False else nameRest b 1
+
+nameRest : Bytes -> Nat -> Bool
+nameRest b i = if i < bytesLength b then (if inName (byteAt b i) then nameRest b (i + 1) else False) else True
+
+inName : Nat -> Bool
+inName c = if c == 95 then True else if 47 < c then (if c < 58 then True else if 64 < c then (if c < 91 then True else if 96 < c then c < 123 else False) else False) else False
+
+lowerHex : Nat -> Bool
+lowerHex c = if 47 < c then (if c < 58 then True else if 96 < c then c < 103 else False) else False
+
+allOf : Bytes -> Nat -> Bool
+allOf b i = if i < bytesLength b then (if lowerHex (byteAt b i) then allOf b (i + 1) else False) else True
+
+-- Rust's char::is_whitespace on the ASCII characters: tab, line feed, vertical tab, form feed, return, space.
+white : Nat -> Bool
+white c = if c == 32 then True else if 8 < c then c < 14 else False
+
+trimmed : Bytes -> Nat -> Nat -> Bytes
+trimmed b from to = if from < to then (if white (byteAt b from) then trimmed b (from + 1) to else if white (byteAt b (to - 1)) then trimmed b from (to - 1) else slice b from to) else noBytes
+
+digitValue : Nat -> Option Nat
+digitValue c = if 47 < c then (if c < 58 then Some (c - 48) else if 96 < c then (if c < 103 then Some (c - 87) else None) else if 64 < c then (if c < 71 then Some (c - 55) else None) else None) else None
+
+-- u8::from_str_radix of two characters: a + and one digit, or two digits.
+pairValue : Nat -> Nat -> Option Nat
+pairValue a b = if a == 43 then digitValue b else match digitValue a with
+  | None -> None
+  | Some x -> match digitValue b with
+    | None -> None
+    | Some y -> Some (x * 16 + y)
+
+unhexFrom : Bytes -> Nat -> Bytes -> Option Bytes
+unhexFrom s i out = if i == 32 then Some out else match pairValue (byteAt s (2 * i)) (byteAt s (2 * i + 1)) with
+  | None -> None
+  | Some v -> unhexFrom s (i + 1) (cat out (one v))
+
+-- auth.rs unhex: trimmed, 64 characters, two at a time. Here bytes stand for characters, so any byte from
+-- 128 makes it fail, as a character cut in half does in Rust.
+unhex : Bytes -> Option Bytes
+unhex raw = unhexTrimmed (trimmed raw 0 (bytesLength raw))
+
+unhexTrimmed : Bytes -> Option Bytes
+unhexTrimmed s = if bytesLength s == 64 then (if ascii s 0 then unhexFrom s 0 noBytes else None) else None
+
+ascii : Bytes -> Nat -> Bool
+ascii b i = if i < bytesLength b then (if byteAt b i < 128 then ascii b (i + 1) else False) else True
+
+contains : List Bytes -> Bytes -> Bool
+contains xs h = match xs with
+  | Nil -> False
+  | Cons x rest -> if sameBytes x h then True else contains rest h
+
+count : List a -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> count rest (n + 1)
+
+parseRoot : Bytes -> Nat -> Result Text Root
+parseRoot object most = if startsWith object rootHead then rooted object most (past object rootHead) else Err "not a Gaucho Remote root object"
+
+rooted : Bytes -> Nat -> Bytes -> Result Text Root
+rooted object most body = match textFromBytes body with
+  | Err e -> Err "root object is not UTF-8"
+  | Ok t -> entryLine object most (rustLines body 0 0 Nil)
+
+entryLine : Bytes -> Nat -> List Bytes -> Result Text Root
+entryLine object most ls = match ls with
+  | Nil -> Err "root object: no entry"
+  | Cons l rest -> if startsWith l (textBytes "entry ") then (if isName (past l (textBytes "entry ")) then identityLine object most (past l (textBytes "entry ")) rest else Err "root object: no entry") else Err "root object: no entry"
+
+identityLine : Bytes -> Nat -> Bytes -> List Bytes -> Result Text Root
+identityLine object most entry ls = match ls with
+  | Nil -> Err "root object: no identity"
+  | Cons l rest -> if startsWith l (textBytes "identity ") then claimed object most entry (past l (textBytes "identity ")) rest else Err "root object: no identity"
+
+claimed : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> Result Text Root
+claimed object most entry identity rest = if bytesLength identity == 64 then (if allOf identity 0 then sourced object most entry identity rest Nil else Err "root object: no identity") else Err "root object: no identity"
+
+sourced : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> List Bytes -> Result Text Root
+sourced object most entry identity ls got = match ls with
+  | Nil -> listed object most entry identity (reversed got Nil)
+  | Cons l rest -> if startsWith l (textBytes "source ") then sourceLine object most entry identity rest got (unhex (past l (textBytes "source "))) else Err "root object: malformed source line"
+
+sourceLine : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> List Bytes -> Option Bytes -> Result Text Root
+sourceLine object most entry identity rest got found = match found with
+  | None -> Err "root object: malformed source line"
+  | Some h -> if contains got h then Err "root object: a source listed twice" else sourced object most entry identity rest (Cons h got)
+
+listed : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> Result Text Root
+listed object most entry identity sources = (
+  if count sources 0 == 0 then Err "root object: no sources, or more than this receiver takes"
+  else if most < count sources 0 then Err "root object: no sources, or more than this receiver takes"
+  else match textFromBytes entry with
+    | Err e -> Err "root object: no entry"
+    | Ok e -> match textFromBytes identity with
+      | Err x -> Err "root object: no identity"
+      | Ok i -> if sameBytes (rootObject e i sources) object then Ok (Root e i sources) else Err "root object is not in canonical form")
+
+-- After the receiver's own compiler has checked the sources: build only the entry the root names.
+rechecked : Text -> Text -> Text -> Result Text Unit
+rechecked entry identity claimedIdentity = if identity == claimedIdentity then Ok () else Err (entry ++ " here is #" ++ first16 identity ++ ", not the #" ++ first16 claimedIdentity ++ " its root claims")
+
+first16 : Text -> Text
+first16 t = match textSlice t 0 16 with
+  | Some s -> s
+  | None -> t

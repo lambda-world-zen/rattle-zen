@@ -1,0 +1,166 @@
+-- Every bundle of one folder through the parser, the checker and the name resolver written in Gaucho; what they
+-- say, to a file of the same name in another. A bundle is a program with all its files, the library first:
+-- "std PATH BYTES" or "own PATH BYTES" on a line, then those bytes and a line end. witness.rs writes the bundles
+-- and says the same lines with the frozen compiler. Captures are judged by a pass of
+-- their own, so a program they refuse still has its bodies compared. Then what main reaches, and what each calls.
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece)
+import syntax.spans (SourceFile(..))
+import syntax.program (parseFiles)
+import types.check (checkUnit, checkTypes, CheckedUnit(..))
+import types.instances (Instances(..))
+import types.bodies (Program(..))
+import types.signed (Bodies(..), Checked(..))
+import core.tree (Core(..), Node(..), Branch(..), Body(..))
+import core.bindings (resolveBody)
+import core.linked (Function(..), link)
+import core.fuse (Plan(..), Optimised(..), factsOf, optimiseBody, optimise)
+import core.tails (Jump(..), jumps, arities)
+import core.written (shown)
+import core.print (labels, marked)
+import core.show (Pieces(..), added, joined, showBody, showSlots)
+
+data Word = Word Text Nat
+
+-- The word at i and where the next one starts; a path holds no space.
+word : Bytes -> Nat -> Nat -> Word
+word b start i = if (if code b i == 32 then True else code b i == 10) then Word (piece b start i) (i + 1) else word b start (i + 1)
+
+number : Bytes -> Nat -> Nat -> Nat
+number b i n = if code b i == 0 then n else number b (i + 1) (n * 10 + (code b i - 48))
+
+sources : Bytes -> Nat -> List SourceFile -> List SourceFile
+sources b i out = if i == bytesLength b then reversed out else match word b i i with
+  | Word kind j -> match word b j j with
+    | Word path k -> match word b k k with
+      | Word size m -> let end = m + number (textBytes size) 0 0 in sources b (end + 1) (Cons (SourceFile path (piece b m end) (kind == "std")) out)
+
+data Kinds = Kinds (Set Nat) (Set Nat)
+
+-- Which files are the library, and which may leave out signatures.
+kinds : List SourceFile -> Nat -> Kinds -> Kinds
+kinds files i (Kinds std infer) = match files with
+  | Nil -> Kinds std infer
+  | Cons (SourceFile path _ lib) rest -> kinds rest (i + 1) (Kinds (if lib then setPut std i else std) (if endsGh (textBytes path) then setPut infer i else infer))
+
+endsGh : Bytes -> Bool
+endsGh b = if bytesLength b < 3 then False else piece b (bytesLength b - 3) (bytesLength b) == ".gh"
+
+refused : List SourceFile -> Refusal -> Text
+refused files (Refusal (At file line col) message) = "refused " ++ showNat file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ " " ++ shown files message ++ "\n"
+
+bodies : List Checked -> Map Text Text -> Result Text (Map Text Text)
+bodies cs out = match cs with
+  | Nil -> Ok out
+  | Cons (Checked name d p b e) rest -> match resolveBody (Checked name d p b e) with
+    | Err why -> Err why
+    | Ok (Body params slots core) -> bodies rest (mapPut out name (joined (showSlots slots 0 (added "\n" (showBody (Body params slots core) Empty))) ""))
+
+inOrder : Map Text Text -> Array Text -> Nat -> Pieces -> Text
+inOrder said names i out = match arrayAt names i with
+  | None -> joined out ""
+  | Some name -> match mapGet said name with
+    | None -> inOrder said names (i + 1) out
+    | Some t -> inOrder said names (i + 1) (added (name ++ " = " ++ t) out)
+
+result : Text -> Text
+result text =
+  let files = sources (textBytes text) 0 Nil
+  match kinds files 0 (Kinds setEmpty setEmpty) with
+    | Kinds std infer -> match parseFiles files with
+      | Err r -> refused files r
+      | Ok ds -> match checkTypes std infer ds with
+        | Err r -> refused files r
+        | Ok (Program _ (Bodies _ checked)) -> match bodies checked mapEmpty with
+          | Err why -> "unresolved " ++ why ++ "\n"
+          | Ok said -> inOrder said (mapKeys said) 0 Empty ++ linked files (checkUnit std infer ds)
+
+-- ---------------------------------------------------------------- what main reaches
+
+calls : Map Nat Text -> Map Nat Nat -> List Core -> Pieces -> Pieces
+calls ls found todo out = match todo with
+  | Nil -> out
+  | Cons (Core i _ _ node) rest -> match node with
+    | NGlobal name -> match mapGet found i with
+      | None -> calls ls found rest out
+      | Some f -> calls ls found rest (added (" " ++ name ++ "->" ++ (match mapGet ls f with | None -> "?" | Some t -> t) ++ ";") out)
+    | NApp f xs -> calls ls found rest (many ls found xs (calls ls found (Cons f Nil) out))
+    | NLam _ _ b -> calls ls found (Cons b rest) out
+    | NLet _ a b -> calls ls found (Cons a (Cons b rest)) out
+    | NSeq a b -> calls ls found (Cons a (Cons b rest)) out
+    | NOp _ a b -> calls ls found (Cons a (Cons b rest)) out
+    | NIf c a b -> calls ls found (Cons c (Cons a (Cons b rest))) out
+    | NMatch x bs -> calls ls found rest (results ls found bs (calls ls found (Cons x Nil) out))
+    | _ -> calls ls found rest out
+
+many : Map Nat Text -> Map Nat Nat -> List Core -> Pieces -> Pieces
+many ls found xs out = calls ls found xs out
+
+results : Map Nat Text -> Map Nat Nat -> List (Branch Core) -> Pieces -> Pieces
+results ls found bs out = match bs with
+  | Nil -> out
+  | Cons (Branch _ b) rest -> results ls found rest (calls ls found (Cons b Nil) out)
+
+rows : Map Nat Text -> List Function -> Nat -> Map Text Text -> Map Text Text
+rows ls fs i out = match fs with
+  | Nil -> out
+  | Cons (Function _ _ (Body _ _ core) found) rest -> let name = (match mapGet ls i with | None -> "?" | Some t -> t) in rows ls rest (i + 1) (mapPut out name (joined (calls ls found (Cons core Nil) Empty) "\n"))
+
+linked : List SourceFile -> Result Refusal CheckedUnit -> Text
+linked files checked = match checked with
+  | Err r -> "captures " ++ refused files r
+  | Ok (CheckedUnit t (Instances k n byKey ordered) w p) -> match link (CheckedUnit t (Instances k n byKey ordered) w p) with
+    | Err why -> "unlinked " ++ why ++ "\n"
+    | Ok fs -> let said = rows (labels (CheckedUnit t (Instances k n byKey ordered) w p) fs) fs 0 mapEmpty in "main reaches:\n" ++ inOrder said (mapKeys said) 0 Empty ++ fused (CheckedUnit t (Instances k n byKey ordered) w p) fs (labels (CheckedUnit t (Instances k n byKey ordered) w p) fs)
+
+-- ---------------------------------------------------------------- each body once its Effects are fused
+
+passing : Map Nat Text -> Array Nat -> Nat -> Text -> Nat -> Nat
+passing pass keys i tag n = match arrayAt keys i with
+  | None -> n
+  | Some k -> passing pass keys (i + 1) tag (match mapGet pass k with
+    | None -> n
+    | Some t -> if t == tag then n + 1 else n)
+
+jumping : Map Nat Text -> List Jump -> Text -> Text
+jumping ls js out = match js with
+  | Nil -> out
+  | Cons (Jump _ f _) rest -> jumping ls rest (out ++ "|" ++ (match mapGet ls f with | None -> "?" | Some t -> t))
+
+fused : CheckedUnit -> List Function -> Map Nat Text -> Text
+fused unit fs ls = fusedRows (optimiseBody (factsOf unit) fs) (arities fs 0 mapEmpty) ls 0 (added "fused:\n" Empty) ++ (match optimise (factsOf unit) fs with
+  | Err why -> "whole: " ++ why ++ "\n"
+  | Ok kept -> "whole: fused, " ++ showNat (mapLength kept) ++ " functions\n")
+
+fusedRows : List (Result Text Optimised) -> Map Nat Nat -> Map Nat Text -> Nat -> Pieces -> Text
+fusedRows xs known ls i out =
+  let name = (match mapGet ls i with | None -> "?" | Some t -> t)
+  match xs with
+    | Nil -> joined out ""
+    | Cons (Err why) rest -> fusedRows rest known ls (i + 1) (added ("fusion " ++ name ++ " = not: " ++ why ++ "\n") out)
+    | Cons (Ok (Optimised (Function f ids (Body params slots core) found) (Plan oks errs calls pass))) rest -> let start = added ("fusion " ++ name ++ " = ") out in let body = showBody (Body params slots (marked (Plan oks errs calls pass) core)) start in let ends = " pass Ok " ++ showNat (passing pass (mapKeys pass) 0 "Ok" 0) ++ " Err " ++ showNat (passing pass (mapKeys pass) 0 "Err" 0) ++ " jumps" ++ jumping ls (jumps known (Function f ids (Body params slots core) found)) "" ++ "\n" in fusedRows rest known ls (i + 1) (added ends body)
+
+told : Files -> Entries -> Nat -> Text ->{Files, Console} Nat
+told files rest done line =
+  print line
+  each files rest done
+
+each : Files -> Entries -> Nat ->{Files, Console} Nat
+each files entries done = match entries with
+  | NoEntries -> done
+  | Entry name kind rest -> match readFile files Source name 100000000 with
+    | Err e -> told files rest done (name ++ " could not be read")
+    | Ok source -> match writeFile files name (result source) with
+      | Err e -> told files rest done (name ++ " could not be written")
+      | Ok u -> each files rest (done + 1)
+
+every : Files ->{Files, Console} Nat
+every files = match listFolder files Source "" with
+  | Err e -> 0
+  | Ok entries -> each files entries 0
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> every files) with
+  | Err e -> print "no folders were lent"
+  | Ok n -> print (showNat n ++ " files")

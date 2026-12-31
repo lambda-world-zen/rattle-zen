@@ -1,0 +1,68 @@
+-- A closure is a pointer to its unary entry point followed by captured words.
+-- Partial applications are immutable. A full application unpacks the prefix
+-- into the same places as a direct call to the lifted routine.
+export (past, entryName, routineName, allocate, field, applyOne, wrapper, wrapperFor)
+import arm64.ops (transfer)
+import arm64.steps (holds)
+import arm64.frame (Machine(..), Frame, frame, address, literal, invoke, enter, leave, release, argument, readSlot, writeSlot)
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Shift(..), Mode(..), Offset(..), Size(..), Transfer(..))
+
+routineName : Nat -> Text
+routineName i = "_gh" ++ showNat i
+
+entryName : Nat -> Nat -> Text
+entryName i prefix = routineName i ++ "_apply" ++ showNat prefix
+
+-- Over the count and the mask.
+past : Reg -> Machine -> Machine
+past r c = Ins (Immediate Add r r 16 0) c
+
+field : Nat -> Reg -> Machine -> Machine
+field i src c = Ins (Memory Store Full src (X 0) Plain (Plus (8 * i))) c
+
+allocate : Nat -> Machine -> Machine
+allocate n c = invoke "_abort" (Ins (Cbnz (X 0) (Plus 8)) (invoke "_gh_new" (literal (X 0) (8 * n) c)))
+
+
+applyOne : Bool -> Frame -> Machine -> Machine
+applyOne tail f c =
+  let ready = Ins (Memory Load Full (X 10) (X 0) Plain (Plus 0)) c
+  if tail then Ins (Br (X 10)) (release f ready) else Ins (Blr (X 10)) ready
+
+-- Slot 0 the closure, slot 1 the new argument, then the n words the closure held.
+held : Frame -> Nat -> Machine -> Machine
+held f n c = if n == 0 then c else writeSlot f (n + 1) (X 9) (Ins (Memory Load Full (X 9) (X 19) Plain (Plus (8 * n))) (held f (n - 1) c))
+
+-- The closure is used up: its words move out of it.
+opened : Frame -> Nat -> Machine
+opened f n = invoke "_gh_open" (readSlot f 0 (X 0) (held f n (enter f 2)))
+
+refill : Frame -> Bool -> Nat -> Machine -> Machine
+refill f full n c = if n == 0 then c else (
+  let loaded = readSlot f (n + 1) (X 9) c in
+  refill f full (n - 1) (if full then argument f (n - 1) (X 9) loaded else field n (X 9) loaded))
+
+bit : Nat -> Nat -> Nat
+bit n i = if i == 0 then n else bit (n + n) (i - 1)
+
+extend : Bool -> Frame -> Nat -> Nat -> Machine
+extend boxed f i n =
+  let start = allocate (n + 2) (writeSlot f (n + 2) (X 0) (opened f n))
+  let header = field 0 (X 9) (address (X 9) (entryName i (n + 1)) start)
+  let whole = field (n + 1) (X 20) (refill f False n header)
+  let more = literal (X 10) (if boxed then bit 1 (n + 1) else 0) (readSlot f (n + 2) (X 9) whole)
+  leave f (invoke "_gh_mask" (Ins (Shifted Add (X 1) (X 9) (X 10) Lsl 0) more))
+
+complete : Nat -> Frame -> Nat -> Nat -> Machine
+complete width f i n =
+  let ready = argument f n (X 20) (refill f True n (opened f n))
+  transfer f width (routineName i) (n + 1) ready
+
+-- name says what the slots of routine i hold.
+wrapper : Text -> Nat -> Nat -> Nat -> Machine
+wrapper name i arity n = wrapperFor name 0 i arity n
+
+wrapperFor : Text -> Nat -> Nat -> Nat -> Nat -> Machine
+wrapperFor name width i arity n = if n < arity then (match frame (n + 3) arity with
+  | Err why -> Invalid why
+  | Ok f -> if n + 1 == arity then complete width f i n else extend (holds name arity n) f i n) else Invalid "closure already full"

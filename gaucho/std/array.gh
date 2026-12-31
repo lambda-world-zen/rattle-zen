@@ -1,0 +1,46 @@
+-- Items by position, from 0. An index past the end answers None.
+export (Array(..), arrayEmpty, arrayLength, arrayAt, arrayPush, arraySet, arraySlice)
+import std.tree (Tree(..), Cut(..), size, joined, cutAt, item)
+
+data Array a = Array (Tree a)
+
+arrayEmpty : Array a
+arrayEmpty = Array Leaf
+
+arrayLength : Array a -> Nat
+arrayLength xs = match xs with
+  | Array t -> size t
+
+arrayAt : Array a -> Nat -> Option a
+arrayAt xs i = match xs with
+  | Array t -> item t i
+
+arrayPush : Array a -> a -> Array a
+arrayPush xs x = match xs with
+  | Array t -> Array (joined t x Leaf)
+
+arraySet : Array a -> Nat -> a -> Option (Array a)
+arraySet xs i x = match xs with
+  | Array t -> if i < size t then Some (Array (replaced t i x)) else None
+
+replaced : Tree a -> Nat -> a -> Tree a
+replaced t i x = match t with
+  | Leaf -> Leaf
+  | Node h n l y r -> (
+    if i < size l then Node h n (replaced l i x) y r
+    else if size l < i then Node h n l y (replaced r (i - size l - 1) x)
+    else Node h n l x r)
+
+-- The items from one position up to another. None unless from <= to <= length.
+arraySlice : Array a -> Nat -> Nat -> Option (Array a)
+arraySlice xs from to = match xs with
+  | Array t -> if size t < to then None else if to < from then None else Some (Array (since (upTo t to) from))
+
+upTo : Tree a -> Nat -> Tree a
+upTo t i = match cutAt t i with
+  | Cut before x after -> before
+
+since : Tree a -> Nat -> Tree a
+since t i = match cutAt t i with
+  | Cut before None after -> after
+  | Cut before (Some x) after -> joined Leaf x after

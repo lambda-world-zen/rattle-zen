@@ -1,0 +1,59 @@
+-- Bytes of files that are not text, read in parts through the Files grant: a part of a pack, never a whole one.
+export (readRange, readAll, sizeOf, hexOf, unhex)
+import store.buffer (byteOf, noBytes, half)
+import syntax.chars (code)
+
+digit : Nat -> Nat
+digit c = if c < 58 then c - 48 else c - 87
+
+-- `count` bytes written as two digits each.
+unhexed : Bytes -> Nat -> Nat -> Bytes
+unhexed b at count = (
+  if count == 0 then noBytes
+  else if count == 1 then byteOf (digit (code b at) * 16 + digit (code b (at + 1)))
+  else let some = half count in bytesConcat (unhexed b at some) (unhexed b (at + some * 2) (count - some)))
+
+unhex : Text -> Bytes
+unhex t = unhexed (textBytes t) 0 (half (textByteLength t))
+
+hexOf : Bytes -> Text
+hexOf b = hexed b 0 (bytesLength b)
+
+-- Joined by halves, so a long text is not copied for every byte.
+hexed : Bytes -> Nat -> Nat -> Text
+hexed b at count = (
+  if count == 0 then ""
+  else if count == 1 then hexByte b at
+  else let some = half count in hexed b at some ++ hexed b (at + some) (count - some))
+
+hexByte : Bytes -> Nat -> Text
+hexByte b i = match bytesAt b i with
+  | None -> ""
+  | Some u -> match u8ShiftRight u 4 with
+    | Err e -> ""
+    | Ok high -> match u8ToNat high with
+      | Err e -> ""
+      | Ok h -> hexDigit h ++ hexDigit (code b i - h * 16)
+
+hexDigit : Nat -> Text
+hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
+  | Some d -> d
+  | None -> ""
+
+-- What the grant answered: None for a file that cannot be read.
+heard : Result HostError a -> Result Text (Option a)
+heard answer = match answer with
+  | Ok found -> Ok (Some found)
+  | Err NotGranted -> Err "no folder was lent to read repositories from"
+  | Err e -> Ok None
+
+-- Up to `count` bytes from `at`: fewer when the file ends, None when it cannot be read.
+readRange : Files -> Text -> Nat -> Nat ->{Files} Result Text (Option Bytes)
+readRange files path at count = heard (readPart files Source path at count)
+
+-- The most bytes one file may have.
+readAll : Files -> Text ->{Files} Result Text (Option Bytes)
+readAll files path = readRange files path 0 1073741824
+
+sizeOf : Files -> Text ->{Files} Result Text (Option Nat)
+sizeOf files path = heard (fileSize files Source path)

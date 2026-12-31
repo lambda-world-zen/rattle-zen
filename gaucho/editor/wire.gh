@@ -1,0 +1,230 @@
+-- The editor's wire format (LSP): "Content-Length: N", a blank line, then exactly N bytes of UTF-8 JSON, every
+-- header line ended by CR LF. As lang/fork/gaucho/src/lsp/wire.rs at 838259b, with no input or output of its own:
+-- the caller feeds bytes as they arrive, split anywhere, and asks for the next message.
+-- A header block or a body over its bound is refused before it is gathered. After a refusal the stream cannot be
+-- followed again, so the reader stays refused.
+export (WireRefusal(..), Limits(..), Reader(..), Next(..), usual, newReader, fed, nextMessage, finished, frame, wireWords)
+import syntax.chars (code, piece, isDigit)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, ranged, noBytes, byteOf)
+import store.text (Halves(..), halves, dropped, trim)
+
+data WireRefusal = HeaderTooLarge | BareNewline | MalformedHeader | MissingLength | InvalidLength | ConflictingLength | RepeatedLength | BodyTooLarge | BadContentType | NotUtf8 | Truncated
+
+-- The most bytes of a header block, its blank line included, and of a body.
+data Limits = Limits Nat Nat
+
+-- In a header block, with the bytes already found in order; in a body of a known length; or refused.
+data Stage = Heading Nat | Body Nat | Stopped WireRefusal
+
+data Reader = Reader Limits Stage Buffer
+
+-- More bytes are needed, or a whole message, or a refusal; each with the reader to go on with.
+data Next = Waiting Reader | Message Text Reader | Refused WireRefusal Reader
+
+usual : Limits
+usual = Limits 8192 4194304
+
+newReader : Limits -> Reader
+newReader limits = Reader limits (Heading 0) emptyBuffer
+
+fed : Reader -> Bytes -> Reader
+fed (Reader limits stage buffer) more = match stage with
+  | Stopped why -> Reader limits stage buffer
+  | _ -> Reader limits stage (grown buffer more)
+
+refused : Limits -> WireRefusal -> Next
+refused limits why = Refused why (Reader limits (Stopped why) emptyBuffer)
+
+nextMessage : Reader -> Next
+nextMessage (Reader limits stage buffer) = match stage with
+  | Stopped why -> refused limits why
+  | Heading seen -> header limits seen buffer
+  | Body n -> body limits n buffer
+
+-- The input ended: Waiting when it ended between messages.
+finished : Reader -> Next
+finished (Reader limits stage buffer) = match stage with
+  | Stopped why -> refused limits why
+  | Body n -> refused limits Truncated
+  | Heading seen -> if held buffer == 0 then Waiting (Reader limits stage buffer) else refused limits Truncated
+
+header : Limits -> Nat -> Buffer -> Next
+header (Limits most mostBody) seen buffer =
+  let b = whole buffer
+  let n = bytesLength b
+  match blankLine b n (if seen < 3 then 0 else seen - 3) with
+    | None -> (
+      if n < most then (if inOrder b n (if seen == 0 then 0 else seen - 1) then Waiting (Reader (Limits most mostBody) (Heading n) buffer) else refused (Limits most mostBody) BareNewline)
+      else refused (Limits most mostBody) HeaderTooLarge)
+    | Some end -> (
+      if most < end + 4 then refused (Limits most mostBody) HeaderTooLarge
+      else if inOrder b end (if seen == 0 then 0 else seen - 1) then (match bodyLength b end mostBody with
+        | Err why -> refused (Limits most mostBody) why
+        | Ok length -> body (Limits most mostBody) length (grown emptyBuffer (between b (end + 4) n)))
+      else refused (Limits most mostBody) BareNewline)
+
+body : Limits -> Nat -> Buffer -> Next
+body limits n buffer = (
+  if held buffer < n then Waiting (Reader limits (Body n) buffer)
+  else match textFromBytes (ranged buffer 0 n) with
+    | Err e -> refused limits NotUtf8
+    | Ok t -> Message t (Reader limits (Heading 0) (grown emptyBuffer (ranged buffer n (held buffer)))))
+
+between : Bytes -> Nat -> Nat -> Bytes
+between b from to = match bytesSlice b from to with
+  | Some s -> s
+  | None -> noBytes
+
+-- Where CR LF CR LF first stands, from i on.
+blankLine : Bytes -> Nat -> Nat -> Option Nat
+blankLine b n i = (
+  if n < i + 4 then None
+  else if code b i == 13 then (if lineBreak b i then (if lineBreak b (i + 2) then Some i else blankLine b n (i + 1)) else blankLine b n (i + 1))
+  else blankLine b n (i + 1))
+
+lineBreak : Bytes -> Nat -> Bool
+lineBreak b i = if code b i == 13 then code b (i + 1) == 10 else False
+
+-- Every LF follows a CR and every CR before the end is followed by LF.
+inOrder : Bytes -> Nat -> Nat -> Bool
+inOrder b n i = (
+  if i < n then (
+    if code b i == 10 then (if i == 0 then False else if code b (i - 1) == 13 then inOrder b n (i + 1) else False)
+    else if code b i == 13 then (if i + 1 < n then (if code b (i + 1) == 10 then inOrder b n (i + 1) else False) else True)
+    else inOrder b n (i + 1))
+  else True)
+
+bodyLength : Bytes -> Nat -> Nat -> Result WireRefusal Nat
+bodyLength b end most = match textFromBytes (between b 0 end) with
+  | Err e -> Err MalformedHeader
+  | Ok block -> headerLines (textBytes block) end most 0 None
+
+headerLines : Bytes -> Nat -> Nat -> Nat -> Option Nat -> Result WireRefusal Nat
+headerLines b end most start length =
+  let stop = lineStop b end start
+  match headerLine b start stop most length with
+    | Err why -> Err why
+    | Ok now -> (
+      if stop < end then headerLines b end most (stop + 2) now
+      else match now with
+        | None -> Err MissingLength
+        | Some n -> Ok n)
+
+lineStop : Bytes -> Nat -> Nat -> Nat
+lineStop b end i = if i < end then (if lineBreak b i then (if i + 1 < end then i else end) else lineStop b end (i + 1)) else end
+
+headerLine : Bytes -> Nat -> Nat -> Nat -> Option Nat -> Result WireRefusal (Option Nat)
+headerLine b start stop most length =
+  let colon = nameEnd b stop start
+  (if colon == start then Err MalformedHeader
+  else if colon < stop then (if code b colon == 58 then named (lowered b start colon) (padless b (colon + 1) stop) most length else Err MalformedHeader)
+  else Err MalformedHeader)
+
+named : Text -> Text -> Nat -> Option Nat -> Result WireRefusal (Option Nat)
+named name value most length = (
+  if name == "content-length" then (match digits (textBytes value) with
+    | False -> Err InvalidLength
+    | True -> match number (textBytes value) most 0 0 with
+      | None -> Err BodyTooLarge
+      | Some n -> match length with
+        | None -> Ok (Some n)
+        | Some m -> Err (if m == n then RepeatedLength else ConflictingLength))
+  else if name == "content-type" then (if knownType value then Ok length else Err BadContentType)
+  else Ok length)
+
+-- Past the letters, digits and hyphens of a header's name.
+nameEnd : Bytes -> Nat -> Nat -> Nat
+nameEnd b stop i = if i < stop then (if inHeaderName (code b i) then nameEnd b stop (i + 1) else i) else i
+
+inHeaderName : Nat -> Bool
+inHeaderName c = if isDigit c then True else if c == 45 then True else isLetter (lower c)
+
+isLetter : Nat -> Bool
+isLetter c = if c < 97 then False else c < 123
+
+lower : Nat -> Nat
+lower c = if c < 65 then c else if c < 91 then c + 32 else c
+
+-- ASCII capitals made small.
+lowered : Bytes -> Nat -> Nat -> Text
+lowered b from to = match textFromBytes (whole (loweredTo b from to emptyBuffer)) with
+  | Ok t -> t
+  | Err e -> ""
+
+loweredTo : Bytes -> Nat -> Nat -> Buffer -> Buffer
+loweredTo b i to out = if i < to then loweredTo b (i + 1) to (grown out (byteOf (lower (code b i)))) else out
+
+-- Without the spaces and tabs around it.
+padless : Bytes -> Nat -> Nat -> Text
+padless b from to = (
+  if from < to then (if isPad (code b from) then padless b (from + 1) to else if isPad (code b (to - 1)) then padless b from (to - 1) else piece b from to)
+  else "")
+
+isPad : Nat -> Bool
+isPad c = if c == 32 then True else c == 9
+
+digits : Bytes -> Bool
+digits b = if bytesLength b == 0 then False else digitsFrom b 0
+
+digitsFrom : Bytes -> Nat -> Bool
+digitsFrom b i = if i < bytesLength b then (if isDigit (code b i) then digitsFrom b (i + 1) else False) else True
+
+-- None as soon as it passes the bound, so no number is too long to read.
+number : Bytes -> Nat -> Nat -> Nat -> Option Nat
+number b most i n = (
+  if i < bytesLength b then (
+    let more = n * 10 + (code b i - 48) in
+    if most < more then None else number b most (i + 1) more)
+  else Some n)
+
+knownType : Text -> Bool
+knownType value = match halves value ";" with
+  | None -> isRpc value
+  | Some (Halves kind rest) -> if isRpc kind then knownCharset rest else False
+
+isRpc : Text -> Bool
+isRpc kind = allLower (trim kind) == "application/vscode-jsonrpc"
+
+allLower : Text -> Text
+allLower t = lowered (textBytes t) 0 (textByteLength t)
+
+knownCharset : Text -> Bool
+knownCharset settings = match halves settings ";" with
+  | None -> charset (trim settings)
+  | Some (Halves one rest) -> if charset (trim one) then knownCharset rest else False
+
+charset : Text -> Bool
+charset setting = match dropped setting "charset=" with
+  | None -> True
+  | Some name -> let b = textBytes name in isUtf8 (allLower (unquoted b 0 (bytesLength b)))
+
+isUtf8 : Text -> Bool
+isUtf8 name = if name == "utf-8" then True else name == "utf8"
+
+unquoted : Bytes -> Nat -> Nat -> Text
+unquoted b from to = (
+  if from < to then (if code b from == 34 then unquoted b (from + 1) to else if code b (to - 1) == 34 then unquoted b from (to - 1) else piece b from to)
+  else "")
+
+-- A reply as it goes out: its length counted in bytes, never in characters.
+frame : Text -> Text
+frame reply = "Content-Length: " ++ showNat (textByteLength reply) ++ crlf ++ crlf ++ reply
+
+crlf : Text
+crlf = match textFromBytes (bytesConcat (byteOf 13) (byteOf 10)) with
+  | Ok t -> t
+  | Err e -> ""
+
+wireWords : WireRefusal -> Text
+wireWords why = match why with
+  | HeaderTooLarge -> "HeaderTooLarge"
+  | BareNewline -> "BareNewline"
+  | MalformedHeader -> "MalformedHeader"
+  | MissingLength -> "MissingLength"
+  | InvalidLength -> "InvalidLength"
+  | ConflictingLength -> "ConflictingLength"
+  | RepeatedLength -> "RepeatedLength"
+  | BodyTooLarge -> "BodyTooLarge"
+  | BadContentType -> "BadContentType"
+  | NotUtf8 -> "NotUtf8"
+  | Truncated -> "Truncated"

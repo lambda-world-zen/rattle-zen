@@ -1,0 +1,7 @@
+-- refused: ?
+-- Uses the core without saying Trusted on its arrow.
+peek : Atom -> Nat
+peek a = atomLoad a
+
+main : Unit ->{Trusted, Console} Unit
+main = print (showNat (peek (atomNew 1)))

@@ -1,0 +1,105 @@
+-- Values by key, in the order of the keys. Putting a key again replaces its value.
+export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
+import std.order (Ordered(..))
+import std.tree (Tree(..), size, balanced, joined, together)
+import std.array (Array(..))
+
+data Entry k v = Entry k v
+
+data Map k v = Map (Tree (Entry k v))
+
+-- A map taken apart at a key: the smaller keys, whether the key was there, the larger keys.
+data Parts k v = Parts (Tree (Entry k v)) Bool (Tree (Entry k v))
+
+mapEmpty : Map k v
+mapEmpty = Map Leaf
+
+mapLength : Map k v -> Nat
+mapLength m = match m with
+  | Map t -> size t
+
+mapGet : Ordered k => Map k v -> k -> Option v
+mapGet m k = match m with
+  | Map t -> found t k
+
+found : Ordered k => Tree (Entry k v) -> k -> Option v
+found t k = match t with
+  | Leaf -> None
+  | Node h n l (Entry j v) r -> match compare k j with
+    | Less -> found l k
+    | Equal -> Some v
+    | Greater -> found r k
+
+mapPut : Ordered k => Map k v -> k -> v -> Map k v
+mapPut m k v = match m with
+  | Map t -> Map (placed t k v)
+
+placed : Ordered k => Tree (Entry k v) -> k -> v -> Tree (Entry k v)
+placed t k v = match t with
+  | Leaf -> Node 1 1 Leaf (Entry k v) Leaf
+  | Node h n l (Entry j w) r -> match compare k j with
+    | Less -> balanced (placed l k v) (Entry j w) r
+    | Equal -> Node h n l (Entry k v) r
+    | Greater -> balanced l (Entry j w) (placed r k v)
+
+mapCut : Ordered k => Map k v -> k -> Map k v
+mapCut m k = match m with
+  | Map t -> Map (without t k)
+
+without : Ordered k => Tree (Entry k v) -> k -> Tree (Entry k v)
+without t k = match t with
+  | Leaf -> Leaf
+  | Node h n l (Entry j w) r -> match compare k j with
+    | Less -> balanced (without l k) (Entry j w) r
+    | Equal -> together l r
+    | Greater -> balanced l (Entry j w) (without r k)
+
+mapKeys : Map k v -> Array k
+mapKeys m = match m with
+  | Map t -> Array (keysOf t)
+
+keysOf : Tree (Entry k v) -> Tree k
+keysOf t = match t with
+  | Leaf -> Leaf
+  | Node h n l (Entry k v) r -> Node h n (keysOf l) k (keysOf r)
+
+parts : Ordered k => Tree (Entry k v) -> k -> Parts k v
+parts t k = match t with
+  | Leaf -> Parts Leaf False Leaf
+  | Node h n l (Entry j w) r -> match compare k j with
+    | Less -> (match parts l k with | Parts a here b -> Parts a here (joined b (Entry j w) r))
+    | Equal -> Parts l True r
+    | Greater -> (match parts r k with | Parts a here b -> Parts (joined l (Entry j w) a) here b)
+
+-- Every key of either; a key in both keeps its value from the first.
+mapUnion : Ordered k => Map k v -> Map k v -> Map k v
+mapUnion a b = match a with
+  | Map s -> match b with
+    | Map t -> Map (either s t)
+
+either : Ordered k => Tree (Entry k v) -> Tree (Entry k v) -> Tree (Entry k v)
+either s t = match s with
+  | Leaf -> t
+  | Node h n l (Entry k v) r -> match parts t k with
+    | Parts low here high -> joined (either l low) (Entry k v) (either r high)
+
+-- The entries of the first whose key is in the second.
+mapBoth : Ordered k => Map k v -> Map k v -> Map k v
+mapBoth a b = match a with
+  | Map s -> match b with
+    | Map t -> Map (kept True s t)
+
+-- The entries of the first whose key is not in the second.
+mapMinus : Ordered k => Map k v -> Map k v -> Map k v
+mapMinus a b = match a with
+  | Map s -> match b with
+    | Map t -> Map (kept False s t)
+
+kept : Ordered k => Bool -> Tree (Entry k v) -> Tree (Entry k v) -> Tree (Entry k v)
+kept wanted s t = match s with
+  | Leaf -> Leaf
+  | Node h n l (Entry k v) r -> match parts t k with
+    | Parts low here high -> chosen (if here then wanted else (if wanted then False else True)) (kept wanted l low) (Entry k v) (kept wanted r high)
+
+chosen : Bool -> Tree a -> a -> Tree a -> Tree a
+chosen keep l x r = if keep then joined l x r else together l r

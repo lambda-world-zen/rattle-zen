@@ -1,0 +1,41 @@
+-- Known ARM64 objects written by macho.gh, one per line as NAME HEX, then the refused ones as NAME refused: WHY.
+-- The words are those Apple's assembler gives for tools/gaucho-macho-writer/src/main.s and provider.s.
+import macho (Words(..), Reloc(..), Relocs(..), Sect(..), Sects(..), Label(..), Labels(..), Obj(..), Written(..), write, branch26, page21, pageoff12, textFlags)
+
+-- main: stp x29, x30, [sp, #-16]!; add x29, sp, #0; bl _provide; adrp x8, _value@PAGE;
+-- ldr w8, [x8, _value@PAGEOFF]; add w0, w0, w8; ldp x29, x30, [sp], #16; ret. Answers provide() + value.
+mainWords : Words
+mainWords = Word 2847898621 (Word 2432697341 (Word 2483027968 (Word 2415919112 (Word 3107979528 (Word 185073664 (Word 2831252477 (Word 3596551104 WEnd)))))))
+
+mainRelocs : Relocs
+mainRelocs = RMore (Reloc 8 branch26 "_provide") (RMore (Reloc 12 page21 "_value") (RMore (Reloc 16 pageoff12 "_value") REnd))
+
+mainObj : Obj
+mainObj = Obj (SMore (Sect "__TEXT" "__text" 2 textFlags mainWords mainRelocs) SEnd) (LMore (Label "_main" 1 0 True) LEnd)
+
+-- provider: movz w0, #40; ret, and a word holding 2.
+providerObj : Obj
+providerObj = Obj (SMore (Sect "__TEXT" "__text" 2 textFlags (Word 1384121600 (Word 3596551104 WEnd)) REnd) (SMore (Sect "__DATA" "__data" 2 0 (Word 2 WEnd) REnd) SEnd)) (LMore (Label "_provide" 1 0 True) (LMore (Label "_value" 2 0 True) LEnd))
+
+-- A BRANCH26 on the adrp, a PAGE21 off its word, and a label in a section that does not exist.
+wrongKind : Obj
+wrongKind = Obj (SMore (Sect "__TEXT" "__text" 2 textFlags mainWords (RMore (Reloc 12 branch26 "_value") REnd)) SEnd) LEnd
+
+offWord : Obj
+offWord = Obj (SMore (Sect "__TEXT" "__text" 2 textFlags mainWords (RMore (Reloc 14 page21 "_value") REnd)) SEnd) LEnd
+
+noSection : Obj
+noSection = Obj (SMore (Sect "__TEXT" "__text" 2 textFlags mainWords REnd) SEnd) (LMore (Label "_main" 2 0 True) LEnd)
+
+shown : Text -> Obj -> Text
+shown name obj = match write obj with
+  | Done hex -> name ++ " " ++ hex
+  | Refused why -> name ++ " refused: " ++ why
+
+main : Unit ->{Console} Unit
+main =
+  print (shown "main.o" mainObj)
+  print (shown "provider.o" providerObj)
+  print (shown "wrong-kind" wrongKind)
+  print (shown "off-word" offWord)
+  print (shown "no-section" noSection)

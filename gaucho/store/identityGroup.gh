@@ -1,0 +1,245 @@
+-- During refinement each member has its own class and instance table.
+-- When comparing candidate orders the entire group shares one pair of
+-- tables, with slots assigned in first-use order across all its bodies.
+export (Context(..), MemberId(..), identifyGroup)
+import syntax.tree (List(..), reversed, Decl(..), Ty)
+import types.groups (listed)
+import types.signed (Checked(..))
+import store.data (Writing(..), put, slotted, eight, length)
+import store.identityTypes (schemeBytes)
+import store.identityBody (Part(..))
+import store.linked (Function(..), Target(..))
+import store.tables (tables)
+import std.digest (sha256Bytes)
+
+data Context = Context (List Decl) (Map Text Bytes) (Map Text Ty) (Array Function)
+data MemberId = MemberId Bytes Bytes Nat
+data Group = Group Context (Map Nat MemberId) (Array Nat) (Map Nat Nat)
+data Writer = Writer Writing (Array Text) (Map Text Nat)
+data Keyed = Keyed Bytes Nat
+data Classes = Classes (Map Nat Nat) Nat
+data Best = Best (Option Bytes) (Map Nat Nat)
+
+instances : Writing -> List Text -> Writing
+instances w Nil = w
+instances w (Cons key rest) = instances (slotted w key) rest
+
+prefix : Context -> Function -> Writer -> Result Text Writer
+prefix (Context _ ids signatures _) (Function kind (Checked name _ poly _ _) args _) (Writer w keys slots) = match kind with
+  | Definition n -> match schemeBytes ids poly (mapGet signatures n) (put w (textBytes "D")) with
+    | Err why -> Err why
+    | Ok (Writing b cs seen) -> match instances (Writing (bytesConcat b (eight (arrayLength args))) keys slots) (listed args) with
+      | Writing out more next -> Ok (Writer (Writing out cs seen) more next)
+  | MethodOf key i -> match w with
+    | Writing b cs seen -> match slotted (Writing (bytesConcat b (textBytes "M")) keys slots) key with
+      | Writing out more next -> Ok (Writer (Writing (bytesConcat out (eight i)) cs seen) more next)
+
+reference : Group -> Map Nat Nat -> Text -> Nat -> Result Text Bytes
+reference (Group _ done _ locals) ranks tag n = match mapGet locals n with
+  | Some local -> match mapGet ranks local with
+    | None -> Err "invalid group position"
+    | Some i -> Ok (bytesConcat (textBytes tag) (eight i))
+  | None -> match mapGet done n with
+    | None -> Err "dependency not yet identified"
+    | Some (MemberId _ digest i) -> Ok (bytesConcat (textBytes "H") (bytesConcat digest (eight i)))
+
+body : Group -> Map Nat Nat -> Text -> List Part -> Writing -> Result Text Writing
+body g ranks tag Nil w = Ok w
+body g ranks tag (Cons (Literal b) rest) w = body g ranks tag rest (put w b)
+body g ranks tag (Cons (Use n _) rest) w = match reference g ranks tag n with
+  | Err e -> Err e
+  | Ok b -> body g ranks tag rest (put w b)
+
+member : Group -> Nat -> Option Function
+member (Group (Context _ _ _ fs) _ members _) i = match arrayAt members i with
+  | None -> None
+  | Some j -> arrayAt fs j
+
+nodes : Group -> Map Nat Nat -> Text -> List Nat -> Writer -> Result Text Bytes
+nodes g ranks tag order writer = match g with
+  | Group ctx _ _ _ -> match order with
+    | Nil -> match ctx with
+      | Context ds ids _ _ -> match writer with
+        | Writer w keys _ -> match tables ds ids keys w with
+          | Err e -> Err e
+          | Ok (Writing b _ _) -> Ok b
+    | Cons i rest -> match member g i with
+      | None -> Err "invalid graph edge"
+      | Some f -> match prefix ctx f writer with
+        | Err e -> Err e
+        | Ok (Writer w keys slots) -> match f with
+          | Function _ _ _ parts -> match body g ranks tag (listed parts) w with
+            | Err e -> Err e
+            | Ok next -> nodes g ranks tag rest (Writer next keys slots)
+
+start : Nat -> Writer
+start n = Writer (Writing (eight n) arrayEmpty mapEmpty) arrayEmpty mapEmpty
+
+keys : Map Nat Nat -> Group -> Nat -> List Keyed -> Result Text (List Keyed)
+keys ranks g i out = match mapGet ranks i with
+  | None -> Ok out
+  | Some r -> match nodes g ranks "Q" (Cons i Nil) (start r) with
+    | Err e -> Err e
+    | Ok b -> keys ranks g (i + 1) (Cons (Keyed b i) out)
+
+at : Map Nat Nat -> Nat -> Nat
+at table k = match mapGet table k with
+  | None -> 0
+  | Some n -> n
+
+-- Merge sort by bytes; equal keys keep no particular order, which numbering does not see.
+sorted : List Keyed -> List Keyed
+sorted xs = match xs with
+  | Nil -> Nil
+  | Cons x Nil -> xs
+  | Cons x rest -> halvesOf xs Nil Nil
+
+halvesOf : List Keyed -> List Keyed -> List Keyed -> List Keyed
+halvesOf xs a b = match xs with
+  | Nil -> merged (sorted a) (sorted b) Nil
+  | Cons x rest -> halvesOf rest b (Cons x a)
+
+merged : List Keyed -> List Keyed -> List Keyed -> List Keyed
+merged a b out = match a with
+  | Nil -> onto out b
+  | Cons (Keyed ka ma) ra -> match b with
+    | Nil -> onto out a
+    | Cons (Keyed kb mb) rb -> match bytesCompare kb ka with
+      | Less -> merged a rb (Cons (Keyed kb mb) out)
+      | Equal -> merged ra b (Cons (Keyed ka ma) out)
+      | Greater -> merged ra b (Cons (Keyed ka ma) out)
+
+onto : List a -> List a -> List a
+onto done rest = match done with
+  | Nil -> rest
+  | Cons x more -> onto more (Cons x rest)
+
+-- Classes by rank of the distinct keys, smallest first.
+numbered : List Keyed -> Option Bytes -> Nat -> Map Nat Nat -> Classes
+numbered ks last next out = match ks with
+  | Nil -> Classes out next
+  | Cons (Keyed k m) rest -> match last with
+    | None -> numbered rest (Some k) 1 (mapPut out m 0)
+    | Some l -> match bytesCompare l k with
+      | Equal -> numbered rest last next (mapPut out m (next - 1))
+      | Less -> numbered rest (Some k) (next + 1) (mapPut out m next)
+      | Greater -> numbered rest (Some k) (next + 1) (mapPut out m next)
+
+refined : Group -> Map Nat Nat -> Nat -> Result Text Classes
+refined ms ranks count = match keys ranks ms 0 Nil with
+  | Err e -> Err e
+  | Ok ks -> match numbered (sorted ks) None 0 mapEmpty with
+    | Classes next n -> if n == count then Ok (Classes next n) else refined ms next n
+
+countOf : List a -> Nat -> Nat
+countOf xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> countOf rest (n + 1)
+
+allZero : Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+allZero i n out = if i == n then out else allZero (i + 1) n (mapPut out i 0)
+
+-- The members of class c, in their given order.
+tie : Map Nat Nat -> Nat -> Nat -> Nat -> List Nat -> List Nat
+tie ranks c i n out = if i == n then reversed out else tie ranks c (i + 1) n (if at ranks i == c then Cons i out else out)
+
+ties : Map Nat Nat -> Nat -> Nat -> Nat -> List (List Nat) -> List (List Nat)
+ties ranks c count n out = if c == count then reversed out else ties ranks (c + 1) count n (Cons (tie ranks c 0 n Nil) out)
+
+-- n!, or 5041 once it passes 5040.
+capped : Nat -> Nat -> Nat
+capped n out = if n < 2 then out else if 5040 < out * n then 5041 else capped (n - 1) (out * n)
+
+-- The seed refuses as soon as the orders so far times the next tie's orderings pass 5040.
+tooMany : List (List Nat) -> Nat -> Bool
+tooMany ts so = match ts with
+  | Nil -> False
+  | Cons t rest -> let f = capped (countOf t 0) 1 in if 5040 < so * f then True else tooMany rest (so * f)
+
+without : Nat -> List Nat -> List Nat
+without x xs = match xs with
+  | Nil -> Nil
+  | Cons y rest -> if y == x then rest else Cons y (without x rest)
+
+permutations : List Nat -> List (List Nat)
+permutations xs = match xs with
+  | Nil -> Cons Nil Nil
+  | Cons x Nil -> Cons xs Nil
+  | Cons x rest -> picks xs xs Nil
+
+picks : List Nat -> List Nat -> List (List Nat) -> List (List Nat)
+picks all left out = match left with
+  | Nil -> reversed out
+  | Cons x rest -> picks all rest (prefixed x (permutations (without x all)) out)
+
+prefixed : Nat -> List (List Nat) -> List (List Nat) -> List (List Nat)
+prefixed x ps out = match ps with
+  | Nil -> out
+  | Cons p rest -> prefixed x rest (Cons (Cons x p) out)
+
+-- Every order: one ordering of each tie, ties by class.
+orders : List (List Nat) -> List (List Nat) -> List (List Nat)
+orders ts sofar = match ts with
+  | Nil -> sofar
+  | Cons t rest -> orders rest (extended sofar (permutations t) Nil)
+
+extended : List (List Nat) -> List (List Nat) -> List (List Nat) -> List (List Nat)
+extended sofar ps out = match sofar with
+  | Nil -> reversed out
+  | Cons o rest -> extended rest ps (each o ps out)
+
+each : List Nat -> List (List Nat) -> List (List Nat) -> List (List Nat)
+each o ps out = match ps with
+  | Nil -> out
+  | Cons p rest -> each o rest (Cons (onto (reversed o) p) out)
+
+positions : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+positions order i out = match order with
+  | Nil -> out
+  | Cons m rest -> positions rest (i + 1) (mapPut out m i)
+
+lowest : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+lowest order i out = match order with
+  | Nil -> out
+  | Cons m rest -> lowest rest (i + 1) (least out m i)
+
+least : Map Nat Nat -> Nat -> Nat -> Map Nat Nat
+least out m i = match mapGet out m with
+  | None -> mapPut out m i
+  | Some p -> if i < p then mapPut out m i else out
+
+tried : Group -> List (List Nat) -> Best -> Result Text Best
+tried table os best = match os with
+  | Nil -> Ok best
+  | Cons o rest -> match nodes table (positions o 0 mapEmpty) "g" o (start (length o)) with
+    | Err e -> Err e
+    | Ok bytes -> tried table rest (kept bytes o best)
+
+kept : Bytes -> List Nat -> Best -> Best
+kept bytes o (Best b pos) = match b with
+  | None -> Best (Some bytes) (lowest o 0 mapEmpty)
+  | Some old -> match bytesCompare bytes old with
+    | Less -> Best (Some bytes) (lowest o 0 mapEmpty)
+    | Equal -> Best b (lowest o 0 pos)
+    | Greater -> Best b pos
+
+record : List Nat -> Nat -> Map Nat Nat -> Bytes -> Bytes -> Map Nat MemberId -> Result Text (Map Nat MemberId)
+record Nil i pos b digest done = Ok done
+record (Cons n rest) i pos b digest done = match mapGet pos i with
+  | None -> Err "missing group position"
+  | Some p -> record rest (i + 1) pos b digest (mapPut done n (MemberId b digest p))
+
+ordered : Group -> List (List Nat) -> Result Text (Map Nat MemberId)
+ordered g ts = if tooMany ts 1 then Err "recursion group too symmetric to order" else match tried g (orders ts (Cons Nil Nil)) (Best None mapEmpty) with
+  | Err e -> Err e
+  | Ok (Best None _) -> Err "empty recursion group"
+  | Ok (Best (Some bytes) pos) -> match g with
+    | Group _ done members _ -> record (listed members) 0 pos bytes (sha256Bytes bytes) done
+
+identifyGroup : Context -> Map Nat MemberId -> Array Nat -> Result Text (Map Nat MemberId)
+identifyGroup ctx done members =
+  let n = arrayLength members
+  let g = Group ctx done members (positions (listed members) 0 mapEmpty)
+  match refined g (allZero 0 n mapEmpty) 1 with
+    | Err e -> Err e
+    | Ok (Classes ranks count) -> ordered g (ties ranks 0 count n Nil)

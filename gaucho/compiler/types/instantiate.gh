@@ -1,0 +1,52 @@
+export (Bindings(..), freshen, Use(..), instantiate, opened, usesIn)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import types.schemes (Poly(..), Predicate(..), substitute, substituteArgs)
+import types.unify (TypeTerm(..), Fresh(..), Solution(..), newMeta, resolve, functionType)
+import types.diagnostics (rowLabels)
+
+data Use = Use Solution TypeTerm (List Predicate) (Map Nat TypeTerm)
+data Bindings = Bindings Solution (Map Nat TypeTerm)
+
+freshen : Solution -> Map Nat TypeTerm -> List TypeTerm -> Bindings
+freshen state bindings xs = match xs with
+  | Nil -> Bindings state bindings
+  | Cons (Rigid id _) rest -> match newMeta state with
+    | Fresh next m -> freshen next (mapPut bindings id m) rest
+  | Cons _ rest -> freshen state bindings rest
+
+wanted : Map Nat TypeTerm -> At -> List Predicate -> List Predicate
+wanted bindings at cs = match cs with
+  | Nil -> Nil
+  | Cons (Predicate name args _) rest -> Cons (Predicate name (substituteArgs bindings args) at) (wanted bindings at rest)
+
+instantiate : Solution -> List TypeTerm -> Poly -> At -> Use
+instantiate state outer (Poly own cs t _) at = match freshen state mapEmpty outer with
+  | Bindings first fixed -> match freshen first fixed own with
+    | Bindings next bindings -> match opened next (substitute bindings (resolve next t)) with
+      | Fresh final ty -> Use final ty (wanted bindings at cs) bindings
+
+closed : TypeTerm -> Bool
+closed row = match row with
+  | Apply (Con _) tail -> closed tail
+  | Con "pure" -> True
+  | _ -> False
+
+openRow : Array Text -> Nat -> TypeTerm -> TypeTerm
+openRow names i tail = match arrayAt names i with
+  | None -> tail
+  | Some name -> openRow names (i + 1) (Apply (Con name) tail)
+
+-- Only the definition's own arrows open. Callback requirements stay fixed.
+opened : Solution -> TypeTerm -> Fresh
+opened state t = match t with
+  | Apply (Apply (Apply (Con "->") row) a) b -> match newMeta state with
+    | Fresh next tail -> match opened next b with
+      | Fresh final out -> Fresh final (functionType a out (if closed row then openRow (setKeys (rowLabels row)) 0 tail else row))
+  | _ -> Fresh state t
+
+usesIn : TypeTerm -> Set Text
+usesIn t = match t with
+  | Apply (Apply (Apply (Con "->") row) a) b -> setUnion (rowLabels row) (setUnion (usesIn a) (usesIn b))
+  | Apply f a -> setUnion (usesIn f) (usesIn a)
+  | _ -> setEmpty

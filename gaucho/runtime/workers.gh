@@ -1,0 +1,65 @@
+-- Each worker drains its own stack first. Peers take one runnable continuation
+-- under the same lock. Never call a continuation while holding the queue lock.
+export (Pool, Workers, poolOf, startWorkers, stopWorkers, submit, steals, workerCount)
+
+data Work = Idle | Job (Unit ->{Trusted} Unit)
+data Ready = Empty | Push (Unit ->{Trusted} Unit) Ready
+data Queue = Queue Lock (Slot Ready) Parker
+data Pool = Pool (Array Queue) Atom Atom
+data Workers = Workers Pool (Array Thread)
+
+workerCount : Pool -> Nat
+workerCount (Pool qs stopped stolen) = arrayLength qs
+
+steals : Pool ->{Trusted} Nat
+steals (Pool qs stopped stolen) = atomLoad stolen
+
+queues : Nat -> Array Queue ->{Trusted} Array Queue
+queues n qs = if n == 0 then qs else queues (n - 1) (arrayPush qs (Queue (lockNew ()) (slotNew Empty) (parkerNew ())))
+
+submit : Pool -> Nat -> (Unit ->{Trusted} Unit) ->{Trusted} Unit
+submit (Pool qs stopped stolen) i body = match arrayAt qs (if i < arrayLength qs then i else 0) with
+  | None -> ()
+  | Some (Queue l s p) -> let held = lockTake l in let saved = slotSet s (Push body (slotGet s)) in let free = lockGive l in parkerWake p
+
+pop : Lock -> Slot Ready ->{Trusted} Work
+pop l s = if lockTry l == False then Idle else match slotGet s with
+  | Empty -> let free = lockGive l in Idle
+  | Push body rest -> let saved = slotSet s rest in let free = lockGive l in Job body
+
+scan : Array Queue -> Atom -> Nat -> Nat ->{Trusted} Work
+scan qs stolen i left = if left == 0 then Idle else match arrayAt qs i with
+  | None -> scan qs stolen 0 left
+  | Some (Queue l s p) -> match pop l s with
+    | Idle -> scan qs stolen (i + 1) (left - 1)
+    | Job body -> let n = if left == arrayLength qs then 0 else atomAdd stolen 1 in Job body
+
+worker : Pool -> Nat -> Parker ->{Trusted} Unit
+worker pool i p = match pool with
+  | Pool qs stopped stolen -> if atomLoad stopped == 1 then () else match scan qs stolen i (arrayLength qs) with
+    | Job body -> let ran = body () in worker pool i p
+    | Idle -> let woke = parkerWait p (clockNs () + 1000000) in worker pool i p
+
+startThread : (Unit ->{Trusted} Unit) ->{Trusted} Thread
+startThread body = threadStart body
+
+launch : Pool -> Array Thread ->{Trusted} Workers
+launch pool ts = match pool with
+  | Pool qs stopped stolen -> let i = arrayLength ts in match arrayAt qs i with
+    | None -> Workers pool ts
+    | Some (Queue l s p) -> let t = startThread (\u -> worker pool i p) in launch pool (arrayPush ts t)
+
+startWorkers : Nat ->{Trusted} Workers
+startWorkers n = let count = if n < 1 then 1 else if 8 < n then 8 else n in launch (Pool (queues count arrayEmpty) (atomNew 0) (atomNew 0)) arrayEmpty
+
+waitThreads : Array Thread -> Nat ->{Trusted} Unit
+waitThreads ts i = match arrayAt ts i with
+  | None -> ()
+  | Some t -> let done = threadWait t in waitThreads ts (i + 1)
+
+-- The caller joins all fibers before closing the pool.
+stopWorkers : Workers ->{Trusted} Unit
+stopWorkers (Workers (Pool qs stopped stolen) ts) = let stop = atomStore stopped 1 in waitThreads ts 0
+
+poolOf : Workers -> Pool
+poolOf (Workers pool ts) = pool

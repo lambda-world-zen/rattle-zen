@@ -1,0 +1,92 @@
+-- A balanced tree of items kept in the order they stand. Map, Set and Array are all this tree: a map finds its
+-- place by key, an array by position. Trees never change. A new one shares every part it did not touch.
+--
+-- The two sides of a node never differ by more than one in height, so every walk down is short.
+export (Tree(..), Cut(..), size, balanced, joined, together, cutAt, item)
+
+-- Its height, how many items it holds, and the items before and after the one in the middle.
+data Tree a = Leaf | Node Nat Nat (Tree a) a (Tree a)
+
+-- What stands before a place, the item there, and what stands after.
+data Cut a = Cut (Tree a) (Option a) (Tree a)
+
+data First a = NoFirst | First a (Tree a)
+
+height : Tree a -> Nat
+height t = match t with
+  | Leaf -> 0
+  | Node h n l x r -> h
+
+size : Tree a -> Nat
+size t = match t with
+  | Leaf -> 0
+  | Node h n l x r -> n
+
+node : Tree a -> a -> Tree a -> Tree a
+node l x r =
+  let a = height l
+  let b = height r
+  Node (if a < b then b + 1 else a + 1) (size l + size r + 1) l x r
+
+-- A node whose sides differ by two at most, turned until they differ by one.
+balanced : Tree a -> a -> Tree a -> Tree a
+balanced l x r = (
+  if height r + 1 < height l then leanLeft l x r
+  else if height l + 1 < height r then leanRight l x r
+  else node l x r)
+
+leanLeft : Tree a -> a -> Tree a -> Tree a
+leanLeft l x r = match l with
+  | Node h n a y (Node i m b z c) -> if height a < i then node (node a y b) z (node c x r) else node a y (node (Node i m b z c) x r)
+  | Node h n a y Leaf -> node a y (node Leaf x r)
+  | Leaf -> node l x r
+
+leanRight : Tree a -> a -> Tree a -> Tree a
+leanRight l x r = match r with
+  | Node h n (Node i m a y b) z c -> if height c < i then node (node l x a) y (node b z c) else node (node l x (Node i m a y b)) z c
+  | Node h n Leaf z c -> node (node l x Leaf) z c
+  | Leaf -> node l x r
+
+-- Two trees of any height with an item between them.
+joined : Tree a -> a -> Tree a -> Tree a
+joined l x r = (
+  if height r + 1 < height l then hangRight l x r
+  else if height l + 1 < height r then hangLeft l x r
+  else node l x r)
+
+hangRight : Tree a -> a -> Tree a -> Tree a
+hangRight l x r = match l with
+  | Node h n a y b -> balanced a y (joined b x r)
+  | Leaf -> node l x r
+
+hangLeft : Tree a -> a -> Tree a -> Tree a
+hangLeft l x r = match r with
+  | Node h n a y b -> balanced (joined l x a) y b
+  | Leaf -> node l x r
+
+-- Two trees one after the other.
+together : Tree a -> Tree a -> Tree a
+together l r = match first r with
+  | NoFirst -> l
+  | First x rest -> joined l x rest
+
+first : Tree a -> First a
+first t = match t with
+  | Leaf -> NoFirst
+  | Node h n l x r -> match first l with
+    | NoFirst -> First x r
+    | First y rest -> First y (balanced rest x r)
+
+-- The tree taken apart at a position.
+cutAt : Tree a -> Nat -> Cut a
+cutAt t i = match t with
+  | Leaf -> Cut Leaf None Leaf
+  | Node h n l x r -> (
+    if i < size l then (match cutAt l i with | Cut a y b -> Cut a y (joined b x r))
+    else if size l < i then (match cutAt r (i - size l - 1) with | Cut a y b -> Cut (joined l x a) y b)
+    else Cut l (Some x) r)
+
+item : Tree a -> Nat -> Option a
+item t i = match t with
+  | Leaf -> None
+  | Node h n l x r -> if i < size l then item l i else if size l < i then item r (i - size l - 1) else Some x

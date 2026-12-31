@@ -1,0 +1,944 @@
+-- Typed holes, as the frozen checker reports them (lang/fork/gaucho/src/check.rs hole_state at 838259b).
+-- A hole is ?name or a bare ? in an expression, outside text and comments. Each is renamed to PREFIXk, a prefix
+-- found nowhere in the sources, and marked in the checker's library table; the patched infer.gh meets the name as
+-- a fresh unknown and keeps the locals in scope beside it in the checked tree. After checking, each unknown is
+-- read back as far as the rest of the program solved it, with the class constraints that bear on it, the ability
+-- its place grants, the locals and the names that fit, ranked. A program whose checking stops keeps, as the seed
+-- does, the holes reached before the refusal: the token the refusal points at is set aside as an unknown of its
+-- own and checking runs again, and a hole met after that unknown is not reached.
+export (holeReport, holeFills, Probe(..), Term(..), Options(..), Stop(..), Matches(..), searchTerms, atom, Hole(..))
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Decl(..), Def(..), Form(..), Arm(..))
+import syntax.spans (SourceFile(..))
+import syntax.chars (code, piece, inName)
+import syntax.program (parseFiles)
+import types.clauses (desugar)
+import types.datatypes (DataTable, loadData)
+import types.classes (ClassTable(..), ClassInfo(..), Member(..), loadClasses)
+import types.globals (Globals(..), loadGlobals)
+import types.instances (Instances(..), loadInstances, dictionaryKey)
+import types.infer (Context(..))
+import types.bodies (Program(..), checkBodies)
+import types.schemes (Poly(..), Predicate(..))
+import types.primitives (libraryPrimitive, primitiveNames)
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk, resolve, solve)
+import types.instantiate (Use(..), instantiate)
+import types.typed (Typed(..), typeOf)
+import types.signed (checkOne, Bodies(..), Checked(..))
+
+-- ---------------------------------------------------------------- holes in the text
+
+-- One hole as written: file, name, bytes, line and column, and how many characters the renaming added on its
+-- line up to and including it.
+data Hole = Hole Nat Text Nat Nat Nat Nat Nat Nat
+
+data Scan = Scan Nat Nat Nat Bool Bool Nat Nat (List Hole) (List Text) Nat
+
+-- The hole number of a hole as written is its place among all holes, from first.
+findHoles : Bytes -> Nat -> Text -> Nat -> Scan -> Scan
+findHoles b file pre first (Scan i line col inText inComment plus minus found out from) =
+  (if i == bytesLength b then Scan i line col inText inComment plus minus found (Cons (piece b from i) out) from
+  else scanAt b file pre first (Scan i line col inText inComment plus minus found out from) (code b i))
+
+comment : Bytes -> Nat -> Bool
+comment b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
+
+scanAt : Bytes -> Nat -> Text -> Nat -> Scan -> Nat -> Scan
+scanAt b file pre first (Scan i line col inText inComment plus minus found out from) c =
+  (if c == 10 then findHoles b file pre first (Scan (i + 1) (line + 1) 1 False False 0 0 found out from)
+  else if c == 13 then findHoles b file pre first (Scan (if code b (i + 1) == 10 then i + 2 else i + 1) (line + 1) 1 False False 0 0 found out from)
+  else if inComment then findHoles b file pre first (Scan (step b i) line (col + 1) inText inComment plus minus found out from)
+  else if (if inText then False else comment b i) then findHoles b file pre first (Scan (i + 1) line (col + 1) inText True plus minus found out from)
+  else if c == 34 then findHoles b file pre first (Scan (i + 1) line (col + 1) (if inText then False else True) inComment plus minus found out from)
+  else if (if inText then c == 92 else False) then findHoles b file pre first (Scan (step b (step b i)) line (col + 2) inText inComment plus minus found out from)
+  else if (if inText then False else c == 63) then hole b file pre first (Scan i line col inText inComment plus minus found out from)
+  else findHoles b file pre first (Scan (step b i) line (col + 1) inText inComment plus minus found out from))
+
+-- The next character's first byte.
+step : Bytes -> Nat -> Nat
+step b i = if i == bytesLength b then i else skipCont b (i + 1)
+
+skipCont : Bytes -> Nat -> Nat
+skipCont b i = if i == bytesLength b then i else if code b i < 128 then i else if 191 < code b i then i else skipCont b (i + 1)
+
+nameEnd : Bytes -> Nat -> Nat
+nameEnd b j = if j == bytesLength b then j else if ascii (code b j) then nameEnd b (j + 1) else j
+
+-- ASCII letters, digits, _ and ', as the seed reads a hole's name.
+ascii : Nat -> Bool
+ascii c = if c < 128 then inName c else False
+
+count : List a -> Nat
+count Nil = 0
+count (Cons _ rest) = 1 + count rest
+
+hole : Bytes -> Nat -> Text -> Nat -> Scan -> Scan
+hole b file pre first (Scan i line col inText inComment plus minus found out from) =
+  let j = nameEnd b (i + 1)
+  let rewrite = pre ++ showNat (first + count found)
+  let more = plus + textLength rewrite
+  let less = minus + (j - i)
+  let h = Hole file (piece b i j) i j line col more less
+  findHoles b file pre first (Scan j line (col + (j - i)) inText inComment more less (Cons h found) (Cons rewrite (Cons (piece b from i) out)) j)
+
+joinAll : List Text -> Text -> Text
+joinAll Nil acc = acc
+joinAll (Cons t rest) acc = joinAll rest (acc ++ t)
+
+-- Holes of every own file, and the files with each renamed.
+data Found = Found (List Hole) (List SourceFile)
+
+holesOf : Text -> List SourceFile -> Nat -> Found -> Found
+holesOf pre files i (Found holes out) = match files with
+  | Nil -> Found holes (reversed out)
+  | Cons (SourceFile path text lib) rest -> if lib then holesOf pre rest (i + 1) (Found holes (Cons (SourceFile path text lib) out)) else match findHoles (textBytes text) i pre (count holes) (Scan 0 1 1 False False 0 0 Nil Nil 0) with
+    | Scan _ _ _ _ _ _ _ found pieces _ -> holesOf pre rest (i + 1) (Found (appendAll holes (reversed found)) (Cons (SourceFile path (joinAll (reversed pieces) "") lib) out))
+
+appendAll : List a -> List a -> List a
+appendAll Nil ys = ys
+appendAll (Cons x xs) ys = Cons x (appendAll xs ys)
+
+-- Whether a byte string holds another anywhere.
+holds : Bytes -> Bytes -> Nat -> Bool
+holds b n i = if bytesLength b < i + bytesLength n then False else if same b n i 0 then True else holds b n (i + 1)
+
+same : Bytes -> Bytes -> Nat -> Nat -> Bool
+same b n i k = if k == bytesLength n then True else if code b (i + k) == code n k then same b n i (k + 1) else False
+
+anyHolds : List SourceFile -> Text -> Bool
+anyHolds Nil p = False
+anyHolds (Cons (SourceFile _ text _) rest) p = if holds (textBytes text) (textBytes p) 0 then True else anyHolds rest p
+
+freshPrefix : List SourceFile -> Text -> Text
+freshPrefix files p = if anyHolds files p then freshPrefix files (p ++ "Z") else p
+
+-- ---------------------------------------------------------------- checking with the holes marked
+
+library : List Text -> Map Text Poly -> Map Text Poly
+library Nil acc = acc
+library (Cons name rest) acc = match libraryPrimitive name with
+  | None -> library rest acc
+  | Some poly -> library rest (mapPut acc name poly)
+
+data Unit2 = Unit2 ClassTable Instances Context Program
+
+-- check.gh's inferUnit, with the hole names marked in the library table.
+markedUnit : Map Text Poly -> Set Nat -> Set Nat -> List Decl -> Result Refusal Unit2
+markedUnit marks std unsigned source = match desugar source with
+  | Err e -> Err e
+  | Ok ds -> let host = hostLibrary std ds in match loadData host ds with
+    | Err e -> Err e
+    | Ok table -> match loadClasses table ds with
+      | Err e -> Err e
+      | Ok classes -> match loadGlobals std unsigned table classes ds with
+        | Err e -> Err e
+        | Ok (Globals cs defs polys) -> match loadInstances table cs ds with
+          | Err e -> Err e
+          | Ok dicts -> match checkBodies (Context table (Globals cs defs polys) host False (library primitiveNames marks)) dicts with
+            | Err e -> Err e
+            | Ok program -> Ok (Unit2 cs dicts (Context table (Globals cs defs polys) host False (library primitiveNames marks)) program)
+
+hostLibrary : Set Nat -> List Decl -> Bool
+hostLibrary std Nil = False
+hostLibrary std (Cons (DData "HostError" _ _ (At file _ _)) rest) =
+  if setHas std file then True else hostLibrary std rest
+hostLibrary std (Cons _ rest) = hostLibrary std rest
+
+mark : Map Text Poly -> Text -> Map Text Poly
+mark m name = mapPut m name (Poly Nil Nil (Con "{hole}") False)
+
+marks : Text -> Nat -> Nat -> Map Text Poly -> Map Text Poly
+marks pre i n acc = if i == n then mark acc (pre ++ "Stop") else marks pre (i + 1) n (mark acc (pre ++ showNat i))
+
+-- A run: the checked program, or the refusal that stopped it.
+data Run = Ran Unit2 | Stopped Refusal | Unread Refusal
+
+run : Text -> Nat -> Set Nat -> Set Nat -> List SourceFile -> Run
+run pre n std infer files = match parseFiles files with
+  | Err r -> Unread r
+  | Ok ds -> match markedUnit (marks pre 0 n mapEmpty) std infer ds with
+    | Err r -> Stopped r
+    | Ok u -> Ran u
+
+-- The byte where a line and column (in characters) start in a text.
+offset : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat
+offset b i line col want =
+  (if i == bytesLength b then i else if line == want then column b i col
+  else if code b i == 10 then offset b (i + 1) (line + 1) col want
+  else if code b i == 13 then offset b (if code b (i + 1) == 10 then i + 2 else i + 1) (line + 1) col want
+  else offset b (i + 1) line col want)
+
+column : Bytes -> Nat -> Nat -> Nat
+column b i col = if col < 2 then i else if i == bytesLength b then i else column b (step b i) (col - 1)
+
+-- The token a refusal points at: a text, a number or a name; nothing else is set aside.
+tokenEnd : Bytes -> Nat -> Option Nat
+tokenEnd b i = if code b i == 34 then textEnd b (i + 1) else if inName (code b i) then Some (nameEnd b i) else None
+
+textEnd : Bytes -> Nat -> Option Nat
+textEnd b i = if i == bytesLength b then None else if code b i == 92 then textEnd b (i + 2) else if code b i == 34 then Some (i + 1) else if code b i == 10 then None else textEnd b (i + 1)
+
+setAside : Text -> List SourceFile -> Nat -> Nat -> Nat -> Nat -> Option (List SourceFile)
+setAside stop files i file line col = match files with
+  | Nil -> None
+  | Cons (SourceFile path text lib) rest -> if i == file then (if lib then None else swapped stop path text lib rest line col) else match setAside stop rest (i + 1) file line col with
+    | None -> None
+    | Some more -> Some (Cons (SourceFile path text lib) more)
+
+swapped : Text -> Text -> Text -> Bool -> List SourceFile -> Nat -> Nat -> Option (List SourceFile)
+swapped stop path text lib rest line col = match replaced stop text line col with
+  | None -> None
+  | Some t -> Some (Cons (SourceFile path t lib) rest)
+
+replaced : Text -> Text -> Nat -> Nat -> Option Text
+replaced stop text line col = let b = textBytes text in let from = offset b 0 1 col line in match tokenEnd b from with
+  | None -> None
+  | Some to -> Some (piece b 0 from ++ stop ++ piece b to (bytesLength b))
+
+-- Check, and while a refusal points at a token of the program, set it aside and check again.
+data Outcome = Outcome (Option Unit2) (Option Refusal) Bool
+
+checked : Text -> Nat -> Set Nat -> Set Nat -> List SourceFile -> Option Refusal -> Nat -> Outcome
+checked pre n std infer files first tries = match run pre n std infer files with
+  | Ran u -> Outcome (Some u) first False
+  | Unread r -> Outcome None (keepFirst first r) True
+  | Stopped (Refusal (At file line col) why) -> again pre n std infer files (keepFirst first (Refusal (At file line col) why)) tries file line col
+
+again : Text -> Nat -> Set Nat -> Set Nat -> List SourceFile -> Option Refusal -> Nat -> Nat -> Nat -> Nat -> Outcome
+again pre n std infer files stop tries file line col = if (if tries == 8 then True else line == 0) then Outcome None stop True else match setAside (pre ++ "Stop") files 0 file line col with
+  | None -> Outcome None stop True
+  | Some fewer -> checked pre n std infer fewer stop (tries + 1)
+
+keepFirst : Option Refusal -> Refusal -> Option Refusal
+keepFirst first r = match first with
+  | None -> Some r
+  | Some f -> Some f
+
+-- ---------------------------------------------------------------- where each hole was met
+
+-- A sighting: the hole's own unknown, the definition it stands in, and the locals in scope.
+data Sight = Sight Nat Text Poly (List Typed)
+
+nodes : Text -> Poly -> Typed -> Map Text Sight -> Map Text Sight
+nodes label poly (Typed _ _ t form) acc = match form with
+  | EApp (Typed i at h (EVar name)) args -> match t with
+    | Meta k -> if isMark acc name then seen name (Sight k label poly args) acc else many label poly args (nodes label poly (Typed i at h (EVar name)) acc)
+    | _ -> many label poly args (nodes label poly (Typed i at h (EVar name)) acc)
+  | EApp h args -> many label poly args (nodes label poly h acc)
+  | ELam _ b -> nodes label poly b acc
+  | ELet _ a b -> nodes label poly b (nodes label poly a acc)
+  | ESeq a b -> nodes label poly b (nodes label poly a acc)
+  | EOp _ a b -> nodes label poly b (nodes label poly a acc)
+  | EIf a b c -> nodes label poly c (nodes label poly b (nodes label poly a acc))
+  | EMatch x arms -> armNodes label poly arms (nodes label poly x acc)
+  | _ -> acc
+
+-- The table starts with every mark known under its own name, so the walk knows which names are holes.
+isMark : Map Text Sight -> Text -> Bool
+isMark acc name = match mapGet acc name with
+  | Some _ -> True
+  | None -> False
+
+-- The first sighting, by the order unknowns were made, wins.
+seen : Text -> Sight -> Map Text Sight -> Map Text Sight
+seen name (Sight k label poly args) acc = match mapGet acc name with
+  | Some (Sight j l p a) -> if j < k then acc else mapPut acc name (Sight k label poly args)
+  | None -> mapPut acc name (Sight k label poly args)
+
+many : Text -> Poly -> List Typed -> Map Text Sight -> Map Text Sight
+many label poly Nil acc = acc
+many label poly (Cons x rest) acc = many label poly rest (nodes label poly x acc)
+
+armNodes : Text -> Poly -> List (Arm Typed) -> Map Text Sight -> Map Text Sight
+armNodes label poly Nil acc = acc
+armNodes label poly (Cons (Arm _ _ b) rest) acc = armNodes label poly rest (nodes label poly b acc)
+
+bodyNodes : List Checked -> Map Text Sight -> Map Text Sight
+bodyNodes Nil acc = acc
+bodyNodes (Cons (Checked label _ poly body _) rest) acc = bodyNodes rest (nodes label poly body acc)
+
+-- Every mark starts unseen, as a sighting numbered past any unknown.
+unseen : Nat -> Text -> Nat -> Nat -> Map Text Sight -> Map Text Sight
+unseen big pre i n acc =
+  let none = Sight big "" (Poly Nil Nil (Con "Unit") False) Nil
+  if i == n then mapPut acc (pre ++ "Stop") none else unseen big pre (i + 1) n (mapPut acc (pre ++ showNat i) none)
+
+-- ---------------------------------------------------------------- showing types
+
+wrap : Bool -> Text -> Text
+wrap top s = if top then s else "(" ++ s ++ ")"
+
+isArrow : TypeTerm -> Bool
+isArrow t = match t with
+  | Apply (Apply (Apply (Con "->") _) _) _ -> True
+  | _ -> False
+
+labelsOf : TypeTerm -> Set Text -> Set Text
+labelsOf r acc = match r with
+  | Apply (Con n) rest -> labelsOf rest (setPut acc n)
+  | _ -> acc
+
+tailOf : TypeTerm -> TypeTerm
+tailOf r = match r with
+  | Apply (Con n) rest -> tailOf rest
+  | other -> other
+
+commas : Array Text -> Nat -> Text -> Text
+commas xs i acc = match arrayAt xs i with
+  | None -> acc
+  | Some x -> commas xs (i + 1) (if i == 0 then x else acc ++ ", " ++ x)
+
+arrow : TypeTerm -> Text
+arrow r = let ls = setKeys (labelsOf r setEmpty) in if arrayLength ls == 0 then "->" else "->{" ++ commas ls 0 "" ++ "}"
+
+-- A resolved type as the seed writes it: unknowns as ?n, lettered afterwards.
+shown : TypeTerm -> Bool -> Text
+shown t top = match t with
+  | Con n -> n
+  | Rigid _ n -> n
+  | Meta m -> "?" ++ showNat m
+  | Apply (Apply (Apply (Con "->") r) a) b -> wrap top ((if isArrow a then shown a False else shown a True) ++ " " ++ arrow r ++ " " ++ shown b True)
+  | Apply f a -> wrap top (shown f True ++ " " ++ shown a False)
+
+showIn : Solution -> TypeTerm -> Bool -> Text
+showIn s t top = shown (resolve s t) top
+
+-- Unknowns lettered a, b, ... in order of appearance, as a person writes them.
+data Letters = Letters (List Text) Text
+
+lettered : Text -> Text
+lettered t = let b = textBytes t in match letters b 0 0 Nil "" with
+  | Letters _ out -> out
+
+letters : Bytes -> Nat -> Nat -> List Text -> Text -> Letters
+letters b i from seenIds out = if i == bytesLength b then Letters seenIds (out ++ piece b from i) else (if (if code b i == 63 then isNum (code b (i + 1)) else False) then unknown b i (digitsEnd b (i + 1)) from seenIds out else letters b (i + 1) from seenIds out)
+
+unknown : Bytes -> Nat -> Nat -> Nat -> List Text -> Text -> Letters
+unknown b i j from seenIds out =
+  let id = piece b (i + 1) j
+  let n = position seenIds id 0
+  let known = if n < count seenIds then seenIds else appendAll seenIds (Cons id Nil)
+  letters b j j known (out ++ piece b from i ++ letter n)
+
+isNum : Nat -> Bool
+isNum c = if c < 48 then False else c < 58
+
+digitsEnd : Bytes -> Nat -> Nat
+digitsEnd b i = if isNum (code b i) then digitsEnd b (i + 1) else i
+
+position : List Text -> Text -> Nat -> Nat
+position Nil id n = n
+position (Cons x rest) id n = if x == id then n else position rest id (n + 1)
+
+letter : Nat -> Text
+letter n = lettered26 n 0
+
+-- The letter of n mod 26, then n / 26 when n is past z.
+lettered26 : Nat -> Nat -> Text
+lettered26 n q = if n < 26 then (if q == 0 then alphabet n else alphabet n ++ showNat q) else lettered26 (n - 26) (q + 1)
+
+alphabet : Nat -> Text
+alphabet n = piece (textBytes "abcdefghijklmnopqrstuvwxyz") n (n + 1)
+
+-- ---------------------------------------------------------------- what still has unknowns
+
+data Free = Free Bool (Set Nat)
+
+free : TypeTerm -> Free -> Free
+free t (Free any rs) = match t with
+  | Meta _ -> Free True rs
+  | Rigid id _ -> Free True (setPut rs id)
+  | Con _ -> Free any rs
+  | Apply (Apply (Apply (Con "->") r) a) b -> match free b (free a (Free any rs)) with
+    | Free x more -> Free (if x then True else openTail (tailOf r)) more
+  | Apply f a -> free a (free f (Free any rs))
+
+-- An ability row still open on something other than an unknown.
+openTail : TypeTerm -> Bool
+openTail t = match t with
+  | Con "pure" -> False
+  | Meta _ -> False
+  | _ -> True
+
+headOf : TypeTerm -> TypeTerm
+headOf t = match t with
+  | Apply f _ -> headOf f
+  | other -> other
+
+-- A type constructor taken for a function type, anywhere in a type.
+arrowApplied : TypeTerm -> Bool
+arrowApplied t = match t with
+  | Apply (Apply (Apply (Con "->") _) a) b -> if arrowApplied a then True else arrowApplied b
+  | Apply f a -> match headOf t with
+    | Con "->" -> True
+    | _ -> if arrowApplied f then True else arrowApplied a
+  | _ -> False
+
+-- ---------------------------------------------------------------- fits
+
+data Given = Given Text Nat
+
+below : ClassTable -> Text -> Text -> Bool
+below classes g c = reach classes c (Cons g Nil) setEmpty
+
+reach : ClassTable -> Text -> List Text -> Set Text -> Bool
+reach (ClassTable k n kinds infos owners) c todo seenNames = match todo with
+  | Nil -> False
+  | Cons x rest -> if x == c then True else if setHas seenNames x then reach (ClassTable k n kinds infos owners) c rest seenNames else match mapGet infos x with
+    | None -> reach (ClassTable k n kinds infos owners) c rest (setPut seenNames x)
+    | Some (ClassInfo _ supers _) -> reach (ClassTable k n kinds infos owners) c (appendAll supers rest) (setPut seenNames x)
+
+givenFor : ClassTable -> List Given -> Nat -> Text -> Bool
+givenFor classes gs r cls = match gs with
+  | Nil -> False
+  | Cons (Given g gr) rest -> if (if gr == r then below classes g cls else False) then True else givenFor classes rest r cls
+
+-- After unifying: no function type taken for a type constructor, and every constraint whose type is known has an
+-- instance, or, on a type parameter, is given by the hole's own signature.
+coherent : ClassTable -> Set Text -> List Given -> Solution -> TypeTerm -> List Predicate -> Bool
+coherent classes keys gs s whole wants = if arrowApplied (resolve s whole) then False else wanted classes keys gs s wants
+
+wanted : ClassTable -> Set Text -> List Given -> Solution -> List Predicate -> Bool
+wanted classes keys gs s wants = match wants with
+  | Nil -> True
+  | Cons (Predicate cls Nil _) rest -> wanted classes keys gs s rest
+  | Cons (Predicate cls (Cons a _) _) rest -> if one classes keys gs cls (resolve s a) then wanted classes keys gs s rest else False
+
+one : ClassTable -> Set Text -> List Given -> Text -> TypeTerm -> Bool
+one classes keys gs cls t = if arrowApplied t then False else match headOf t with
+  | Con "->" -> False
+  | Con h -> setHas keys (dictionaryKey cls h)
+  | Rigid r _ -> givenFor classes gs r cls
+  | _ -> True
+
+data Fit = Fit Text Nat Nat Nat Text (Option Text)
+
+-- With 0 to 3 more arguments, the first count after which a candidate unifies with the hole is its fit.
+attempt : ClassTable -> Set Text -> List Given -> Solution -> TypeTerm -> TypeTerm -> List Predicate -> TypeTerm -> Nat -> Option Fit
+attempt classes keys gs s hole whole wants cur more = if 3 < more then None else match solve s cur hole with
+  | Some done -> if coherent classes keys gs done whole wants then Some (Fit "" more 0 0 (lettered (showIn done whole True)) None) else onward classes keys gs s hole whole wants cur more
+  | None -> onward classes keys gs s hole whole wants cur more
+
+onward : ClassTable -> Set Text -> List Given -> Solution -> TypeTerm -> TypeTerm -> List Predicate -> TypeTerm -> Nat -> Option Fit
+onward classes keys gs s hole whole wants cur more = match walk s cur with
+  | Apply (Apply (Apply (Con "->") _) _) b -> attempt classes keys gs s hole whole wants b (more + 1)
+  | _ -> None
+
+named : Text -> Nat -> Nat -> Option Text -> Option Fit -> List Fit -> List Fit
+named name origin cs refused found acc = match found with
+  | None -> acc
+  | Some (Fit _ more _ _ ty _) -> Cons (Fit name more origin cs ty refused) acc
+
+-- What the fits are tried with.
+data Site = Site ClassTable (Set Text) (List Given) Solution TypeTerm (Set Text) Text Bool (List Def) (Set Nat)
+
+fromLocals : Site -> List Typed -> List Fit -> List Fit
+fromLocals site ls acc = match ls with
+  | Nil -> acc
+  | Cons (Typed _ _ t (EVar name)) rest -> match site with
+    | Site classes keys gs s hole _ _ _ _ _ -> fromLocals site rest (named name 0 0 None (attempt classes keys gs s hole t Nil t 0) acc)
+  | Cons _ rest -> fromLocals site rest acc
+
+inLibrary : List Def -> Set Nat -> Text -> Bool
+inLibrary Nil std name = True
+inLibrary (Cons (Def n _ _ (At file _ _)) rest) std name = if n == name then setHas std file else inLibrary rest std name
+
+fromSigs : Site -> Map Text Poly -> Array Text -> Nat -> List Fit -> List Fit
+fromSigs site polys names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> match site with
+    | Site classes keys gs s hole shadow inside console defs std -> if (if name == "main" then True else if name == inside then True else setHas shadow name) then fromSigs site polys names (i + 1) acc else match mapGet polys name with
+      | None -> fromSigs site polys names (i + 1) acc
+      | Some (Poly own given t needs) -> match instantiate s Nil (Poly own given t needs) (At 0 0 0) with
+        | Use s1 ty wants _ -> fromSigs site polys names (i + 1) (named name (if inLibrary defs std name then 2 else 1) (count given) (if needs then (if console then None else Some "Console") else None) (attempt classes keys gs s1 hole ty wants ty 0) acc)
+
+-- A method counts its class's constraint once more than its scheme holds it, as the seed's 1 + given does.
+fromMethods : Site -> Array Text -> Nat -> List Fit -> List Fit
+fromMethods site names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> match site with
+    | Site (ClassTable k n kinds infos owners) keys gs s hole shadow _ _ _ _ -> if setHas shadow name then fromMethods site names (i + 1) acc else match mapGet owners name with
+      | None -> fromMethods site names (i + 1) acc
+      | Some cls -> match mapGet infos cls with
+        | None -> fromMethods site names (i + 1) acc
+        | Some (ClassInfo outer _ members) -> match member name members with
+          | None -> fromMethods site names (i + 1) acc
+          | Some (Poly own given t needs) -> match instantiate s outer (Poly own given t needs) (At 0 0 0) with
+            | Use s1 ty wants _ -> fromMethods site names (i + 1) (named name 2 (count given + 1) None (attempt (ClassTable k n kinds infos owners) keys gs s1 hole ty wants ty 0) acc)
+
+member : Text -> List Member -> Option Poly
+member name Nil = None
+member name (Cons (Member m poly) rest) = if m == name then Some poly else member name rest
+
+fromShowNat : Site -> List Fit -> List Fit
+fromShowNat site acc = match site with
+  | Site classes keys gs s hole shadow _ _ _ _ -> if setHas shadow "showNat" then acc else match newMeta s with
+    | Fresh s1 row -> let t = functionType (Con "Nat") (Con "Text") row in named "showNat" 2 0 None (attempt classes keys gs s1 hole t Nil t 0) acc
+
+-- Ranked: refused last, then by more arguments, origin, constraints and name.
+rank : List Fit -> Map Text Fit -> Map Text Fit
+rank Nil acc = acc
+rank (Cons (Fit name more origin cs ty refused) rest) acc =
+  let flag = match refused with
+    | None -> "0"
+    | Some _ -> "1"
+  rank rest (mapPut acc (flag ++ showNat more ++ showNat origin ++ padNat cs ++ name) (Fit name more origin cs ty refused))
+
+padNat : Nat -> Text
+padNat n = if n < 10 then "00" ++ showNat n else if n < 100 then "0" ++ showNat n else showNat n
+
+padded : Text -> Nat -> Text
+padded s width = if width < textLength s + 1 then s else padded (s ++ " ") width
+
+fitLines : Map Text Fit -> Array Text -> Nat -> Text -> Text
+fitLines fits keys i out = match arrayAt keys i with
+  | None -> out
+  | Some k -> match mapGet fits k with
+    | None -> fitLines fits keys (i + 1) out
+    | Some f -> fitLines fits keys (i + 1) (out ++ fitLine f)
+
+fitLine : Fit -> Text
+fitLine (Fit name more origin _ ty refused) =
+  let m = if more == 0 then "exact" else "needs " ++ showNat more ++ " more"
+  let o = if origin == 0 then "local" else if origin == 1 then "here" else "library"
+  match refused with
+    | None -> "\n  fits  " ++ padded name 9 ++ " " ++ padded m 12 ++ "  " ++ padded o 7 ++ "  (" ++ ty ++ ")"
+    | Some a -> "\n  refused " ++ padded name 7 ++ " " ++ padded m 12 ++ "  " ++ padded o 7 ++ "  needs the " ++ a ++ " ability here"
+
+-- ---------------------------------------------------------------- one report
+
+givensOf : Solution -> List Predicate -> List Given -> List Given
+givensOf s Nil acc = reversed acc
+givensOf s (Cons (Predicate cls Nil _) rest) acc = givensOf s rest acc
+givensOf s (Cons (Predicate cls (Cons a _) _) rest) acc = match headOf (resolve s a) with
+  | Rigid r _ -> givensOf s rest (Cons (Given cls r) acc)
+  | _ -> givensOf s rest acc
+
+-- The class constraints of the hole's definition that bear on the expected type.
+bearing : Solution -> Set Nat -> List Predicate -> Text -> Text
+bearing s rigids ps out = match ps with
+  | Nil -> out
+  | Cons (Predicate cls args _) rest -> match freeAll s args (Free False setEmpty) with
+    | Free _ rs -> if meets rs rigids (setKeys rs) 0 then bearing s rigids rest (if out == "" then cls ++ " " ++ argsShown s args "" else out ++ ", " ++ cls ++ " " ++ argsShown s args "") else bearing s rigids rest out
+
+freeAll : Solution -> List TypeTerm -> Free -> Free
+freeAll s Nil acc = acc
+freeAll s (Cons a rest) acc = freeAll s rest (free (resolve s a) acc)
+
+meets : Set Nat -> Set Nat -> Array Nat -> Nat -> Bool
+meets rs rigids keys i = match arrayAt keys i with
+  | None -> False
+  | Some r -> if setHas rigids r then True else meets rs rigids keys (i + 1)
+
+argsShown : Solution -> List TypeTerm -> Text -> Text
+argsShown s Nil out = out
+argsShown s (Cons a rest) out = argsShown s rest (if out == "" then showIn s a False else out ++ " " ++ showIn s a False)
+
+localLines : Solution -> List Typed -> Map Text Text -> Map Text Text
+localLines s Nil acc = acc
+localLines s (Cons (Typed _ _ t (EVar name)) rest) acc = localLines s rest (mapPut acc name (lettered (showIn s t True)))
+localLines s (Cons _ rest) acc = localLines s rest acc
+
+shadowOf : List Typed -> Set Text -> Set Text
+shadowOf Nil acc = acc
+shadowOf (Cons (Typed _ _ _ (EVar name)) rest) acc = shadowOf rest (setPut acc name)
+shadowOf (Cons _ rest) acc = shadowOf rest acc
+
+listed : Map Text Text -> Array Text -> Nat -> Text -> Text
+listed m keys i out = match arrayAt keys i with
+  | None -> out
+  | Some k -> match mapGet m k with
+    | None -> listed m keys (i + 1) out
+    | Some t -> listed m keys (i + 1) (out ++ "\n  local      " ++ k ++ " : " ++ t)
+
+report : Unit2 -> Set Text -> Set Nat -> Sight -> Text
+report (Unit2 classes (Instances kk nn index ordered) _ (Program (Globals cs defs polys) (Bodies s checked))) keys std (Sight k label (Poly own given t console) ls) =
+  let whole = resolve s (Meta k)
+  let inside = insideOf polys label
+  let site = Site classes keys (givensOf s given Nil) s (Meta k) (shadowOf ls setEmpty) inside console defs std
+  let ranked = rank (fromShowNat site (fromMethods site (ownersOf classes) 0 (fromSigs site polys (mapKeys polys) 0 (fromLocals site ls Nil)))) mapEmpty
+  let locals = localLines s ls mapEmpty
+  headLine s given whole ++ "\n  abilities  " ++ (if console then "{Console}" else "none") ++ (if inside == "" then "" else "\n  inside     " ++ inside) ++ listed locals (mapKeys locals) 0 "" ++ fitLines ranked (mapKeys ranked) 0 "" ++ openNote whole
+
+insideOf : Map Text Poly -> Text -> Text
+insideOf polys label = match mapGet polys label with
+  | Some _ -> label
+  | None -> ""
+
+headLine : Solution -> List Predicate -> TypeTerm -> Text
+headLine s given whole = match free whole (Free False setEmpty) with
+  | Free _ rigids -> let g = bearing s rigids given "" in " : " ++ (if g == "" then "" else g ++ " => ") ++ lettered (shown whole True)
+
+openNote : TypeTerm -> Text
+openNote whole = match free whole (Free False setEmpty) with
+  | Free open _ -> if open then "\n  (the expected type still has unknowns or type parameters)" else ""
+
+ownersOf : ClassTable -> Array Text
+ownersOf (ClassTable _ _ _ _ owners) = mapKeys owners
+
+-- ---------------------------------------------------------------- the message
+
+nameOf : List SourceFile -> Nat -> Text
+nameOf Nil i = "?"
+nameOf (Cons (SourceFile path _ _) rest) i = if i == 0 then path else nameOf rest (i - 1)
+
+-- A place in the renamed text moved back onto the text as written.
+unrenamed : List Hole -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+unrenamed Nil file line col plus minus = if col + minus < plus + 1 then 1 else col + minus - plus
+unrenamed (Cons (Hole f _ _ _ l c p m) rest) file line col plus minus = (if (if f == file then (if l == line then c + p < col + m + 1 else False) else False) then unrenamed rest file line col p m else unrenamed rest file line col plus minus)
+
+placed : List SourceFile -> List Hole -> Refusal -> Text
+placed files holes (Refusal (At file line col) why) =
+  (if (if line == 0 then col == 0 else False) then (if file == 0 then "program: " ++ why else nameOf files file ++ ":end: " ++ why)
+  else if line == 0 then nameOf files file ++ ":end: " ++ why
+  else nameOf files file ++ ":" ++ showNat line ++ ":" ++ showNat (unrenamed holes file line col 0 0) ++ ": " ++ why)
+
+holeLines : List SourceFile -> Text -> Option Unit2 -> Set Text -> Set Nat -> Map Text Sight -> Nat -> List Hole -> Nat -> Text -> Text
+holeLines files pre unit keys std sights cutoff holes k out = match holes with
+  | Nil -> out
+  | Cons h rest -> holeLines files pre unit keys std sights cutoff rest (k + 1) (out ++ oneHole files pre unit keys std sights cutoff h k)
+
+oneHole : List SourceFile -> Text -> Option Unit2 -> Set Text -> Set Nat -> Map Text Sight -> Nat -> Hole -> Nat -> Text
+oneHole files pre unit keys std sights cutoff (Hole file name start end line col _ _) k =
+  let at = "\n" ++ nameOf files file ++ ":" ++ showNat line ++ ":" ++ showNat col ++ ": " ++ name
+  let notReached = at ++ " not reached: checking stopped first"
+  match unit with
+    | None -> notReached
+    | Some u -> match mapGet sights (pre ++ showNat k) with
+      | Some (Sight j label poly ls) -> if label == "" then notReached else if cutoff < j then notReached else at ++ withBytes (report u keys std (Sight j label poly ls)) start end
+      | None -> notReached
+
+-- The bytes line comes right after the expected type.
+withBytes : Text -> Nat -> Nat -> Text
+withBytes r start end = let b = textBytes r in let i = lineEnd b 0 in piece b 0 i ++ "\n  bytes      " ++ showNat start ++ ".." ++ showNat end ++ piece b i (bytesLength b)
+
+lineEnd : Bytes -> Nat -> Nat
+lineEnd b i = if i == bytesLength b then i else if code b i == 10 then i else lineEnd b (i + 1)
+
+dictionaries : Map Text a -> Set Text
+dictionaries m = setFrom (mapKeys m) 0 setEmpty
+
+setFrom : Array Text -> Nat -> Set Text -> Set Text
+setFrom xs i acc = match arrayAt xs i with
+  | None -> acc
+  | Some x -> setFrom xs (i + 1) (setPut acc x)
+
+-- The report of every hole, as the seed's holes_message writes it; None when no own file holds a hole.
+holeReport : Set Nat -> Set Nat -> List SourceFile -> Option Text
+holeReport std infer files = holeFound std infer files (freshPrefix files "gauchoHole")
+
+holeFound : Set Nat -> Set Nat -> List SourceFile -> Text -> Option Text
+holeFound std infer files pre = match holesOf pre files 0 (Found Nil Nil) with
+  | Found holes renamed -> if count holes == 0 then None else match checked pre (count holes) std infer renamed None 0 with
+    | Outcome unit stop _ -> Some (message files std pre holes unit stop)
+
+message : List SourceFile -> Set Nat -> Text -> List Hole -> Option Unit2 -> Option Refusal -> Text
+message files std pre holes unit stop =
+  let n = count holes
+  let sights = sightsOf pre n unit
+  let head = showNat n ++ " hole" ++ (if n == 1 then "" else "s") ++ " to fill; a program with a hole is not built"
+  let body = holeLines files pre unit (keysOf unit) std sights (cutoffOf pre sights) holes 0 head
+  body ++ stopLine files holes stop
+
+sightsOf : Text -> Nat -> Option Unit2 -> Map Text Sight
+sightsOf pre n unit = match unit with
+  | None -> mapEmpty
+  | Some (Unit2 _ _ _ (Program _ (Bodies s checked))) -> bodyNodes checked (unseen (stateCount s + 1) pre 0 n mapEmpty)
+
+cutoffOf : Text -> Map Text Sight -> Nat
+cutoffOf pre sights = match mapGet sights (pre ++ "Stop") with
+  | Some (Sight j _ _ _) -> j
+  | None -> 0
+
+keysOf : Option Unit2 -> Set Text
+keysOf unit = match unit with
+  | None -> setEmpty
+  | Some (Unit2 _ (Instances _ _ index _) _ _) -> dictionaries index
+
+stopLine : List SourceFile -> List Hole -> Option Refusal -> Text
+stopLine files holes stop = match stop with
+  | None -> ""
+  | Some r -> "\n" ++ placed files holes r
+
+stateCount : Solution -> Nat
+stateCount (Solution n _) = n
+-- Each level holds applications with the same number of leaves. Only
+-- matching terms need sorting, since an interrupted level is discarded.
+
+-- Internal spelling, source spelling, type, next variable, application,
+-- permitted effects, local use and distinct program names.
+data Term = Term Text Text TypeTerm Nat Bool Bool Bool (Set Text)
+data Options = Options Nat Nat Nat Bool (Nat -> Nat) Probe
+data Stop = Done | Budget | Cancelled | Limit
+data Matches = Matches Stop Nat Nat (List Term)
+data Batch = Batch Stop Nat Nat (List Term)
+
+-- The signature index distinguishes arrows from type applications. In
+-- particular, f a cannot bind f to a partial arrow here. The full checker
+-- has a more general unifier and runs again on each proposed expression.
+searchSolve : Solution -> TypeTerm -> TypeTerm -> Option Solution
+searchSolve s x y = searchPair s (walk s x) (walk s y)
+
+searchPair : Solution -> TypeTerm -> TypeTerm -> Option Solution
+searchPair s x y = match x with
+  | Meta _ -> solve s x y
+  | Apply (Apply (Apply (Con "->") row) a) b -> match y with
+    | Meta _ -> solve s x y
+    | Apply (Apply (Apply (Con "->") other) c) d -> match solve s row other with
+      | None -> None
+      | Some r -> searchBoth r a c b d
+    | _ -> None
+  | Apply f a -> match y with
+    | Meta _ -> solve s x y
+    | Apply (Apply (Apply (Con "->") _) _) _ -> None
+    | Apply g b -> searchBoth s f g a b
+    | _ -> None
+  | _ -> solve s x y
+
+searchBoth : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> Option Solution
+searchBoth s f g a b = match searchSolve s f g with
+  | None -> None
+  | Some next -> searchSolve next a b
+
+width : TypeTerm -> Nat
+width t = match t with
+  | Meta n -> n + 1
+  | Apply a b -> let x = width a in let y = width b in if x < y then y else x
+  | _ -> 0
+
+atom : Text -> Text -> TypeTerm -> Bool -> Bool -> Term
+atom key name ty local global = Term key name ty (width ty) False True local (if global then setPut setEmpty name else setEmpty)
+
+shifted : Nat -> TypeTerm -> TypeTerm
+shifted by t = match t with
+  | Meta n -> Meta (by + n)
+  | Apply f x -> Apply (shifted by f) (shifted by x)
+  | _ -> t
+
+granted : Bool -> TypeTerm -> Bool
+granted console row = match row with
+  | Con "pure" -> True
+  | Meta _ -> True
+  | Apply (Con "Console") rest -> if console then granted console rest else False
+  | _ -> False
+
+argument : Bool -> Text -> Text
+argument applied x = if applied then "(" ++ x ++ ")" else x
+
+extend : Bool -> Term -> TypeTerm -> TypeTerm -> TypeTerm -> Term -> List Term -> List Term
+extend console (Term f wf _ m _ ok local names) row a b (Term x wx ty n app allowed here used) out =
+  match searchSolve (Solution (m + n) mapEmpty) a (shifted m ty) with
+    | None -> out
+    | Some s -> let result = resolve s b in let valid = if ok then (if allowed then granted console row else False) else False in Cons (Term (f ++ " " ++ argument app x) (wf ++ " " ++ argument app wx) result (width result) True valid (if local then True else here) (setUnion names used)) out
+
+argumentsFor : Options -> Term -> TypeTerm -> TypeTerm -> TypeTerm -> List Term -> Batch -> Batch
+argumentsFor opts f row a b Nil batch = batch
+argumentsFor opts f row a b (Cons x xs) (Batch status steps poll out) = match opts with
+  | Options _ _ budget console cancel _ -> let next = steps + 1 in if budget < next then Batch Budget next poll Nil else if (if next == poll then 0 < cancel next else False) then Batch Cancelled next poll Nil else argumentsFor opts f row a b xs (Batch Done next (if next == poll then poll + 64 else poll) (extend console f row a b x out))
+
+functionsFor : Options -> List Term -> List Term -> Batch -> Batch
+functionsFor opts fs xs batch = match batch with
+  | Batch Done _ _ _ -> match fs with
+    | Nil -> batch
+    | Cons f rest -> match f with
+      | Term _ _ (Apply (Apply (Apply (Con "->") row) a) b) _ _ _ _ _ -> functionsFor opts rest xs (argumentsFor opts f row a b xs batch)
+      | _ -> functionsFor opts rest xs batch
+  | _ -> batch
+
+level : Map Nat (List Term) -> Nat -> List Term
+level levels i = match mapGet levels i with
+  | Some ts -> ts
+  | None -> Nil
+
+splits : Options -> Map Nat (List Term) -> Nat -> Nat -> Batch -> Batch
+splits opts levels cost i batch = match batch with
+  | Batch Done _ _ _ -> if i == cost then batch else splits opts levels cost (i + 1) (functionsFor opts (level levels i) (level levels (cost - i)) batch)
+  | _ -> batch
+
+fits : TypeTerm -> List Term -> Map Text Term -> Map Text Term
+fits goal Nil out = out
+fits goal (Cons t rest) out = match t with
+  | Term key _ ty n _ True _ _ -> match searchSolve (Solution n mapEmpty) ty goal with
+    | Some s -> fits goal rest (mapPut out key t)
+    | None -> fits goal rest out
+  | _ -> fits goal rest out
+
+-- The frozen seed copies a retained array on each access. Split the
+-- sorted keys in halves so the linear walk can consume a shared list.
+keyHalf : Nat -> Nat -> Nat
+keyHalf n acc = if n < 2 then acc else keyHalf (n - 2) (acc + 1)
+
+keyList : Array Text -> List Text -> List Text
+keyList keys rest =
+  let n = arrayLength keys
+  if n < 2 then (match arrayAt keys 0 with
+    | None -> rest
+    | Some key -> Cons key rest) else (let mid = keyHalf n 0 in match arraySlice keys 0 mid with
+    | None -> rest
+    | Some left -> match arraySlice keys mid n with
+      | None -> rest
+      | Some right -> keyList left (keyList right rest))
+
+accept : Options -> Map Text Term -> List Text -> Matches -> Matches
+accept opts terms keys (Matches status steps total found) = match opts with
+  | Options _ limit _ _ cancel check -> if 0 < cancel steps then Matches Cancelled steps total found else if total == limit then Matches Limit steps total found else match keys with
+    | Nil -> Matches Done steps total found
+    | Cons key rest -> match mapGet terms key with
+      | None -> accept opts terms rest (Matches Done steps total found)
+      | Some t -> if verifies check t then accept opts terms rest (Matches Done steps (total + 1) (Cons t found)) else accept opts terms rest (Matches Done steps total found)
+
+grow : Options -> TypeTerm -> Map Nat (List Term) -> Nat -> Batch -> Nat -> List Term -> Matches
+grow opts goal levels cost batch total found = match batch with
+  | Batch Done steps poll ts -> let candidates = fits goal ts mapEmpty in match accept opts candidates (keyList (mapKeys candidates) Nil) (Matches Done steps total found) with
+      | Matches Done n k acc -> match opts with
+        | Options maxCost _ _ _ _ _ -> let more = mapPut levels cost ts in if cost < maxCost then grow opts goal more (cost + 1) (splits opts more (cost + 1) 1 (Batch Done n poll Nil)) k acc else Matches Done n k acc
+      | stopped -> stopped
+  | Batch why steps _ _ -> Matches why steps total found
+
+searchTerms : Options -> TypeTerm -> List Term -> Matches
+searchTerms opts goal atoms = match opts with
+  | Options 0 _ _ _ _ _ -> Matches Done 0 0 Nil
+  | _ -> grow opts goal mapEmpty 1 (Batch Done 0 64 atoms) 0 Nil
+
+-- Check the actual spelling at its byte span. The other holes remain
+-- checker unknowns, with their original scope and inferred constraints.
+data Trial = Trial Context Instances Poly
+data Probe = Unchecked | InPlace Trial Text Nat (Set Nat) (Set Nat) (List SourceFile) Text
+
+replaceMark : List SourceFile -> Bytes -> Text -> List SourceFile
+replaceMark Nil mark expr = Nil
+replaceMark (Cons (SourceFile path text lib) rest) mark expr =
+  Cons (SourceFile path (if lib then text else spliceMark (textBytes text) mark expr 0) lib) (replaceMark rest mark expr)
+
+spliceMark : Bytes -> Bytes -> Text -> Nat -> Text
+spliceMark b mark expr i =
+  let end = i + bytesLength mark
+  if bytesLength b < end then piece b 0 (bytesLength b) else (if (if same b mark i 0 then (if end == bytesLength b then True else if isNum (code b end) then False else True) else False) then piece b 0 i ++ "(" ++ expr ++ ")" ++ piece b end (bytesLength b) else spliceMark b mark expr (i + 1))
+
+-- Reuse the checked program's environment for the many structurally
+-- plausible candidates. A fresh definition checks dictionaries and effects.
+trialPass : Trial -> Text -> Bool
+trialPass (Trial ctx dicts poly) expr =
+  match parseFiles (Cons (SourceFile "probe.gh" ("candidate _ = " ++ expr ++ "\n") False) Nil) with
+    | Ok (Cons (DDef d) Nil) -> match checkOne ctx dicts (Bodies (Solution 0 mapEmpty) Nil) "candidate" d poly with
+      | Ok _ -> True
+      | Err _ -> False
+    | _ -> False
+
+localTypes : List Term -> Map Text Poly -> Map Text Poly
+localTypes (Cons (Term _ name ty _ _ _ True _) rest) polys = localTypes rest (mapPut polys name (Poly Nil Nil ty False))
+localTypes _ polys = polys
+
+verifies : Probe -> Term -> Bool
+verifies Unchecked term = True
+verifies (InPlace trial pre n std infer files name) (Term _ expr _ _ _ _ _ _) = if trialPass trial expr then inPlace pre n std infer files name expr else False
+
+inPlace : Text -> Nat -> Set Nat -> Set Nat -> List SourceFile -> Text -> Text -> Bool
+inPlace pre n std infer files name expr = match run pre n std infer (replaceMark files (textBytes name) expr) with
+  | Ran _ -> True
+  | _ -> False
+
+isClosed : TypeTerm -> Bool
+isClosed ty = match free ty (Free False setEmpty) with
+  | Free any _ -> if any then False else True
+
+allowedFits : List Fit -> Set Text -> Set Text
+allowedFits Nil acc = acc
+allowedFits (Cons (Fit name _ origin _ _ refused) rest) acc = match refused with
+  | Some _ -> allowedFits rest acc
+  | None -> allowedFits rest (if origin == 0 then acc else setPut acc name)
+
+indexed : Site -> Map Text Poly -> Set Text -> Array Text -> Nat -> List Term -> List Term
+indexed site polys fitsSet names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> match site with
+    | Site _ _ _ _ _ shadow inside _ defs std -> let own = if inLibrary defs std name then False else True in let keep = if name == inside then False else if name == "main" then False else if setHas shadow name then False else if own then True else setHas fitsSet name in indexed site polys fitsSet names (i + 1) (if keep then addPoly name own (mapGet polys name) acc else acc)
+
+addPoly : Text -> Bool -> Option Poly -> List Term -> List Term
+addPoly name own None acc = acc
+addPoly name own (Some poly) acc = match instantiate (Solution 0 mapEmpty) Nil poly (At 0 0 0) with
+  | Use _ ty _ _ -> Cons (atom name name ty False own) acc
+
+methodsIn : ClassTable -> Array Text -> Nat -> List Term -> List Term
+methodsIn classes names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> methodsIn classes names (i + 1) (methodAtom classes name acc)
+
+methodAtom : ClassTable -> Text -> List Term -> List Term
+methodAtom (ClassTable _ _ _ infos owners) name acc = match mapGet owners name with
+  | None -> acc
+  | Some cls -> match mapGet infos cls with
+    | None -> acc
+    | Some (ClassInfo outer _ members) -> match member name members with
+      | None -> acc
+      | Some poly -> match instantiate (Solution 0 mapEmpty) outer poly (At 0 0 0) with
+        | Use _ ty _ _ -> Cons (atom name name ty False False) acc
+
+localAtoms : Solution -> List Typed -> Map Text TypeTerm -> Map Text TypeTerm
+localAtoms s Nil acc = acc
+localAtoms s (Cons (Typed _ _ t (EVar name)) rest) acc = localAtoms s rest (mapPut acc name (resolve s t))
+localAtoms s (Cons _ rest) acc = localAtoms s rest acc
+
+addLocals : Text -> Map Text TypeTerm -> Array Text -> Nat -> List Term -> List Term
+addLocals mark locals names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> match mapGet locals name with
+    | None -> acc
+    | Some ty -> addLocals mark locals names (i + 1) (if isClosed ty then Cons (atom (mark ++ "L" ++ showNat i) name ty True False) acc else acc)
+
+builtins : Text -> Bool -> List Term
+builtins pre console =
+  let row = Apply (Con "Console") (Con "pure")
+  let show = atom "showNat" "showNat" (functionType (Con "Nat") (Con "Text") (Con "pure")) False False
+  let pn = atom (pre ++ "PrintN") "print" (functionType (Con "Nat") (Con "Unit") row) False False
+  let pt = atom (pre ++ "PrintT") "print" (functionType (Con "Text") (Con "Unit") row) False False
+  Cons show (if console then Cons pn (Cons pt Nil) else Nil)
+
+leaves : Bytes -> Nat -> Nat -> Nat
+leaves b i n = if i == bytesLength b then n else leaves b (i + 1) (if code b i == 32 then n + 1 else n)
+
+orderedTerms : List Term -> Map Text Text -> Map Text Text
+orderedTerms Nil acc = acc
+orderedTerms (Cons (Term _ expr _ _ _ _ local names) rest) acc =
+  let key = showNat (leaves (textBytes expr) 0 1) ++ (if local then "0" else "1") ++ showNat (5 - setLength names) ++ expr
+  orderedTerms rest (mapPut acc key expr)
+
+fillLines : Text -> Map Text Text -> Array Text -> Nat -> Text
+fillLines numberTag terms keys i = if i == 5 then "" else match arrayAt keys i with
+  | None -> ""
+  | Some key -> match mapGet terms key with
+    | None -> ""
+    | Some expr -> numberTag ++ "  fill  " ++ expr ++ "\n" ++ fillLines numberTag terms keys (i + 1)
+
+withNumbers : Options -> TypeTerm -> List Term -> Text -> Matches
+withNumbers opts ty atoms pre = match searchTerms opts ty atoms with
+  | Matches Done _ 0 _ -> searchTerms opts ty (Cons (atom (pre ++ "Nat0") "0" (Con "Nat") False False) (Cons (atom (pre ++ "Nat1") "1" (Con "Nat") False False) atoms))
+  | result -> result
+
+atHole : Unit2 -> Set Text -> Set Nat -> Sight -> Nat -> Set Nat -> List SourceFile -> Text -> Text -> Text
+atHole (Unit2 classes dicts (Context table _ host _ lib) (Program (Globals cs defs polys) (Bodies s checked))) keys std (Sight k label (Poly own given t console) ls) n infer files pre mark =
+  let whole = resolve s (Meta k)
+  let site = Site classes keys (givensOf s given Nil) s (Meta k) (shadowOf ls setEmpty) (insideOf polys label) console defs std
+  let allowed = allowedFits (fromMethods site (ownersOf classes) 0 (fromSigs site polys (mapKeys polys) 0 Nil)) setEmpty
+  let globals = indexed site polys allowed (mapKeys polys) 0 (methodsIn classes (setKeys allowed) 0 (builtins pre console))
+  let locals = localAtoms s ls mapEmpty
+  let atoms = addLocals mark locals (mapKeys locals) 0 globals
+  let ctx = Context table (Globals cs defs (localTypes atoms polys)) host console lib
+  let row = if console then Apply (Con "Console") (Con "pure") else Con "pure"
+  let trial = Trial ctx dicts (Poly Nil Nil (functionType (Con "Unit") whole row) console)
+  let probe = InPlace trial pre n std infer files mark
+  if isClosed whole then (if bearing s setEmpty given "" == "" then (match withNumbers (Options 5 20 1000000 console (\steps -> 0) probe) whole atoms pre with
+    | Matches _ _ _ found -> let terms = orderedTerms found mapEmpty in fillLines (piece (textBytes mark) (bytesLength (textBytes pre)) (bytesLength (textBytes mark))) terms (mapKeys terms) 0) else "") else ""
+
+allFills : Unit2 -> Map Text Sight -> Set Nat -> Set Nat -> List SourceFile -> Text -> Nat -> Nat -> Text
+allFills unit sights std infer files pre n i = if i == n then "" else match mapGet sights (pre ++ showNat i) with
+  | None -> ""
+  | Some sight -> let mark = pre ++ showNat i in atHole unit (keysOf (Some unit)) std sight n infer files pre mark ++ allFills unit sights std infer files pre n (i + 1)
+
+holeFills : Set Nat -> Set Nat -> List SourceFile -> Option Text
+holeFills std infer files =
+  let pre = freshPrefix files "gauchoHole"
+  match holesOf pre files 0 (Found Nil Nil) with
+    | Found holes renamed -> let n = count holes in match run pre n std infer renamed with
+      | Ran unit -> Some (allFills unit (sightsOf pre n (Some unit)) std infer renamed pre n 0)
+      | _ -> None

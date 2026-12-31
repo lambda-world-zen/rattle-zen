@@ -1,0 +1,137 @@
+-- Requests that run in the background over several open documents, as lang/fork/gaucho/src/lsp/requests.rs at
+-- 838259b, with no threads of its own. Each request is answered once: by its search, by $/cancelRequest, or by an
+-- edit or close of its document. A search that ends after that is dropped, even when the editor has used the
+-- request's name again or opened the file again at the same version, because a search is known by its ticket and
+-- its document by its stamp and version.
+--
+-- Every step gives the coordinator to go on with and the replies to send. A reply names its ticket: the caller stops
+-- that ticket's search if it still runs. `Delivered` stands for the result the caller holds.
+export (Id(..), Answer(..), Reply(..), Refusal(..), Coordinator(..), Moved(..), Ticket(..), newCoordinator, outstanding, openedText, openFile, changeFile, applyFill, closeFile, request, cancel, finish, code, busyCode, refusalWords)
+import syntax.tree (List(..), reversed)
+import editor.edit (EditRefusal(..), Document(..), Change(..), Completion(..), openDocument, documentUri, documentText, sameSnapshot, incremental, applied, editWords)
+
+data Id = Number I64 | Name Text
+
+data Answer = Delivered | Cancelled | Modified Text
+
+-- The ticket, the request's name, the answer.
+data Reply = Reply Nat Id Answer
+
+data Refusal = NotOpen | AlreadyOpen | DuplicateId | Busy | Edit EditRefusal
+
+-- A request's name and the document it was made on.
+data Pending = Pending Id Document
+
+-- Documents by address, requests by ticket, tickets by request name, the next ticket, the next stamp, and how many
+-- requests may wait at once.
+data Coordinator = Coordinator (Map Text Document) (Map Nat Pending) (Map Text Nat) Nat Nat Nat
+
+data Moved = Moved Coordinator (List Reply)
+
+-- The ticket and the document as it stood, for the search to read.
+data Ticket = Ticket Coordinator Nat Document
+
+newCoordinator : Nat -> Coordinator
+newCoordinator limit = Coordinator mapEmpty mapEmpty mapEmpty 1 1 limit
+
+outstanding : Coordinator -> Nat
+outstanding (Coordinator docs active names ticket stamp limit) = mapLength active
+
+openedText : Coordinator -> Text -> Option Text
+openedText (Coordinator docs active names ticket stamp limit) uri = match mapGet docs uri with
+  | None -> None
+  | Some d -> Some (documentText d)
+
+openFile : Coordinator -> Text -> I64 -> Text -> Result Refusal Coordinator
+openFile (Coordinator docs active names ticket stamp limit) uri version text = match mapGet docs uri with
+  | Some d -> Err AlreadyOpen
+  | None -> Ok (Coordinator (mapPut docs uri (openDocument stamp uri version text)) active names ticket (stamp + 1) limit)
+
+-- A refused change changes nothing, so the document's requests keep running.
+changeFile : Coordinator -> Text -> I64 -> List Change -> Result Refusal Moved
+changeFile (Coordinator docs active names ticket stamp limit) uri version changes = match mapGet docs uri with
+  | None -> Err NotOpen
+  | Some d -> match incremental d version changes with
+    | Err why -> Err (Edit why)
+    | Ok new -> Ok (dropped (Coordinator (mapPut docs uri new) active names ticket stamp limit) uri "document changed")
+
+-- A fill edits the document like any change.
+applyFill : Coordinator -> Text -> Completion -> I64 -> Result Refusal Moved
+applyFill (Coordinator docs active names ticket stamp limit) uri fill version = match mapGet docs uri with
+  | None -> Err NotOpen
+  | Some d -> match applied d fill version with
+    | Err why -> Err (Edit why)
+    | Ok new -> Ok (dropped (Coordinator (mapPut docs uri new) active names ticket stamp limit) uri "document changed")
+
+closeFile : Coordinator -> Text -> Result Refusal Moved
+closeFile (Coordinator docs active names ticket stamp limit) uri = match mapGet docs uri with
+  | None -> Err NotOpen
+  | Some d -> Ok (dropped (Coordinator (mapCut docs uri) active names ticket stamp limit) uri "document closed")
+
+request : Coordinator -> Id -> Text -> Result Refusal Ticket
+request (Coordinator docs active names ticket stamp limit) id uri = match mapGet docs uri with
+  | None -> Err NotOpen
+  | Some d -> match mapGet names (key id) with
+    | Some other -> Err DuplicateId
+    | None -> (
+      if mapLength active < limit then Ok (Ticket (Coordinator docs (mapPut active ticket (Pending id d)) (mapPut names (key id) ticket) (ticket + 1) stamp limit) ticket d)
+      else Err Busy)
+
+-- $/cancelRequest: a name nobody waits on is passed over.
+cancel : Coordinator -> Id -> Moved
+cancel (Coordinator docs active names ticket stamp limit) id = match mapGet names (key id) with
+  | None -> Moved (Coordinator docs active names ticket stamp limit) Nil
+  | Some t -> answered (Coordinator docs active names ticket stamp limit) t Cancelled
+
+-- A search ended. No reply when its request was answered before; its result is then dropped.
+finish : Coordinator -> Nat -> Moved
+finish (Coordinator docs active names ticket stamp limit) t = match mapGet active t with
+  | None -> Moved (Coordinator docs active names ticket stamp limit) Nil
+  | Some (Pending id snapshot) -> answered (Coordinator docs active names ticket stamp limit) t (match mapGet docs (documentUri snapshot) with
+    | None -> Modified "document changed"
+    | Some d -> match sameSnapshot d snapshot with
+      | Err why -> Modified "document changed"
+      | Ok u -> Delivered)
+
+answered : Coordinator -> Nat -> Answer -> Moved
+answered (Coordinator docs active names ticket stamp limit) t answer = match mapGet active t with
+  | None -> Moved (Coordinator docs active names ticket stamp limit) Nil
+  | Some (Pending id snapshot) -> Moved (Coordinator docs (mapCut active t) (mapCut names (key id)) ticket stamp limit) (Cons (Reply t id answer) Nil)
+
+-- Every request on the document is answered, the oldest first.
+dropped : Coordinator -> Text -> Text -> Moved
+dropped (Coordinator docs active names ticket stamp limit) uri why = droppedFrom (Coordinator docs active names ticket stamp limit) (mapKeys active) 0 uri why Nil
+
+droppedFrom : Coordinator -> Array Nat -> Nat -> Text -> Text -> List Reply -> Moved
+droppedFrom (Coordinator docs active names ticket stamp limit) tickets i uri why out = match arrayAt tickets i with
+  | None -> Moved (Coordinator docs active names ticket stamp limit) (reversed out)
+  | Some t -> match mapGet active t with
+    | None -> droppedFrom (Coordinator docs active names ticket stamp limit) tickets (i + 1) uri why out
+    | Some (Pending id snapshot) -> (
+      if documentUri snapshot == uri then droppedFrom (Coordinator docs (mapCut active t) (mapCut names (key id)) ticket stamp limit) tickets (i + 1) uri why (Cons (Reply t id (Modified why)) out)
+      else droppedFrom (Coordinator docs active names ticket stamp limit) tickets (i + 1) uri why out)
+
+-- The number 1 and the text "1" are two names.
+key : Id -> Text
+key id = match id with
+  | Number n -> "n" ++ i64ShowFixed n
+  | Name t -> "t" ++ t
+
+-- LSP's error code of an answer, none for a result.
+code : Answer -> Option Text
+code answer = match answer with
+  | Delivered -> None
+  | Cancelled -> Some "-32800"
+  | Modified why -> Some "-32801"
+
+-- The code for a request refused as Busy.
+busyCode : Text
+busyCode = "-32803"
+
+refusalWords : Refusal -> Text
+refusalWords why = match why with
+  | NotOpen -> "NotOpen"
+  | AlreadyOpen -> "AlreadyOpen"
+  | DuplicateId -> "DuplicateId"
+  | Busy -> "Busy"
+  | Edit e -> "Edit(" ++ editWords e ++ ")"

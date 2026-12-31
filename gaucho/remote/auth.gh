@@ -1,0 +1,145 @@
+-- Paired peers and authenticated sessions, as lang/fork/gaucho/src/remote/auth.rs decides them, written
+-- without a connection: each side is given every byte the other sent and says every byte it sends back and
+-- how the handshake ends. Two peers are paired out of band: each holds the other's 32-byte id and one shared
+-- 32-byte key. The caller names itself, the peer it expects and a fresh nonce; the receiver refuses an
+-- unknown caller, another addressee or other versions, and answers with its own nonce and a MAC over both;
+-- the caller checks that MAC before it proves itself the same way. Each direction then has its own key, and
+-- every frame travels as a sequence number, the frame and an HMAC of both: a changed, replayed or reordered
+-- frame, or one from another session, is refused. Authenticity and integrity, not secrecy.
+export (Peers(..), Received(..), Called(..), Opened(..), hello, transcript, receive, call, sessionKey, seal, open)
+import remote.bytes (byteAt, one, noBytes, cat, slice, be8, be4, beNat, sameBytes, hexOf, hmac)
+
+-- The pairing table: each peer accepted, with the key shared with it; the first entry for an id counts.
+data Peers = NoPeers | Peer Bytes Bytes Peers
+
+-- What the receiver wrote and the caller it proved, or what it wrote and why it ended.
+data Received = Received Bytes Bytes | Refused Bytes Text
+
+-- What the caller wrote, and whether it ends with a session.
+data Called = Called Bytes | Failed Bytes Text
+
+-- One frame's bytes, or why the session ends there.
+data Opened = Opened Bytes | Shut Text
+
+magic : Bytes
+magic = textBytes "GHRA"
+
+-- Protocol 2, core 1, codec 1: lang/remote/protocol VERSIONS.
+versions : Bytes
+versions = cat (one 2) (cat (one 1) (one 1))
+
+eof : Text
+eof = "connection: failed to fill whole buffer"
+
+keyOf : Peers -> Bytes -> Option Bytes
+keyOf ps id = match ps with
+  | NoPeers -> None
+  | Peer i k rest -> if sameBytes i id then Some k else keyOf rest id
+
+-- The caller's hello: magic, the three versions, its id, the receiver it expects, its nonce.
+hello : Bytes -> Bytes -> Bytes -> Bytes
+hello me receiver na = cat magic (cat versions (cat me (cat receiver na)))
+
+-- What both sides MAC: who, to whom, both nonces and the versions.
+transcript : Bytes -> Bytes -> Bytes -> Bytes -> Bytes
+transcript caller receiver na nb = cat caller (cat receiver (cat na (cat nb versions)))
+
+proof : Bytes -> Text -> Bytes -> Bytes
+proof key label t = hmac key (cat (textBytes label) t)
+
+-- The key one direction of a session seals with: "c" from caller to receiver, "r" back.
+sessionKey : Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Text -> Bytes
+sessionKey key caller receiver na nb way = if way == "c" then proof key "GHRA caller to receiver" (transcript caller receiver na nb) else proof key "GHRA receiver to caller" (transcript caller receiver na nb)
+
+
+-- The receiver's side: its id and table, every byte the caller sent, the nonce it draws.
+receive : Bytes -> Peers -> Bytes -> Bytes -> Received
+receive me peers input nb = (
+  if bytesLength input < 103 then Refused noBytes eof
+  else if sameBytes (slice input 0 4) magic then versioned me peers input nb
+  else Refused noBytes "not a Gaucho Remote caller")
+
+versioned : Bytes -> Peers -> Bytes -> Bytes -> Received
+versioned me peers input nb = (
+  if sameBytes (slice input 4 7) versions then addressed me peers input nb
+  else Refused (cat (one 2) versions) ("version mismatch: protocol " ++ showNat (byteAt input 4) ++ " core " ++ showNat (byteAt input 5) ++ " codec " ++ showNat (byteAt input 6)))
+
+addressed : Bytes -> Peers -> Bytes -> Bytes -> Received
+addressed me peers input nb = (
+  if sameBytes (slice input 39 71) me then known peers (slice input 7 39) (transcript (slice input 7 39) me (slice input 71 103) nb) input nb
+  else Refused (one 3) "the caller expected another peer")
+
+known : Peers -> Bytes -> Bytes -> Bytes -> Bytes -> Received
+known peers caller t input nb = match keyOf peers caller with
+  | None -> Refused (one 1) ("unknown peer " ++ textPrefix (hexOf caller))
+  | Some key -> proved key caller t input (cat (one 0) (cat nb (proof key "GHRA receiver" t)))
+
+proved : Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Received
+proved key caller t input answer = (
+  if bytesLength input < 135 then Refused answer eof
+  else if sameBytes (slice input 103 135) (proof key "GHRA caller" t) then Received (cat answer (one 0)) caller
+  else Refused (cat answer (one 4)) ("proof refused for peer " ++ textPrefix (hexOf caller)))
+
+textPrefix : Text -> Text
+textPrefix t = match textSlice t 0 16 with
+  | Some s -> s
+  | None -> t
+
+-- The caller's side: its id and table, the receiver it calls, its nonce, every byte the receiver sent.
+call : Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Called
+call me peers receiver na input = match keyOf peers receiver with
+  | None -> Failed noBytes "that receiver is not paired with this peer"
+  | Some key -> answered key me receiver na input (hello me receiver na)
+
+answered : Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Called
+answered key me receiver na input h = (
+  if bytesLength input < 1 then Failed h eof
+  else if byteAt input 0 == 0 then checked key (transcript me receiver na (slice input 1 33)) input h
+  else if byteAt input 0 == 1 then Failed h "refused by the receiver: unknown peer"
+  else if byteAt input 0 == 2 then otherVersions input h
+  else if byteAt input 0 == 3 then Failed h "refused by the receiver: it is another peer"
+  else Failed h ("refused by the receiver: answer " ++ showNat (byteAt input 0)))
+
+otherVersions : Bytes -> Bytes -> Called
+otherVersions input h = (
+  if bytesLength input < 4 then Failed h eof
+  else Failed h ("refused by the receiver: it speaks protocol " ++ showNat (byteAt input 1) ++ " core " ++ showNat (byteAt input 2) ++ " codec " ++ showNat (byteAt input 3)))
+
+checked : Bytes -> Bytes -> Bytes -> Bytes -> Called
+checked key t input h = (
+  if bytesLength input < 65 then Failed h eof
+  else if sameBytes (slice input 33 65) (proof key "GHRA receiver" t) then sent (cat h (proof key "GHRA caller" t)) input
+  else Failed h "receiver's proof refused: it does not hold the paired key")
+
+sent : Bytes -> Bytes -> Called
+sent written input = (
+  if bytesLength input < 66 then Failed written eof
+  else if byteAt input 65 == 0 then Called written
+  else Failed written "refused by the receiver: proof refused")
+
+-- One frame (its own length prefix included) as it goes on the wire: length, sequence number, frame, MAC.
+seal : Bytes -> Nat -> Bytes -> Bytes
+seal key seq frame = cat (be4 (8 + bytesLength frame + 32)) (cat (be8 seq) (cat frame (hmac key (cat (be8 seq) frame))))
+
+-- The next frame from these bytes, refused unless the length is sound, the MAC is this session's and the
+-- number is the one expected; `limit` is the largest Remote frame this side takes.
+open : Bytes -> Nat -> Nat -> Bytes -> Opened
+open key got limit input = (
+  if bytesLength input == 0 then Shut "connection: unexpected end of file"
+  else if bytesLength input < 4 then Shut eof
+  else sized key got limit input (beNat (slice input 0 4) 0 0))
+
+sized : Bytes -> Nat -> Nat -> Bytes -> Nat -> Opened
+sized key got limit input n = (
+  if n < 44 then Shut ("frame length " ++ showNat n ++ " refused")
+  else if limit + 44 < n then Shut ("frame length " ++ showNat n ++ " refused")
+  else if bytesLength input < 4 + n then Shut eof
+  else sealed key got (slice input 4 12) (slice input 12 (n - 28)) (slice input (n - 28) (n + 4)))
+
+sealed : Bytes -> Nat -> Bytes -> Bytes -> Bytes -> Opened
+sealed key got seq frame mac = (
+  if sameBytes mac (hmac key (cat seq frame)) then numbered got seq frame
+  else Shut "frame refused: not authenticated by this session (altered or foreign)")
+
+numbered : Nat -> Bytes -> Bytes -> Opened
+numbered got seq frame = if sameBytes seq (be8 got) then Opened frame else Shut "frame refused: out of order or replayed"

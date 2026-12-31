@@ -1,0 +1,110 @@
+-- What a check found, told to the editor, as lang/fork/gaucho/src/lsp/diagnostic.rs at 838259b. The check itself is
+-- the caller's: take `sourcesOf`, check them in that order, give the outcome to `reported`, and `published` just
+-- before sending, which refuses when any of the files has moved on since.
+export (Target(..), Found(..), Inputs(..), Report(..), target, inputsOf, sourcesOf, reported, published)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import syntax.spans (SourceFile(..), Place(..), place)
+import editor.edit (Position(..), Range(..), EditRefusal(..), Document(..), documentUri, documentVersion, documentText, sameSnapshot, position, quote, jsonRange)
+
+-- The program as a whole, or a range in one file: which one, whether it is a library's, where.
+data Target = WholeProgram | InSource Nat Bool Range
+
+-- A refusal of the checker: its place, none when it is about the program as a whole, and its words.
+data Found = Found (Option At) Text
+
+-- The libraries in order, then the application.
+data Inputs = Inputs (List Document) Document
+
+data Report = Report Inputs (Option Told)
+
+data Told = Told Target Text
+
+target : Option At -> List SourceFile -> Result EditRefusal Target
+target location files = match location with
+  | None -> Ok WholeProgram
+  | Some at -> match place (Some at) files with
+    | Program -> Err InvalidRange
+    | FileEnd file library start -> ranged file library (textOf files file) start start
+    | ByteRange file library start length -> ranged file library (textOf files file) start (start + length)
+
+ranged : Nat -> Bool -> Text -> Nat -> Nat -> Result EditRefusal Target
+ranged file library text start end = match position text start with
+  | Err why -> Err why
+  | Ok from -> match position text end with
+    | Err why -> Err why
+    | Ok to -> Ok (InSource file library (Range from to))
+
+textOf : List SourceFile -> Nat -> Text
+textOf files i = match files with
+  | Nil -> ""
+  | Cons (SourceFile path text library) rest -> if i == 0 then text else textOf rest (i - 1)
+
+-- The files of one check. A place in a file names it by a number of 16 bits, and no file may stand twice.
+inputsOf : Document -> List Document -> Result EditRefusal Inputs
+inputsOf app libraries = (
+  if 65535 < counted libraries 0 then Err InvalidRange
+  else if apart libraries app setEmpty then Ok (Inputs libraries app)
+  else Err WrongDocument)
+
+counted : List Document -> Nat -> Nat
+counted documents n = match documents with
+  | Nil -> n
+  | Cons d rest -> counted rest (n + 1)
+
+apart : List Document -> Document -> Set Text -> Bool
+apart libraries app seen = match libraries with
+  | Nil -> if setHas seen (documentUri app) then False else True
+  | Cons d rest -> if setHas seen (documentUri d) then False else apart rest app (setPut seen (documentUri d))
+
+sourcesOf : Inputs -> List SourceFile
+sourcesOf (Inputs libraries app) = librarySources libraries app
+
+librarySources : List Document -> Document -> List SourceFile
+librarySources libraries app = match libraries with
+  | Nil -> Cons (SourceFile (documentUri app) (documentText app) False) Nil
+  | Cons d rest -> Cons (SourceFile (documentUri d) (documentText d) True) (librarySources rest app)
+
+reported : Inputs -> Option Found -> Result EditRefusal Report
+reported inputs outcome = match outcome with
+  | None -> Ok (Report inputs None)
+  | Some (Found location words) -> match target location (sourcesOf inputs) with
+    | Err why -> Err why
+    | Ok where -> Ok (Report inputs (Some (Told where words)))
+
+-- The messages to send, one for each file so that old marks are cleared, against what is open now. A stale check
+-- says nothing, not even that all is well.
+published : Report -> Document -> List Document -> Result EditRefusal (List Text)
+published (Report (Inputs libraries app) told) appNow librariesNow = match current libraries librariesNow with
+  | Err why -> Err why
+  | Ok u -> match sameSnapshot appNow app with
+    | Err why -> Err why
+    | Ok v -> Ok (batch libraries app told 0)
+
+-- A different number of files is refused before any is looked at.
+current : List Document -> List Document -> Result EditRefusal Unit
+current before now = if counted before 0 == counted now 0 then each before now else Err WrongDocument
+
+each : List Document -> List Document -> Result EditRefusal Unit
+each before now = match before with
+  | Nil -> Ok ()
+  | Cons d rest -> match now with
+    | Nil -> Ok ()
+    | Cons e more -> match sameSnapshot e d with
+      | Err why -> Err why
+      | Ok u -> each rest more
+
+batch : List Document -> Document -> Option Told -> Nat -> List Text
+batch libraries app told i = match libraries with
+  | Cons d rest -> Cons (marks d told i) (batch rest app told (i + 1))
+  | Nil -> Cons (marks app told i) (match told with
+    | Some (Told WholeProgram words) -> Cons ("{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":" ++ quote words ++ "}}") Nil
+    | _ -> Nil)
+
+marks : Document -> Option Told -> Nat -> Text
+marks d told i = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" ++ quote (documentUri d) ++ ",\"version\":" ++ i64ShowFixed (documentVersion d) ++ ",\"diagnostics\":[" ++ mark told i ++ "]}}"
+
+mark : Option Told -> Nat -> Text
+mark told i = match told with
+  | Some (Told (InSource file library range) words) -> if file == i then "{\"range\":" ++ jsonRange range ++ ",\"severity\":1,\"source\":\"Gaucho\",\"message\":" ++ quote words ++ "}" else ""
+  | _ -> ""

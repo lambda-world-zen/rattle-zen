@@ -1,0 +1,117 @@
+-- Answers that are only looked at once make no object. A program reads a byte as match bytesAt b i with, which makes a
+-- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
+-- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
+-- and one more; and u8ToNat, which cannot fail, is the byte itself.
+export (Direct(..), direct)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+
+-- The code, and what its slots hold: an answer that was an object is a plain word now.
+data Direct = Direct Code (Map Nat Text)
+
+data Arms = Arms (List (Case Code)) (Map Nat Text)
+
+-- The arm of one constructor: the slot of its field if it is used, and its code.
+data Arm = Arm (Option Nat) Code
+
+direct : Code -> Map Nat Text -> Direct
+direct c kinds = match c with
+  | Do s step rest -> (match short s step rest with
+    | Some shorter -> direct shorter (mapPut kinds s "u")
+    | None -> match direct rest kinds with
+      | Direct r ks -> Direct (Do s step r) ks)
+  | Join s first rest -> (match direct first kinds with
+    | Direct f ks -> match direct rest ks with
+      | Direct r all -> Direct (Join s f r) all)
+  | Choose a yes no -> (match direct yes kinds with
+    | Direct y ks -> match direct no ks with
+      | Direct n all -> Direct (Choose a y n) all)
+  | Switch a arms other -> (match each arms kinds with
+    | Arms made ks -> match other with
+      | None -> Direct (Switch a made None) ks
+      | Some o -> match direct o ks with
+        | Direct r all -> Direct (Switch a made (Some r)) all)
+  | _ -> Direct c kinds
+
+each : List (Case Code) -> Map Nat Text -> Arms
+each arms kinds = match arms with
+  | Nil -> Arms Nil kinds
+  | Cons (Case tag name xs body) rest -> match direct body kinds with
+    | Direct b ks -> match each rest ks with
+      | Arms made all -> Arms (Cons (Case tag name xs b) made) all
+
+-- The step and the match on its answer, written without the object.
+short : Nat -> Step -> Code -> Option Code
+short s step rest = match step with
+  | Native "bytesAt" xs -> (match looked s rest with
+    | None -> None
+    | Some (Switch a arms other) -> (match arm "Some" arms other with
+      | None -> None
+      | Some (Arm field some) -> match arm "None" arms other with
+        | None -> None
+        | Some (Arm none past) -> Some (Do s (Native "byteOrNone" xs) (Choose (Slot s) (named field (Native "-" (Cons (Slot s) (Cons (Number 1) Nil))) some) past)))
+    | Some _ -> None)
+  | Native "u8ToNat" (Cons x Nil) -> (match looked s rest with
+    | None -> None
+    | Some (Switch a arms other) -> (match arm "Ok" arms other with
+      | None -> None
+      | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
+    | Some _ -> None)
+  | _ -> None
+
+named : Option Nat -> Step -> Code -> Code
+named field step c = match field with
+  | None -> c
+  | Some n -> Do n step c
+
+-- The match that follows, when it is on slot s and s is used nowhere in it.
+looked : Nat -> Code -> Option Code
+looked s c = match c with
+  | Switch (Slot x) arms other -> (
+    if x == s then (if inArms s arms then None else match other with
+      | None -> Some c
+      | Some o -> if inCode s o then None else Some c)
+    else None)
+  | _ -> None
+
+arm : Text -> List (Case Code) -> Option Code -> Option Arm
+arm name arms other = match arms with
+  | Nil -> (match other with
+    | None -> None
+    | Some o -> Some (Arm None o))
+  | Cons (Case _ called xs body) rest -> if called == name then Some (Arm (match xs with
+    | Cons field _ -> field
+    | Nil -> None) body) else arm name rest other
+
+inAtoms : Nat -> List Atom -> Bool
+inAtoms s xs = match xs with
+  | Nil -> False
+  | Cons (Slot x) rest -> if x == s then True else inAtoms s rest
+  | Cons _ rest -> inAtoms s rest
+
+inStep : Nat -> Step -> Bool
+inStep s step = match step with
+  | Same a -> inAtoms s (Cons a Nil)
+  | Make _ _ xs -> inAtoms s xs
+  | Native _ xs -> inAtoms s xs
+  | Call _ xs -> inAtoms s xs
+  | Close _ xs -> inAtoms s xs
+  | Enter a xs -> inAtoms s (Cons a xs)
+
+inCode : Nat -> Code -> Bool
+inCode s c = match c with
+  | Give a -> inAtoms s (Cons a Nil)
+  | Do _ step rest -> if inStep s step then True else inCode s rest
+  | Join _ first rest -> if inCode s first then True else inCode s rest
+  | Jump _ xs -> inAtoms s xs
+  | Leap a xs -> inAtoms s (Cons a xs)
+  | Choose a yes no -> if inAtoms s (Cons a Nil) then True else if inCode s yes then True else inCode s no
+  | Switch a arms other -> (
+    if inAtoms s (Cons a Nil) then True else if inArms s arms then True else match other with
+      | None -> False
+      | Some o -> inCode s o)
+
+inArms : Nat -> List (Case Code) -> Bool
+inArms s arms = match arms with
+  | Nil -> False
+  | Cons (Case _ _ _ body) rest -> if inCode s body then True else inArms s rest

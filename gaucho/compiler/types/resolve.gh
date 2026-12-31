@@ -1,0 +1,76 @@
+export (Binder(..), Column(..), Plan(..), Resolved(..), ResolvedList(..), emptyPlan, resolvePattern, resolveFields)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.matrix (Pattern(..), Lit(..))
+import types.patterns (Index(..), Entry(..))
+
+data Binder = Binder Text At
+data Column = Column Text At
+data Plan = Plan Nat (Map Nat Binder) (Map Text Column) (Option Refusal)
+data Resolved = Resolved Pattern Plan
+data ResolvedList = ResolvedList (List Pattern) Plan
+
+emptyPlan : Plan
+emptyPlan = Plan 0 mapEmpty mapEmpty None
+
+-- Keep the earliest conflict pending until every constructor and arity is known.
+conflict : Text -> At -> Option Text -> At -> Refusal
+conflict first start ctor at =
+  let mixed = Refusal start "one column mixes constructors and literals"
+  match first with
+    | "Nat" | "Text" -> match ctor with
+      | None -> Refusal start "one column mixes Nat and Text literals"
+      | Some _ -> mixed
+    | _ -> match ctor with
+      | None -> mixed
+      | Some name -> Refusal at (name ++ " is not a constructor of " ++ first ++ ", as the other patterns in its column are")
+
+column : Plan -> Text -> Text -> Option Text -> At -> Plan
+column (Plan n names cols problem) path ty ctor at =
+  match mapGet cols path with
+    | None -> Plan n names (mapPut cols path (Column ty at)) problem
+    | Some (Column first start) -> match problem with
+      | Some _ -> Plan n names cols problem
+      | None -> if first == ty then Plan n names cols None else Plan n names cols (Some (conflict first start ctor at))
+
+width : List Pat -> Nat -> Nat
+width ps n = match ps with
+  | Nil -> n
+  | Cons _ rest -> width rest (n + 1)
+
+resolvePattern : Index -> Plan -> Text -> Pat -> Result Refusal Resolved
+resolvePattern index (Plan n names cols problem) path (Pat at form) =
+  let plan = Plan n names cols problem
+  match form with
+    | PWild -> Ok (Resolved Wild plan)
+    | PVar "_" -> Ok (Resolved Wild plan)
+    | PVar name -> Ok (Resolved (As n Wild) (Plan (n + 1) (mapPut names n (Binder name at)) cols problem))
+    | PAs name p -> match resolvePattern index (Plan (n + 1) (mapPut names n (Binder name at)) cols problem) path p with
+      | Err e -> Err e
+      | Ok (Resolved q next) -> Ok (Resolved (As n q) next)
+    | PNat i -> Ok (Resolved (Lit (LNat i)) (column plan path "Nat" None at))
+    | PText s -> Ok (Resolved (Lit (LText s)) (column plan path "Text" None at))
+    | POr ps -> match resolveFields index plan path False ps 0 Nil with
+      | Err e -> Err e
+      | Ok (ResolvedList qs next) -> Ok (Resolved (Or qs) next)
+    | PCon name ps -> match index with
+      | Index _ _ entries -> match mapGet entries name with
+        | None -> Err (Refusal at ("unknown constructor " ++ name))
+        | Some (Entry id ty want) -> resolveCtor index plan path at name ps id ty want (width ps 0)
+
+resolveCtor : Index -> Plan -> Text -> At -> Text -> List Pat -> Nat -> Text -> Nat -> Nat -> Result Refusal Resolved
+resolveCtor index plan path at name ps id ty want got =
+  if got < want then wrongWidth at name want got else if want < got then wrongWidth at name want got else match resolveFields index (column plan path ty (Some name) at) (path ++ "/" ++ showNat id) True ps 0 Nil with
+    | Err e -> Err e
+    | Ok (ResolvedList qs next) -> Ok (Resolved (Con id qs) next)
+
+wrongWidth : At -> Text -> Nat -> Nat -> Result Refusal Resolved
+wrongWidth at name want got = Err (Refusal at (name ++ " has " ++ showNat want ++ " field(s), the pattern names " ++ showNat got))
+
+-- Paths alternate constructor ids and field positions. Alternatives share one path.
+resolveFields : Index -> Plan -> Text -> Bool -> List Pat -> Nat -> List Pattern -> Result Refusal ResolvedList
+resolveFields index plan path numbered ps i acc = match ps with
+  | Nil -> Ok (ResolvedList (reversed acc) plan)
+  | Cons p rest -> match resolvePattern index plan (if numbered then path ++ "/" ++ showNat i else path) p with
+      | Err e -> Err e
+      | Ok (Resolved q next) -> resolveFields index next path numbered rest (i + 1) (Cons q acc)

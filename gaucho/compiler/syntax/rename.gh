@@ -1,0 +1,134 @@
+-- Types and values differ by case. A constructor can share its type's spelling.
+export (rename, lookupName, ctorKey)
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Decl(..))
+import syntax.items (capital)
+
+ctorKey : Text -> Text
+ctorKey n = if capital n then "#" ++ n else n
+
+lookupName : Map Text Text -> Text -> Text
+lookupName ns n = match mapGet ns n with
+  | None -> n
+  | Some target -> target
+
+constructor : Map Text Text -> Text -> Text
+constructor ns n = match mapGet ns (ctorKey n) with
+  | None -> n
+  | Some target -> target
+
+rename : Map Text Text -> List Decl -> List Decl
+rename ns ds = declarations ns ds Nil
+
+declaration : Map Text Text -> Decl -> Decl
+declaration ns d = match d with
+  | DSig n s a -> DSig (lookupName ns n) (scheme ns s) a
+  | DData n ps cs a -> DData (lookupName ns n) ps (ctors ns cs Nil) a
+  | DClass n ps supers ms a -> DClass (lookupName ns n) ps (classes ns supers Nil) (methods ns ms Nil) a
+  | DInstance n ts ds a -> DInstance (lookupName ns n) (types ns ts Nil) (definitions ns ds Nil) a
+  | DDef f -> DDef (definition ns f)
+
+definition : Map Text Text -> Def -> Def
+definition ns d = match d with
+  | Def n ps e a -> Def (lookupName ns n) (patterns ns ps Nil) (expression ns e) a
+
+ctor : Map Text Text -> Ctor -> Ctor
+ctor ns c = match c with
+  | Ctor n ts a -> Ctor (constructor ns n) (types ns ts Nil) a
+
+method : Map Text Text -> Method -> Method
+method ns m = match m with
+  | Method n s a -> Method (lookupName ns n) (scheme ns s) a
+
+scheme : Map Text Text -> Scheme -> Scheme
+scheme ns s = match s with
+  | Scheme cs t -> Scheme (constraints ns cs Nil) (ty ns t)
+
+constraint : Map Text Text -> Constraint -> Constraint
+constraint ns c = match c with
+  | Constraint n ts a -> Constraint (lookupName ns n) (types ns ts Nil) a
+
+ty : Map Text Text -> Ty -> Ty
+ty ns t = match t with
+  | Ty a (TCon n) -> Ty a (TCon (lookupName ns n))
+  | Ty a (TApp f x) -> Ty a (TApp (ty ns f) (ty ns x))
+  | Ty a (TFun x y effects) -> Ty a (TFun (ty ns x) (ty ns y) effects)
+  | _ -> t
+
+pattern : Map Text Text -> Pat -> Pat
+pattern ns p = match p with
+  | Pat a (PVar n) -> Pat a (PVar (lookupName ns n))
+  | Pat a (PAs n x) -> Pat a (PAs (lookupName ns n) (pattern ns x))
+  | Pat a (PCon n ps) -> Pat a (PCon (constructor ns n) (patterns ns ps Nil))
+  | Pat a (POr ps) -> Pat a (POr (patterns ns ps Nil))
+  | _ -> p
+
+arm : Map Text Text -> Arm Expr -> Arm Expr
+arm ns x = match x with
+  | Arm p None e -> Arm (pattern ns p) None (expression ns e)
+  | Arm p (Some g) e -> Arm (pattern ns p) (Some (expression ns g)) (expression ns e)
+
+-- Rename binders together with their uses, including shadowing locals.
+expression : Map Text Text -> Expr -> Expr
+expression ns e = match e with
+  | Expr a (EVar n) -> Expr a (EVar (lookupName ns n))
+  | Expr a (ECon n) -> Expr a (ECon (constructor ns n))
+  | Expr a (EApp f xs) -> Expr a (EApp (expression ns f) (arguments ns xs Nil))
+  | Expr a (EOp op x y) -> Expr a (EOp op (expression ns x) (expression ns y))
+  | Expr a (ELam n x) -> Expr a (ELam (lookupName ns n) (expression ns x))
+  | Expr a (EPLam ps x) -> Expr a (EPLam (patterns ns ps Nil) (expression ns x))
+  | Expr a (ELet n x y) -> Expr a (ELet (lookupName ns n) (expression ns x) (expression ns y))
+  | Expr a (EPLet p x y) -> Expr a (EPLet (pattern ns p) (expression ns x) (expression ns y))
+  | Expr a (EIf x y z) -> Expr a (EIf (expression ns x) (expression ns y) (expression ns z))
+  | Expr a (EMatch x xs) -> Expr a (EMatch (expression ns x) (arms ns xs Nil))
+  | Expr a (ESeq x y) -> Expr a (ESeq (expression ns x) (expression ns y))
+  | _ -> e
+
+declarations : Map Text Text -> List Decl -> List Decl -> List Decl
+declarations ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> declarations ns rest (Cons (declaration ns x) out)
+
+definitions : Map Text Text -> List Def -> List Def -> List Def
+definitions ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> definitions ns rest (Cons (definition ns x) out)
+
+ctors : Map Text Text -> List Ctor -> List Ctor -> List Ctor
+ctors ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> ctors ns rest (Cons (ctor ns x) out)
+
+methods : Map Text Text -> List Method -> List Method -> List Method
+methods ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> methods ns rest (Cons (method ns x) out)
+
+classes : Map Text Text -> List Text -> List Text -> List Text
+classes ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> classes ns rest (Cons (lookupName ns x) out)
+
+constraints : Map Text Text -> List Constraint -> List Constraint -> List Constraint
+constraints ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> constraints ns rest (Cons (constraint ns x) out)
+
+types : Map Text Text -> List Ty -> List Ty -> List Ty
+types ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> types ns rest (Cons (ty ns x) out)
+
+patterns : Map Text Text -> List Pat -> List Pat -> List Pat
+patterns ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> patterns ns rest (Cons (pattern ns x) out)
+
+arguments : Map Text Text -> List Expr -> List Expr -> List Expr
+arguments ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> arguments ns rest (Cons (expression ns x) out)
+
+arms : Map Text Text -> List (Arm Expr) -> List (Arm Expr) -> List (Arm Expr)
+arms ns xs out = match xs with
+  | Nil -> reversed out
+  | Cons x rest -> arms ns rest (Cons (arm ns x) out)

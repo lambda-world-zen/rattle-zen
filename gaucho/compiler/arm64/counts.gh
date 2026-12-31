@@ -1,0 +1,261 @@
+-- Who gives memory back. In the counted form a routine, a constructor, a closure and an application own the boxed
+-- arguments they are given; a machine routine of the runtime only borrows them. Counted code uses up each boxed slot
+-- it is given exactly once on every path: a further use is preceded by a keep, a slot a path does not use is dropped
+-- where that is known, so the last act of a routine can still be a jump. keep, drop and mask are steps without an
+-- answer: they are written into slot 0, which stands for none. mask says which fields of a new object are boxed.
+export (counted, silent)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+import arm64.text (textRoutine)
+import arm64.direct (Direct(..), direct)
+import syntax.chars (code, piece)
+
+-- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), and the names of the program's functions.
+data Know = Know (Map Nat Text) (Map Nat Text)
+
+-- Counted code and the boxed slots it uses up.
+data Used = Used Code (Set Nat)
+data Arms = Arms (List (Case Code)) (Option Code)
+-- An arm, the fields it uses, and what else it uses.
+data Arm = Arm (Case Code) (Set Nat) (Set Nat)
+
+silent : Step -> Bool
+silent step = match step with
+  | Native "keep" _ -> True
+  | Native "drop" _ -> True
+  | Native "mask" _ -> True
+  | Native "boxes" _ -> True
+  | Native "share" _ -> True
+  | Native "clear" _ -> True
+  | Native "take" _ -> True
+  | Native "an object of more than 54 boxed words" _ -> True
+  | _ -> False
+
+boxed : Know -> Nat -> Bool
+boxed (Know kinds _) s = match mapGet kinds s with
+  | Some k -> if k == "b" then True else k == "B"
+  | None -> False
+
+keep : Nat -> Code -> Code
+keep s c = Do 0 (Native "keep" (Cons (Slot s) Nil)) c
+
+drop : Nat -> Code -> Code
+drop s c = Do 0 (Native "drop" (Cons (Slot s) Nil)) c
+
+drops : Array Nat -> Nat -> Code -> Code
+drops xs i c = match arrayAt xs i with
+  | None -> c
+  | Some s -> drops xs (i + 1) (drop s c)
+
+uses : Know -> List Atom -> Set Nat -> Set Nat
+uses k xs out = match xs with
+  | Nil -> out
+  | Cons (Slot s) rest -> uses k rest (if boxed k s then setPut out s else out)
+  | Cons _ rest -> uses k rest out
+
+-- One count for each use but the last, and one more for a slot that is needed afterwards.
+keeps : Know -> List Atom -> Set Nat -> Code -> Code
+keeps k xs held c = match xs with
+  | Nil -> c
+  | Cons (Slot s) rest -> if boxed k s then (if setHas held s then keep s (keeps k rest held c) else keeps k rest (setPut held s) c) else keeps k rest held c
+  | Cons _ rest -> keeps k rest held c
+
+double : Nat -> Nat -> Nat
+double n i = if i == 0 then n else double (n + n) (i - 1)
+
+-- Bit i for the word i of the object; word 0 is the constructor's number or the closure's entry. A literal is
+-- boxed too, though its count is never written.
+bits : Know -> List Atom -> Nat -> Nat -> Nat
+bits k xs i out = match xs with
+  | Nil -> out
+  | Cons x rest -> bits k rest (i + 1) (if marked k x then out + (if i < 55 then double 1 i else 36028797018963968) else out)
+
+marked : Know -> Atom -> Bool
+marked k x = match x with
+  | Slot s -> boxed k s
+  | Words _ -> True
+  | _ -> False
+
+masked : Know -> Nat -> Step -> Code -> Code
+masked k s step c =
+  let n = (match step with
+    | Make _ _ xs -> bits k xs 1 0
+    | Close _ xs -> bits k xs 1 0
+    | _ -> 0)
+  if n == 0 then c else if 36028797018963967 < n then Do 0 (Native "an object of more than 54 boxed words" Nil) c else Do 0 (Native "mask" (Cons (Slot s) (Cons (Number n) Nil))) c
+
+-- rawLend runs a closure on what it is given and uses up both, as any application does.
+raw : Know -> Nat -> Bool
+raw k f = let name = calledName k f in if name == "rawLend" then False else match textSlice name 0 3 with
+  | Some "raw" -> True
+  | _ -> False
+
+-- Without the number of a copy.
+calledName : Know -> Nat -> Text
+calledName (Know _ names) f = match mapGet names f with
+  | None -> ""
+  | Some name -> plainName (textBytes name) 0 name
+
+plainName : Bytes -> Nat -> Text -> Text
+plainName b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else plainName b (i + 1) name
+
+holdsBoxed : Know -> Atom -> Bool
+holdsBoxed (Know kinds _) a = match a with
+  | Slot s -> (match mapGet kinds s with
+    | Some k -> k == "B"
+    | None -> False)
+  | _ -> False
+
+silently : Text -> List Atom -> Code -> Code
+silently name xs c = Do 0 (Native name xs) c
+
+-- A machine routine may answer with a word it was lent, or lay one up: each such holder gets a count of its own.
+lent : Know -> Nat -> Step -> Code -> Code
+lent k s step c = match step with
+  | Call f xs -> (match calledName k f with
+    | "rawRead" -> if boxed k s then keep s c else c
+    | "rawShorten" -> keep s c
+    | "rawStore" | "rawOver" -> keep s (stored k xs c)
+    | "rawCopy" -> keep s (if holdsBoxed k (Slot s) then silently "share" (Cons (Slot s) Nil) c else c)
+    | "rawBuffer" -> if holdsBoxed k (Slot s) then silently "boxes" (Cons (Slot s) Nil) c else c
+    | _ -> c)
+  | _ -> c
+
+stored : Know -> List Atom -> Code -> Code
+stored k xs c = match xs with
+  | Cons _ (Cons _ (Cons (Slot x) Nil)) -> if boxed k x then keep x c else c
+  | _ -> c
+
+-- What stands in a place is given back before the place is written over.
+cleared : Know -> Step -> Code -> Code
+cleared k step c = match step with
+  | Call f (Cons b (Cons i rest)) -> if calledName k f == "rawOver" then (if holdsBoxed k b then silently "clear" (Cons b (Cons i Nil)) c else c) else c
+  | _ -> c
+
+arithmetic : Text -> Bool
+arithmetic name = match name with
+  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" -> True
+  | _ -> False
+
+borrows : Know -> Step -> Bool
+borrows k step = match step with
+  | Call f _ -> raw k f
+  | Native name _ -> if arithmetic name then True else (match textRoutine name with
+    | Some _ -> True
+    | None -> False)
+  | _ -> False
+
+given : Step -> List Atom
+given step = match step with
+  | Same a -> Cons a Nil
+  | Make _ _ xs -> xs
+  | Native _ xs -> xs
+  | Call _ xs -> xs
+  | Close _ xs -> xs
+  | Enter a xs -> Cons a xs
+
+walk : Know -> Code -> Used
+walk k c = match c with
+  | Give a -> Used c (uses k (Cons a Nil) setEmpty)
+  | Do s step rest -> after k s step (walk k rest)
+  | Join s first rest -> joined k s (walk k first) (walk k rest)
+  | Jump _ xs -> Used (keeps k xs setEmpty c) (uses k xs setEmpty)
+  | Leap a xs -> Used (keeps k (Cons a xs) setEmpty c) (uses k (Cons a xs) setEmpty)
+  | Choose a yes no -> chosen k a (walk k yes) (walk k no)
+  | Switch a arms other -> switched k a arms other
+
+unused : Know -> Nat -> Used -> Code
+unused k s (Used rest need) = if boxed k s then (if setHas need s then rest else drop s rest) else rest
+
+after : Know -> Nat -> Step -> Used -> Used
+after k s step (Used rest need) =
+  let next = unused k s (Used rest need)
+  let held = setCut need s
+  let mine = uses k (given step) setEmpty
+  if borrows k step then Used (cleared k step (Do s step (lent k s step (drops (setKeys (setMinus mine held)) 0 next)))) (setUnion held mine) else Used (keeps k (given step) held (Do s step (masked k s step next))) (setUnion held mine)
+
+keepAll : Array Nat -> Nat -> Code -> Code
+keepAll xs i c = match arrayAt xs i with
+  | None -> c
+  | Some s -> keepAll xs (i + 1) (keep s c)
+
+joined : Know -> Nat -> Used -> Used -> Used
+joined k s (Used first mine) (Used rest need) =
+  let held = setCut need s
+  Used (keepAll (setKeys (setBoth mine held)) 0 (Join s first (unused k s (Used rest need)))) (setUnion held mine)
+
+chosen : Know -> Atom -> Used -> Used -> Used
+chosen k a (Used yes y) (Used no n) =
+  let all = setUnion y n
+  Used (Choose a (drops (setKeys (setMinus all y)) 0 yes) (drops (setKeys (setMinus all n)) 0 no)) all
+
+fieldsOf : Know -> List (Option Nat) -> Set Nat -> Set Nat
+fieldsOf k xs out = match xs with
+  | Nil -> out
+  | Cons (Some s) rest -> fieldsOf k rest (if boxed k s then setPut out s else out)
+  | Cons None rest -> fieldsOf k rest out
+
+armsOf : Know -> List (Case Code) -> List Arm
+armsOf k arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs body) rest -> Cons (opened k tag name xs (walk k body)) (armsOf k rest)
+
+-- The fields an arm uses are kept before the value they stand in may be dropped.
+opened : Know -> Nat -> Text -> List (Option Nat) -> Used -> Arm
+opened k tag name xs (Used body need) = let mine = fieldsOf k xs setEmpty in Arm (Case tag name xs body) (setBoth mine need) (setMinus need mine)
+
+together : List Arm -> Set Nat -> Set Nat
+together arms out = match arms with
+  | Nil -> out
+  | Cons (Arm _ _ need) rest -> together rest (setUnion out need)
+
+-- Bit i for the word i a used field stands in.
+used : Set Nat -> List (Option Nat) -> Nat -> Nat -> Nat
+used mine xs i out = match xs with
+  | Nil -> out
+  | Cons (Some s) rest -> used mine rest (i + 1) (if setHas mine s then out + double 1 i else out)
+  | Cons None rest -> used mine rest (i + 1) out
+
+-- An arm that is the last to need the value takes the fields it uses out of it and gives the rest back.
+entered : Atom -> Set Nat -> Nat -> Set Nat -> Code -> Code
+entered a mine fields gone body = match a with
+  | Slot s -> if setHas gone s then Do 0 (Native "take" (Cons (Slot s) (Cons (Number fields) Nil))) (drops (setKeys (setCut gone s)) 0 body) else keepAll (setKeys mine) 0 (drops (setKeys gone) 0 body)
+  | _ -> keepAll (setKeys mine) 0 (drops (setKeys gone) 0 body)
+
+settled : Know -> Atom -> Set Nat -> List Arm -> List (Case Code)
+settled k a most arms = match arms with
+  | Nil -> Nil
+  | Cons (Arm (Case tag name xs body) mine need) rest -> Cons (Case tag name xs (entered a mine (used mine xs 1 0) (setMinus most need) body)) (settled k a most rest)
+
+switched : Know -> Atom -> List (Case Code) -> Option Code -> Used
+switched k a arms other =
+  let made = armsOf k arms
+  let rest = (match other with
+    | None -> None
+    | Some c -> Some (walk k c))
+  let most = (match rest with
+    | None -> together made (uses k (Cons a Nil) setEmpty)
+    | Some (Used _ need) -> together made (setUnion need (uses k (Cons a Nil) setEmpty)))
+  Used (Switch a (settled k a most made) (match rest with
+    | None -> None
+    | Some (Used c need) -> Some (drops (setKeys (setMinus most need)) 0 c))) most
+
+letters : Know -> List Nat -> Text -> Text
+letters k xs out = match xs with
+  | Nil -> out
+  | Cons s rest -> letters k rest (out ++ (if boxed k s then "b" else "u"))
+
+-- The routine counted; its name ends in what each of its slots holds, for its closures.
+counted : Map Nat Text -> Map Nat Text -> Routine -> Routine
+counted kinds names (Routine name params body) = match direct body kinds with
+  | Direct short held -> countedShort (Know held names) (Routine name params short)
+
+countedShort : Know -> Routine -> Routine
+countedShort k (Routine name params body) =
+  match walk k body with
+    | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 c)
+
+paramsOf : Know -> List Nat -> Set Nat -> Set Nat
+paramsOf k xs out = match xs with
+  | Nil -> out
+  | Cons s rest -> paramsOf k rest (if boxed k s then setPut out s else out)

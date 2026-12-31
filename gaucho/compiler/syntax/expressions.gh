@@ -1,0 +1,156 @@
+-- Expressions. What repeats along a file (arguments, operators, arms) runs as a loop; only nesting nests.
+export (expr, letNode)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.lexer (unescaped)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..))
+import syntax.cursor (Parsed(..), after, refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atAtom, expected, isUpper)
+import syntax.patterns (pattern, apattern, apatterns, natural)
+
+expr : Tokens -> Result Refusal (Parsed Expr)
+expr ts = match ts with
+  | Next (Placed at (Symbol "\\")) rest -> lambda at rest
+  | Next (Placed at (Keyword "let")) rest -> letIn at rest
+  | Next (Placed at (Keyword "if")) rest -> choice at rest
+  | Next (Placed at (Keyword "match")) rest -> matching at rest
+  | _ -> binary 1 ts
+
+lambda : At -> Tokens -> Result Refusal (Parsed Expr)
+lambda at ts = after (apattern ts) (\(Parsed p a) ->
+  after (apatterns a (Cons p Nil)) (\(Parsed ps b) ->
+  after (take "->" b) (\(Parsed _ c) ->
+  after (expr c) (\(Parsed body rest) -> Ok (Parsed (if named ps then curried (reversed ps) body else Expr at (EPLam ps body)) rest)))))
+
+named : List Pat -> Bool
+named ps = match ps with
+  | Nil -> True
+  | Cons (Pat at (PVar _ | PWild)) rest -> named rest
+  | _ -> False
+
+-- One function for each name, given last first.
+curried : List Pat -> Expr -> Expr
+curried ps body = match ps with
+  | Nil -> body
+  | Cons (Pat at form) rest -> curried rest (Expr at (ELam (binder form) body))
+
+binder : PatForm Pat -> Text
+binder form = match form with
+  | PVar name -> name
+  | _ -> "_"
+
+letIn : At -> Tokens -> Result Refusal (Parsed Expr)
+letIn at ts = after (pattern ts) (\(Parsed p a) ->
+  after (take "=" a) (\(Parsed _ b) ->
+  after (expr b) (\(Parsed value c) ->
+  after (take "in" c) (\(Parsed _ d) ->
+  after (expr d) (\(Parsed body rest) -> Ok (Parsed (letNode p at value body) rest))))))
+
+letNode : Pat -> At -> Expr -> Expr -> Expr
+letNode p at value body = match p with
+  | Pat place (PVar name) -> Expr place (ELet name value body)
+  | Pat place PWild -> Expr place (ELet "_" value body)
+  | _ -> Expr at (EPLet p value body)
+
+choice : At -> Tokens -> Result Refusal (Parsed Expr)
+choice at ts = after (expr ts) (\(Parsed c a) ->
+  after (take "then" a) (\(Parsed _ b) ->
+  after (expr b) (\(Parsed yes d) ->
+  after (take "else" d) (\(Parsed _ e) ->
+  after (expr e) (\(Parsed no rest) -> Ok (Parsed (Expr at (EIf c yes no)) rest))))))
+
+-- Arms under a match end their own lines, so the end of the block stands for the end of the match's line.
+matching : At -> Tokens -> Result Refusal (Parsed Expr)
+matching at ts = after (expr ts) (\(Parsed value a) ->
+  after (take "with" a) (\(Parsed _ b) ->
+    if atNewline b then after (indent (beyond b)) (\(Parsed _ c) ->
+      after (arms True c Nil) (\(Parsed all d) ->
+      after (dedent d) (\(Parsed end rest) -> matched at value all (Next (Placed end Newline) rest))))
+    else after (arms False b Nil) (\(Parsed all rest) -> matched at value all rest)))
+
+matched : At -> Expr -> List (Arm Expr) -> Tokens -> Result Refusal (Parsed Expr)
+matched at value all rest = match all with
+  | Nil -> refused at "a match needs at least one arm"
+  | Cons a more -> Ok (Parsed (Expr at (EMatch value all)) rest)
+
+arms : Bool -> Tokens -> List (Arm Expr) -> Result Refusal (Parsed (List (Arm Expr)))
+arms lines ts done = (
+  if sees "|" ts then (match arm lines (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed a rest) -> arms lines rest (Cons a done))
+  else Ok (Parsed (reversed done) ts))
+
+arm : Bool -> Tokens -> Result Refusal (Parsed (Arm Expr))
+arm lines ts = after (pattern ts) (\(Parsed p a) ->
+  after (guard a) (\(Parsed g b) ->
+  after (take "->" b) (\(Parsed _ c) ->
+  after (expr c) (\(Parsed body d) ->
+    if lines then after (newline d) (\(Parsed _ rest) -> Ok (Parsed (Arm p g body) rest))
+    else Ok (Parsed (Arm p g body) d)))))
+
+guard : Tokens -> Result Refusal (Parsed (Option Expr))
+guard ts = if sees "if" ts then after (expr (beyond ts)) (\(Parsed g rest) -> Ok (Parsed (Some g) rest)) else Ok (Parsed None ts)
+
+-- Inspect the next operator once. Only a tighter right operand nests.
+-- Repeated operators use the loop, and a comparison ends the expression.
+precedence : Text -> Nat
+precedence op = match op with
+  | "==" | "<" -> 1
+  | "+" | "++" -> 2
+  | "-" -> 2
+  | "*" -> 3
+  | _ -> 0
+
+binary : Nat -> Tokens -> Result Refusal (Parsed Expr)
+binary minimum ts = match application ts with
+  | Err r -> Err r
+  | Ok (Parsed left rest) -> operators minimum left rest
+
+operators : Nat -> Expr -> Tokens -> Result Refusal (Parsed Expr)
+operators minimum left ts = match ts with
+  | Next (Placed at (Symbol op)) rest -> (
+    let rank = precedence op in
+    if rank < minimum then Ok (Parsed left ts)
+    else match binary (rank + 1) rest with
+      | Err r -> Err r
+      | Ok (Parsed right end) -> (
+        let combined = Expr at (EOp op left right) in
+        if rank == 1 then Ok (Parsed combined end) else operators minimum combined end))
+  | _ -> Ok (Parsed left ts)
+
+application : Tokens -> Result Refusal (Parsed Expr)
+application ts = match atom ts with
+  | Err r -> Err r
+  | Ok (Parsed head rest) -> (
+    if atAtom rest then (match atoms rest Nil with
+      | Err r -> Err r
+      | Ok (Parsed args end) -> Ok (Parsed (applied head args) end))
+    else Ok (Parsed head rest))
+
+applied : Expr -> List Expr -> Expr
+applied head args = match head with
+  | Expr at form -> Expr at (EApp head args)
+
+atoms : Tokens -> List Expr -> Result Refusal (Parsed (List Expr))
+atoms ts done = (
+  if atAtom ts then (match atom ts with
+    | Err r -> Err r
+    | Ok (Parsed e rest) -> atoms rest (Cons e done))
+  else Ok (Parsed (reversed done) ts))
+
+atom : Tokens -> Result Refusal (Parsed Expr)
+atom ts = match ts with
+  | Next (Placed at (Number s)) rest -> after (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Expr at (ENat n)) end))
+  | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Expr at (EText (unescaped s))) rest)
+  | Next (Placed at (Name s)) rest -> Ok (Parsed (Expr at (name s)) rest)
+  | Next (Placed at (Symbol "(")) rest -> grouped at rest
+  | _ -> expected "name" ts
+
+grouped : At -> Tokens -> Result Refusal (Parsed Expr)
+grouped at ts = (
+  if sees ")" ts then Ok (Parsed (Expr at EUnit) (beyond ts))
+  else after (expr ts) (\(Parsed e rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed e end))))
+
+name : Text -> Form Expr
+name s = match s with
+  | "True" -> EBool True
+  | "False" -> EBool False
+  | _ -> if isUpper s then ECon s else EVar s

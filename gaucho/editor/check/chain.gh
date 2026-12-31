@@ -1,0 +1,12 @@
+-- A map/bind chain: fetch a number, show it, save it.
+fetch : Effect Text Nat
+fetch = pure 7
+
+save : Text -> Effect Text Unit
+save t = pure ()
+
+step : Effect Text Unit
+step = ?h
+
+main : Unit ->{Console} Unit
+main = print 1

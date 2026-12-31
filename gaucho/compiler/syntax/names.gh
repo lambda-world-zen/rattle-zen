@@ -1,0 +1,62 @@
+-- Fresh spelling for each imported file. Search text and comments too, so inserting
+-- a generated name into a search buffer cannot change the names in real files.
+export (prefix, generated, standIn, declared, Binding(..))
+import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Method(..), Def(..))
+import syntax.spans (SourceFile(..))
+import syntax.items (capital)
+import syntax.chars (code)
+
+data Binding = Binding Text (List Text)
+
+standIn : Text -> Bool
+standIn path = path == "<hole>.gh"
+
+-- Return the part common to the upper and lower case spellings.
+prefix : List SourceFile -> Text
+prefix files = inspect files 0
+
+inspect : List SourceFile -> Nat -> Text
+inspect files count = match files with
+  | Nil -> suffix count "od"
+  | Cons (SourceFile path source lib) rest -> inspect rest (if standIn path then count else scan (textBytes source) 0 count)
+
+suffix : Nat -> Text -> Text
+suffix n out = if n == 0 then out else suffix (n - 1) (out ++ "z")
+
+scan : Bytes -> Nat -> Nat -> Nat
+scan b i best = (
+  if bytesLength b < i + 3 then best
+  else let c = code b i in (
+    if (if c == 77 then True else c == 109) then (
+      if (if code b (i + 1) == 111 then code b (i + 2) == 100 else False) then afterMod b (i + 3) 1 best
+      else scan b (i + 1) best)
+    else scan b (i + 1) best))
+
+afterMod : Bytes -> Nat -> Nat -> Nat -> Nat
+afterMod b i n best = if code b i == 122 then afterMod b (i + 1) (n + 1) best else scan b i (if best < n then n else best)
+
+generated : Text -> Nat -> Text -> Text
+generated pre file n = (if capital n then "M" else "m") ++ pre ++ showNat file ++ "_" ++ n
+
+declared : List Decl -> List Binding
+declared ds = collect ds Nil
+
+collect : List Decl -> List Binding -> List Binding
+collect ds out = match ds with
+  | Nil -> reversed out
+  | Cons d rest -> match d with
+    | DSig n s a -> collect rest (Cons (Binding n Nil) out)
+    | DDef (Def n ps e a) -> collect rest (Cons (Binding n Nil) out)
+    | DData n ps cs a -> collect rest (Cons (Binding n (ctorNames cs Nil)) out)
+    | DClass n ps supers ms a -> collect rest (Cons (Binding n (methodNames ms Nil)) out)
+    | DInstance n ts ds2 a -> collect rest out
+
+ctorNames : List Ctor -> List Text -> List Text
+ctorNames cs out = match cs with
+  | Nil -> reversed out
+  | Cons (Ctor n ts a) rest -> ctorNames rest (Cons n out)
+
+methodNames : List Method -> List Text -> List Text
+methodNames ms out = match ms with
+  | Nil -> reversed out
+  | Cons (Method n s a) rest -> methodNames rest (Cons n out)

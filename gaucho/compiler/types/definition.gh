@@ -1,0 +1,65 @@
+export (checkDefinition)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Def(..))
+import syntax.token (At(..), Refusal(..))
+import types.unify (TypeTerm(..), Solution(..), walk)
+import types.diagnostics (showType, unify)
+import types.typed (Work(..), Pending(..), Test(..), Inferred(..), begin, typeOf, placeOf)
+import types.infer (Context(..), Scope(..), emptyScope, bindLocal, infer)
+import types.globals (Globals(..))
+import types.instances (Instances(..))
+import types.schemes (Poly(..), Predicate(..))
+import types.evidence (Resolution(..), solveWanted)
+import types.abilities (propagate)
+import types.storage (checkStorage)
+
+data Bound = Bound Scope TypeTerm TypeTerm
+
+bindArgs : Text -> Solution -> TypeTerm -> List Pat -> Bound -> Result Refusal Bound
+bindArgs label s original Nil bound = Ok bound
+bindArgs label s original (Cons (Pat at form) rest) (Bound scope current row) = match walk s current with
+  | Apply (Apply (Apply (Con "->") effect) arg) result -> match scope with
+    | Scope _ _ names -> bindOne label s original rest scope names at (parameterName form) arg result effect
+  | _ -> Err (Refusal at (label ++ " takes more parameters than its type " ++ showType s original ++ " allows"))
+
+parameterName : PatForm Pat -> Text
+parameterName (PVar name) = name
+parameterName _ = "_"
+
+-- A parameterless main still runs inside the effect of its implicit argument.
+parametersFor : Text -> Solution -> TypeTerm -> List Pat -> At -> Result Refusal Bound
+parametersFor "main" s t Nil at = match walk s t with
+  | Apply (Apply (Apply (Con "->") row) _) result -> Ok (Bound emptyScope result row)
+  | _ -> Err (Refusal at "main : Unit ->{Console} Unit or main : Unit -> Unit")
+parametersFor label s t args at = bindArgs label s t args (Bound emptyScope t (Con "pure"))
+
+checkTests : Text -> Solution -> List Test -> Inferred -> Result Refusal Inferred
+checkTests label s Nil answer = Ok answer
+checkTests label s (Cons (Test at t what) rest) answer = match walk s t with
+  | Con "Nat" | Con "Text" | Con "Bool" -> checkTests label s rest answer
+  | Meta _ -> Err (Refusal at (what ++ " Nat, Text or Bool, and the type here is not known: write a signature for " ++ label))
+  | _ -> Err (Refusal at (what ++ " Nat, Text or Bool, not " ++ showType s t))
+
+-- Publish evidence in source order only after the result type is known.
+complete : Context -> Instances -> Text -> List Predicate -> TypeTerm -> Inferred -> Result Refusal Inferred
+complete (Context table (Globals classes _ _) _ _ _) dictionaries label given result (Inferred (Work s n (Pending calls loans kept wants tests specs)) body) = match unify s result (typeOf body) (placeOf body) (label ++ ": ") with
+  | Err e -> Err e
+  | Ok bound -> match solveWanted bound classes dictionaries given (reversed wants) False with
+    | Err e -> Err e
+    | Ok (Resolution partial pending) -> match solveWanted partial classes dictionaries given pending True with
+      | Err e -> Err e
+      | Ok (Resolution solved evidence) -> match propagate solved (reversed calls) with
+        | Err e -> Err e
+        | Ok final -> match checkStorage table final (reversed loans) (reversed kept) with
+          | Err e -> Err e
+          | Ok _ -> checkTests label final (reversed tests) (Inferred (Work final n (Pending Nil Nil Nil evidence Nil specs)) body)
+
+checkDefinition : Context -> Instances -> Solution -> Text -> Def -> Poly -> Result Refusal Inferred
+checkDefinition ctx dictionaries s label (Def _ args body at) (Poly _ given t _) = match parametersFor label s t args at with
+  | Err e -> Err e
+  | Ok (Bound scope result row) -> match infer ctx scope row (begin s) body with
+    | Err e -> Err e
+    | Ok inferred -> complete ctx dictionaries label given result inferred
+
+bindOne : Text -> Solution -> TypeTerm -> List Pat -> Scope -> Set Text -> At -> Text -> TypeTerm -> TypeTerm -> TypeTerm -> Result Refusal Bound
+bindOne label s original rest scope names at name arg result effect =
+  if setHas names name then Err (Refusal at ("parameter " ++ name ++ " is named twice")) else bindArgs label s original rest (Bound (bindLocal scope name arg) result effect)

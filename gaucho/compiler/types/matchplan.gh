@@ -1,0 +1,47 @@
+export (matchPlan, simpleFields, Parameters(..), parameters)
+import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
+import syntax.token (At(..), Refusal(..))
+import types.patterns (Index(..))
+import types.rows (rowsOf)
+import types.decision (decisionTree, Action(..), Emitted(..))
+
+data Parameters = Parameters (List Text) Nat
+parameters : List Pat -> Nat -> List Text -> Parameters
+parameters Nil n acc = Parameters (reversed acc) n
+parameters (Cons _ tail) n acc = parameters tail (n + 1) (Cons ("'p" ++ showNat (n + 1)) acc)
+
+simpleFields : List Pat -> Bool
+simpleFields Nil = True
+simpleFields (Cons (Pat _ p) rest) = match p with
+  | PVar _ | PWild -> simpleFields rest
+  | _ -> False
+
+isFlat : Pat -> Bool
+isFlat (Pat _ p) = match p with
+  | PVar _ | PWild -> True
+  | PCon "True" _ | PCon "False" _ | PCon "()" _ -> False
+  | PCon _ fields -> simpleFields fields
+  | _ -> False
+
+data Cases = Cases (List (List Pat)) (List Bool) (List Action) Bool
+collect : List (Arm Expr) -> Cases -> Cases
+collect Nil (Cases ps gs acts flat) = Cases (reversed ps) (reversed gs) (reversed acts) flat
+collect (Cons (Arm p guard body) rest) (Cases ps gs acts flat) =
+  let guarded = match guard with
+    | Some _ -> True
+    | None -> False
+  let keep = if guarded then False else if flat then isFlat p else False
+  collect rest (Cases (Cons (Cons p Nil) ps) (Cons guarded gs) (Cons (Action guard body) acts) keep)
+
+-- Both paths must pass coverage. Rich matches evaluate their subject exactly once.
+matchPlan : Index -> At -> Expr -> List (Arm Expr) -> Nat -> Result Refusal Emitted
+matchPlan ix at subject arms n = match collect arms (Cases Nil Nil Nil True) with
+  | Cases pats flags actions flat -> match rowsOf ix pats flags at "this match does" None with
+    | Err e -> Err e
+    | Ok rows -> if flat then Ok (Emitted (Expr at (EMatch subject arms)) n) else richMatch ix at subject rows actions n
+
+richMatch ix at subject rows actions n =
+      let name = "'p" ++ showNat (n + 1)
+      match decisionTree ix rows (Cons name Nil) actions at (n + 1) with
+        | Err e -> Err e
+        | Ok (Emitted tree next) -> Ok (Emitted (Expr at (ELet name subject tree)) next)

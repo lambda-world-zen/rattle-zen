@@ -1,0 +1,313 @@
+-- A package file, and the lock that pins every source it depends on. The file holds only data:
+--
+--   [package]
+--   name = "app"
+--   version = "1.0.0"
+--
+--   [dependencies]
+--   math = { git = "../math", commit = "40 hexadecimal digits", tree = "40 hexadecimal digits" }
+--
+-- Nothing in it runs: build scripts, hooks and every key or section not shown here are refused, and so are branches,
+-- tags and short ids. The lock is `gaucho-source-lock 1`, the package, a row for each dependency and a row for each
+-- of its sources, sorted, so the same package gives the same lock from any folder.
+--
+-- The sources are handed in by whoever read the pinned trees; each is known by Git's own id for its bytes.
+export (Dep(..), Manifest(..), Sourced(..), manifestOf, sourceLock, lockHolds, unitsOf, blobId)
+import std.digest (sha1, isHex)
+import store.text (Halves(..), lines, trim, trimStart, starts, dropped, halves, contains)
+import syntax.chars (code, piece)
+import syntax.tree (List(..))
+
+-- Repository, commit and tree.
+data Dep = Dep Text Text Text
+
+-- Name, version, and the dependencies by alias.
+data Manifest = Manifest Text Text (Map Text Dep)
+
+-- One source of a dependency: its alias, its path in the tree, its text, and more.
+data Sourced = NoSources | Sourced Text Text Text Sourced
+
+data Section = Outside | Package | Dependencies
+
+-- What has been read so far: name, version, dependencies, the section, and the sections seen.
+data Reading = Reading (Option Text) (Option Text) (Map Text Dep) Section (Set Text)
+
+after : Result Text a -> (a -> Result Text b) -> Result Text b
+after read next = match read with
+  | Err e -> Err e
+  | Ok x -> next x
+
+manifestOf : Text -> Result Text Manifest
+manifestOf text = after (rowsFrom (lines text) 1 (Reading None None mapEmpty Outside setEmpty)) (\read -> whole read)
+
+whole : Reading -> Result Text Manifest
+whole read = match read with
+  | Reading None version deps section seen -> Err "[package] needs a name"
+  | Reading (Some name) None deps section seen -> Err "[package] needs a version"
+  | Reading (Some name) (Some version) deps section seen -> (
+    if isName name then (if isVersion version then Ok (Manifest name version deps) else Err ("invalid version '" ++ version ++ "': give MAJOR.MINOR.PATCH"))
+    else Err ("invalid package name '" ++ name ++ "'"))
+
+rowsFrom : List Text -> Nat -> Reading -> Result Text Reading
+rowsFrom rows n read = match rows with
+  | Nil -> Ok read
+  | Cons raw rest -> after (row (trim raw) ("line " ++ showNat n) read) (\next -> rowsFrom rest (n + 1) next)
+
+row : Text -> Text -> Reading -> Result Text Reading
+row line at read = (
+  if line == "" then Ok read
+  else if starts line "#" then Ok read
+  else match dropped line "[" with
+    | Some rest -> (match halves rest "]" with
+      | None -> Err (at ++ ": unclosed section")
+      | Some (Halves title tail) -> after (lineEnd tail at) (\u -> sectionRow (trim title) at read))
+    | None -> match halves line "=" with
+      | None -> Err (at ++ ": expected key = value")
+      | Some (Halves key value) -> keyRow (trim key) value at read)
+
+sectionRow : Text -> Text -> Reading -> Result Text Reading
+sectionRow title at read = match title with
+  | "package" -> entered Package title at read
+  | "dependencies" -> entered Dependencies title at read
+  | _ -> (
+    if runsCode title then Err (at ++ ": section [" ++ title ++ "] would run code; build scripts and hooks are not accepted")
+    else Err (at ++ ": unknown section [" ++ title ++ "] (known: package, dependencies)"))
+
+entered : Section -> Text -> Text -> Reading -> Result Text Reading
+entered section title at read = match read with
+  | Reading name version deps old seen -> (
+    if setHas seen title then Err (at ++ ": section [" ++ title ++ "] given twice")
+    else Ok (Reading name version deps section (setPut seen title)))
+
+keyRow : Text -> Text -> Text -> Reading -> Result Text Reading
+keyRow key value at read = match read with
+  | Reading name version deps section seen -> match section with
+    | Outside -> Err (at ++ ": '" ++ key ++ "' is outside any section")
+    | Package -> (match key with
+      | "name" -> after (once name key value at) (\given -> Ok (Reading (Some given) version deps section seen))
+      | "version" -> after (once version key value at) (\given -> Ok (Reading name (Some given) deps section seen))
+      | _ -> Err (unknownKey key at "name, version"))
+    | Dependencies -> (
+      if isName key then (match mapGet deps key with
+        | Some before -> Err (at ++ ": dependency '" ++ key ++ "' given twice")
+        | None -> after (dependency key value at) (\dep -> Ok (Reading name version (mapPut deps key dep) section seen)))
+      else Err (at ++ ": invalid dependency alias '" ++ key ++ "'"))
+
+once : Option Text -> Text -> Text -> Text -> Result Text Text
+once before key value at = match before with
+  | Some old -> Err (at ++ ": '" ++ key ++ "' given twice")
+  | None -> after (quoted value at) (\read -> alone read at)
+
+alone : Halves -> Text -> Result Text Text
+alone read at = match read with
+  | Halves value rest -> after (lineEnd rest at) (\u -> Ok value)
+
+unknownKey : Text -> Text -> Text -> Text
+unknownKey key at known = (
+  if runsCode key then at ++ ": '" ++ key ++ "' would run code; build scripts and hooks are not accepted"
+  else at ++ ": unknown key '" ++ key ++ "' (known: " ++ known ++ ")")
+
+runsCode : Text -> Bool
+runsCode key = holdsAny key (Cons "build" (Cons "script" (Cons "hook" (Cons "install" (Cons "command" (Cons "exec" (Cons "run" Nil)))))))
+
+holdsAny : Text -> List Text -> Bool
+holdsAny t marks = match marks with
+  | Nil -> False
+  | Cons mark rest -> if contains t mark then True else holdsAny t rest
+
+lineEnd : Text -> Text -> Result Text Unit
+lineEnd rest at = let tail = trim rest in (
+  if tail == "" then Ok ()
+  else if starts tail "#" then Ok ()
+  else Err (at ++ ": unexpected '" ++ tail ++ "'"))
+
+-- A quoted string without escapes, and the rest of the line.
+quoted : Text -> Text -> Result Text Halves
+quoted text at = match dropped (trimStart text) "\"" with
+  | None -> Err (at ++ ": expected a quoted string")
+  | Some body -> match halves body "\"" with
+    | None -> Err (at ++ ": unterminated string")
+    | Some (Halves value rest) -> (
+      if isPlain (textBytes value) 0 then Ok (Halves value rest)
+      else Err (at ++ ": escapes and control characters are not accepted in strings"))
+
+-- No backslash and no control character; those from 128 to 159 are written with 194 before them.
+isPlain : Bytes -> Nat -> Bool
+isPlain b i = (
+  if i < bytesLength b then (
+    let c = code b i in
+    if c < 32 then False
+    else if c == 92 then False
+    else if c == 127 then False
+    else if c == 194 then (if code b (i + 1) < 160 then False else isPlain b (i + 2))
+    else isPlain b (i + 1))
+  else True)
+
+dependency : Text -> Text -> Text -> Result Text Dep
+dependency key value at = match dropped (trimStart value) "{" with
+  | None -> Err (at ++ ": dependency '" ++ key ++ "' must be { git = \"PATH\", commit = \"ID\", tree = \"ID\" }")
+  | Some body -> after (fields body at mapEmpty) (\given -> pinned key given at)
+
+fields : Text -> Text -> Map Text Text -> Result Text (Map Text Text)
+fields text at given = let body = trimStart text in match dropped body "}" with
+  | Some rest -> after (lineEnd rest at) (\u -> Ok given)
+  | None -> match halves body "=" with
+    | None -> Err (at ++ ": unclosed dependency table")
+    | Some (Halves before rest) -> let key = trim (withoutCommas (trim before)) in match key with
+      | "git" | "commit" | "tree" -> after (quoted rest at) (\read -> field key read at given)
+      | _ -> Err (unknownKey key at "git, commit, tree")
+
+field : Text -> Halves -> Text -> Map Text Text -> Result Text (Map Text Text)
+field key read at given = match read with
+  | Halves value rest -> match mapGet given key with
+    | Some before -> Err (at ++ ": '" ++ key ++ "' given twice")
+    | None -> let next = trimStart rest in match dropped next "," with
+      | Some more -> fields more at (mapPut given key value)
+      | None -> fields next at (mapPut given key value)
+
+withoutCommas : Text -> Text
+withoutCommas t = let b = textBytes t in piece b 0 (beforeCommas b (bytesLength b))
+
+beforeCommas : Bytes -> Nat -> Nat
+beforeCommas b end = if end == 0 then 0 else if code b (end - 1) == 44 then beforeCommas b (end - 1) else end
+
+pinned : Text -> Map Text Text -> Text -> Result Text Dep
+pinned key given at =
+  let missing = at ++ ": dependency '" ++ key ++ "' needs git, commit and tree; '"
+  match mapGet given "git" with
+    | None -> Err (missing ++ "git' is missing")
+    | Some git -> match mapGet given "commit" with
+      | None -> Err (missing ++ "commit' is missing")
+      | Some commit -> match mapGet given "tree" with
+        | None -> Err (missing ++ "tree' is missing")
+        | Some tree -> (
+          if isId commit then (
+            if isId tree then (if git == "" then Err (at ++ ": empty git path for '" ++ key ++ "'") else Ok (Dep git commit tree))
+            else badId "tree" tree key at)
+          else badId "commit" commit key at)
+
+badId : Text -> Text -> Text -> Text -> Result Text a
+badId what id key at = Err (at ++ ": invalid " ++ what ++ " '" ++ id ++ "' for '" ++ key ++ "': give the full 40-digit lowercase SHA-1, not a ref or prefix")
+
+isId : Text -> Bool
+isId id = if textByteLength id == 40 then isHex id else False
+
+isName : Text -> Bool
+isName t = let b = textBytes t in if bytesLength b == 0 then False else if isSmall (code b 0) then allInName b 1 else False
+
+isSmall : Nat -> Bool
+isSmall c = if c < 97 then False else c < 123
+
+isDigit : Nat -> Bool
+isDigit c = if c < 48 then False else c < 58
+
+allInName : Bytes -> Nat -> Bool
+allInName b i = (
+  if i < bytesLength b then (
+    let c = code b i in
+    if isSmall c then allInName b (i + 1)
+    else if isDigit c then allInName b (i + 1)
+    else if c == 45 then allInName b (i + 1)
+    else if c == 95 then allInName b (i + 1)
+    else False)
+  else True)
+
+isVersion : Text -> Bool
+isVersion t = match halves t "." with
+  | None -> False
+  | Some (Halves major rest) -> match halves rest "." with
+    | None -> False
+    | Some (Halves minor patch) -> if isNumber major then (if isNumber minor then isNumber patch else False) else False
+
+-- Digits, with no zero before others.
+isNumber : Text -> Bool
+isNumber t = let b = textBytes t in (
+  if bytesLength b == 0 then False
+  else if code b 0 == 48 then bytesLength b == 1
+  else allDigits b 0)
+
+allDigits : Bytes -> Nat -> Bool
+allDigits b i = if i < bytesLength b then (if isDigit (code b i) then allDigits b (i + 1) else False) else True
+
+-- Git's id for a file with this text.
+blobId : Text -> Text
+blobId text = sha1 (bytesConcat (bytesConcat (textBytes ("blob " ++ showNat (textByteLength text))) (zero ())) (textBytes text))
+
+zero : Unit -> Bytes
+zero u = match u8FromNat 0 with
+  | Ok z -> bytesOne z
+  | Err e -> textBytes ""
+
+sourceLock : Manifest -> Sourced -> Text
+sourceLock manifest sources = match manifest with
+  | Manifest name version deps -> (
+    let aliases = mapKeys deps in
+    sourceRows (byAlias sources mapEmpty) aliases 0 (depRows deps aliases 0 ("gaucho-source-lock 1\npackage " ++ name ++ " " ++ version ++ "\n")))
+
+depRows : Map Text Dep -> Array Text -> Nat -> Text -> Text
+depRows deps aliases i out = match arrayAt aliases i with
+  | None -> out
+  | Some alias -> match mapGet deps alias with
+    | None -> out
+    | Some (Dep git commit tree) -> depRows deps aliases (i + 1) (out ++ "dependency " ++ alias ++ " " ++ commit ++ " " ++ tree ++ " " ++ git ++ "\n")
+
+-- Alias, then path, to text.
+byAlias : Sourced -> Map Text (Map Text Text) -> Map Text (Map Text Text)
+byAlias sources out = match sources with
+  | NoSources -> out
+  | Sourced alias path text rest -> byAlias rest (mapPut out alias (mapPut (filesOf out alias) path text))
+
+filesOf : Map Text (Map Text Text) -> Text -> Map Text Text
+filesOf by alias = match mapGet by alias with
+  | Some files -> files
+  | None -> mapEmpty
+
+sourceRows : Map Text (Map Text Text) -> Array Text -> Nat -> Text -> Text
+sourceRows by aliases i out = match arrayAt aliases i with
+  | None -> out
+  | Some alias -> let files = filesOf by alias in sourceRows by aliases (i + 1) (fileRows alias files (mapKeys files) 0 out)
+
+fileRows : Text -> Map Text Text -> Array Text -> Nat -> Text -> Text
+fileRows alias files paths i out = match arrayAt paths i with
+  | None -> out
+  | Some path -> match mapGet files path with
+    | None -> out
+    | Some text -> fileRows alias files paths (i + 1) (out ++ "source " ++ alias ++ " " ++ blobId text ++ " " ++ showNat (textByteLength text) ++ " " ++ path ++ "\n")
+
+-- The package, when the lock is the one its sources give. A refusal names the first line that differs.
+lockHolds : Text -> Text -> Text -> Text -> Sourced -> Result Text Manifest
+lockHolds name text lockName locked sources = after (manifestOf text) (\manifest ->
+  let fresh = sourceLock manifest sources in
+  if fresh == locked then Ok manifest
+  else Err ("lock " ++ lockName ++ " does not match " ++ name ++ " " ++ firstDifference (lines locked) (lines fresh) 1 ++ "; run lock again after checking the change"))
+
+firstDifference : List Text -> List Text -> Nat -> Text
+firstDifference old new n = match old with
+  | Nil -> (match new with
+    | Nil -> "in how its lines end"
+    | Cons now rest -> differs n "nothing" ("'" ++ now ++ "'"))
+  | Cons was before -> match new with
+    | Nil -> differs n ("'" ++ was ++ "'") "nothing"
+    | Cons now rest -> if was == now then firstDifference before rest (n + 1) else differs n ("'" ++ was ++ "'") ("'" ++ now ++ "'")
+
+differs : Nat -> Text -> Text -> Text
+differs n was now = "at line " ++ showNat n ++ ": lock has " ++ was ++ ", sources give " ++ now
+
+-- Each dependency's sources joined into one, in the order of their paths, once its lock holds.
+unitsOf : Text -> Text -> Text -> Text -> Sourced -> Result Text (Map Text Text)
+unitsOf name text lockName locked sources = after (lockHolds name text lockName locked sources) (\manifest -> match manifest with
+  | Manifest given version deps -> Ok (joinedUnits (byAlias sources mapEmpty) (mapKeys deps) 0 mapEmpty))
+
+joinedUnits : Map Text (Map Text Text) -> Array Text -> Nat -> Map Text Text -> Map Text Text
+joinedUnits by aliases i out = match arrayAt aliases i with
+  | None -> out
+  | Some alias -> let files = filesOf by alias in let paths = mapKeys files in (
+    if arrayLength paths == 0 then joinedUnits by aliases (i + 1) out
+    else joinedUnits by aliases (i + 1) (mapPut out alias (unit files paths 0 "")))
+
+unit : Map Text Text -> Array Text -> Nat -> Text -> Text
+unit files paths i out = match arrayAt paths i with
+  | None -> out
+  | Some path -> match mapGet files path with
+    | None -> out
+    | Some text -> unit files paths (i + 1) (out ++ text ++ "\n")

@@ -1,0 +1,54 @@
+export (Fields(..), pathName, roots, fieldsOf, bindArm, literalBranch, constructorBranch)
+import syntax.tree (List(..), reversed, Expr(..), Form(..), Pat(..), PatForm(..), Arm(..))
+import syntax.token (At(..), Refusal(..))
+import types.matrix (Bind(..), Lit(..))
+import types.resolve (Binder(..))
+
+data Fields = Fields (List Pat) (Map Text Text) Nat
+
+pathName : List Nat -> Text -> Text
+pathName Nil acc = acc
+pathName (Cons i rest) acc = pathName rest (acc ++ "/" ++ showNat i)
+
+roots : List Text -> Nat -> Map Text Text -> Map Text Text
+roots Nil _ paths = paths
+roots (Cons n ns) i paths = roots ns (i + 1) (mapPut paths ("/" ++ showNat i) n)
+
+-- The seed reserves names beginning with a quote for generated variables.
+fieldsOf : At -> Text -> Nat -> Nat -> Fields -> Fields
+fieldsOf at parent width i (Fields acc paths fresh) =
+  let name = "'p" ++ showNat (fresh + 1)
+  let key = parent ++ "/" ++ showNat i
+  if i == width then Fields (reversed acc) paths fresh else fieldsOf at parent width (i + 1) (Fields (Cons (Pat at (PVar name)) acc) (mapPut paths key name) (fresh + 1))
+
+wrap : At -> Map Nat Binder -> Map Text Text -> List Bind -> Expr -> Result Refusal Expr
+wrap _ _ _ Nil e = Ok e
+wrap at names paths (Cons (Bind id path) rest) e = match mapGet names id with
+  | None -> Err (Refusal at "invalid resolved pattern")
+  | Some (Binder n w) -> match mapGet paths (pathName path "") with
+    | None -> Err (Refusal at "invalid resolved pattern")
+    | Some v -> wrap at names paths rest (Expr w (ELet n (Expr w (EVar v)) e))
+
+bindArm : At -> Map Nat Binder -> Map Text Text -> List Bind -> Expr -> Result Refusal Expr
+bindArm at names paths binds e = wrap at names paths (reversed binds) e
+
+literalBranch : At -> Text -> Lit -> Expr -> Expr -> Expr
+literalBranch at name l yes no =
+  let value = match l with
+    | LNat i -> Expr at (ENat i)
+    | LText s -> Expr at (EText s)
+  Expr at (EIf (Expr at (EOp "==" (Expr at (EVar name)) value)) yes no)
+
+booleanBranch : At -> Expr -> PatForm Pat -> Expr -> List (Arm Expr) -> Result Refusal Expr
+booleanBranch at scrut first a rest = match rest with
+  | Nil -> Err (Refusal at "missing default branch")
+  | Cons (Arm _ _ b) _ -> match first with
+    | PCon "True" _ -> Ok (Expr at (EIf scrut a b))
+    | _ -> Ok (Expr at (EIf scrut b a))
+
+constructorBranch : At -> Text -> Text -> List (Arm Expr) -> Result Refusal Expr
+constructorBranch at name ty arms =
+  let scrut = Expr at (EVar name)
+  match arms with
+    | Nil -> Err (Refusal at "invalid resolved pattern")
+    | Cons (Arm (Pat _ first) _ a) rest -> if ty == "Unit" then Ok (Expr at (ESeq scrut a)) else if ty == "Bool" then booleanBranch at scrut first a rest else Ok (Expr at (EMatch scrut arms))

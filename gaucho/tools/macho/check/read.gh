@@ -1,0 +1,38 @@
+-- Prints what the Mach-O reader finds in each file named in the lent folder's file `files`, for check.sh to compare
+-- with nm, otool and lipo.
+import macho.read (Facts(..), facts, listed)
+import store.bytes (readAll)
+
+line : Text -> Nat -> Nat -> Text
+line t from at = match textSlice t from at with
+  | Some s -> s
+  | None -> ""
+
+-- The names in `files`, one per line, each read and shown.
+each : Files -> Text -> Nat -> Nat ->{Files, Console} Unit
+each files list from at = if at < textByteLength list then (
+  if line list at (at + 1) == "\n" then next files list from at
+  else each files list from (at + 1)) else print "done"
+
+next : Files -> Text -> Nat -> Nat ->{Files, Console} Unit
+next files list from at =
+  shown files (line list from at)
+  each files list (at + 1) (at + 1)
+
+shown : Files -> Text ->{Files, Console} Unit
+shown files name = match readAll files name with
+  | Err e -> print ("file " ++ name ++ "\nrefused " ++ e)
+  | Ok None -> print ("file " ++ name ++ "\nrefused unreadable")
+  | Ok (Some b) -> match facts b with
+    | Err e -> print ("file " ++ name ++ "\nrefused " ++ e)
+    | Ok (Facts arch libs defined needed) -> print ("file " ++ name ++ "\narch " ++ arch ++ "\n" ++ listed "lib" libs ++ listed "defined" defined ++ listed "needed" needed)
+
+tour : Files ->{Files, Console} Unit
+tour files = match readFile files Source "files" 100000 with
+  | Ok list -> each files list 0 0
+  | Err e -> print "no list of files"
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles tour with
+  | Ok u -> print "end"
+  | Err e -> print "not granted"

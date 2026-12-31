@@ -1,0 +1,35 @@
+export (Call(..), propagate, rowTail)
+import syntax.tree (List(..))
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, resolve)
+import types.diagnostics (rowLabels, unify)
+
+data Call = Call TypeTerm TypeTerm At
+data Pass = Pass Solution Bool
+
+rowTail : TypeTerm -> TypeTerm
+rowTail row = match row with
+  | Apply (Con _) tail -> rowTail tail
+  | _ -> row
+
+extend : Array Text -> Nat -> Set Text -> TypeTerm -> At -> Pass -> Result Refusal Pass
+extend labels i have tail at (Pass state changed) = match arrayAt labels i with
+  | None -> Ok (Pass state changed)
+  | Some name -> if setHas have name then extend labels (i + 1) have tail at (Pass state changed) else match tail with
+    | Meta id -> match newMeta state with
+      | Fresh next m -> match unify next (Meta id) (Apply (Con name) m) at "" with
+        | Err e -> Err e
+        | Ok s -> extend labels (i + 1) have m at (Pass s True)
+    | _ -> Err (Refusal at ("this uses " ++ name ++ ", but the function it runs in does not say so: write ->{" ++ name ++ "} on its arrow"))
+
+-- Each change adds a previously absent label. Revisit earlier calls when
+-- a later call has extended a row shared with one of their callees.
+scan : List Call -> List Call -> Pass -> Result Refusal Solution
+scan calls rest (Pass state changed) = match rest with
+  | Nil -> if changed then scan calls calls (Pass state False) else Ok state
+  | Cons (Call callee caller at) more -> let row = resolve state caller in match extend (setKeys (rowLabels (resolve state callee))) 0 (rowLabels row) (rowTail row) at (Pass state changed) with
+    | Err e -> Err e
+    | Ok next -> scan calls more next
+
+propagate : Solution -> List Call -> Result Refusal Solution
+propagate state calls = scan calls calls (Pass state False)

@@ -1,0 +1,451 @@
+-- Data types as objects. A type's canonical bytes hold no names of its own: its parameters are positions, and the
+-- types it reaches are numbered as they are met, starting from itself. So renaming changes nothing, and swapping two
+-- constructors does. The object's SHA-256 is the type's identity.
+--
+-- An object reads back as declarations named by its identity, which lets two versions stand side by side.
+export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder, after)
+import std.digest (sha256, sha256Bytes)
+import store.text (joinedWith, lines)
+import syntax.chars (code, piece, inName)
+import syntax.declarations (parseFile)
+import types.datatypes (loadData)
+import syntax.token (Refusal(..))
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Ctor(..), Decl(..))
+
+data Shape = Shape (List Text) (List Ctor)
+
+-- The declared types by name, and their names in the order they were written.
+data Types = Types (Map Text Shape) (List Text)
+
+-- What is written so far, the types met in order, and the number of each.
+data Writing = Writing Bytes (Array Text) (Map Text Nat)
+
+after : Result Text a -> (a -> Result Text b) -> Result Text b
+after read next = match read with
+  | Err e -> Err e
+  | Ok x -> next x
+
+-- Reject mixed sources before checking fields, as the seed store does.
+typesOf : Text -> Result Text Types
+typesOf source = match parseFile 0 source with
+  | Err (Refusal at why) -> Err why
+  | Ok decls -> match collected decls mapEmpty Nil with
+    | Err why -> Err why
+    | Ok table -> match loadData False decls with
+      | Err (Refusal _ why) -> Err why
+      | Ok _ -> Ok table
+
+collected : List Decl -> Map Text Shape -> List Text -> Result Text Types
+collected decls shapes names = match decls with
+  | Nil -> Ok (Types shapes (reversed names))
+  | Cons (DData name params ctors at) rest -> collected rest (mapPut shapes name (Shape params ctors)) (Cons name names)
+  | _ -> Err "expected only data declarations"
+
+-- In the order they were written.
+typeNames : Types -> List Text
+typeNames types = match types with
+  | Types shapes names -> names
+
+constructorNames : Types -> Text -> List Text
+constructorNames types name = match types with
+  | Types shapes names -> match mapGet shapes name with
+    | None -> Nil
+    | Some (Shape params ctors) -> ctorNames ctors
+
+ctorNames : List Ctor -> List Text
+ctorNames ctors = match ctors with
+  | Nil -> Nil
+  | Cons (Ctor name types at) rest -> Cons name (ctorNames rest)
+
+byteOf : Nat -> Bytes
+byteOf n = match u8FromNat n with
+  | Ok u -> bytesOne u
+  | Err e -> textBytes ""
+
+-- A number in eight bytes, the largest first.
+eight : Nat -> Bytes
+eight n = match u64FromNat n with
+  | Err e -> textBytes ""
+  | Ok u -> eightFrom u 56 (textBytes "")
+
+eightFrom : U64 -> Nat -> Bytes -> Bytes
+eightFrom u shift out =
+  let next = bytesConcat out (lowByte u shift)
+  (if shift == 0 then next else eightFrom u (shift - 8) next)
+
+lowByte : U64 -> Nat -> Bytes
+lowByte u shift = match u64FromNat 255 with
+  | Err e -> textBytes ""
+  | Ok mask -> match u64ShiftRight u shift with
+    | Err e -> textBytes ""
+    | Ok high -> match u64ToU8 (u64BitAnd high mask) with
+      | Err e -> textBytes ""
+      | Ok b -> bytesOne b
+
+header : Text -> Bytes
+header name = bytesConcat (textBytes name) (byteOf 0)
+
+put : Writing -> Bytes -> Writing
+put w bytes = match w with
+  | Writing out order slots -> Writing (bytesConcat out bytes) order slots
+
+counted : Writing -> Text -> Writing
+counted w name = put (put w (eight (textByteLength name))) (textBytes name)
+
+dataObject : Types -> Text -> Result Text Bytes
+dataObject types root = match types with
+  | Types shapes names -> match mapGet shapes root with
+    | None -> Err "unknown data root"
+    | Some shape -> written shapes 0 (Writing (bytesConcat (header "gaucho-data-v1") (eight 0)) (arrayPush arrayEmpty root) (mapPut mapEmpty root 0))
+
+-- Each type met, in the order it was met. Writing one may meet more.
+written : Map Text Shape -> Nat -> Writing -> Result Text Bytes
+written shapes next w = match w with
+  | Writing out order slots -> match arrayAt order next with
+    | None -> Ok out
+    | Some name -> match mapGet shapes name with
+      | None -> Err "invalid data reference"
+      | Some (Shape params ctors) -> after (constructors shapes params ctors (put (put w (eight (length params))) (eight (length ctors)))) (\done -> written shapes (next + 1) done)
+
+length : List a -> Nat
+length xs = lengthFrom xs 0
+
+lengthFrom : List a -> Nat -> Nat
+lengthFrom xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> lengthFrom rest (n + 1)
+
+constructors : Map Text Shape -> List Text -> List Ctor -> Writing -> Result Text Writing
+constructors shapes params ctors w = match ctors with
+  | Nil -> Ok w
+  | Cons (Ctor name types at) rest -> after (fields shapes params types (put w (eight (length types)))) (\done -> constructors shapes params rest done)
+
+fields : Map Text Shape -> List Text -> List Ty -> Writing -> Result Text Writing
+fields shapes params types w = match types with
+  | Nil -> Ok w
+  | Cons t rest -> after (field shapes params t w) (\done -> fields shapes params rest done)
+
+field : Map Text Shape -> List Text -> Ty -> Writing -> Result Text Writing
+field shapes params type w = match type with
+  | Ty at form -> match form with
+    | TVar v -> (match position v params 0 with
+      | None -> Err "unbound parameter"
+      | Some i -> Ok (put (put w (textBytes "v")) (eight i)))
+    | TCon name -> (match mapGet shapes name with
+      | None -> Ok (counted (put w (textBytes "p")) name)
+      | Some shape -> Ok (slotted (put w (textBytes "d")) name))
+    | TApp f a -> after (field shapes params f (put w (textBytes "a"))) (\done -> field shapes params a done)
+    | TFun a b abilities -> (
+      let names = abilityNames abilities in
+      after (field shapes params a (allCounted names (put (put w (textBytes "f")) (eight (length names))))) (\done -> field shapes params b done))
+
+position : Text -> List Text -> Nat -> Option Nat
+position v params i = match params with
+  | Nil -> None
+  | Cons p rest -> if p == v then Some i else position v rest (i + 1)
+
+slotted : Writing -> Text -> Writing
+slotted w name = match w with
+  | Writing out order slots -> match mapGet slots name with
+    | Some slot -> put w (eight slot)
+    | None -> let slot = arrayLength order in Writing (bytesConcat out (eight slot)) (arrayPush order name) (mapPut slots name slot)
+
+allCounted : List Text -> Writing -> Writing
+allCounted names w = match names with
+  | Nil -> w
+  | Cons name rest -> allCounted rest (counted w name)
+
+-- The abilities of an arrow in the order of their names.
+abilityNames : Option Text -> List Text
+abilityNames abilities = match abilities with
+  | None -> Nil
+  | Some text -> inOrder (setKeys (splitNames (textBytes text) 0 0 setEmpty)) 0
+
+splitNames : Bytes -> Nat -> Nat -> Set Text -> Set Text
+splitNames b start i out = (
+  if i < bytesLength b then (
+    if code b i == 44 then splitNames b (i + 2) (i + 2) (setPut out (piece b start i))
+    else splitNames b start (i + 1) out)
+  else setPut out (piece b start (bytesLength b)))
+
+inOrder : Array Text -> Nat -> List Text
+inOrder names i = match arrayAt names i with
+  | None -> Nil
+  | Some name -> Cons name (inOrder names (i + 1))
+
+-- A constructor is the identity of the type that declares it, and its place among the constructors.
+constructorObject : Types -> Text -> Result Text Bytes
+constructorObject types name = match types with
+  | Types shapes names -> match owners shapes names name Nil with
+    | Nil -> Err ("unknown constructor " ++ name)
+    | Cons (Owner owner place) Nil -> after (dataObject types owner) (\bytes -> Ok (bytesConcat (bytesConcat (header "gaucho-ctor-v1") (textBytes (sha256 bytes))) (eight place)))
+    | _ -> Err ("ambiguous constructor " ++ name)
+
+data Owner = Owner Text Nat
+
+owners : Map Text Shape -> List Text -> Text -> List Owner -> List Owner
+owners shapes names wanted out = match names with
+  | Nil -> out
+  | Cons name rest -> match mapGet shapes name with
+    | None -> owners shapes rest wanted out
+    | Some (Shape params ctors) -> owners shapes rest wanted (ownedBy name ctors wanted 0 out)
+
+ownedBy : Text -> List Ctor -> Text -> Nat -> List Owner -> List Owner
+ownedBy owner ctors wanted i out = match ctors with
+  | Nil -> out
+  | Cons (Ctor name types at) rest -> ownedBy owner rest wanted (i + 1) (if name == wanted then Cons (Owner owner i) out else out)
+
+-- What the types of an object are called: one start for all of them, or a name for each.
+data Labels = Under Text | Each (Array Text)
+
+label : Labels -> Nat -> Result Text Text
+label labels slot = match labels with
+  | Under id -> Ok (id ++ "_" ++ showNat slot)
+  | Each names -> match arrayAt names slot with
+    | Some name -> Ok (name ++ "_0")
+    | None -> Err "missing declaration slot"
+
+-- Where the reader stands, how many types it has met, and the source so far.
+data Reading = Reading Nat Nat Text
+
+data Number = Number Nat Nat
+
+data Name = Name Text Nat
+
+number : Bytes -> Nat -> Result Text Number
+number b i = if room b i 8 then Ok (Number (numberFrom b i (i + 8) 0) (i + 8)) else Err "truncated data object"
+
+numberFrom : Bytes -> Nat -> Nat -> Nat -> Nat
+numberFrom b i end n = if i < end then numberFrom b (i + 1) end (n * 256 + code b i) else n
+
+room : Bytes -> Nat -> Nat -> Bool
+room b i n = if bytesLength b - i < n then False else True
+
+symbol : Bytes -> Nat -> Result Text Name
+symbol b i = after (number b i) (\read -> symbolAt b read)
+
+symbolAt : Bytes -> Number -> Result Text Name
+symbolAt b read = match read with
+  | Number length at -> (
+    if room b at length then (if isSymbol b at (at + length) then Ok (Name (piece b at (at + length)) (at + length)) else Err "invalid type or ability name")
+    else Err "truncated data object")
+
+isSymbol : Bytes -> Nat -> Nat -> Bool
+isSymbol b i end = if i < end then (if isCapital (code b i) then allInName b (i + 1) end else False) else False
+
+isCapital : Nat -> Bool
+isCapital c = if c < 65 then False else c < 91
+
+allInName : Bytes -> Nat -> Nat -> Bool
+allInName b i end = if i < end then (if inName (code b i) then allInName b (i + 1) end else False) else True
+
+rendered : Labels -> Bytes -> Result Text Text
+rendered labels b =
+  let start = bytesLength (header "gaucho-data-v1")
+  match bytesSlice b 0 start with
+    | None -> Err "wrong data object version"
+    | Some found -> match bytesCompare found (header "gaucho-data-v1") with
+      | Equal -> after (number b start) (\root -> rootAt labels b root)
+      | _ -> Err "wrong data object version"
+
+rootAt : Labels -> Bytes -> Number -> Result Text Text
+rootAt labels b root = match root with
+  | Number 0 at -> slots labels b 0 (Reading at 1 "")
+  | _ -> Err "invalid root slot"
+
+slots : Labels -> Bytes -> Nat -> Reading -> Result Text Text
+slots labels b slot r = match r with
+  | Reading i met out -> (
+    if slot < met then after (number b i) (\params -> after (countAfter b params) (\count -> after (declared labels b slot met out params count) (\done -> slots labels b (slot + 1) done)))
+    else if i == bytesLength b then Ok out
+    else Err "trailing bytes in data object")
+
+countAfter : Bytes -> Number -> Result Text Number
+countAfter b params = match params with
+  | Number n at -> number b at
+
+-- Parameters have no bytes of their own, so their number is bounded before anything is built from it.
+declared : Labels -> Bytes -> Nat -> Nat -> Text -> Number -> Number -> Result Text Reading
+declared labels b slot met out params count = match params with
+  | Number p before -> match count with
+    | Number n at -> (
+      if 128 < p then Err "invalid data arity"
+      else if n == 0 then Err "invalid data arity"
+      else if 4096 < n then Err "invalid data arity"
+      else after (label labels slot) (\owner -> choices labels b owner p n 0 (Reading at met (out ++ "data D" ++ owner ++ parameters 0 p ""))))
+
+parameters : Nat -> Nat -> Text -> Text
+parameters i n out = if i < n then parameters (i + 1) n (out ++ " p" ++ showNat i) else out
+
+choices : Labels -> Bytes -> Text -> Nat -> Nat -> Nat -> Reading -> Result Text Reading
+choices labels b owner params n i r = match r with
+  | Reading at met out -> (
+    if i < n then after (number b at) (\count -> after (choice labels b params met (out ++ (if i == 0 then " = C" else " | C") ++ owner ++ "_" ++ showNat i) count) (\done -> choices labels b owner params n (i + 1) done))
+    else Ok (Reading at met (out ++ "\n")))
+
+choice : Labels -> Bytes -> Nat -> Nat -> Text -> Number -> Result Text Reading
+choice labels b params met out count = match count with
+  | Number n at -> if 128 < n then Err "too many constructor fields" else fieldsRead labels b params n (Reading at met out)
+
+fieldsRead : Labels -> Bytes -> Nat -> Nat -> Reading -> Result Text Reading
+fieldsRead labels b params left r = (
+  if left == 0 then Ok r
+  else after (fieldRead labels b params 0 (add r " ")) (\done -> fieldsRead labels b params (left - 1) done))
+
+add : Reading -> Text -> Reading
+add r text = match r with
+  | Reading at met out -> Reading at met (out ++ text)
+
+fieldRead : Labels -> Bytes -> Nat -> Nat -> Reading -> Result Text Reading
+fieldRead labels b params depth r = match r with
+  | Reading i met out -> (
+    if depth == 64 then Err "type nested too deeply"
+    else if room b i 1 then tagged labels b params depth (code b i) (Reading (i + 1) met out)
+    else Err "truncated data object")
+
+tagged : Labels -> Bytes -> Nat -> Nat -> Nat -> Reading -> Result Text Reading
+tagged labels b params depth tag r = match r with
+  | Reading i met out -> match tag with
+    | 118 -> after (number b i) (\slot -> parameter params met out slot)
+    | 100 -> after (number b i) (\slot -> reference labels met out slot)
+    | 112 -> after (symbol b i) (\name -> primitive met out name)
+    | 97 -> two labels b params depth "" (Reading i met (out ++ "("))
+    | 102 -> after (number b i) (\count -> after (abilities b count) (\names -> function labels b params depth met out names))
+    | _ -> Err "unknown field tag"
+
+parameter : Nat -> Nat -> Text -> Number -> Result Text Reading
+parameter params met out slot = match slot with
+  | Number n at -> if n < params then Ok (Reading at met (out ++ "p" ++ showNat n)) else Err "invalid parameter slot"
+
+reference : Labels -> Nat -> Text -> Number -> Result Text Reading
+reference labels met out slot = match slot with
+  | Number n at -> (
+    if met < n then Err "skipped declaration slot"
+    else after (label labels n) (\name -> Ok (Reading at (if n == met then met + 1 else met) (out ++ "D" ++ name))))
+
+primitive : Nat -> Text -> Name -> Result Text Reading
+primitive met out name = match name with
+  | Name text at -> Ok (Reading at met (out ++ text))
+
+-- Two types inside parentheses, with what stands between them.
+two : Labels -> Bytes -> Nat -> Nat -> Text -> Reading -> Result Text Reading
+two labels b params depth between r = (
+  after (fieldRead labels b params (depth + 1) r) (\one ->
+    after (fieldRead labels b params (depth + 1) (add one (between ++ " "))) (\both -> Ok (add both ")"))))
+
+data Abilities = Abilities (List Text) Nat
+
+abilities : Bytes -> Number -> Result Text Abilities
+abilities b count = match count with
+  | Number n at -> abilitiesFrom b n at Nil
+
+abilitiesFrom : Bytes -> Nat -> Nat -> List Text -> Result Text Abilities
+abilitiesFrom b left at out = (
+  if left == 0 then Ok (Abilities (reversed out) at)
+  else after (symbol b at) (\name -> match name with | Name text next -> abilitiesFrom b (left - 1) next (Cons text out)))
+
+function : Labels -> Bytes -> Nat -> Nat -> Nat -> Text -> Abilities -> Result Text Reading
+function labels b params depth met out names = match names with
+  | Abilities Nil at -> two labels b params depth " ->" (Reading at met (out ++ "("))
+  | Abilities given at -> two labels b params depth (" ->{" ++ joinedWith ", " given ++ "}") (Reading at met (out ++ "("))
+
+-- An object's declarations: types D<id>_<n>, constructors C<id>_<n>_<place>. They must give back exactly the bytes
+-- they came from, which rules out a second spelling of one type.
+declarations : Text -> Bytes -> Result Text Text
+declarations id b = after (rendered (Under id) b) (\source -> after (typesOf source) (\types -> after (dataObject types ("D" ++ id ++ "_0")) (\again -> if sameBytes again b then Ok source else Err "noncanonical data object")))
+
+sameBytes : Bytes -> Bytes -> Bool
+sameBytes a b = match bytesCompare a b with
+  | Equal -> True
+  | _ -> False
+
+data Known = Known Bytes Text
+
+data Stored = Stored Text Bytes
+
+-- One set of declarations for several objects, given as their ids and bytes in turn. A type reached through two
+-- objects is declared once, under its own identity.
+merged : List Text -> List Bytes -> Result Text Text
+merged ids objects = after (gathered ids objects mapEmpty) (\known -> settled known)
+
+gathered : List Text -> List Bytes -> Map Text Known -> Result Text (Map Text Known)
+gathered ids objects known = match ids with
+  | Nil -> Ok known
+  | Cons id more -> match objects with
+    | Nil -> Ok known
+    | Cons b rest -> (
+      after (declarations id b) (\source ->
+        after (typesOf source) (\types ->
+          after (roots types id 0 (length (lines source)) Nil) (\found ->
+            after (rendered (Each (hashes found arrayEmpty)) b) (\shared -> gathered more rest (learned found (lines shared) known))))))
+
+-- Every type of an object as an object of its own.
+roots : Types -> Text -> Nat -> Nat -> List Stored -> Result Text (List Stored)
+roots types id slot n out = (
+  if slot < n then after (dataObject types ("D" ++ id ++ "_" ++ showNat slot)) (\b -> roots types id (slot + 1) n (Cons (Stored (sha256 b) b) out))
+  else Ok (reversed out))
+
+hashes : List Stored -> Array Text -> Array Text
+hashes found out = match found with
+  | Nil -> out
+  | Cons (Stored hash b) rest -> hashes rest (arrayPush out hash)
+
+learned : List Stored -> List Text -> Map Text Known -> Map Text Known
+learned found rows known = match found with
+  | Nil -> known
+  | Cons (Stored hash b) rest -> match rows with
+    | Nil -> known
+    | Cons row more -> match mapGet known hash with
+      | Some before -> learned rest more known
+      | None -> learned rest more (mapPut known hash (Known b (row ++ "\n")))
+
+settled : Map Text Known -> Result Text Text
+settled known =
+  let source = sourceOf known (mapKeys known) 0 ""
+  after (typesOf source) (\types -> unchanged types known (mapKeys known) 0 source)
+
+sourceOf : Map Text Known -> Array Text -> Nat -> Text -> Text
+sourceOf known keys i out = match arrayAt keys i with
+  | None -> out
+  | Some hash -> match mapGet known hash with
+    | None -> out
+    | Some (Known b row) -> sourceOf known keys (i + 1) (out ++ row)
+
+-- Two types of one object that say the same would become one, and the object another. That is refused.
+unchanged : Types -> Map Text Known -> Array Text -> Nat -> Text -> Result Text Text
+unchanged types known keys i source = match arrayAt keys i with
+  | None -> Ok source
+  | Some hash -> match mapGet known hash with
+    | None -> Ok source
+    | Some (Known b row) -> after (dataObject types ("D" ++ hash ++ "_0")) (\again -> if sameBytes again b then unchanged types known keys (i + 1) source else Err ("merging equal slots changes data identity " ++ hash))
+
+-- Function identities use the same rooted data objects as the package
+-- store. A constructor is its owner's digest followed by its ordinal.
+data DataIds = DataIds (Map Text Bytes) (Map Text Bytes)
+
+dataIds : List Decl -> Result Text DataIds
+dataIds ds = match loadData False ds with
+  | Err (Refusal _ why) -> Err why
+  | Ok _ -> match collected (onlyData ds Nil) mapEmpty Nil with
+    | Err why -> Err why
+    | Ok types -> identifyData types (typeNames types) (DataIds mapEmpty mapEmpty)
+
+onlyData : List Decl -> List Decl -> List Decl
+onlyData Nil out = reversed out
+onlyData (Cons d rest) out = match d with
+  | DData _ _ _ _ -> onlyData rest (Cons d out)
+  | _ -> onlyData rest out
+
+identifyData : Types -> List Text -> DataIds -> Result Text DataIds
+identifyData types Nil out = Ok out
+identifyData types (Cons name rest) (DataIds ids ctors) = match dataObject types name with
+  | Err why -> Err why
+  | Ok b -> let h = sha256Bytes b in match identifyCtors (constructorNames types name) h 0 ctors with
+    | Err why -> Err why
+    | Ok more -> identifyData types rest (DataIds (mapPut ids name h) more)
+
+identifyCtors : List Text -> Bytes -> Nat -> Map Text Bytes -> Result Text (Map Text Bytes)
+identifyCtors Nil h i out = Ok out
+identifyCtors (Cons name rest) h i out = match mapGet out name with
+  | Some _ -> Err ("ambiguous constructor " ++ name)
+  | None -> identifyCtors rest h (i + 1) (mapPut out name (bytesConcat h (eight i)))

@@ -1,0 +1,6 @@
+atoms 40 yes no 50 0
+slots a bc
+locks yes no yes
+threads 400000
+parkers yes no
+clock forward

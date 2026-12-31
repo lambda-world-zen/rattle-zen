@@ -1,0 +1,27 @@
+bytes size: 1000
+bytes 0+4: 4 00010203
+bytes 254+4: 4 feff0001
+bytes 995+100: 5 e3e4e5e6e7
+bytes 1000+5: 0 
+bytes 18446744073709551615+5: 0 
+bytes 3+0: 0 
+bytes whole: 1000
+bytes as text: not text
+empty size: 0
+empty 0+9: 0 
+far size: 5000000001
+far 4999999999+9: 2 007a
+in/deep 1+2: 2 6565
+written 0+3: 3 6f7574
+written 0+3: missing
+link 0+4: a link
+link size: a link
+round/deep 0+4: not a folder
+in 0+4: not a file
+in size: not a file
+none 0+4: missing
+../outside 0+4: bad path
+../outside size: bad path
+/etc/passwd 0+4: bad path
+ 0+4: bad path
+done

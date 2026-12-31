@@ -1,0 +1,348 @@
+-- The editor's language server, native: messages read from standard input through the wire reader, documents kept
+-- by the request coordinator, each opened or changed program checked by the compiler's own stage and its mistake
+-- published at its place, and hole fills offered as completions and code actions. The library comes from the
+-- compiler's lent folder; the program is started as the lsp job with --input.
+export (serve)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed)
+import syntax.chars (code, piece)
+import syntax.spans (SourceFile(..))
+import core.stage (Failure(..), libraryOf, compile)
+import types.holes (holeFills, holeReport)
+import editor.wire (Reader(..), Next(..), usual, newReader, fed, nextMessage, wireWords)
+import editor.json (Json(..), parseText, field, textOf, natOf, i64Of, items, written, quoted)
+import editor.edit (Position(..), Range(..), EditRefusal(..), Document(..), Change(..), Completion(..), openDocument, documentUri, documentVersion, documentText, offset, position, suggest, workspaceEdit, jsonRange, editWords)
+import editor.requests (Id(..), Coordinator(..), Moved(..), Ticket(..), newCoordinator, openedText, openFile, changeFile, closeFile, request, finish, refusalWords)
+import editor.diagnostic (Found(..), Inputs(..), reported, published, sourcesOf)
+
+-- The documents, the library offered to every program, whether shutdown was asked.
+data Server = Server Coordinator (List SourceFile) Bool
+
+-- What one message leaves: the server to go on with, the messages to send, and whether to stop.
+data Step = Step Server (List Text) Bool
+
+-- A hole of the program: its number among the holes, the first byte and the one after its last.
+data Spot = Spot Nat Nat Nat
+
+serve : Input -> List SourceFile ->{Input, Console} Unit
+serve i library = serving i (Server (newCoordinator 16) library False) (newReader usual)
+
+-- Bytes are read when no whole message is held; a quiet minute is no reason to stop.
+serving : Input -> Server -> Reader ->{Input, Console} Unit
+serving i s r = match nextMessage r with
+  | Message body rest -> match handled s body with
+    | Step next outs stop -> match sendAll outs with
+      | u -> if stop then () else serving i next rest
+  | Refused why rest -> ()
+  | Waiting rest -> match readInput i 65536 60000 with
+    | Err PastDeadline -> serving i s rest
+    | Err e -> ()
+    | Ok b -> if bytesLength b == 0 then () else serving i s (fed rest b)
+
+-- Each message written before the next, in order.
+sendAll : List Text ->{Console} Unit
+sendAll outs = match outs with
+  | Nil -> ()
+  | Cons m rest -> match send m with
+    | u -> sendAll rest
+
+send : Text ->{Console} Unit
+send body = print ("Content-Length: " ++ showNat (textByteLength body + 1) ++ crlf ++ crlf ++ body)
+
+crlf : Text
+crlf = match textFromBytes (bytesConcat (byteOf 13) (byteOf 10)) with
+  | Ok t -> t
+  | Err e -> ""
+
+byteOf : Nat -> Bytes
+byteOf n = match u8FromNat n with
+  | Ok v -> bytesOne v
+  | Err e -> textBytes ""
+
+one : Text -> List Text
+one t = Cons t Nil
+
+handled : Server -> Text -> Step
+handled s body = match parseText body with
+  | Err why -> Step s (one (failed "null" "-32700" why)) False
+  | Ok j -> let method = textOrEmpty (field j "method") in match field j "id" with
+    | Some id -> answered s method (idText id) (idOf id) (params j)
+    | None -> told s method (params j)
+
+params : Json -> Json
+params j = match field j "params" with
+  | Some p -> p
+  | None -> JNull
+
+textOrEmpty : Option Json -> Text
+textOrEmpty v = match v with
+  | Some t -> textOf t
+  | None -> ""
+
+idText : Json -> Text
+idText id = written id
+
+idOf : Json -> Id
+idOf id = match id with
+  | JStr t -> Name t
+  | other -> match i64Of other with
+    | Some n -> Number n
+    | None -> Name (written other)
+
+result : Text -> Text -> Text
+result id value = "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"result\":" ++ value ++ "}"
+
+failed : Text -> Text -> Text -> Text
+failed id code words = "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"error\":{\"code\":" ++ code ++ ",\"message\":" ++ quoted words ++ "}}"
+
+capabilities : Text
+capabilities = "{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\"?\"]},\"codeActionProvider\":true},\"serverInfo\":{\"name\":\"gaucho\"}}"
+
+answered : Server -> Text -> Text -> Id -> Json -> Step
+answered s method id name p = match s with
+  | Server docs library down -> if method == "initialize" then Step s (one (result id capabilities)) False else if method == "shutdown" then Step (Server docs library True) (one (result id "null")) False else if method == "textDocument/completion" then filled s id name p False else if method == "textDocument/codeAction" then filled s id name p True else Step s (one (failed id "-32601" ("no method " ++ method))) False
+
+told : Server -> Text -> Json -> Step
+told s method p = if method == "exit" then Step s Nil True else if method == "textDocument/didOpen" then opened s p else if method == "textDocument/didChange" then changed s p else if method == "textDocument/didClose" then closed s p else Step s Nil False
+
+docField : Json -> Text -> Option Json
+docField p name = match field p "textDocument" with
+  | Some d -> field d name
+  | None -> None
+
+versionOf : Json -> I64
+versionOf p = match docField p "version" with
+  | Some v -> match i64Of v with
+    | Some n -> n
+    | None -> i64Zero
+  | None -> i64Zero
+
+i64Zero : I64
+i64Zero = match i64FromNat 0 with
+  | Ok n -> n
+  | Err e -> i64Zero
+
+opened : Server -> Json -> Step
+opened (Server docs library down) p = let uri = textOrEmpty (docField p "uri") in match openFile docs uri (versionOf p) (textOrEmpty (docField p "text")) with
+  | Err why -> Step (Server docs library down) Nil False
+  | Ok next -> checked (Server next library down) uri Nil
+
+changed : Server -> Json -> Step
+changed (Server docs library down) p = let uri = textOrEmpty (docField p "uri") in match changeFile docs uri (versionOf p) (changes (items (orNull (field p "contentChanges"))) Nil) with
+  | Err why -> Step (Server docs library down) Nil False
+  | Ok (Moved next replies) -> checked (Server next library down) uri Nil
+
+closed : Server -> Json -> Step
+closed (Server docs library down) p = let uri = textOrEmpty (docField p "uri") in match closeFile docs uri with
+  | Err why -> Step (Server docs library down) Nil False
+  | Ok (Moved next replies) -> Step (Server next library down) (one (cleared uri)) False
+
+cleared : Text -> Text
+cleared uri = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" ++ quoted uri ++ ",\"diagnostics\":[]}}"
+
+orNull : Option Json -> Json
+orNull v = match v with
+  | Some j -> j
+  | None -> JNull
+
+-- The entries of a didChange in order: a range with its text, or the whole text.
+changes : Json -> List Change -> List Change
+changes list out = match list with
+  | JItem c rest -> changes rest (Cons (change c) out)
+  | other -> reversed out
+
+change : Json -> Change
+change c = let text = textOrEmpty (field c "text") in match field c "range" with
+  | Some r -> Part (rangeOf r) text
+  | None -> Whole text
+
+rangeOf : Json -> Range
+rangeOf r = Range (pointOf (orNull (field r "start"))) (pointOf (orNull (field r "end")))
+
+pointOf : Json -> Position
+pointOf p = Position (natOr (field p "line")) (natOr (field p "character"))
+
+natOr : Option Json -> Nat
+natOr v = match v with
+  | Some j -> match natOf j with
+    | Some n -> n
+    | None -> 0
+  | None -> 0
+
+-- The document as it stands now, rebuilt from the coordinator's text with its stamp and version.
+documentOf : Coordinator -> Text -> Option Document
+documentOf docs uri = match docs with
+  | Coordinator map active names ticket stamp limit -> mapGet map uri
+
+-- The library a program needs, as documents of version 0, then the program itself.
+inputsFor : List SourceFile -> Document -> Inputs
+inputsFor library doc = Inputs (asDocuments (libraryOf library (documentText doc) (Cons (SourceFile (documentUri doc) (documentText doc) False) Nil)) Nil) doc
+
+asDocuments : List SourceFile -> List Document -> List Document
+asDocuments files out = match files with
+  | Nil -> reversed out
+  | Cons (SourceFile path text lib) rest -> asDocuments rest (Cons (openDocument 0 path i64Zero text) out)
+
+-- A program checked and its marks published: the checker's refusal at its place, none when it is accepted.
+checked : Server -> Text -> List Text -> Step
+checked (Server docs library down) uri out = match documentOf docs uri with
+  | None -> Step (Server docs library down) out False
+  | Some doc -> (
+    let inputs = inputsFor library doc in
+    let found = verdict (sourcesOf inputs) (textBytes (documentText doc)) in
+    match reported inputs found with
+      | Err why -> Step (Server docs library down) out False
+      | Ok report -> match inputs with
+        | Inputs libs app -> match published report doc libs with
+          | Err why -> Step (Server docs library down) out False
+          | Ok msgs -> Step (Server docs library down) (onto (reversed out) (after (count libs 0) msgs)) False)
+
+-- The library is not the person's to fix: its files get no marks of their own.
+after : Nat -> List Text -> List Text
+after n msgs = if n == 0 then msgs else match msgs with
+  | Nil -> Nil
+  | Cons m rest -> after (n - 1) rest
+
+count : List Document -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> count rest (n + 1)
+
+-- A program with a hole is reported at its first hole with the checker's report of every hole; otherwise the
+-- compiler's own stage judges it.
+verdict : List SourceFile -> Bytes -> Option Found
+verdict files text = match firstHole text with
+  | Some (Spot k from to) -> match holeReport (libraryIndices files 0 setEmpty) (ghIndices files 0 setEmpty) files with
+    | Some words -> Some (Found (Some (atByte files text from)) words)
+    | None -> compiled files
+  | None -> compiled files
+
+compiled : List SourceFile -> Option Found
+compiled files = match compile files with
+  | Err (Mistake (Refusal at words)) -> Some (Found (Some at) words)
+  | Err (Unlinked why) -> Some (Found None why)
+  | Ok ready -> None
+
+-- The program is the last file; its line and column counted from 1, in bytes.
+atByte : List SourceFile -> Bytes -> Nat -> At
+atByte files text i = rowCol (lastIndex files 0) text 0 i 1 1
+
+lastIndex : List SourceFile -> Nat -> Nat
+lastIndex files i = match files with
+  | Cons f Nil -> i
+  | Cons f rest -> lastIndex rest (i + 1)
+  | Nil -> i
+
+rowCol : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> At
+rowCol file b i stop line col = if i == stop then At file line col else if code b i == 10 then rowCol file b (i + 1) stop (line + 1) 1 else rowCol file b (i + 1) stop line (col + 1)
+
+onto : List Text -> List Text -> List Text
+onto back ys = match back with
+  | Nil -> ys
+  | Cons x rest -> onto rest (Cons x ys)
+
+-- Completion and code actions: the hole at the asked place, and the fills the checker's search finds for it.
+filled : Server -> Text -> Id -> Json -> Bool -> Step
+filled (Server docs library down) id name p action = let uri = textOrEmpty (docField p "uri") in match request docs name uri with
+  | Err why -> Step (Server docs library down) (one (failed id "-32602" (refusalWords why))) False
+  | Ok (Ticket after ticket doc) -> (
+    let at = if action then pointOf (orNull (field (orNull (field p "range")) "start")) else pointOf (orNull (field p "position")) in
+    let answer = fillsAt library doc at action in
+    match finish after ticket with
+      | Moved next replies -> Step (Server next library down) (one (result id answer)) False)
+
+fillsAt : List SourceFile -> Document -> Position -> Bool -> Text
+fillsAt library doc at action = match offset (documentText doc) at with
+  | Err why -> "[]"
+  | Ok place -> match spotAt (textBytes (documentText doc)) place with
+    | None -> "[]"
+    | Some (Spot k from to) -> (
+      let inputs = inputsFor library doc in
+      let files = sourcesOf inputs in
+      match holeFills (libraryIndices files 0 setEmpty) (ghIndices files 0 setEmpty) files with
+        | None -> "[]"
+        | Some lines -> "[" ++ offered doc (Spot k from to) (fillsOf (textBytes lines) 0 (showNat k) Nil) action ++ "]")
+
+libraryIndices : List SourceFile -> Nat -> Set Nat -> Set Nat
+libraryIndices files i acc = match files with
+  | Nil -> acc
+  | Cons (SourceFile path text lib) rest -> libraryIndices rest (i + 1) (if lib then setPut acc i else acc)
+
+ghIndices : List SourceFile -> Nat -> Set Nat -> Set Nat
+ghIndices files i acc = match files with
+  | Nil -> acc
+  | Cons (SourceFile path text lib) rest -> ghIndices rest (i + 1) (if endsGh (textBytes path) then setPut acc i else acc)
+
+endsGh : Bytes -> Bool
+endsGh b = if bytesLength b < 3 then False else piece b (bytesLength b - 3) (bytesLength b) == ".gh"
+
+-- The fills of hole k from the search's lines, "k  fill  EXPR", in order.
+fillsOf : Bytes -> Nat -> Text -> List Text -> List Text
+fillsOf b i k out = if i == bytesLength b then reversed out else fillLine b (lineStop b i) (piece b i (lineStop b i)) (k ++ "  fill  ") k out
+
+fillLine : Bytes -> Nat -> Text -> Text -> Text -> List Text -> List Text
+fillLine b e line tag k out = fillsOf b (if e == bytesLength b then e else e + 1) k (if tagged (textBytes line) (textBytes tag) then Cons (piece (textBytes line) (bytesLength (textBytes tag)) (bytesLength (textBytes line))) out else out)
+
+tagged : Bytes -> Bytes -> Bool
+tagged line tag = if bytesLength line < bytesLength tag then False else piece line 0 (bytesLength tag) == piece tag 0 (bytesLength tag)
+
+lineStop : Bytes -> Nat -> Nat
+lineStop b i = if i == bytesLength b then i else if code b i == 10 then i else lineStop b (i + 1)
+
+offered : Document -> Spot -> List Text -> Bool -> Text
+offered doc spot fills action = match fills with
+  | Nil -> ""
+  | Cons f rest -> joined (offer doc spot f action) (offered doc spot rest action)
+
+joined : Text -> Text -> Text
+joined item more = if item == "" then more else if more == "" then item else item ++ "," ++ more
+
+-- A fill passes the edit guard before it is offered: it must replace the very hole, in this snapshot.
+offer : Document -> Spot -> Text -> Bool -> Text
+offer doc (Spot k from to) fill action = match position (documentText doc) from with
+  | Err why -> ""
+  | Ok a -> match position (documentText doc) to with
+    | Err why -> ""
+    | Ok z -> match suggest doc (Range a z) (piece (textBytes (documentText doc)) from to) fill with
+      | Err why -> ""
+      | Ok c -> if action then actionOf doc c fill else itemOf (Range a z) fill
+
+actionOf : Document -> Completion -> Text -> Text
+actionOf doc c fill = match workspaceEdit doc c with
+  | Err why -> ""
+  | Ok edit -> "{\"title\":" ++ quoted ("Fill with " ++ fill) ++ ",\"kind\":\"quickfix\",\"edit\":" ++ edit ++ "}"
+
+itemOf : Range -> Text -> Text
+itemOf r fill = "{\"label\":" ++ quoted fill ++ ",\"kind\":1,\"textEdit\":{\"range\":" ++ jsonRange r ++ ",\"newText\":" ++ quoted fill ++ "}}"
+
+-- The hole at a byte, or touching it: ? or ?name. Holes are numbered in order through the text, strings and line
+-- comments passed over as the lexer does.
+spotAt : Bytes -> Nat -> Option Spot
+spotAt b place = scan b place False 0 0
+
+firstHole : Bytes -> Option Spot
+firstHole b = scan b 0 True 0 0
+
+scan : Bytes -> Nat -> Bool -> Nat -> Nat -> Option Spot
+scan b place first i k = if i == bytesLength b then None else scanned b place first i k (code b i)
+
+scanned : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Option Spot
+scanned b place first i k c = if c == 34 then scan b place first (stringEnd b (i + 1)) k else if c == 45 then dashed b place first i k else if c == 63 then holeAt b place first i k (nameEnd b (i + 1)) else scan b place first (i + 1) k
+
+dashed : Bytes -> Nat -> Bool -> Nat -> Nat -> Option Spot
+dashed b place first i k = if i + 1 < bytesLength b then (if code b (i + 1) == 45 then scan b place first (lineStop b i) k else scan b place first (i + 1) k) else None
+
+holeAt : Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Option Spot
+holeAt b place first i k e = if first then Some (Spot k i e) else if place < i then None else if e < place then scan b place first e (k + 1) else Some (Spot k i e)
+
+stringEnd : Bytes -> Nat -> Nat
+stringEnd b i = if i == bytesLength b then i else stringStep b i (code b i)
+
+stringStep : Bytes -> Nat -> Nat -> Nat
+stringStep b i c = if c == 34 then i + 1 else if c == 92 then (if i + 1 < bytesLength b then stringEnd b (i + 2) else i + 1) else if c == 10 then i else stringEnd b (i + 1)
+
+nameEnd : Bytes -> Nat -> Nat
+nameEnd b i = if i == bytesLength b then i else if inName (code b i) then nameEnd b (i + 1) else i
+
+inName : Nat -> Bool
+inName c = if c == 95 then True else if c < 48 then False else if c < 58 then True else if c < 65 then False else if c < 91 then True else if c < 97 then False else c < 123

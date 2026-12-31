@@ -1,0 +1,53 @@
+-- Structural filter for concrete lookups. The checker resolves the class
+-- constraints of surviving definitions in their original environment.
+export (ground, fits, abilityKey)
+import syntax.tree (Ty(..), TyForm(..))
+import store.text (Halves(..), halves, trim)
+
+labels : Text -> Set Text -> Set Text
+labels text seen = match halves text "," with
+  | None -> setPut seen (trim text)
+  | Some (Halves first rest) -> labels rest (setPut seen (trim first))
+
+rowKey : Array Text -> Nat -> Text -> Text
+rowKey names i acc = match arrayAt names i with
+  | None -> acc
+  | Some name -> rowKey names (i + 1) (acc ++ showNat (bytesLength (textBytes name)) ++ ":" ++ name)
+
+abilityKey : Option Text -> Text
+abilityKey abilities = match abilities with
+  | None -> ""
+  | Some text -> rowKey (setKeys (labels text setEmpty)) 0 ""
+
+ground : Ty -> Bool
+ground ty = match ty with
+  | Ty _ (TVar _) -> False
+  | Ty _ (TCon _) -> True
+  | Ty _ (TApp a b) -> if ground a then ground b else False
+  | Ty _ (TFun a b _) -> if ground a then ground b else False
+
+-- The goal is closed, so a repeated variable can be compared by matching
+-- its earlier binding without ever introducing a new variable.
+unifyGoal : Ty -> Ty -> Map Text Ty -> Option (Map Text Ty)
+unifyGoal pattern goal vars = match pattern with
+  | Ty _ (TVar name) -> match mapGet vars name with
+    | None -> Some (mapPut vars name goal)
+    | Some old -> unifyGoal old goal vars
+  | Ty _ (TCon name) -> match goal with
+    | Ty _ (TCon other) -> if name == other then Some vars else None
+    | _ -> None
+  | Ty _ (TApp f a) -> match goal with
+    | Ty _ (TApp g b) -> match unifyGoal f g vars with
+      | None -> None
+      | Some next -> unifyGoal a b next
+    | _ -> None
+  | Ty _ (TFun a b r) -> match goal with
+    | Ty _ (TFun x y s) -> if abilityKey r == abilityKey s then (match unifyGoal a x vars with
+      | None -> None
+      | Some next -> unifyGoal b y next) else None
+    | _ -> None
+
+fits : Ty -> Ty -> Bool
+fits pattern goal = if ground goal then (match unifyGoal pattern goal mapEmpty with
+  | Some _ -> True
+  | None -> False) else False

@@ -1,0 +1,27 @@
+export (Generalised(..), generalise)
+import syntax.tree (List(..), reversed)
+import types.unify (Solution(..), TypeTerm(..), walk, resolve)
+import types.abilities (rowTail)
+import types.schemes (Poly(..))
+
+data Generalised = Generalised Solution Nat Poly
+data Quantifiers = Quantifiers Solution Nat Nat (List TypeTerm)
+
+-- Close only the unknown tail. Preserve every inferred ability label.
+closeRow : Solution -> TypeTerm -> Solution
+closeRow (Solution n sub) tail = match tail with
+  | Meta i -> Solution n (mapPut sub i (Con "pure"))
+  | _ -> Solution n sub
+
+-- Bind in the shared solution so repeated uses of a meta get one rigid.
+quantify : Quantifiers -> TypeTerm -> Quantifiers
+quantify (Quantifiers state next count vars) t = match walk state t with
+  | Meta i -> match state with
+    | Solution n sub -> let rigid = Rigid next ("t" ++ showNat (count + 1)) in Quantifiers (Solution n (mapPut sub i rigid)) (next + 1) (count + 1) (Cons rigid vars)
+  | Apply (Apply (Apply (Con "->") row) a) b -> let closed = closeRow state (rowTail (resolve state row)) in quantify (quantify (Quantifiers closed next count vars) a) b
+  | Apply f a -> quantify (quantify (Quantifiers state next count vars) f) a
+  | _ -> Quantifiers state next count vars
+
+generalise : Solution -> Nat -> Bool -> TypeTerm -> Generalised
+generalise state next console t = match quantify (Quantifiers state next 0 Nil) t with
+  | Quantifiers done end _ vars -> Generalised done end (Poly (reversed vars) Nil (resolve done t) console)

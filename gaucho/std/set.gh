@@ -1,0 +1,56 @@
+-- Keys without repeats, in order.
+export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setUnion, setBoth, setMinus, arrayDistinct)
+import std.order (Ordered(..))
+import std.array (Array(..), arrayEmpty, arrayAt, arrayPush)
+import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
+
+data Set k = Set (Map k Unit)
+
+setEmpty : Set k
+setEmpty = Set mapEmpty
+
+setLength : Set k -> Nat
+setLength s = match s with
+  | Set m -> mapLength m
+
+setHas : Ordered k => Set k -> k -> Bool
+setHas s k = match s with
+  | Set m -> match mapGet m k with
+    | None -> False
+    | Some u -> True
+
+setPut : Ordered k => Set k -> k -> Set k
+setPut s k = match s with
+  | Set m -> Set (mapPut m k ())
+
+setCut : Ordered k => Set k -> k -> Set k
+setCut s k = match s with
+  | Set m -> Set (mapCut m k)
+
+setKeys : Set k -> Array k
+setKeys s = match s with
+  | Set m -> mapKeys m
+
+setUnion : Ordered k => Set k -> Set k -> Set k
+setUnion a b = match a with
+  | Set m -> match b with
+    | Set n -> Set (mapUnion m n)
+
+setBoth : Ordered k => Set k -> Set k -> Set k
+setBoth a b = match a with
+  | Set m -> match b with
+    | Set n -> Set (mapBoth m n)
+
+setMinus : Ordered k => Set k -> Set k -> Set k
+setMinus a b = match a with
+  | Set m -> match b with
+    | Set n -> Set (mapMinus m n)
+
+-- Each item where it first stands.
+arrayDistinct : Ordered a => Array a -> Array a
+arrayDistinct xs = distinctFrom xs 0 setEmpty arrayEmpty
+
+distinctFrom : Ordered a => Array a -> Nat -> Set a -> Array a -> Array a
+distinctFrom xs i seen out = match arrayAt xs i with
+  | None -> out
+  | Some x -> if setHas seen x then distinctFrom xs (i + 1) seen out else distinctFrom xs (i + 1) (setPut seen x) (arrayPush out x)

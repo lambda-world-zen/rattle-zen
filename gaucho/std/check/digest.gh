@@ -1,0 +1,16 @@
+-- SHA-256 and SHA-1 of runs of one letter, one line each, for check.sh to compare with shasum.
+import std.digest (sha256, sha1)
+
+letters : Nat -> Text -> Text
+letters n t = if n == 0 then t else letters (n - 1) (t ++ "é")
+
+said : Nat -> Unit ->{Console} Unit
+said n u =
+  let t = letters n ""
+  print (showNat n ++ " " ++ sha256 (textBytes t) ++ " " ++ sha1 (textBytes t))
+
+each : Nat -> Unit ->{Console} Unit
+each n u = if n < 70 then (let v = said n () in each (n + 1) ()) else said 40000 ()
+
+main : Unit ->{Console} Unit
+main = each 0 ()

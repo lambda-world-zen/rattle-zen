@@ -1,0 +1,116 @@
+-- Reading tokens one after another. A parser takes the tokens left and gives what it read with those still left,
+-- or the first refusal.
+export (Parsed(..), Word(..), after, refused, expected, here, beyond, sees, written, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, atAtom, word, lower, upper, isUpper, newlines)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.chars (code)
+
+data Parsed a = Parsed a Tokens
+
+data Word = Word At Text
+
+-- Go on with what was read, unless it was refused.
+after : Result Refusal (Parsed a) -> (Parsed a -> Result Refusal (Parsed b)) -> Result Refusal (Parsed b)
+after read next = match read with
+  | Err r -> Err r
+  | Ok parsed -> next parsed
+
+refused : At -> Text -> Result Refusal (Parsed a)
+refused at message = Err (Refusal at message)
+
+here : Tokens -> At
+here ts = match ts with
+  | Next (Placed at t) rest -> at
+  | Done -> At 0 0 0
+
+beyond : Tokens -> Tokens
+beyond ts = match ts with
+  | Next t rest -> rest
+  | Done -> Done
+
+-- Whether this symbol or keyword comes next.
+sees : Text -> Tokens -> Bool
+sees text ts = match ts with
+  | Next (Placed at (Symbol s | Keyword s)) rest -> s == text
+  | _ -> False
+
+-- The next token as refusals name it.
+written : Tokens -> Text
+written ts = match ts with
+  | Next (Placed at (Name s | Keyword s | Number s | Quoted s | Symbol s)) rest -> s
+  | Next (Placed at Newline) rest -> "NEWLINE"
+  | Next (Placed at Indent) rest -> "INDENT"
+  | Next (Placed at Dedent) rest -> "DEDENT"
+  | _ -> "EOF"
+
+expected : Text -> Tokens -> Result Refusal (Parsed a)
+expected what ts = refused (here ts) ("expected " ++ what ++ ", found " ++ written ts)
+
+taken : Bool -> Text -> Tokens -> Result Refusal (Parsed At)
+taken there what ts = if there then Ok (Parsed (here ts) (beyond ts)) else expected what ts
+
+-- This symbol or keyword, and its place.
+take : Text -> Tokens -> Result Refusal (Parsed At)
+take text ts = taken (sees text ts) text ts
+
+newline : Tokens -> Result Refusal (Parsed At)
+newline ts = taken (atNewline ts) "NEWLINE" ts
+
+indent : Tokens -> Result Refusal (Parsed At)
+indent ts = taken (atIndent ts) "INDENT" ts
+
+dedent : Tokens -> Result Refusal (Parsed At)
+dedent ts = taken (atDedent ts) "DEDENT" ts
+
+atNewline : Tokens -> Bool
+atNewline ts = match ts with
+  | Next (Placed at Newline) rest -> True
+  | _ -> False
+
+atIndent : Tokens -> Bool
+atIndent ts = match ts with
+  | Next (Placed at Indent) rest -> True
+  | _ -> False
+
+atDedent : Tokens -> Bool
+atDedent ts = match ts with
+  | Next (Placed at Dedent) rest -> True
+  | _ -> False
+
+atEnd : Tokens -> Bool
+atEnd ts = match ts with
+  | Next (Placed at End) rest -> True
+  | Done -> True
+  | _ -> False
+
+atName : Tokens -> Bool
+atName ts = match ts with
+  | Next (Placed at (Name s)) rest -> True
+  | _ -> False
+
+-- Whether a pattern or an argument starts here: a name, a number, a text or a parenthesis.
+atAtom : Tokens -> Bool
+atAtom ts = match ts with
+  | Next (Placed at (Name s | Number s | Quoted s)) rest -> True
+  | Next (Placed at (Symbol "(")) rest -> True
+  | _ -> False
+
+word : Tokens -> Result Refusal (Parsed Word)
+word ts = match ts with
+  | Next (Placed at (Name s)) rest -> Ok (Parsed (Word at s) rest)
+  | _ -> expected "name" ts
+
+isUpper : Text -> Bool
+isUpper s = code (textBytes s) 0 < 91
+
+lower : Tokens -> Result Refusal (Parsed Word)
+lower ts = match word ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at s) rest) -> if isUpper s then refused at ("expected a lower-case name, found " ++ s) else Ok (Parsed (Word at s) rest)
+
+upper : Tokens -> Result Refusal (Parsed Word)
+upper ts = match word ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at s) rest) -> if isUpper s then Ok (Parsed (Word at s) rest) else refused at ("expected a capitalised name, found " ++ s)
+
+newlines : Tokens -> Tokens
+newlines ts = if atNewline ts then newlines (beyond ts) else ts

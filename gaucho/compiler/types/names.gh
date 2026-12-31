@@ -1,0 +1,38 @@
+export (Reference(..), lookupGlobal)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..))
+import types.unify (Solution(..), TypeTerm(..))
+import types.classes (ClassTable(..), ClassInfo(..), Member(..))
+import types.globals (Globals(..))
+import types.schemes (Poly(..), substitute)
+import types.instantiate (Use(..), instantiate, Bindings(..), freshen)
+import types.grants (Builtin(..), builtin)
+
+-- Both kinds of use retain fresh variables for storage checks. Only a
+-- named definition records a substitution for later specialisation.
+data Reference = DefinitionUse Use | MethodUse Use | PrimitiveUse Builtin | Unbound
+
+memberUse : Solution -> At -> Text -> List TypeTerm -> List Member -> Reference
+memberUse state at name outer members = match members with
+  | Nil -> Unbound
+  | Cons (Member key poly) rest -> if name == key then MethodUse (instantiate state outer poly at) else memberUse state at name outer rest
+
+-- A primitive has fixed rows, including pure arrows. Opening those rows
+-- as for ordinary definitions would allow a different callback effect.
+fallback : Solution -> Bool -> Bool -> At -> Text -> Option Poly -> Result Refusal Reference
+fallback state host console at name library = match library with
+  | Some (Poly own _ t _) -> match freshen state mapEmpty own with
+    | Bindings next bindings -> Ok (PrimitiveUse (Builtin next (substitute bindings t) None))
+  | None -> match builtin state host at name with
+    | Some b -> Ok (PrimitiveUse b)
+    | None -> if name == "print" then Err (Refusal at (if console then "print takes one value: print x" else "print needs the Console ability: write ->{Console} in the signature")) else Ok Unbound
+
+-- The caller handles locals before entering here and typed holes on Unbound.
+lookupGlobal : Globals -> Solution -> Bool -> Bool -> At -> Text -> Option Poly -> Result Refusal Reference
+lookupGlobal (Globals (ClassTable _ _ _ classes owners) _ signatures) state host console at name library = match mapGet signatures name with
+  | Some (Poly own given t needs) -> if needs then if console then Ok (DefinitionUse (instantiate state Nil (Poly own given t needs) at)) else Err (Refusal at (name ++ " needs the Console ability in this signature")) else Ok (DefinitionUse (instantiate state Nil (Poly own given t needs) at))
+  | None -> match mapGet owners name with
+    | Some owner -> match mapGet classes owner with
+      | Some (ClassInfo outer _ members) -> Ok (memberUse state at name outer members)
+      | None -> Ok Unbound
+    | None -> fallback state host console at name library

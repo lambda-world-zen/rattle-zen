@@ -1,0 +1,63 @@
+-- Bytes made a few at a time. The newest stand in short pieces, so adding some never copies all the others.
+export (Buffer(..), emptyBuffer, grown, held, ranged, whole, byteOf, noBytes, half)
+
+-- The oldest bytes, those after them, and the newest.
+data Buffer = Buffer Bytes Bytes Bytes
+
+noBytes : Bytes
+noBytes = textBytes ""
+
+emptyBuffer : Buffer
+emptyBuffer = Buffer noBytes noBytes noBytes
+
+byteOf : Nat -> Bytes
+byteOf n = match u8FromNat n with
+  | Ok u -> bytesOne u
+  | Err e -> noBytes
+
+grown : Buffer -> Bytes -> Buffer
+grown buffer more = match buffer with
+  | Buffer old late new -> let next = bytesConcat new more in (
+    if bytesLength next < 64 then Buffer old late next
+    else let later = bytesConcat late next in (
+      if bytesLength later < 8192 then Buffer old later noBytes
+      else Buffer (bytesConcat old later) noBytes noBytes))
+
+held : Buffer -> Nat
+held buffer = match buffer with
+  | Buffer old late new -> bytesLength old + bytesLength late + bytesLength new
+
+whole : Buffer -> Bytes
+whole buffer = match buffer with
+  | Buffer old late new -> bytesConcat old (bytesConcat late new)
+
+-- The bytes from one position up to another, both within what is held.
+ranged : Buffer -> Nat -> Nat -> Bytes
+ranged buffer from to = match buffer with
+  | Buffer old late new -> (
+    let first = bytesLength old in
+    let second = first + bytesLength late in
+    if to < first + 1 then within old 0 from to
+    else if from < first then bytesConcat (within old 0 from to) (bytesConcat (within late first from to) (within new second from to))
+    else if from < second then bytesConcat (within late first from to) (within new second from to)
+    else within new second from to)
+
+-- What a piece that stands at `start` holds of a range.
+within : Bytes -> Nat -> Nat -> Nat -> Bytes
+within b start from to = (
+  let end = start + bytesLength b in
+  let low = if from < start then start else from in
+  let high = if end < to then end else to in
+  if low < high then (match bytesSlice b (low - start) (high - start) with
+    | Some s -> s
+    | None -> noBytes)
+  else noBytes)
+
+half : Nat -> Nat
+half n = match u64FromNat n with
+  | Err e -> 0
+  | Ok wide -> match u64ShiftRight wide 1 with
+    | Err e -> 0
+    | Ok less -> match u64ToNat less with
+      | Err e -> 0
+      | Ok small -> small

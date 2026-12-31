@@ -1,0 +1,198 @@
+-- One A64 word for the Mach-O writer. Offsets are in bytes except Adrp (pages).
+-- Use zero for fields that the linker fills. Register 31 must be named by role.
+export (Reg(..), Offset(..), Mode(..), Size(..), Transfer(..), Shift(..), Arithmetic(..), WideMove(..), Condition(..), Instruction(..), encode)
+
+data Reg = X Nat | W Nat | SP | WSP | XZR | WZR
+data Offset = Plus Nat | Minus Nat
+data Mode = Plain | Pre | Post
+data Size = Full | Half | Octet
+data Transfer = Load | Store
+data Shift = Lsl | Lsr | Asr
+data Arithmetic = Add | Sub | Adds | Subs
+data WideMove = Movz | Movk | Movn
+-- Architectural code from EQ (0) through AL (14).
+data Condition = Cond Nat
+data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset
+
+wide : Reg -> Bool
+wide r = match r with
+  | X _ -> True
+  | SP -> True
+  | XZR -> True
+  | _ -> False
+
+number : Reg -> Nat
+number r = match r with
+  | X n -> n
+  | W n -> n
+  | _ -> 31
+
+data Role = General | Stack | Zero
+
+valid : Role -> Bool -> Reg -> Bool
+valid role bits r = if wide r == bits then allowed role r else False
+
+allowed : Role -> Reg -> Bool
+allowed role r = match r with
+  | X n -> n < 31
+  | W n -> n < 31
+  | SP -> stackRole role
+  | WSP -> stackRole role
+  | XZR -> zeroRole role
+  | WZR -> zeroRole role
+
+stackRole : Role -> Bool
+stackRole role = match role with
+  | Stack -> True
+  | _ -> False
+
+zeroRole : Role -> Bool
+zeroRole role = match role with
+  | Zero -> True
+  | _ -> False
+
+sf : Reg -> Nat
+sf r = if wide r then 2147483648 else 0
+
+width : Reg -> Nat
+width r = if wide r then 64 else 32
+
+nd : Reg -> Reg -> Nat
+nd n d = number n * 32 + number d
+
+-- Divide only bounded fields by positive scales.
+quot : Nat -> Nat -> Nat
+quot v scale = if v < scale then 0 else let q = quot v (scale * 2) * 2 in if v < (q + 1) * scale then q else q + 1
+
+scaled : Nat -> Nat -> Nat -> Result Text Nat
+scaled v scale limit = if v < limit * scale then let q = quot v scale in if q * scale == v then Ok q else Err "misaligned offset" else Err "offset out of range"
+
+signedField : Offset -> Nat -> Nat -> Result Text Nat
+signedField off scale half = match off with
+  | Plus v -> scaled v scale half
+  | Minus v -> match scaled v scale (half + 1) with
+    | Err e -> Err e
+    | Ok q -> Ok (if q == 0 then 0 else half * 2 - q)
+
+insert : Nat -> Nat -> Result Text Nat -> Result Text Nat
+insert base weight field = match field with
+  | Err e -> Err e
+  | Ok v -> Ok (base + weight * v)
+
+moveBase : WideMove -> Nat
+moveBase op = match op with
+  | Movz -> 1384120320
+  | Movk -> 1920991232
+  | Movn -> 310378496
+
+moveWide : WideMove -> Reg -> Nat -> Nat -> Result Text Nat
+moveWide op d v amount = if allowed General d then if v < 65536 then insert (moveBase op + sf d + v * 32 + number d) 2097152 (scaled amount 16 (if wide d then 4 else 2)) else Err "move immediate exceeds 16 bits" else Err "expected general register"
+
+flags : Arithmetic -> Nat
+flags op = match op with
+  | Add -> 0
+  | Adds -> 536870912
+  | Sub -> 1073741824
+  | Subs -> 1610612736
+
+destination : Arithmetic -> Role
+destination op = match op with
+  | Adds -> Zero
+  | Subs -> Zero
+  | _ -> Stack
+
+immediate : Arithmetic -> Reg -> Reg -> Nat -> Nat -> Result Text Nat
+immediate op d n v amount =
+  let base = 285212672 + flags op + sf d + nd n d
+  if allowed (destination op) d then if valid Stack (wide d) n then if v < 4096 then insert (base + v * 1024) 4194304 (scaled amount 12 2) else Err "immediate exceeds 12 bits" else Err "invalid source register" else Err "invalid destination register"
+
+shiftBits : Shift -> Nat
+shiftBits kind = match kind with
+  | Lsl -> 0
+  | Lsr -> 4194304
+  | Asr -> 8388608
+
+three : Nat -> Reg -> Reg -> Reg -> Result Text Nat
+three base d n m =
+  let same = if valid Zero (wide d) n then valid Zero (wide d) m else False
+  if allowed Zero d then if same then Ok (base + sf d + number m * 65536 + nd n d) else Err "expected same-width data registers" else Err "invalid destination register"
+
+multiply : Nat -> Reg -> Reg -> Reg -> Reg -> Result Text Nat
+multiply base d n m a = if valid Zero (wide d) a then three (base + number a * 1024) d n m else Err "invalid accumulator"
+
+indirect : Nat -> Reg -> Result Text Nat
+indirect base n = if valid General True n then Ok (base + number n * 32) else Err "expected X register"
+
+testBranch : Nat -> Reg -> Offset -> Result Text Nat
+testBranch base t off = if allowed Zero t then insert (base + sf t + number t) 32 (signedField off 4 262144) else Err "invalid test register"
+
+page : Reg -> Offset -> Result Text Nat
+page d off = match signedField off 1 1048576 with
+  | Err e -> Err e
+  | Ok v -> let hi = quot v 4 in if valid General True d then Ok (2415919104 + (v - hi * 4) * 536870912 + hi * 32 + number d) else Err "expected X register"
+
+loadBit : Transfer -> Nat
+loadBit op = match op with
+  | Load -> 4194304
+  | Store -> 0
+
+modeBits : Mode -> Nat
+modeBits mode = match mode with
+  | Post -> 1
+  | Plain -> 2
+  | Pre -> 3
+
+accessSize : Size -> Reg -> Nat
+accessSize size t = match size with
+  | Full -> if wide t then 3 else 2
+  | Half -> 1
+  | Octet -> 0
+
+accessScale : Nat -> Nat
+accessScale size = match size with
+  | 0 -> 1
+  | 1 -> 2
+  | 2 -> 4
+  | _ -> 8
+
+singleOffset : Nat -> Nat -> Mode -> Offset -> Result Text Nat
+singleOffset base scale mode off = match mode with
+  | Plain -> match off with
+    | Plus v -> insert (base + 956301312) 1024 (scaled v scale 4096)
+    | Minus v -> if v == 0 then Ok (base + 956301312) else Err "negative unsigned offset"
+  | _ -> insert (base + 939524096 + modeBits mode * 1024) 4096 (signedField off 1 256)
+
+memory : Transfer -> Size -> Reg -> Reg -> Mode -> Offset -> Result Text Nat
+memory op size t n mode off =
+  let code = accessSize size t
+  let base = code * 1073741824 + loadBit op + nd n t
+  if valid Stack True n then if valid Zero (code == 3) t then singleOffset base (accessScale code) mode off else Err "invalid transfer register" else Err "expected X base or SP"
+
+pairMemory : Transfer -> Reg -> Reg -> Reg -> Mode -> Offset -> Result Text Nat
+pairMemory op t u n mode off =
+  let base = 671088640 + sf t + modeBits mode * 8388608 + loadBit op + number u * 1024 + nd n t
+  let good = if allowed Zero t then valid Zero (wide t) u else False
+  if valid Stack True n then if good then insert base 32768 (signedField off (if wide t then 8 else 4) 64) else Err "invalid register pair" else Err "expected X base or SP"
+
+-- CMP is Subs with a zero destination. MUL is Madd with a zero accumulator.
+encode : Instruction -> Result Text Nat
+encode ins = match ins with
+  | Move op d v s -> moveWide op d v s
+  | Immediate op d n v s -> immediate op d n v s
+  | Shifted op d n m kind s -> if s < width d then three (184549376 + flags op + shiftBits kind + s * 1024) d n m else Err "shift exceeds register width"
+  | Madd d n m a -> multiply 452984832 d n m a
+  | Msub d n m a -> multiply 453017600 d n m a
+  | Udiv d n m -> three 448792576 d n m
+  | Sdiv d n m -> three 448793600 d n m
+  | Csel d n m (Cond c) -> if c < 15 then three (444596224 + c * 4096) d n m else Err "invalid condition"
+  | Branch off -> insert 335544320 1 (signedField off 4 33554432)
+  | Call off -> insert 2483027968 1 (signedField off 4 33554432)
+  | BranchIf (Cond c) off -> if c < 15 then insert (1409286144 + c) 32 (signedField off 4 262144) else Err "invalid condition"
+  | Cbz t off -> testBranch 872415232 t off
+  | Cbnz t off -> testBranch 889192448 t off
+  | Br n -> indirect 3592355840 n
+  | Blr n -> indirect 3594452992 n
+  | Ret n -> indirect 3596550144 n
+  | Memory op size t n mode off -> memory op size t n mode off
+  | PairMem op t u n mode off -> pairMemory op t u n mode off
+  | Adrp d off -> page d off

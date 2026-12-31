@@ -1,0 +1,50 @@
+export (Loan(..), Kept(..), checkStorage)
+import syntax.tree (List(..))
+import syntax.token (At(..), Refusal(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.unify (TypeTerm(..), Solution(..), resolve)
+import types.instantiate (usesIn)
+import types.diagnostics (render)
+
+data Loan = Loan TypeTerm Text At
+data Kept = Kept TypeTerm At
+data Visit = Inspect TypeTerm Bool | Fields (List TypeTerm) | Cases (List Variant)
+
+-- Visit a family's fields once, before the arguments supplied at this use.
+-- A field's formal parameter is checked through its actual argument.
+nonData : Map Text Family -> Set Text -> List Visit -> Option Text
+nonData families seen stack = match stack with
+  | Nil -> None
+  | Cons (Cases Nil) rest -> nonData families seen rest
+  | Cons (Cases (Cons (Variant _ fields) more)) rest -> nonData families seen (Cons (Fields fields) (Cons (Cases more) rest))
+  | Cons (Fields Nil) rest -> nonData families seen rest
+  | Cons (Fields (Cons t more)) rest -> nonData families seen (Cons (Inspect t True) (Cons (Fields more) rest))
+  | Cons (Inspect t field) rest -> match t with
+    | Meta _ -> Some "a value whose type is not known here"
+    | Rigid _ name -> if field then nonData families seen rest else Some ("a value of any type " ++ name)
+    | Apply (Apply (Apply (Con "->") _) _) _ -> Some "a function"
+    | Apply f a -> nonData families seen (Cons (Inspect f field) (Cons (Inspect a field) rest))
+    | Con name -> match name with
+      | "Files" | "Process" | "Network" | "Config" | "Input" | "Net" | "Connection" -> Some ("the " ++ name ++ " capability")
+      | "Io" | "Fiber" -> Some ("a value of type " ++ name ++ ", which runs later")
+      | _ -> if setHas seen name then nonData families seen rest else match mapGet families name with
+        | None -> nonData families seen rest
+        | Some (Family _ variants) -> nonData families (setPut seen name) (Cons (Cases variants) rest)
+
+labels : Array Text -> Nat -> Text
+labels keys i = match arrayAt keys i with
+  | None -> ""
+  | Some name -> (if i == 0 then "" else ", ") ++ name ++ labels keys (i + 1)
+
+checkKept : Solution -> List Kept -> Result Refusal Unit
+checkKept state kept = match kept with
+  | Nil -> Ok ()
+  | Cons (Kept t at) rest -> let found = usesIn (resolve state t) in if setLength found == 0 then checkKept state rest else Err (Refusal at ("this function uses " ++ labels (setKeys found) 0 ++ ", but a type parameter or a value kept in data is pure"))
+
+checkStorage : DataTable -> Solution -> List Loan -> List Kept -> Result Refusal Unit
+checkStorage table state loans kept = match loans with
+  | Nil -> checkKept state kept
+  | Cons (Loan t cap at) rest -> match table with
+    | DataTable _ _ _ families _ -> let result = resolve state t in match nonData families setEmpty (Cons (Inspect result False) Nil) with
+        | None -> checkStorage table state rest kept
+        | Some what -> Err (Refusal at (cap ++ " is lent only inside with" ++ cap ++ ", and its result here, " ++ render result True ++ ", could carry it out: it holds " ++ what))

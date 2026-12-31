@@ -1,0 +1,380 @@
+-- Memory for native programs. Two words stand before every object: how many hold it, and its flags. Bit 0 of the flags
+-- says it is a buffer of boxed places, bits 1 to 7 its size in steps of 16 bytes or 0 if malloc made it, and from bit
+-- 8 on there is one bit for each boxed word. arm64/counts.gh says where these routines are called.
+export (memoryRoutines)
+import syntax.tree (List(..))
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
+import arm64.frame (Machine(..), Frame, frame, enter, leave, release, emit, invoke, literal, address, finish)
+import macho.pack (Named(..))
+
+jump : Text -> Machine -> Machine
+jump name c = emit (Br (X 10)) (address (X 10) name c)
+
+-- The program stops when the system has no more.
+sure : Machine -> Machine
+sure c = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c)
+
+-- An object of X0 bytes with count 1 and no field boxed. The table at X28 has a list of free objects for each size in
+-- steps of 16 bytes; its first two places, sizes no object has, are the fresh memory not yet given and its end.
+made : Unit -> Machine
+made u =
+  let c0 = emit (Immediate Add (X 9) (X 0) 31 0) Empty
+  let c1 = emit (Shifted Add (X 9) XZR (X 9) Lsr 4) c0
+  let c2 = emit (Immediate Subs XZR (X 9) 128 0) c1
+  let c3 = emit (BranchIf (Cond 3) (Plus 8)) c2
+  let c4 = Go 2 c3
+  let c5 = emit (Shifted Add (X 10) (X 28) (X 9) Lsl 3) c4
+  let c6 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 0)) c5
+  let c7 = IfZero (X 11) 1 c6
+  let c8 = emit (Memory Load Full (X 12) (X 11) Plain (Plus 0)) c7
+  let c9 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 0)) c8
+  let c10 = Go 3 c9
+  let c11 = Mark 1 c10
+  let c12 = emit (Memory Load Full (X 11) (X 28) Plain (Plus 0)) c11
+  let c13 = emit (Memory Load Full (X 12) (X 28) Plain (Plus 8)) c12
+  let c14 = emit (Shifted Sub (X 12) (X 12) (X 11) Lsl 0) c13
+  let c15 = emit (Shifted Add (X 13) XZR (X 9) Lsl 4) c14
+  let c16 = emit (Shifted Subs XZR (X 12) (X 13) Lsl 0) c15
+  let c17 = emit (BranchIf (Cond 2) (Plus 8)) c16
+  let c18 = Go 4 c17
+  let c19 = emit (Shifted Add (X 12) (X 11) (X 13) Lsl 0) c18
+  let c20 = emit (Memory Store Full (X 12) (X 28) Plain (Plus 0)) c19
+  let c21 = emit (Immediate Add (X 11) (X 11) 16 0) c20
+  let c22 = Mark 3 c21
+  let c23 = literal (X 12) 1 c22
+  let c24 = emit (Immediate Sub (X 10) (X 11) 16 0) c23
+  let c25 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 0)) c24
+  let c26 = emit (Shifted Add (X 12) XZR (X 9) Lsl 1) c25
+  let c27 = emit (Memory Store Full (X 12) (X 10) Plain (Plus 8)) c26
+  let c28 = emit (Shifted Add (X 0) XZR (X 11) Lsl 0) c27
+  let c29 = emit (Ret (X 30)) c28
+  let c30 = Mark 4 c29
+  let c31 = jump "_gh_chunk" c30
+  let c32 = Mark 2 c31
+  jump "_gh_large" c32
+
+-- More fresh memory, a mebibyte at a time, then the object that asked for it.
+chunk : Frame -> Machine
+chunk f =
+  let c0 = literal (X 0) 1048576 (enter f 1)
+  let c1 = invoke "_malloc" c0
+  let c2 = sure c1
+  let c3 = emit (Memory Store Full (X 0) (X 28) Plain (Plus 0)) c2
+  let c4 = literal (X 9) 1048576 c3
+  let c5 = emit (Shifted Add (X 9) (X 0) (X 9) Lsl 0) c4
+  let c6 = emit (Memory Store Full (X 9) (X 28) Plain (Plus 8)) c5
+  let c7 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c6
+  let c8 = release f c7
+  jump "_gh_new" c8
+
+-- One that malloc makes: every object of 2 KiB and more, and, with count 0, every object of a program that runs an Io.
+large : Nat -> Frame -> Machine
+large count f =
+  let c0 = emit (Immediate Add (X 0) (X 19) 31 0) (enter f 1)
+  let c1 = emit (Shifted Add (X 0) XZR (X 0) Lsr 4) c0
+  let c2 = emit (Shifted Add (X 0) XZR (X 0) Lsl 4) c1
+  let c3 = invoke "_malloc" c2
+  let c4 = sure c3
+  let c5 = literal (X 9) count c4
+  let c6 = emit (Memory Store Full (X 9) (X 0) Plain (Plus 0)) c5
+  let c7 = emit (Memory Store Full XZR (X 0) Plain (Plus 8)) c6
+  let c8 = emit (Immediate Add (X 0) (X 0) 16 0) c7
+  leave f c8
+
+-- The same, holding zeros.
+blank : Frame -> Machine
+blank f =
+  let c0 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) (enter f 1)
+  let c1 = invoke "_gh_new" c0
+  let c2 = emit (Immediate Add (X 9) (X 19) 7 0) c1
+  let c3 = emit (Shifted Add (X 9) XZR (X 9) Lsr 3) c2
+  let c4 = emit (Shifted Add (X 10) XZR (X 0) Lsl 0) c3
+  let c5 = Mark 1 c4
+  let c6 = IfZero (X 9) 2 c5
+  let c7 = emit (Memory Store Full XZR (X 10) Post (Plus 8)) c6
+  let c8 = emit (Immediate Sub (X 9) (X 9) 1 0) c7
+  let c9 = Go 1 c8
+  let c10 = Mark 2 c9
+  leave f c10
+
+-- One more holder. A count of 0 is a literal's or an Io program's and is never written.
+kept : Unit -> Machine
+kept u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
+  let c2 = IfZero (X 10) 1 c1
+  let c3 = emit (Immediate Add (X 10) (X 10) 1 0) c2
+  let c4 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 0)) c3
+  let c5 = Mark 1 c4
+  emit (Ret (X 30)) c5
+
+-- One holder less.
+dropped : Unit -> Machine
+dropped u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
+  let c2 = IfZero (X 10) 1 c1
+  let c3 = emit (Immediate Sub (X 10) (X 10) 1 0) c2
+  let c4 = IfZero (X 10) 2 c3
+  let c5 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 0)) c4
+  let c6 = Mark 1 c5
+  let c7 = emit (Ret (X 30)) c6
+  let c8 = Mark 2 c7
+  jump "_gh_free" c8
+
+-- The last holder is gone. X19 the dead objects still to look through, linked through their counts, so nothing is deep;
+-- X20 the one at hand, X21 its boxed fields or how many places are left, X22 where the next stands, X24 its flags.
+freed : Frame -> Machine
+freed f =
+  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 1)
+  let c1 = emit (Memory Store Full XZR (X 9) Plain (Plus 0)) c0
+  let c2 = Mark 1 c1
+  let c3 = emit (Shifted Add (X 20) XZR (X 19) Lsl 0) c2
+  let c4 = emit (Immediate Sub (X 9) (X 20) 16 0) c3
+  let c5 = emit (Memory Load Full (X 19) (X 9) Plain (Plus 0)) c4
+  let c6 = emit (Memory Load Full (X 24) (X 9) Plain (Plus 8)) c5
+  let c7 = emit (Shifted Add (X 10) XZR (X 24) Lsl 63) c6
+  let c8 = IfZero (X 10) 2 c7
+  let c9 = emit (Memory Load Full (X 21) (X 20) Plain (Plus 0)) c8
+  let c10 = emit (Immediate Add (X 22) (X 20) 16 0) c9
+  let c11 = Mark 3 c10
+  let c12 = IfZero (X 21) 6 c11
+  let c13 = emit (Immediate Sub (X 21) (X 21) 1 0) c12
+  let c14 = emit (Memory Load Full (X 0) (X 22) Post (Plus 8)) c13
+  let c15 = emit (Immediate Sub (X 9) (X 0) 16 0) c14
+  let c16 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c15
+  let c17 = IfZero (X 10) 3 c16
+  let c18 = emit (Immediate Sub (X 10) (X 10) 1 0) c17
+  let c19 = IfZero (X 10) 4 c18
+  let c20 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 0)) c19
+  let c21 = Go 3 c20
+  let c22 = Mark 4 c21
+  let c23 = emit (Memory Store Full (X 19) (X 9) Plain (Plus 0)) c22
+  let c24 = emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c23
+  let c25 = Go 3 c24
+  let c26 = Mark 2 c25
+  let c27 = emit (Shifted Add (X 21) XZR (X 24) Lsr 8) c26
+  let c28 = emit (Shifted Add (X 22) XZR (X 20) Lsl 0) c27
+  let c29 = Mark 5 c28
+  let c30 = IfZero (X 21) 6 c29
+  let c31 = emit (Shifted Add (X 10) XZR (X 21) Lsl 63) c30
+  let c32 = emit (Memory Load Full (X 0) (X 22) Post (Plus 8)) c31
+  let c33 = emit (Shifted Add (X 21) XZR (X 21) Lsr 1) c32
+  let c34 = IfZero (X 10) 5 c33
+  let c35 = emit (Immediate Sub (X 9) (X 0) 16 0) c34
+  let c36 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c35
+  let c37 = IfZero (X 10) 5 c36
+  let c38 = emit (Immediate Sub (X 10) (X 10) 1 0) c37
+  let c39 = IfZero (X 10) 7 c38
+  let c40 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 0)) c39
+  let c41 = Go 5 c40
+  let c42 = Mark 7 c41
+  let c43 = emit (Memory Store Full (X 19) (X 9) Plain (Plus 0)) c42
+  let c44 = emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c43
+  let c45 = Go 5 c44
+  let c46 = Mark 6 c45
+  let c47 = emit (Shifted Add (X 11) XZR (X 24) Lsl 0) c46
+  let c48 = emit (Shifted Add (X 13) XZR (X 11) Lsl 56) c47
+  let c49 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c48
+  let c50 = IfZero (X 13) 8 c49
+  let c51 = emit (Shifted Add (X 14) (X 28) (X 13) Lsl 3) c50
+  let c52 = emit (Memory Load Full (X 15) (X 14) Plain (Plus 0)) c51
+  let c53 = emit (Memory Store Full (X 15) (X 20) Plain (Plus 0)) c52
+  let c54 = emit (Memory Store Full (X 20) (X 14) Plain (Plus 0)) c53
+  let c55 = Go 9 c54
+  let c56 = Mark 8 c55
+  let c57 = emit (Immediate Sub (X 0) (X 20) 16 0) c56
+  let c58 = invoke "_free" c57
+  let c59 = Mark 9 c58
+  let c60 = IfZero (X 19) 10 c59
+  let c61 = Go 1 c60
+  let c62 = Mark 10 c61
+  leave f c62
+
+-- Which fields of a new object are boxed: bit i of X1 for word i.
+masked : Unit -> Machine
+masked u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 8)) c0
+  let c2 = emit (Shifted Add (X 10) XZR (X 10) Lsl 56) c1
+  let c3 = emit (Shifted Add (X 10) XZR (X 10) Lsr 56) c2
+  let c4 = emit (Shifted Add (X 10) (X 10) (X 1) Lsl 8) c3
+  let c5 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 8)) c4
+  emit (Ret (X 30)) c5
+
+-- A new buffer whose places are boxed.
+boxing : Unit -> Machine
+boxing u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 8)) c0
+  let c2 = emit (Immediate Add (X 10) (X 10) 1 0) c1
+  let c3 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 8)) c2
+  emit (Ret (X 30)) c3
+
+-- The places copied into a buffer have one more holder each.
+shared : Unit -> Machine
+shared u =
+  let c0 = emit (Memory Load Full (X 2) (X 0) Plain (Plus 0)) Empty
+  let c1 = emit (Immediate Add (X 3) (X 0) 16 0) c0
+  let c2 = Mark 1 c1
+  let c3 = IfZero (X 2) 2 c2
+  let c4 = emit (Immediate Sub (X 2) (X 2) 1 0) c3
+  let c5 = emit (Memory Load Full (X 4) (X 3) Post (Plus 8)) c4
+  let c6 = emit (Immediate Sub (X 9) (X 4) 16 0) c5
+  let c7 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c6
+  let c8 = IfZero (X 10) 1 c7
+  let c9 = emit (Immediate Add (X 10) (X 10) 1 0) c8
+  let c10 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 0)) c9
+  let c11 = Go 1 c10
+  let c12 = Mark 2 c11
+  emit (Ret (X 30)) c12
+
+-- What stands in place X1 of a buffer is given back.
+cleared : Unit -> Machine
+cleared u =
+  let c0 = emit (Shifted Add (X 9) (X 0) (X 1) Lsl 3) Empty
+  let c1 = emit (Memory Load Full (X 0) (X 9) Plain (Plus 16)) c0
+  jump "_gh_drop" c1
+
+-- A closure whose words have been read is used up: they move out of one nobody else holds, else each has one more
+-- holder. Answers with its boxed words, bit i for word i.
+opened : Unit -> Machine
+opened u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
+  let c2 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c1
+  let c3 = emit (Shifted Add (X 12) XZR (X 11) Lsr 8) c2
+  let c4 = emit (Immediate Sub (X 13) (X 10) 1 0) c3
+  let c5 = IfZero (X 13) 1 c4
+  let c6 = IfZero (X 10) 2 c5
+  let c7 = emit (Memory Store Full (X 13) (X 9) Plain (Plus 0)) c6
+  let c8 = Mark 2 c7
+  let c9 = emit (Shifted Add (X 2) XZR (X 12) Lsl 0) c8
+  let c10 = emit (Shifted Add (X 3) XZR (X 0) Lsl 0) c9
+  let c11 = Mark 7 c10
+  let c12 = IfZero (X 2) 8 c11
+  let c13 = emit (Shifted Add (X 4) XZR (X 2) Lsl 63) c12
+  let c14 = emit (Memory Load Full (X 5) (X 3) Post (Plus 8)) c13
+  let c15 = emit (Shifted Add (X 2) XZR (X 2) Lsr 1) c14
+  let c16 = IfZero (X 4) 7 c15
+  let c17 = emit (Immediate Sub (X 6) (X 5) 16 0) c16
+  let c18 = emit (Memory Load Full (X 7) (X 6) Plain (Plus 0)) c17
+  let c19 = IfZero (X 7) 7 c18
+  let c20 = emit (Immediate Add (X 7) (X 7) 1 0) c19
+  let c21 = emit (Memory Store Full (X 7) (X 6) Plain (Plus 0)) c20
+  let c22 = Go 7 c21
+  let c23 = Mark 8 c22
+  let c24 = emit (Shifted Add (X 0) XZR (X 12) Lsl 0) c23
+  let c25 = emit (Ret (X 30)) c24
+  let c26 = Mark 1 c25
+  let c27 = emit (Shifted Add (X 13) XZR (X 11) Lsl 56) c26
+  let c28 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c27
+  let c29 = emit (Shifted Add (X 14) (X 28) (X 13) Lsl 3) c28
+  let c30 = emit (Memory Load Full (X 15) (X 14) Plain (Plus 0)) c29
+  let c31 = emit (Memory Store Full (X 15) (X 0) Plain (Plus 0)) c30
+  let c32 = emit (Memory Store Full (X 0) (X 14) Plain (Plus 0)) c31
+  let c33 = emit (Shifted Add (X 0) XZR (X 12) Lsl 0) c32
+  emit (Ret (X 30)) c33
+
+-- The last use of a matched value: the boxed fields in X1 have been read and go on, the others are given back with it.
+taken : Unit -> Machine
+taken u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
+  let c2 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c1
+  let c3 = emit (Shifted Add (X 12) XZR (X 11) Lsr 8) c2
+  let c4 = emit (Immediate Sub (X 13) (X 10) 1 0) c3
+  let c5 = IfZero (X 13) 1 c4
+  let c6 = IfZero (X 10) 2 c5
+  let c7 = emit (Memory Store Full (X 13) (X 9) Plain (Plus 0)) c6
+  let c8 = Mark 2 c7
+  let c9 = emit (Shifted Add (X 2) XZR (X 1) Lsl 0) c8
+  let c10 = emit (Shifted Add (X 3) XZR (X 0) Lsl 0) c9
+  let c11 = Mark 7 c10
+  let c12 = IfZero (X 2) 8 c11
+  let c13 = emit (Shifted Add (X 4) XZR (X 2) Lsl 63) c12
+  let c14 = emit (Memory Load Full (X 5) (X 3) Post (Plus 8)) c13
+  let c15 = emit (Shifted Add (X 2) XZR (X 2) Lsr 1) c14
+  let c16 = IfZero (X 4) 7 c15
+  let c17 = emit (Immediate Sub (X 6) (X 5) 16 0) c16
+  let c18 = emit (Memory Load Full (X 7) (X 6) Plain (Plus 0)) c17
+  let c19 = IfZero (X 7) 7 c18
+  let c20 = emit (Immediate Add (X 7) (X 7) 1 0) c19
+  let c21 = emit (Memory Store Full (X 7) (X 6) Plain (Plus 0)) c20
+  let c22 = Go 7 c21
+  let c23 = Mark 8 c22
+  let c24 = emit (Ret (X 30)) c23
+  let c25 = Mark 1 c24
+  let c26 = emit (Shifted Sub (X 13) (X 12) (X 1) Lsl 0) c25
+  let c27 = IfZero (X 13) 3 c26
+  let c28 = jump "_gh_part" c27
+  let c29 = Mark 3 c28
+  let c30 = emit (Shifted Add (X 13) XZR (X 11) Lsl 56) c29
+  let c31 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c30
+  let c32 = emit (Shifted Add (X 14) (X 28) (X 13) Lsl 3) c31
+  let c33 = emit (Memory Load Full (X 15) (X 14) Plain (Plus 0)) c32
+  let c34 = emit (Memory Store Full (X 15) (X 0) Plain (Plus 0)) c33
+  let c35 = emit (Memory Store Full (X 0) (X 14) Plain (Plus 0)) c34
+  emit (Ret (X 30)) c35
+
+-- The same where some boxed fields are not used. X20 the used ones, X21 the boxed ones, X22 where the next stands.
+parted : Frame -> Machine
+parted f =
+  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 2)
+  let c1 = emit (Memory Load Full (X 21) (X 9) Plain (Plus 8)) c0
+  let c2 = emit (Shifted Add (X 21) XZR (X 21) Lsr 8) c1
+  let c3 = emit (Shifted Add (X 22) XZR (X 19) Lsl 0) c2
+  let c4 = Mark 1 c3
+  let c5 = IfZero (X 21) 2 c4
+  let c6 = emit (Shifted Add (X 9) XZR (X 21) Lsl 63) c5
+  let c7 = emit (Shifted Add (X 10) XZR (X 20) Lsl 63) c6
+  let c8 = emit (Memory Load Full (X 0) (X 22) Post (Plus 8)) c7
+  let c9 = emit (Shifted Add (X 21) XZR (X 21) Lsr 1) c8
+  let c10 = emit (Shifted Add (X 20) XZR (X 20) Lsr 1) c9
+  let c11 = IfZero (X 9) 1 c10
+  let c12 = IfZero (X 10) 3 c11
+  let c13 = Go 1 c12
+  let c14 = Mark 3 c13
+  let c15 = invoke "_gh_drop" c14
+  let c16 = Go 1 c15
+  let c17 = Mark 2 c16
+  let c18 = emit (Immediate Sub (X 9) (X 19) 16 0) c17
+  let c19 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c18
+  let c20 = emit (Shifted Add (X 13) XZR (X 11) Lsl 56) c19
+  let c21 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c20
+  let c22 = emit (Shifted Add (X 14) (X 28) (X 13) Lsl 3) c21
+  let c23 = emit (Memory Load Full (X 15) (X 14) Plain (Plus 0)) c22
+  let c24 = emit (Memory Store Full (X 15) (X 19) Plain (Plus 0)) c23
+  let c25 = emit (Memory Store Full (X 19) (X 14) Plain (Plus 0)) c24
+  leave f c25
+
+framed : Nat -> (Frame -> Machine) -> Machine
+framed n body = match frame n 0 with
+  | Err why -> Invalid why
+  | Ok f -> body f
+
+named : Text -> Machine -> Result Text (List Named) -> Result Text (List Named)
+named name c rest = match rest with
+  | Err why -> Err why
+  | Ok all -> match finish c with
+    | Err why -> Err (name ++ ": " ++ why)
+    | Ok e -> Ok (Cons (Named ("_gh_" ++ name) e) all)
+
+-- Before the program's other routines. Threads share what an Io makes, so in a program that runs one nothing is counted.
+memoryRoutines : Bool -> List Named -> Result Text (List Named)
+memoryRoutines io rest =
+  let count = if io then 0 else 1
+  let r0 = named "new" (if io then framed 1 (\f -> large 0 f) else made ()) (Ok rest)
+  let r1 = named "chunk" (framed 1 (\f -> chunk f)) r0
+  let r2 = named "large" (framed 1 (\f -> large count f)) r1
+  let r3 = named "zeroed" (framed 1 (\f -> blank f)) r2
+  let r4 = named "keep" (kept ()) r3
+  let r5 = named "drop" (dropped ()) r4
+  let r6 = named "free" (framed 6 (\f -> freed f)) r5
+  let r7 = named "mask" (masked ()) r6
+  let r8 = named "boxes" (boxing ()) r7
+  let r9 = named "share" (shared ()) r8
+  let r10 = named "clear" (cleared ()) r9
+  let r11 = named "open" (opened ()) r10
+  let r12 = named "take" (taken ()) r11
+  named "part" (framed 5 (\f -> parted f)) r12

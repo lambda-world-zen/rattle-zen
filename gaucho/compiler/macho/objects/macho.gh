@@ -1,0 +1,470 @@
+-- ARM64 Mach-O object files (MH_OBJECT), written in Gaucho from the format (mach-o/loader.h, nlist.h, reloc.h,
+-- arm64/reloc.h). The input is already encoded: each section's 32-bit words, the labels defined in it and the
+-- places the linker must patch. The answer is the object's bytes as lowercase hex, two digits a byte, since a
+-- Gaucho program prints Text; `xxd -r -p` turns it into the file.
+--
+-- Layout, the same as Apple's assembler gives for these objects: header, one LC_SEGMENT_64 with every section,
+-- LC_BUILD_VERSION (macOS 11), LC_SYMTAB, LC_DYSYMTAB; section contents at their alignment; relocations per
+-- section, highest address first; symbols local, then defined global, then undefined, each group by name; the
+-- string table padded to 8 bytes.
+export (Words(..), Reloc(..), Relocs(..), Sect(..), Sects(..), Label(..), Labels(..), Obj(..), Written(..), write, branch26, page21, pageoff12, textFlags)
+
+data Words = WEnd | Word Nat Words
+-- Offset in its section, relocation type, symbol.
+data Reloc = Reloc Nat Nat Text
+data Relocs = REnd | RMore Reloc Relocs
+-- Segment, section, log2 alignment, section flags, contents, relocations.
+data Sect = Sect Text Text Nat Nat Words Relocs
+data Sects = SEnd | SMore Sect Sects
+-- Name, section number from 1, offset in it, global.
+data Label = Label Text Nat Nat Bool
+data Labels = LEnd | LMore Label Labels
+data Obj = Obj Sects Labels
+-- The object as hex, or why it cannot be written.
+data Written = Done Text | Refused Text
+
+data Names = NEnd | NMore Text Names
+data Out = Out Text Nat
+data Place = Place Nat Nat Nat
+data Places = PEnd | PMore Place Places
+data Layout = Layout Places Nat Nat
+
+branch26 : Nat
+branch26 = 2
+
+page21 : Nat
+page21 = 3
+
+pageoff12 : Nat
+pageoff12 = 4
+
+-- S_REGULAR with S_ATTR_PURE_INSTRUCTIONS and S_ATTR_SOME_INSTRUCTIONS.
+textFlags : Nat
+textFlags = 2147484672
+
+-- Numbers, through U64 since Nat has no division.
+
+natOr : Result NumberError Nat -> Nat
+natOr r = match r with
+  | Ok n -> n
+  | Err e -> 0
+
+-- The frozen seed cannot lower maps in a program that calls type class methods.
+-- Use concrete U64 primitives so the ARM64 label map can share this writer.
+u64Of : Nat -> Result NumberError U64
+u64Of k = u64FromNat k
+
+-- Bits s to s+3 of x.
+nibble : Nat -> Nat -> Nat
+nibble x s = match u64Of x with
+  | Err _ -> 0
+  | Ok v -> match u64ShiftRight v s with
+    | Err _ -> 0
+    | Ok y -> match u64Of 15 with
+      | Err _ -> 0
+      | Ok m -> natOr (u64ToNat (u64BitAnd y m))
+
+divNat : Nat -> Nat -> Nat
+divNat n d = match u64Of n with
+  | Err _ -> 0
+  | Ok v -> match u64Of d with
+    | Err _ -> 0
+    | Ok e -> match u64Divide v e with
+      | Err _ -> 0
+      | Ok q -> natOr (u64ToNat q)
+
+alignUp : Nat -> Nat -> Nat
+alignUp n a = a * divNat (n + a - 1) a
+
+pow2 : Nat -> Nat
+pow2 k = if k == 0 then 1 else 2 * pow2 (k - 1)
+
+digit : Nat -> Text
+digit d = match d with
+  | 0 -> "0"
+  | 1 -> "1"
+  | 2 -> "2"
+  | 3 -> "3"
+  | 4 -> "4"
+  | 5 -> "5"
+  | 6 -> "6"
+  | 7 -> "7"
+  | 8 -> "8"
+  | 9 -> "9"
+  | 10 -> "a"
+  | 11 -> "b"
+  | 12 -> "c"
+  | 13 -> "d"
+  | 14 -> "e"
+  | _ -> "f"
+
+-- Byte i of x, little end first.
+byteHex : Nat -> Nat -> Text
+byteHex x i = digit (nibble x (8 * i + 4)) ++ digit (nibble x (8 * i))
+
+leFrom : Nat -> Nat -> Nat -> Text -> Text
+leFrom x i n acc = if i < n then leFrom x (i + 1) n (acc ++ byteHex x i) else acc
+
+-- x in n bytes, little end first.
+le : Nat -> Nat -> Text
+le x n = leFrom x 0 n ""
+
+zerosAcc : Nat -> Text -> Text
+zerosAcc n acc = if n == 0 then acc else zerosAcc (n - 1) (acc ++ "00")
+
+zeros : Nat -> Text
+zeros n = zerosAcc n ""
+
+byteAt : Bytes -> Nat -> Nat
+byteAt b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+textHexFrom : Bytes -> Nat -> Text -> Text
+textHexFrom b i acc = if i < bytesLength b then textHexFrom b (i + 1) (acc ++ byteHex (byteAt b i) 0) else acc
+
+-- A name's UTF-8 bytes.
+nameHex : Text -> Text
+nameHex t = textHexFrom (textBytes t) 0 ""
+
+-- A name in a 16-byte field, zero filled.
+field16 : Text -> Text
+field16 t = nameHex t ++ zeros (16 - textByteLength t)
+
+-- Building the file with its length in bytes.
+
+put : Out -> Text -> Out
+put o h = match o with
+  | Out t n -> Out (t ++ h) (n + divNat (textByteLength h) 2)
+
+padTo : Out -> Nat -> Out
+padTo o at = match o with
+  | Out t n -> if n < at then Out (t ++ zeros (at - n)) at else o
+
+-- Names: sorted, without repeats.
+
+-- Pieces, the last first, as one text: neighbours are joined, then the pairs, so that a long text is copied a few
+-- times and not once for each piece. Lists, since the frozen seed copies a whole array each time it is read.
+joined : Names -> Text
+joined pieces = halved pieces True
+
+halved : Names -> Bool -> Text
+halved pieces back = match pieces with
+  | NEnd -> ""
+  | NMore a NEnd -> a
+  | _ -> halved (pairs pieces back NEnd) (if back then False else True)
+
+-- What is put in front turns the order around.
+pairs : Names -> Bool -> Names -> Names
+pairs pieces back out = match pieces with
+  | NEnd -> out
+  | NMore a NEnd -> NMore a out
+  | NMore a (NMore b rest) -> pairs rest back (NMore (if back then b ++ a else a ++ b) out)
+
+-- From a set, whose order by bytes is textCompare's.
+listed : Array Text -> Names -> Names
+listed names out =
+  let n = arrayLength names
+  if n == 0 then out else if n == 1 then (match arrayAt names 0 with
+    | None -> out
+    | Some t -> NMore t out) else let h = divNat n 2 in listed (part names 0 h) (listed (part names h n) out)
+
+part : Array Text -> Nat -> Nat -> Array Text
+part names i j = match arraySlice names i j with
+  | None -> arrayEmpty
+  | Some some -> some
+
+sorted : Set Text -> Names
+sorted names = listed (setKeys names) NEnd
+
+append : Names -> Names -> Names
+append a b = match a with
+  | NEnd -> b
+  | NMore n rest -> NMore n (append rest b)
+
+count : Names -> Nat
+count ns = countFrom ns 0
+
+countFrom : Names -> Nat -> Nat
+countFrom ns k = match ns with
+  | NEnd -> k
+  | NMore n rest -> countFrom rest (k + 1)
+
+-- Each name's place in the symbol table.
+places : Names -> Nat -> Map Text Nat -> Map Text Nat
+places ns i out = match ns with
+  | NEnd -> out
+  | NMore n rest -> places rest (i + 1) (mapPut out n i)
+
+indexOf : Text -> Map Text Nat -> Nat
+indexOf t order = match mapGet order t with
+  | Some i -> i
+  | None -> mapLength order
+
+labelNames : Labels -> Bool -> Set Text -> Set Text
+labelNames ls global acc = match ls with
+  | LEnd -> acc
+  | LMore (Label n s o g) rest -> labelNames rest global (if g == global then setPut acc n else acc)
+
+allLabels : Labels -> Set Text -> Set Text
+allLabels ls acc = match ls with
+  | LEnd -> acc
+  | LMore (Label n s o g) rest -> allLabels rest (setPut acc n)
+
+relocNames : Relocs -> Set Text -> Set Text
+relocNames rs acc = match rs with
+  | REnd -> acc
+  | RMore (Reloc o t n) rest -> relocNames rest (setPut acc n)
+
+sectRelocNames : Sects -> Set Text -> Set Text
+sectRelocNames ss acc = match ss with
+  | SEnd -> acc
+  | SMore (Sect g n al fl ws rs) rest -> sectRelocNames rest (relocNames rs acc)
+
+without : Set Text -> Set Text -> Set Text
+without ns drop = setMinus ns drop
+
+-- The first label of each name.
+labelled : Labels -> Map Text Label -> Map Text Label
+labelled ls out = match ls with
+  | LEnd -> out
+  | LMore (Label n s o g) rest -> labelled rest (match mapGet out n with
+    | Some _ -> out
+    | None -> mapPut out n (Label n s o g))
+
+findLabel : Text -> Map Text Label -> Label
+findLabel t ls = match mapGet ls t with
+  | Some l -> l
+  | None -> Label t 0 0 False
+
+-- Sizes and checks.
+
+wordCount : Words -> Nat
+wordCount ws = wordsFrom ws 0
+
+wordsFrom : Words -> Nat -> Nat
+wordsFrom ws k = match ws with
+  | WEnd -> k
+  | Word w rest -> wordsFrom rest (k + 1)
+
+-- Each word by its place.
+numbered : Words -> Nat -> Map Nat Nat -> Map Nat Nat
+numbered ws i out = match ws with
+  | WEnd -> out
+  | Word w rest -> numbered rest (i + 1) (mapPut out i w)
+
+relocCount : Relocs -> Nat
+relocCount rs = relocsFrom rs 0
+
+relocsFrom : Relocs -> Nat -> Nat
+relocsFrom rs k = match rs with
+  | REnd -> k
+  | RMore r rest -> relocsFrom rest (k + 1)
+
+sectCount : Sects -> Nat
+sectCount ss = match ss with
+  | SEnd -> 0
+  | SMore s rest -> 1 + sectCount rest
+
+nthSect : Sects -> Nat -> Sect
+nthSect ss i = match ss with
+  | SEnd -> Sect "" "" 0 0 WEnd REnd
+  | SMore s rest -> if i == 1 then s else nthSect rest (i - 1)
+
+nthPlace : Places -> Nat -> Place
+nthPlace ps i = match ps with
+  | PEnd -> Place 0 0 0
+  | PMore p rest -> if i == 1 then p else nthPlace rest (i - 1)
+
+-- A word the relocation may patch: BRANCH26 on b or bl, PAGE21 on adrp, PAGEOFF12 on add immediate or a load or
+-- store with an unsigned offset.
+fits : Nat -> Nat -> Bool
+fits t w = if t == 2 then fitsBranch w else (if t == 3 then fitsPage w else (if t == 4 then fitsOff w else False))
+
+fitsBranch : Nat -> Bool
+fitsBranch w = if nibble w 24 == 4 then (if nibble w 28 == 9 then True else nibble w 28 == 1) else False
+
+fitsPage : Nat -> Bool
+fitsPage w = if nibble w 24 == 0 then (if nibble w 28 == 9 then True else (if nibble w 28 == 11 then True else (if nibble w 28 == 13 then True else nibble w 28 == 15))) else False
+
+fitsOff : Nat -> Bool
+fitsOff w = if nibble w 24 == 1 then True else nibble w 24 == 9
+
+wordAt : Map Nat Nat -> Nat -> Nat
+wordAt ws i = match mapGet ws i with
+  | Some w -> w
+  | None -> 0
+
+relocProblem : Map Nat Nat -> Relocs -> Text
+relocProblem ws rs = match rs with
+  | REnd -> ""
+  | RMore (Reloc o t n) rest -> if mapLength ws * 4 < o + 4 then "relocation at " ++ showNat o ++ " past the end of its section" else (if alignUp o 4 == o then relocFits ws rest o t else "relocation at " ++ showNat o ++ " off a 4-byte boundary")
+
+relocFits : Map Nat Nat -> Relocs -> Nat -> Nat -> Text
+relocFits ws rest o t = if fits t (wordAt ws (divNat o 4)) then relocProblem ws rest else "relocation type " ++ showNat t ++ " at " ++ showNat o ++ " does not fit the instruction there"
+
+problem : Sects -> Labels -> Nat -> Text
+problem ss ls i = match ss with
+  | SEnd -> labelProblem ls (i - 1)
+  | SMore (Sect g n al fl ws rs) rest -> sectProblem g n rest ls i (relocProblem (numbered ws 0 mapEmpty) rs)
+
+sectProblem : Text -> Text -> Sects -> Labels -> Nat -> Text -> Text
+sectProblem g n rest ls i p = if textByteLength p == 0 then nameProblem g n rest ls i else g ++ "," ++ n ++ ": " ++ p
+
+nameProblem : Text -> Text -> Sects -> Labels -> Nat -> Text
+nameProblem g n rest ls i = if textByteLength n < 17 then (if textByteLength g < 17 then problem rest ls (i + 1) else "segment name " ++ g ++ " longer than 16 bytes") else "section name " ++ n ++ " longer than 16 bytes"
+
+labelProblem : Labels -> Nat -> Text
+labelProblem ls nsect = match ls with
+  | LEnd -> ""
+  | LMore (Label n s o g) rest -> if s == 0 then "label " ++ n ++ " in no section" else if nsect < s then "label " ++ n ++ " in section " ++ showNat s ++ " of " ++ showNat nsect else labelProblem rest nsect
+
+-- Section addresses and file offsets, then relocation offsets.
+place : Sects -> Nat -> Nat -> Layout
+place ss addr off = match ss with
+  | SEnd -> Layout PEnd addr off
+  | SMore (Sect g n al fl ws rs) rest -> placeOne rest (alignUp addr (pow2 al)) (alignUp off (pow2 al)) (4 * wordCount ws)
+
+placeOne : Sects -> Nat -> Nat -> Nat -> Layout
+placeOne rest a o size = match place rest (a + size) (o + size) with
+  | Layout ps ea eo -> Layout (PMore (Place a o 0) ps) ea eo
+
+relocPlace : Sects -> Places -> Nat -> Layout
+relocPlace ss ps off = match ss with
+  | SEnd -> Layout PEnd 0 off
+  | SMore (Sect g n al fl ws rs) rest -> match ps with
+    | PEnd -> Layout PEnd 0 off
+    | PMore (Place a o r) prest -> relocPlaceOne rest prest a o (alignUp off 4) (relocCount rs)
+
+relocPlaceOne : Sects -> Places -> Nat -> Nat -> Nat -> Nat -> Layout
+relocPlaceOne rest prest a o at k = match relocPlace rest prest (at + 8 * k) with
+  | Layout qs z eo -> Layout (PMore (Place a o (if k == 0 then 0 else at)) qs) z eo
+
+firstOffset : Places -> Nat -> Nat
+firstOffset ps none = match ps with
+  | PEnd -> none
+  | PMore (Place a o r) rest -> o
+
+-- The pieces.
+
+sectHeaders : Sects -> Places -> Text -> Text
+sectHeaders ss ps acc = match ss with
+  | SEnd -> acc
+  | SMore (Sect g n al fl ws rs) rest -> match ps with
+    | PEnd -> acc
+    | PMore (Place a o r) prest -> sectHeaders rest prest (acc ++ field16 n ++ field16 g ++ le a 8 ++ le (4 * wordCount ws) 8 ++ le o 4 ++ le al 4 ++ le r 4 ++ le (relocCount rs) 4 ++ le fl 4 ++ zeros 12)
+
+wordsHex : Words -> Names -> Text
+wordsHex ws acc = match ws with
+  | WEnd -> joined acc
+  | Word w rest -> wordsHex rest (NMore (le w 4) acc)
+
+contents : Out -> Sects -> Places -> Out
+contents out ss ps = match ss with
+  | SEnd -> out
+  | SMore (Sect g n al fl ws rs) rest -> match ps with
+    | PEnd -> out
+    | PMore (Place a o r) prest -> contents (put (padTo out o) (wordsHex ws NEnd)) rest prest
+
+reversed : Relocs -> Relocs -> Relocs
+reversed rs acc = match rs with
+  | REnd -> acc
+  | RMore r rest -> reversed rest (RMore r acc)
+
+-- Highest address first, as the assembler writes them.
+relocEntries : Relocs -> Map Text Nat -> Names -> Text
+relocEntries rs order acc = match rs with
+  | REnd -> joined acc
+  | RMore (Reloc o t n) rest -> relocEntries rest order (NMore (le o 4 ++ le (relocInfo order n t) 4) acc)
+
+relocInfo : Map Text Nat -> Text -> Nat -> Nat
+relocInfo order n t = indexOf n order + (if t == 4 then 0 else 1) * 16777216 + 2 * 33554432 + 134217728 + t * 268435456
+
+relocations : Out -> Sects -> Places -> Map Text Nat -> Out
+relocations out ss ps order = match ss with
+  | SEnd -> out
+  | SMore (Sect g n al fl ws rs) rest -> match ps with
+    | PEnd -> out
+    | PMore (Place a o r) prest -> relocations (if r == 0 then out else put (padTo out r) (relocEntries (reversed rs REnd) order NEnd)) rest prest order
+
+symbols : Names -> Map Text Label -> Places -> Nat -> Names -> Text
+symbols order ls ps strx acc = match order with
+  | NEnd -> joined acc
+  | NMore n rest -> symbolOne rest ls ps strx acc n
+
+symbolOne : Names -> Map Text Label -> Places -> Nat -> Names -> Text -> Text
+symbolOne rest ls ps strx acc n = match findLabel n ls with
+  | Label m s o g -> symbols rest ls ps (strx + textByteLength n + 1) (NMore (le strx 4 ++ (if s == 0 then "01" ++ "00" ++ "0000" ++ le 0 8 else defined g s (nthPlace ps s) o)) acc)
+
+defined : Bool -> Nat -> Place -> Nat -> Text
+defined g s pl o = match pl with
+  | Place a fo r -> (if g then "0f" else "0e") ++ le s 1 ++ "0000" ++ le (a + o) 8
+
+strings : Names -> Names -> Nat -> Out
+strings order acc n = match order with
+  | NEnd -> Out (joined acc) n
+  | NMore m rest -> strings rest (NMore (nameHex m ++ "00") acc) (n + textByteLength m + 1)
+
+-- The object, or the first reason it cannot be one.
+write : Obj -> Written
+write obj = match obj with
+  | Obj ss ls -> writeWhy ss ls (problem ss ls 1)
+
+writeWhy : Sects -> Labels -> Text -> Written
+writeWhy ss ls why = if textByteLength why == 0 then Done (build ss ls) else Refused why
+
+build : Sects -> Labels -> Text
+build ss ls =
+  let nsect = sectCount ss
+  let locals = sorted (labelNames ls False setEmpty)
+  let globals = sorted (labelNames ls True setEmpty)
+  let undef = sorted (without (sectRelocNames ss setEmpty) (allLabels ls setEmpty))
+  let order = append locals (append globals undef)
+  let nsyms = count order
+  let segSize = 72 + 80 * nsect
+  let sizeofcmds = segSize + 24 + 24 + 80
+  let lay = place ss 0 (32 + sizeofcmds)
+  let ps = lPlaces lay
+  let vmsize = lAddr lay
+  let endOff = lOff lay
+  let segOff = firstOffset ps endOff
+  let qs = lPlaces (relocPlace ss ps endOff)
+  let relEnd = lOff (relocPlace ss ps endOff)
+  let symoff = alignUp relEnd 8
+  let strs = strings order (NMore "00" NEnd) 1
+  let strHex = outText strs
+  let strLen = outLen strs
+  let strSize = alignUp strLen 8
+  let stroff = symoff + 16 * nsyms
+  let nlocal = count locals
+  let nglobal = count globals
+  let header = le 4277009103 4 ++ le 16777228 4 ++ le 0 4 ++ le 1 4 ++ le 4 4 ++ le sizeofcmds 4 ++ le 8192 4 ++ le 0 4
+  let segment = le 25 4 ++ le segSize 4 ++ zeros 16 ++ le 0 8 ++ le vmsize 8 ++ le segOff 8 ++ le (endOff - segOff) 8 ++ le 7 4 ++ le 7 4 ++ le nsect 4 ++ le 0 4
+  let version = le 50 4 ++ le 24 4 ++ le 1 4 ++ le 720896 4 ++ le 0 4 ++ le 0 4
+  let symtab = le 2 4 ++ le 24 4 ++ le symoff 4 ++ le nsyms 4 ++ le stroff 4 ++ le strSize 4
+  let dysymtab = le 11 4 ++ le 80 4 ++ le 0 4 ++ le nlocal 4 ++ le nlocal 4 ++ le nglobal 4 ++ le (nlocal + nglobal) 4 ++ le (count undef) 4 ++ zeros 48
+  let head = put (Out "" 0) (header ++ segment ++ sectHeaders ss qs "" ++ version ++ symtab ++ dysymtab)
+  let body = relocations (contents head ss qs) ss qs (places order 0 mapEmpty)
+  outText (put (padTo body symoff) (symbols order (labelled ls mapEmpty) qs 1 NEnd)) ++ strHex ++ zeros (strSize - strLen)
+
+lPlaces : Layout -> Places
+lPlaces l = match l with
+  | Layout ps a o -> ps
+
+lAddr : Layout -> Nat
+lAddr l = match l with
+  | Layout ps a o -> a
+
+lOff : Layout -> Nat
+lOff l = match l with
+  | Layout ps a o -> o
+
+outText : Out -> Text
+outText x = match x with
+  | Out t n -> t
+
+outLen : Out -> Nat
+outLen x = match x with
+  | Out t n -> n

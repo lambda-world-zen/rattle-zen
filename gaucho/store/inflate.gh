@@ -1,0 +1,279 @@
+-- Compressed data as Git keeps it: zlib streams (RFC 1950) of deflate blocks (RFC 1951), after zlib's puff.c.
+-- A place in the data is a byte and a bit within it, counted from the lowest.
+export (Got(..), unzlib, bit, early)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, ranged, whole, byteOf, noBytes)
+import syntax.chars (code)
+
+-- A number read, and the byte and the bit after it.
+data Got = Got Nat Nat Nat
+
+-- A Huffman code: how many codes have each length, and the symbols in the order of their codes. Two bytes each.
+data Code = Code Bytes Bytes
+
+data Codes = Codes Code Code
+
+data Part = Part Buffer Nat Nat
+
+early : Text
+early = "compressed data ends early"
+
+-- 0 or 1, and 2 past the end.
+bit : Bytes -> Nat -> Nat -> Nat
+bit b at k = match bytesAt b at with
+  | None -> 2
+  | Some u -> match u8ShiftRight u k with
+    | Err e -> 2
+    | Ok w -> match u8FromNat 1 with
+      | Err e -> 2
+      | Ok one -> match u8ToNat (u8BitAnd w one) with
+        | Err e -> 2
+        | Ok n -> n
+
+byteAfter : Nat -> Nat -> Nat
+byteAfter at k = if k == 7 then at + 1 else at
+
+bitAfter : Nat -> Nat
+bitAfter k = if k == 7 then 0 else k + 1
+
+number : Bytes -> Nat -> Nat -> Nat -> Result Text Got
+number b at k count = numberFrom b at k count 1 0
+
+numberFrom : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Result Text Got
+numberFrom b at k count weight sum = (
+  if count == 0 then Ok (Got sum at k)
+  else let v = bit b at k in (
+    if v == 2 then Err early
+    else numberFrom b (byteAfter at k) (bitAfter k) (count - 1) (weight * 2) (sum + v * weight)))
+
+two : Bytes -> Nat -> Nat
+two b i = code b (i * 2) + 256 * code b (i * 2 + 1)
+
+pair : Nat -> Bytes
+pair n = if n < 256 then bytesConcat (byteOf n) (byteOf 0) else bytesConcat (byteOf (n - 256)) (byteOf 1)
+
+symbolAt : Bytes -> Nat -> Nat -> Code -> Result Text Got
+symbolAt b at k codeOf = match codeOf with
+  | Code counts symbols -> symbolFrom b at k counts symbols 1 0 0 0
+
+symbolFrom : Bytes -> Nat -> Nat -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Result Text Got
+symbolFrom b at k counts symbols length sofar first index = (
+  if 15 < length then Err "invalid Huffman code"
+  else let v = bit b at k in (
+    if v == 2 then Err early
+    else (
+      let now = sofar + v in
+      let count = two counts length in
+      if now < first + count then Ok (Got (two symbols (index + now - first)) (byteAfter at k) (bitAfter k))
+      else symbolFrom b (byteAfter at k) (bitAfter k) counts symbols (length + 1) (now * 2) ((first + count) * 2) (index + count))))
+
+-- The code given by the length of each symbol's code, a byte each, 0 for a symbol that has none.
+codeFrom : Bytes -> Nat -> Nat -> Result Text Code
+codeFrom lengths from to = coded lengths from to 1 from 0 1 (pair 0) noBytes
+
+coded : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes -> Result Text Code
+coded lengths from to length i count left counts symbols = (
+  if 15 < length then Ok (Code counts symbols)
+  else if i < to then (
+    if code lengths i == length then coded lengths from to length (i + 1) (count + 1) left counts (bytesConcat symbols (pair (i - from)))
+    else coded lengths from to length (i + 1) count left counts symbols)
+  else if left * 2 < count then Err "over-subscribed Huffman code"
+  else coded lengths from to (length + 1) from 0 (left * 2 - count) (bytesConcat counts (pair count)) symbols)
+
+-- The i-th number of a table whose numbers have `width` digits each.
+figure : Text -> Nat -> Nat -> Nat
+figure table width i = digits (textBytes table) (i * width) (i * width + width) 0
+
+digits : Bytes -> Nat -> Nat -> Nat -> Nat
+digits b i end n = if i < end then digits b (i + 1) end (n * 10 + (code b i - 48)) else n
+
+lengthBase : Nat -> Nat
+lengthBase i = figure "003004005006007008009010011013015017019023027031035043051059067083099115131163195227258" 3 i
+
+lengthMore : Nat -> Nat
+lengthMore i = figure "00000000111122223333444455550" 1 i
+
+distanceBase : Nat -> Nat
+distanceBase i = figure "000010000200003000040000500007000090001300017000250003300049000650009700129001930025700385005130076901025015370204903073040970614508193122891638524577" 5 i
+
+distanceMore : Nat -> Nat
+distanceMore i = figure "000000000101020203030404050506060707080809091010111112121313" 2 i
+
+unpacked : Bytes -> Nat -> Nat -> Codes -> Buffer -> Result Text Part
+unpacked b at k codes out = match codes with
+  | Codes literals distances -> match symbolAt b at k literals with
+    | Err e -> Err e
+    | Ok (Got s next j) -> (
+      if s < 256 then unpacked b next j codes (grown out (byteOf s))
+      else if s == 256 then Ok (Part out next j)
+      else if 285 < s then Err "invalid length code"
+      else match copied b next j (s - 257) distances out with
+        | Err e -> Err e
+        | Ok (Part more after i) -> unpacked b after i codes more)
+
+copied : Bytes -> Nat -> Nat -> Nat -> Code -> Buffer -> Result Text Part
+copied b at k s distances out = match number b at k (lengthMore s) with
+  | Err e -> Err e
+  | Ok (Got extra next j) -> match symbolAt b next j distances with
+    | Err e -> Err e
+    | Ok (Got d after i) -> (
+      if 29 < d then Err "invalid distance code"
+      else match number b after i (distanceMore d) with
+        | Err e -> Err e
+        | Ok (Got far last h) -> (
+          let back = distanceBase d + far in
+          let total = held out in
+          if total < back then Err "distance too far back"
+          else Ok (Part (grown out (again out (total - back) (lengthBase s + extra) back total)) last h)))
+
+-- `length` bytes from `start`, which run on into themselves when fewer than that are there.
+again : Buffer -> Nat -> Nat -> Nat -> Nat -> Bytes
+again out start length back total = (
+  if back < length then firstOf (doubled (ranged out start total) length) length
+  else ranged out start (start + length))
+
+doubled : Bytes -> Nat -> Bytes
+doubled b length = if bytesLength b < length then doubled (bytesConcat b b) length else b
+
+firstOf : Bytes -> Nat -> Bytes
+firstOf b n = match bytesSlice b 0 n with
+  | Some s -> s
+  | None -> b
+
+repeated : Nat -> Nat -> Bytes
+repeated n count = if count == 0 then noBytes else firstOf (doubled (byteOf n) count) count
+
+fixedCodes : Unit -> Result Text Codes
+fixedCodes u = bothCodes (bytesConcat (bytesConcat (repeated 8 144) (repeated 9 112)) (bytesConcat (bytesConcat (repeated 7 24) (repeated 8 8)) (repeated 5 30))) 288
+
+-- The lengths of the literal codes, then those of the distances.
+bothCodes : Bytes -> Nat -> Result Text Codes
+bothCodes lengths literals = match codeFrom lengths 0 literals with
+  | Err e -> Err e
+  | Ok one -> match codeFrom lengths literals (bytesLength lengths) with
+    | Err e -> Err e
+    | Ok other -> Ok (Codes one other)
+
+data Header = Header Codes Nat Nat
+
+ownCodes : Bytes -> Nat -> Nat -> Result Text Header
+ownCodes b at k = match number b at k 5 with
+  | Err e -> Err e
+  | Ok (Got l at1 k1) -> match number b at1 k1 5 with
+    | Err e -> Err e
+    | Ok (Got d at2 k2) -> match number b at2 k2 4 with
+      | Err e -> Err e
+      | Ok (Got c at3 k3) -> (
+        if 29 < l then Err "bad dynamic block counts"
+        else if 29 < d then Err "bad dynamic block counts"
+        else match small b at3 k3 (c + 4) noBytes with
+          | Err e -> Err e
+          | Ok (Small given at4 k4) -> match codeFrom (inOrder given 0 noBytes) 0 19 with
+            | Err e -> Err e
+            | Ok lengthCode -> match lengthsFrom b at4 k4 lengthCode (l + d + 258) noBytes with
+              | Err e -> Err e
+              | Ok (Small lengths at5 k5) -> (
+                if code lengths 256 == 0 then Err "no end-of-block code"
+                else match bothCodes lengths (l + 257) with
+                  | Err e -> Err e
+                  | Ok codes -> Ok (Header codes at5 k5)))
+
+data Small = Small Bytes Nat Nat
+
+small : Bytes -> Nat -> Nat -> Nat -> Bytes -> Result Text Small
+small b at k count out = (
+  if count == 0 then Ok (Small out at k)
+  else match number b at k 3 with
+    | Err e -> Err e
+    | Ok (Got n next j) -> small b next j (count - 1) (bytesConcat out (byteOf n)))
+
+-- Those lengths come for the symbols 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15: here from A on.
+inOrder : Bytes -> Nat -> Bytes -> Bytes
+inOrder given s out = if s < 19 then inOrder given (s + 1) (bytesConcat out (byteOf (code given (placeOf (textBytes "QRSAIHJGKFLEMDNCOBP") (s + 65) 0)))) else out
+
+placeOf : Bytes -> Nat -> Nat -> Nat
+placeOf b c i = if code b i == c then i else placeOf b c (i + 1)
+
+lengthsFrom : Bytes -> Nat -> Nat -> Code -> Nat -> Bytes -> Result Text Small
+lengthsFrom b at k lengthCode total out = (
+  if bytesLength out < total then (match symbolAt b at k lengthCode with
+    | Err e -> Err e
+    | Ok (Got s next j) -> (
+      if s < 16 then lengthsFrom b next j lengthCode total (bytesConcat out (byteOf s))
+      else if s == 16 then (
+        if bytesLength out == 0 then Err "repeat with no previous length"
+        else run b next j lengthCode total out (code out (bytesLength out - 1)) 3 2)
+      else if s == 17 then run b next j lengthCode total out 0 3 3
+      else run b next j lengthCode total out 0 11 7))
+  else Ok (Small out at k))
+
+run : Bytes -> Nat -> Nat -> Code -> Nat -> Bytes -> Nat -> Nat -> Nat -> Result Text Small
+run b at k lengthCode total out value least more = match number b at k more with
+  | Err e -> Err e
+  | Ok (Got n next j) -> (
+    if total < bytesLength out + least + n then Err "too many lengths"
+    else lengthsFrom b next j lengthCode total (bytesConcat out (repeated value (least + n))))
+
+blocks : Bytes -> Nat -> Nat -> Buffer -> Result Text Part
+blocks b at k out = match number b at k 1 with
+  | Err e -> Err e
+  | Ok (Got last at1 k1) -> match number b at1 k1 2 with
+    | Err e -> Err e
+    | Ok (Got form at2 k2) -> match block b at2 k2 form out with
+      | Err e -> Err e
+      | Ok (Part more next j) -> if last == 1 then Ok (Part more next j) else blocks b next j more
+
+block : Bytes -> Nat -> Nat -> Nat -> Buffer -> Result Text Part
+block b at k form out = match form with
+  | 0 -> stored b (ended at k) out
+  | 1 -> (match fixedCodes () with
+    | Err e -> Err e
+    | Ok codes -> unpacked b at k codes out)
+  | 2 -> (match ownCodes b at k with
+    | Err e -> Err e
+    | Ok (Header codes next j) -> unpacked b next j codes out)
+  | _ -> Err "invalid block type"
+
+-- The first byte not begun.
+ended : Nat -> Nat -> Nat
+ended at k = if k == 0 then at else at + 1
+
+stored : Bytes -> Nat -> Buffer -> Result Text Part
+stored b at out = (
+  if bytesLength b < at + 4 then Err early
+  else let size = code b at + 256 * code b (at + 1) in (
+    if size + code b (at + 2) + 256 * code b (at + 3) == 65535 then (match bytesSlice b (at + 4) (at + 4 + size) with
+      | None -> Err early
+      | Some s -> Ok (Part (grown out s) (at + 4 + size) 0))
+    else Err "stored block length check failed"))
+
+-- A zlib stream that starts at `at`: its header, the blocks, and the Adler-32 of what they hold.
+unzlib : Bytes -> Nat -> Result Text Bytes
+unzlib b at = (
+  if isStream b at then (match blocks b (at + 2) 0 emptyBuffer with
+    | Err e -> Err e
+    | Ok (Part out next j) -> (
+      let sum = ended next j in
+      let bytes = whole out in
+      if bytesLength b < sum + 4 then Err "zlib checksum missing"
+      else if adler bytes 0 1 0 (code b (sum + 2) * 256 + code b (sum + 3)) (code b sum * 256 + code b (sum + 1)) then Ok bytes
+      else Err "zlib checksum differs"))
+  else Err "not a zlib stream")
+
+isStream : Bytes -> Nat -> Bool
+isStream b at = (
+  if bytesLength b < at + 6 then False
+  else if left (code b at) 16 == 8 then (if left (code b at * 256 + code b (at + 1)) 31 == 0 then bit b (at + 1) 5 == 0 else False)
+  else False)
+
+left : Nat -> Nat -> Nat
+left n by = if n < by then n else left (n - by) by
+
+adler : Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool
+adler b i low high wantLow wantHigh = (
+  if i < bytesLength b then (
+    let next = turned (low + code b i) in
+    adler b (i + 1) next (turned (high + next)) wantLow wantHigh)
+  else if low == wantLow then high == wantHigh else False)
+
+turned : Nat -> Nat
+turned n = if n < 65521 then n else n - 65521

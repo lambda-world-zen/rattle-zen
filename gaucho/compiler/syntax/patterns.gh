@@ -1,0 +1,82 @@
+-- Patterns, and the numbers patterns and expressions share.
+export (pattern, apattern, apatterns, natural)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.chars (code)
+import syntax.lexer (unescaped)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
+import syntax.cursor (Parsed(..), Word(..), after, refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper)
+
+-- Alternatives. A | with nothing after it on its line is not one of them.
+pattern : Tokens -> Result Refusal (Parsed Pat)
+pattern ts = after (built ts) (\(Parsed p rest) -> if another rest then alternatives p rest (Cons p Nil) else Ok (Parsed p rest))
+
+another : Tokens -> Bool
+another ts = if sees "|" ts then (if atNewline (beyond ts) then False else True) else False
+
+alternatives : Pat -> Tokens -> List Pat -> Result Refusal (Parsed Pat)
+alternatives first ts done = (
+  if another ts then (match built (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed p rest) -> alternatives first rest (Cons p done))
+  else match first with
+    | Pat at form -> Ok (Parsed (Pat at (POr (reversed done))) ts))
+
+-- A constructor with its fields, or a pattern that needs no parentheses.
+built : Tokens -> Result Refusal (Parsed Pat)
+built ts = match ts with
+  | Next (Placed at (Name s)) rest -> if isUpper s then after (apatterns rest Nil) (\(Parsed ps end) -> constructed at s ps end) else apattern ts
+  | _ -> apattern ts
+
+constructed : At -> Text -> List Pat -> Tokens -> Result Refusal (Parsed Pat)
+constructed at s ps rest = match ps with
+  | Cons p more -> if isBool s then refused at (s ++ " has no fields") else Ok (Parsed (Pat at (PCon s ps)) rest)
+  | Nil -> Ok (Parsed (Pat at (PCon s ps)) rest)
+
+isBool : Text -> Bool
+isBool s = if s == "True" then True else s == "False"
+
+-- As many as there are, after those already read, which come last first.
+apatterns : Tokens -> List Pat -> Result Refusal (Parsed (List Pat))
+apatterns ts done = (
+  if atAtom ts then (match apattern ts with
+    | Err r -> Err r
+    | Ok (Parsed p rest) -> apatterns rest (Cons p done))
+  else Ok (Parsed (reversed done) ts))
+
+apattern : Tokens -> Result Refusal (Parsed Pat)
+apattern ts = match ts with
+  | Next (Placed at (Number s)) rest -> after (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Pat at (PNat n)) end))
+  | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Pat at (PText (unescaped s))) rest)
+  | Next (Placed at (Name s)) rest -> named (Word at s) rest
+  | Next (Placed at (Symbol "(")) rest -> grouped at rest
+  | _ -> expected "name" ts
+
+grouped : At -> Tokens -> Result Refusal (Parsed Pat)
+grouped at ts = (
+  if sees ")" ts then Ok (Parsed (Pat at (PCon "()" Nil)) (beyond ts))
+  else after (pattern ts) (\(Parsed p rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed p end))))
+
+named : Word -> Tokens -> Result Refusal (Parsed Pat)
+named (Word at s) ts = (
+  if isUpper s then Ok (Parsed (Pat at (PCon s Nil)) ts)
+  else if s == "_" then Ok (Parsed (Pat at PWild) ts)
+  else if sees "@" ts then after (apattern (beyond ts)) (\(Parsed p rest) -> Ok (Parsed (Pat at (PAs s p)) rest))
+  else Ok (Parsed (Pat at (PVar s)) ts))
+
+-- The number these digits write.
+natural : At -> Text -> Tokens -> Result Refusal (Parsed Nat)
+natural at digits rest =
+  let b = textBytes digits
+  (match counted b (bytesLength b) 0 0 with
+    | None -> refused at "a Nat is below 2^64"
+    | Some n -> Ok (Parsed n rest))
+
+counted : Bytes -> Nat -> Nat -> Nat -> Option Nat
+counted b end i n = (
+  if i == end then Some n
+  else if fits n (code b i - 48) then counted b end (i + 1) (n * 10 + (code b i - 48))
+  else None)
+
+-- Whether n * 10 + digit is below 2^64.
+fits : Nat -> Nat -> Bool
+fits n digit = if n < 1844674407370955161 then True else if n == 1844674407370955161 then digit < 6 else False

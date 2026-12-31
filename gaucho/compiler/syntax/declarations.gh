@@ -1,0 +1,170 @@
+-- A whole file: signatures, data types, classes, instances and definitions, one after another.
+export (parseFile, declarations)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.lexer (lexFile)
+import syntax.tree (List(..), reversed, Pat(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.cursor (Parsed(..), Word(..), after, refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, lower, upper, newlines)
+import syntax.types (atype, atypes, atType, scheme, kind)
+import syntax.patterns (pattern, apatterns)
+import syntax.expressions (expr, letNode)
+
+-- What a file declares, in order, or its first mistake.
+parseFile : Nat -> Text -> Result Refusal (List Decl)
+parseFile file source = match lexFile file source with
+  | Err r -> Err r
+  | Ok ts -> declarations ts
+
+declarations : Tokens -> Result Refusal (List Decl)
+declarations ts = declared (newlines ts) Nil
+
+declared : Tokens -> List Decl -> Result Refusal (List Decl)
+declared ts done = (
+  if atEnd ts then Ok (reversed done)
+  else match declaration ts with
+    | Err r -> Err r
+    | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
+
+declaration : Tokens -> Result Refusal (Parsed Decl)
+declaration ts = (
+  if sees "data" ts then dataType (here ts) (beyond ts)
+  else if sees "class" ts then classType (here ts) (beyond ts)
+  else if sees "instance" ts then instanceOf (here ts) (beyond ts)
+  else if (if atName ts then sees ":" (beyond ts) else False) then after (signature ts) (\(Parsed (Method s t at) rest) -> Ok (Parsed (DSig s t at) rest))
+  else after (definition ts) (\(Parsed d rest) -> Ok (Parsed (DDef d) rest)))
+
+-- name : type, on a line of its own.
+signature : Tokens -> Result Refusal (Parsed Method)
+signature ts = after (lower ts) (\(Parsed (Word at s) a) ->
+  after (take ":" a) (\(Parsed _ b) ->
+  after (scheme b) (\(Parsed t c) ->
+  after (newline c) (\(Parsed _ rest) -> Ok (Parsed (Method s t at) rest)))))
+
+dataType : At -> Tokens -> Result Refusal (Parsed Decl)
+dataType at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
+  after (variables a Nil) (\(Parsed params b) ->
+  after (take "=" b) (\(Parsed _ c) ->
+  after (constructors c Nil) (\(Parsed all d) ->
+  after (newline d) (\(Parsed _ rest) -> Ok (Parsed (DData s params all at) rest))))))
+
+variables : Tokens -> List Text -> Result Refusal (Parsed (List Text))
+variables ts done = (
+  if atName ts then (match lower ts with
+    | Err r -> Err r
+    | Ok (Parsed (Word at s) rest) -> variables rest (Cons s done))
+  else Ok (Parsed (reversed done) ts))
+
+constructors : Tokens -> List Ctor -> Result Refusal (Parsed (List Ctor))
+constructors ts done = match constructor ts with
+  | Err r -> Err r
+  | Ok (Parsed c rest) -> if sees "|" rest then constructors (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
+
+constructor : Tokens -> Result Refusal (Parsed Ctor)
+constructor ts = after (upper ts) (\(Parsed (Word at s) a) -> after (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
+
+classType : At -> Tokens -> Result Refusal (Parsed Decl)
+classType at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
+  after (parameters a Nil) (\(Parsed params b) -> match params with
+    | Nil -> refused at ("class " ++ s ++ " needs a parameter such as (f : Type -> Type)")
+    | Cons p more -> after (parents b) (\(Parsed supers c) ->
+      after (newline c) (\(Parsed _ d) ->
+      after (indent d) (\(Parsed _ e) ->
+      after (methods e Nil) (\(Parsed all rest) -> Ok (Parsed (DClass s params supers all at) rest)))))))
+
+parameters : Tokens -> List Param -> Result Refusal (Parsed (List Param))
+parameters ts done = (
+  if sees "(" ts then (match parameter (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed p rest) -> parameters rest (Cons p done))
+  else Ok (Parsed (reversed done) ts))
+
+parameter : Tokens -> Result Refusal (Parsed Param)
+parameter ts = after (lower ts) (\(Parsed (Word _ s) a) ->
+  after (take ":" a) (\(Parsed _ b) ->
+  after (kind b) (\(Parsed k c) ->
+  after (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (Param s k) rest)))))
+
+parents : Tokens -> Result Refusal (Parsed (List Text))
+parents ts = if sees "extends" ts then parent (beyond ts) Nil else Ok (Parsed Nil ts)
+
+parent : Tokens -> List Text -> Result Refusal (Parsed (List Text))
+parent ts done = match upper ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at s) rest) -> if sees "," rest then parent (beyond rest) (Cons s done) else Ok (Parsed (reversed (Cons s done)) rest)
+
+methods : Tokens -> List Method -> Result Refusal (Parsed (List Method))
+methods ts done = (
+  if atDedent ts then Ok (Parsed (reversed done) (beyond ts))
+  else match signature ts with
+    | Err r -> Err r
+    | Ok (Parsed m rest) -> methods rest (Cons m done))
+
+instanceOf : At -> Tokens -> Result Refusal (Parsed Decl)
+instanceOf at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
+  after (atype a) (\(Parsed t b) ->
+  after (atypes b (Cons t Nil)) (\(Parsed args c) ->
+  after (newline c) (\(Parsed _ d) ->
+  after (members d) (\(Parsed all rest) -> Ok (Parsed (DInstance s args all at) rest))))))
+
+members : Tokens -> Result Refusal (Parsed (List Def))
+members ts = match indent ts with
+  | Err r -> Ok (Parsed Nil ts)
+  | Ok (Parsed at rest) -> member rest Nil
+
+member : Tokens -> List Def -> Result Refusal (Parsed (List Def))
+member ts done = (
+  if atDedent ts then Ok (Parsed (reversed done) (beyond ts))
+  else match definition ts with
+    | Err r -> Err r
+    | Ok (Parsed d rest) -> member rest (Cons d done))
+
+definition : Tokens -> Result Refusal (Parsed Def)
+definition ts = after (lower ts) (\(Parsed (Word at s) a) ->
+  after (apatterns a Nil) (\(Parsed ps b) ->
+  after (take "=" b) (\(Parsed _ c) ->
+  after (if atNewline c then block (beyond c) else line c) (\(Parsed body rest) -> Ok (Parsed (Def s ps body at) rest)))))
+
+line : Tokens -> Result Refusal (Parsed Expr)
+line ts = after (expr ts) (\(Parsed e a) -> after (newline a) (\(Parsed _ rest) -> Ok (Parsed e rest)))
+
+-- A block: lets and expressions, a line each, the last an expression.
+data Step = Let Pat Expr At | Run Expr At
+
+block : Tokens -> Result Refusal (Parsed Expr)
+block ts = after (indent ts) (\(Parsed _ a) -> after (steps a Nil) (\(Parsed all rest) -> nested all rest))
+
+-- The steps, last first.
+steps : Tokens -> List Step -> Result Refusal (Parsed (List Step))
+steps ts done = (
+  if atDedent ts then Ok (Parsed done (beyond ts))
+  else match step ts with
+    | Err r -> Err r
+    | Ok (Parsed s rest) -> steps rest (Cons s done))
+
+step : Tokens -> Result Refusal (Parsed Step)
+step ts = (
+  if (if sees "let" ts then (if hasIn ts 0 0 then False else True) else False) then after (pattern (beyond ts)) (\(Parsed p a) ->
+    after (take "=" a) (\(Parsed _ b) ->
+    after (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
+  else after (line ts) (\(Parsed e rest) -> Ok (Parsed (Run e (here ts)) rest)))
+
+-- Whether an in outside brackets stands on this line. Counts the brackets opened and closed so far.
+hasIn : Tokens -> Nat -> Nat -> Bool
+hasIn ts opened closed = match ts with
+  | Next (Placed at (Newline | End)) rest -> False
+  | Next (Placed at (Symbol ("(" | "{"))) rest -> hasIn rest (opened + 1) closed
+  | Next (Placed at (Symbol (")" | "}"))) rest -> hasIn rest opened (closed + 1)
+  | Next (Placed at (Keyword "in")) rest -> if opened == closed then True else hasIn rest opened closed
+  | Next t rest -> hasIn rest opened closed
+  | Done -> False
+
+nested : List Step -> Tokens -> Result Refusal (Parsed Expr)
+nested all rest = match all with
+  | Cons (Run e at) before -> Ok (Parsed (around before e) rest)
+  | Cons (Let p e at) before -> refused at "a block ends with an expression, not a let"
+  | Nil -> refused (here rest) "a block needs an expression"
+
+around : List Step -> Expr -> Expr
+around before body = match before with
+  | Nil -> body
+  | Cons (Let p e at) rest -> around rest (letNode p at e body)
+  | Cons (Run e at) rest -> around rest (Expr at (ESeq e body))

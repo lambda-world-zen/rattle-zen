@@ -1,0 +1,93 @@
+-- What an edit makes stale: the definitions that changed, and everything that calls them, however far away.
+-- A snapshot has one row for each definition: its key, its own fingerprint, and the keys it calls, in order. Keys
+-- stay the same from one snapshot to the next. A call may name a definition that is not there.
+export (Graph, graph, affected)
+import std.digest (isHex)
+import store.text (lines, words, joinedWith)
+import syntax.tree (List(..))
+
+data Definition = Definition Text (List Text)
+
+data Graph = Graph (Map Text Definition)
+
+graph : Text -> Result Text Graph
+graph text = graphFrom 1 (lines text) mapEmpty
+
+graphFrom : Nat -> List Text -> Map Text Definition -> Result Text Graph
+graphFrom n rows out = match rows with
+  | Nil -> Ok (Graph out)
+  | Cons row rest -> match words row with
+    | Nil -> graphFrom (n + 1) rest out
+    | Cons key fields -> match fields with
+      | Cons fingerprint calls -> (
+        if isFingerprint fingerprint then (match mapGet out key with
+          | Some before -> Err ("duplicate key " ++ key)
+          | None -> graphFrom (n + 1) rest (mapPut out key (Definition (joinedWith " " fields) calls)))
+        else badFingerprint n)
+      | Nil -> badFingerprint n
+
+badFingerprint : Nat -> Result Text Graph
+badFingerprint n = Err ("invalid fingerprint on line " ++ showNat n)
+
+isFingerprint : Text -> Bool
+isFingerprint f = if textByteLength f == 64 then isHex f else False
+
+-- Key to removed, changed, added or caller. Old calls count as well as new ones: they lead to the users of a
+-- definition that is gone.
+affected : Graph -> Graph -> Map Text Text
+affected before after = match before with
+  | Graph old -> match after with
+    | Graph new -> (
+      let edits = added old new (mapKeys new) 0 (edited old new (mapKeys old) 0 mapEmpty) in
+      let users = callers new (mapKeys new) 0 (callers old (mapKeys old) 0 mapEmpty) in
+      spread users (listed (mapKeys edits) 0) edits)
+
+edited : Map Text Definition -> Map Text Definition -> Array Text -> Nat -> Map Text Text -> Map Text Text
+edited old new keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet old key with
+    | None -> out
+    | Some (Definition was calls) -> match mapGet new key with
+      | None -> edited old new keys (i + 1) (mapPut out key "removed")
+      | Some (Definition now later) -> edited old new keys (i + 1) (if was == now then out else mapPut out key "changed")
+
+added : Map Text Definition -> Map Text Definition -> Array Text -> Nat -> Map Text Text -> Map Text Text
+added old new keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet old key with
+    | None -> added old new keys (i + 1) (mapPut out key "added")
+    | Some d -> added old new keys (i + 1) out
+
+callers : Map Text Definition -> Array Text -> Nat -> Map Text (List Text) -> Map Text (List Text)
+callers defs keys i out = match arrayAt keys i with
+  | None -> out
+  | Some key -> match mapGet defs key with
+    | None -> out
+    | Some (Definition print calls) -> callers defs keys (i + 1) (called key calls out)
+
+called : Text -> List Text -> Map Text (List Text) -> Map Text (List Text)
+called key calls out = match calls with
+  | Nil -> out
+  | Cons callee rest -> called key rest (mapPut out callee (Cons key (usersOf out callee)))
+
+usersOf : Map Text (List Text) -> Text -> List Text
+usersOf users key = match mapGet users key with
+  | None -> Nil
+  | Some keys -> keys
+
+listed : Array Text -> Nat -> List Text
+listed keys i = match arrayAt keys i with
+  | None -> Nil
+  | Some key -> Cons key (listed keys (i + 1))
+
+spread : Map Text (List Text) -> List Text -> Map Text Text -> Map Text Text
+spread users pending out = match pending with
+  | Nil -> out
+  | Cons key rest -> reach users (usersOf users key) rest out
+
+reach : Map Text (List Text) -> List Text -> List Text -> Map Text Text -> Map Text Text
+reach users found pending out = match found with
+  | Nil -> spread users pending out
+  | Cons user rest -> match mapGet out user with
+    | Some known -> reach users rest pending out
+    | None -> reach users rest (Cons user pending) (mapPut out user "caller")

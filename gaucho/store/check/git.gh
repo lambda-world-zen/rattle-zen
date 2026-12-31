@@ -1,0 +1,59 @@
+-- Reads the repositories git.py made. Each row of `plan`, which stands in the output folder, is its
+-- number, then list, cat or lock and what it takes, with tabs between. Each answer, or why not, goes under the number.
+import store.bytes (hexOf)
+import store.git (Pinned(..), openPinned, sourcesOf, sourceOf, sourcedFrom)
+import store.manifest (Sourced(..), manifestOf, sourceLock, blobId)
+import store.text (Halves(..), halves, lines)
+import syntax.tree (List(..))
+
+read : Files -> Place -> Text ->{Files} Text
+read files place name = match readFile files place name 60000000 with
+  | Err e -> ""
+  | Ok t -> t
+
+cells : Text -> List Text
+cells row = match halves row "\t" with
+  | None -> Cons row Nil
+  | Some (Halves cell rest) -> Cons cell (cells rest)
+
+listed : Sourced -> Text -> Text
+listed found out = match found with
+  | NoSources -> out
+  | Sourced alias path text rest -> listed rest (blobId text ++ " " ++ showNat (textByteLength text) ++ " " ++ path ++ "\n" ++ out)
+
+answer : Files -> List Text ->{Files} Result Text Text
+answer files row = match row with
+  | Cons "list" (Cons repo (Cons commit (Cons tree Nil))) -> (match openPinned files repo commit tree with
+    | Err e -> Err e
+    | Ok pinned -> match sourcesOf files pinned "it" NoSources with
+      | Err e -> Err e
+      | Ok found -> Ok (listed found ""))
+  | Cons "cat" (Cons repo (Cons commit (Cons tree (Cons path Nil)))) -> (match openPinned files repo commit tree with
+    | Err e -> Err e
+    | Ok pinned -> match sourceOf files pinned path with
+      | Err e -> Err e
+      | Ok bytes -> Ok (hexOf bytes))
+  | Cons "lock" (Cons folder Nil) -> (match manifestOf (read files Source (folder ++ "/gaucho.toml")) with
+    | Err e -> Err e
+    | Ok manifest -> match sourcedFrom files folder manifest with
+      | Err e -> Err e
+      | Ok found -> Ok (sourceLock manifest found))
+  | _ -> Err "not a row"
+
+each : Files -> List Text -> Nat ->{Files} Nat
+each files plan n = match plan with
+  | Nil -> n
+  | Cons row rest -> match cells row with
+    | Nil -> n
+    | Cons number asked -> (
+      let said = (match answer files asked with
+        | Err e -> "refused " ++ e
+        | Ok t -> "ok\n" ++ t) in
+      match writeFile files number said with
+        | Err e -> n
+        | Ok u -> each files rest (n + 1))
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> each files (lines (read files Output "plan")) 0) with
+  | Ok n -> print (showNat n ++ " rows")
+  | _ -> print "nothing was lent"

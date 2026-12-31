@@ -1,0 +1,259 @@
+-- The library built-ins for the ARM64 back end: which routine of library.gh each one calls, and the few machine
+-- routines that file stands on. Every value is one word; an argument a routine needs beyond the program's own, the
+-- width's highest number or how keys are ordered, goes in the next register.
+export (stdCall, keyed, rawRoutine)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
+import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, emit, invoke, literal, finish)
+import macho.objects.macho (Words(..), Relocs(..))
+
+plain : Text -> Machine -> Machine
+plain name c = invoke ("_gstd_" ++ name) c
+
+-- With n in register i, the first the program's own arguments leave free.
+more : Nat -> Nat -> Text -> Machine -> Machine
+more i n name c = plain name (literal (X i) n c)
+
+-- ---------------------------------------------------------------- numbers
+
+data Width = Width Nat Nat
+
+-- The highest number, and how long the prefix is; 0 for I64.
+widthOf : Text -> Option Width
+widthOf name = match textSlice name 0 2 with
+  | Some "u8" -> Some (Width 255 2)
+  | _ -> match textSlice name 0 3 with
+    | Some "u32" -> Some (Width 4294967295 3)
+    | Some "u64" -> Some (Width 18446744073709551615 3)
+    | Some "i64" -> Some (Width 0 3)
+    | _ -> None
+
+unsigned : Nat -> Text -> Machine -> Option Machine
+unsigned most op c = match op with
+  | "CheckedAdd" -> Some (more 2 most "add" c)
+  | "CheckedSub" -> Some (plain "sub" c)
+  | "CheckedMul" -> Some (more 2 most "mul" c)
+  | "WrappingAdd" -> Some (more 2 most "wrapAdd" c)
+  | "WrappingSub" -> Some (more 2 most "wrapSub" c)
+  | "WrappingMul" -> Some (more 2 most "wrapMul" c)
+  | "Divide" -> Some (plain "divide" c)
+  | "Remainder" -> Some (plain "remainder" c)
+  | "ShiftLeft" -> Some (more 2 most "left" c)
+  | "ShiftRight" -> Some (more 2 most "right" c)
+  | "Less" -> Some (plain "less" c)
+  | "ToU8" -> Some (more 1 255 "to" c)
+  | "ToU32" -> Some (more 1 4294967295 "to" c)
+  | "ToU64" -> Some (more 1 18446744073709551615 "to" c)
+  | "ToNat" -> Some (more 1 18446744073709551615 "to" c)
+  | "ToI64" -> Some (more 1 9223372036854775807 "to" c)
+  | "FromNat" -> Some (more 1 most "to" c)
+  | "ShowFixed" -> Some (plain "show" c)
+  | _ -> either op c
+
+signed : Text -> Machine -> Option Machine
+signed op c = match op with
+  | "CheckedAdd" -> Some (plain "addSigned" c)
+  | "CheckedSub" -> Some (plain "subSigned" c)
+  | "CheckedMul" -> Some (plain "mulSigned" c)
+  | "WrappingAdd" -> Some (more 2 18446744073709551615 "wrapAdd" c)
+  | "WrappingSub" -> Some (more 2 18446744073709551615 "wrapSub" c)
+  | "WrappingMul" -> Some (more 2 18446744073709551615 "wrapMul" c)
+  | "Divide" -> Some (plain "divideSigned" c)
+  | "Remainder" -> Some (plain "remainderSigned" c)
+  | "ShiftLeft" -> Some (more 2 18446744073709551615 "left" c)
+  | "ShiftRight" -> Some (plain "rightSigned" c)
+  | "Less" -> Some (plain "lessSigned" c)
+  | "ToU8" -> Some (more 1 255 "fromSigned" c)
+  | "ToU32" -> Some (more 1 4294967295 "fromSigned" c)
+  | "ToU64" -> Some (more 1 18446744073709551615 "fromSigned" c)
+  | "ToNat" -> Some (more 1 18446744073709551615 "fromSigned" c)
+  | "ToI64" -> Some (plain "signed" c)
+  | "FromNat" -> Some (more 1 9223372036854775807 "to" c)
+  | "ShowFixed" -> Some (plain "showSigned" c)
+  | _ -> either op c
+
+either : Text -> Machine -> Option Machine
+either op c = match op with
+  | "BitAnd" -> Some (plain "and" c)
+  | "BitOr" -> Some (plain "or" c)
+  | "BitXor" -> Some (plain "xor" c)
+  | "Same" -> Some (plain "same" c)
+  | _ -> None
+
+-- ---------------------------------------------------------------- collections
+
+-- Whether the flat steps must say which type the keys have: "mapPut Text".
+keyed : Text -> Bool
+keyed name = match name with
+  | "mapGet" | "mapPut" | "mapCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
+  | _ -> False
+
+kindOf : Text -> Option Nat
+kindOf name = match name with
+  | "Nat" | "Bool" | "U8" | "U32" | "U64" -> Some 0
+  | "I64" -> Some 1
+  | "Text" | "Bytes" -> Some 2
+  | _ -> None
+
+ordered : Text -> Text -> Text -> Machine -> Option Machine
+ordered ks name key c = match kindOf key with
+  | None -> Some (Invalid ("keys of type " ++ key ++ " have no order in " ++ name))
+  | Some kind -> match name with
+    | "mapGet" -> Some (more 2 kind (name ++ "_" ++ ks) c)
+    | "mapPut" -> Some (more 3 kind (name ++ "_" ++ ks) c)
+    | "mapCut" -> Some (more 2 kind (name ++ "_" ++ ks) c)
+    | "setCut" -> Some (more 2 kind ("mapCut_" ++ ks ++ "u") c)
+    | "arrayDistinct" -> Some (more 1 kind (name ++ "_" ++ ks) c)
+    | _ -> Some (more 2 kind (name ++ "_" ++ ks) c)
+
+data Split = Split Text Text
+
+spaced : Text -> Nat -> Option Split
+spaced name i = parted 32 name i
+
+parted : Nat -> Text -> Nat -> Option Split
+parted mark name i =
+  let b = textBytes name
+  let n = bytesLength b
+  if i < n then (if code b i == mark then Some (Split (piece b 0 i) (piece b (i + 1) n)) else parted mark name (i + 1)) else None
+
+-- The call for a built-in, its arguments already in registers; None when the library has no such built-in.
+stdCall : Text -> Machine -> Option Machine
+stdCall name c = match parted 47 name 0 with
+  | Some (Split op ks) -> held op ks c
+  | None -> plainCall name c
+
+-- A built-in on an array, a map or a set, in the copy for what it holds.
+held : Text -> Text -> Machine -> Option Machine
+held op ks c = match spaced op 0 with
+  | Some (Split name key) -> ordered ks name key c
+  | None -> match op with
+    | "setEmpty" -> Some (plain ("mapEmpty_" ++ ks ++ "u") c)
+    | "setLength" -> Some (plain ("mapLength_" ++ ks ++ "u") c)
+    | "setKeys" -> Some (plain ("mapKeys_" ++ ks ++ "u") c)
+    | _ -> Some (plain (op ++ "_" ++ ks) c)
+
+-- Byte X1 of the bytes X0 and one more, or 0 past their end; arm64/direct.gh asks for it.
+byteOrNone : Machine -> Machine
+byteOrNone c =
+  let inside = emit (BranchIf (Cond 2) (Plus 12)) (emit (Shifted Subs XZR (X 1) (X 9) Lsl 0) (literal (X 0) 0 (sum 10 0 1 0 (load 9 0 0 c))))
+  plus 0 0 1 (emit (Memory Load Octet (W 0) (X 10) Plain (Plus 8)) inside)
+
+plainCall : Text -> Machine -> Option Machine
+plainCall name c = match name with
+  | "bytesOne" -> Some (plain "one" c)
+  | "bytesLength" | "textByteLength" -> Some (plain "length" c)
+  | "bytesAt" -> Some (plain "byteAt" c)
+  | "byteOrNone" -> Some (byteOrNone c)
+  | "bytesSlice" -> Some (plain "slice" c)
+  | "bytesConcat" | "textConcat" -> Some (invoke "_gtext_join" c)
+  | "bytesCompare" | "textCompare" -> Some (plain "compare" c)
+  | "textFromBytes" -> Some (plain "textFrom" c)
+  | "textBytes" -> Some (plain "word" c)
+  | "textLength" | "textSlice" | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" -> Some (plain name c)
+  | "setEmpty" -> Some (plain "mapEmpty" c)
+  | "setLength" -> Some (plain "mapLength" c)
+  | "setKeys" -> Some (plain "mapKeys" c)
+  | _ -> match spaced name 0 with
+    | Some (Split op key) -> None
+    | None -> match widthOf name with
+      | None -> None
+      | Some (Width most n) -> let op = piece (textBytes name) n (textByteLength name) in if most == 0 then signed op c else unsigned most op c
+
+-- ---------------------------------------------------------------- the machine routines of library.gh
+
+-- One, two or more words and a return.
+only : List Nat -> Option (Result Text Encoded)
+only xs = Some (Ok (Encoded (wordsOf xs) REnd))
+
+wordsOf : List Nat -> Words
+wordsOf xs = match xs with
+  | Nil -> Word 3596551104 WEnd
+  | Cons x rest -> Word x (wordsOf rest)
+
+one : Nat -> Option (Result Text Encoded)
+one x = only (Cons x Nil)
+
+two : Nat -> Nat -> Option (Result Text Encoded)
+two x y = only (Cons x (Cons y Nil))
+
+framed : Nat -> (Frame -> Machine) -> Option (Result Text Encoded)
+framed n body = match frame n 0 with
+  | Err why -> Some (Err why)
+  | Ok f -> Some (finish (leave f (body f)))
+
+load : Nat -> Nat -> Nat -> Machine -> Machine
+load d b o c = emit (Memory Load Full (X d) (X b) Plain (Plus o)) c
+
+store : Nat -> Nat -> Nat -> Machine -> Machine
+store s b o c = emit (Memory Store Full (X s) (X b) Plain (Plus o)) c
+
+plus : Nat -> Nat -> Nat -> Machine -> Machine
+plus d a n c = emit (Immediate Add (X d) (X a) n 0) c
+
+move : Nat -> Nat -> Machine -> Machine
+move d a c = emit (Shifted Add (X d) XZR (X a) Lsl 0) c
+
+-- X d = X a + X b * 2^s
+sum : Nat -> Nat -> Nat -> Nat -> Machine -> Machine
+sum d a b s c = emit (Shifted Add (X d) (X a) (X b) Lsl s) c
+
+-- Memory for X0 bytes, or the program stops.
+memory : Machine -> Machine
+memory c = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_gh_new" c))
+
+oneByte : Frame -> Machine
+oneByte f = store 19 0 8 (store 9 0 0 (literal (X 9) 1 (memory (literal (X 0) 16 (enter f 1)))))
+
+-- X19 the bytes, X20 from where, X21 how many, X22 the copy.
+cutOut : Frame -> Machine
+cutOut f =
+  let made = move 22 0 (memory (plus 0 21 8 (enter f 3)))
+  let from = plus 1 1 8 (sum 1 19 20 0 (plus 0 22 8 (store 21 22 0 made)))
+  move 0 22 (invoke "_memcpy" (move 2 21 from))
+
+matching : Frame -> Machine
+matching f =
+  let said = invoke "_memcmp" (plus 1 1 8 (plus 0 0 8 (enter f 0)))
+  let test = emit (Shifted Subs WZR (W 0) WZR Lsl 0) (literal (X 10) 1 (literal (X 9) 2 said))
+  emit (Csel (X 0) XZR (X 9) (Cond 11)) (emit (Csel (X 9) (X 9) (X 10) (Cond 12)) test)
+
+buffer : Frame -> Machine
+buffer f = store 19 0 8 (emit (Memory Store Full XZR (X 0) Plain (Plus 0)) (memory (plus 0 9 16 (emit (Shifted Add (X 9) XZR (X 19) Lsl 3) (enter f 1)))))
+
+-- X19 where to, X20 from which, X21 its first place, X22 how many.
+copied : Frame -> Machine
+copied f =
+  let from = plus 1 1 16 (sum 1 20 21 3 (plus 0 19 16 (store 22 19 0 (enter f 4))))
+  move 0 19 (invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 22) Lsl 3) from))
+
+rawRoutine : Text -> Option (Result Text Encoded)
+rawRoutine name = match name with
+  | "rawAdd" -> one 2332098560
+  | "rawSub" -> one 3405840384
+  | "rawMul" -> one 2600565760
+  | "rawHigh" -> one 2613148672
+  | "rawHighSigned" -> one 2604760064
+  | "rawDivide" -> one 2596341760
+  | "rawDivideSigned" -> one 2596342784
+  | "rawAnd" -> one 2315321344
+  | "rawOr" -> one 2852192256
+  | "rawXor" -> one 3389063168
+  | "rawLeft" -> one 2596347904
+  | "rawRight" -> one 2596348928
+  | "rawRightSigned" -> one 2596349952
+  | "rawLessSigned" -> two 3942711327 2594154464
+  | "rawWord" | "rawText" -> only Nil
+  | "rawLength" | "rawTaken" -> one 4181721088
+  | "rawRoom" -> one 4181722112
+  | "rawByte" -> two 2332098560 960503808
+  | "rawRead" -> two 2332101632 4181723136
+  | "rawSole" -> only (Cons 4166975488 (Cons 4043310111 (Cons 2594117600 Nil)))
+  | "rawStore" | "rawOver" -> only (Cons 2332101641 (Cons 4177529122 (Cons 2432697377 (Cons 4181721097 (Cons 3943235647 (Cons 2592702505 (Cons 4177526793 Nil)))))))
+  | "rawOne" -> framed 1 (\f -> oneByte f)
+  | "rawPiece" -> framed 4 (\f -> cutOut f)
+  | "rawMatch" -> framed 0 (\f -> matching f)
+  | "rawBuffer" -> framed 1 (\f -> buffer f)
+  | "rawCopy" -> framed 4 (\f -> copied f)
+  | _ -> None

@@ -1,0 +1,63 @@
+-- Calls that are the last thing a body does, so they can jump instead of taking stack. Only a call that gives a
+-- linked function all its arguments counts; a lambda returns to its own caller. As tail::self_calls and
+-- mutual::edges of the seed. Take them after fusion: it brings calls into last place.
+export (Jump(..), jumps, arities)
+import syntax.tree (List(..))
+import core.tree (Core(..), Node(..), Branch(..), Body(..))
+import core.linked (Function(..))
+
+-- The node of the call, the function it goes to, and its arguments from left to right. All are evaluated before
+-- any parameter changes.
+data Jump = Jump Nat Nat (List Core)
+
+data Call = Call Nat (List Core)
+
+arities : List Function -> Nat -> Map Nat Nat -> Map Nat Nat
+arities fs i out = match fs with
+  | Nil -> out
+  | Cons (Function _ _ (Body params _ _) _) rest -> arities rest (i + 1) (mapPut out i (count params 0))
+
+count : List a -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> count rest (n + 1)
+
+before : List a -> List a -> List a
+before xs rest = match xs with
+  | Nil -> rest
+  | Cons x more -> Cons x (before more rest)
+
+-- Parentheses may split one call, as in (f a) b.
+spread : Core -> List Core -> Call
+spread (Core i _ _ node) args = match node with
+  | NApp h xs -> spread h (before xs args)
+  | _ -> Call i args
+
+-- main is called once, by the start of the program, never by a jump.
+jumps : Map Nat Nat -> Function -> List Jump
+jumps known (Function _ _ (Body _ _ core) found) = last known found (Cons core Nil) Nil
+
+last : Map Nat Nat -> Map Nat Nat -> List Core -> List Jump -> List Jump
+last known found todo out = match todo with
+  | Nil -> out
+  | Cons (Core i at t node) rest -> match node with
+    | NLet _ _ b -> last known found (Cons b rest) out
+    | NSeq _ b -> last known found (Cons b rest) out
+    | NIf _ a b -> last known found (Cons a (Cons b rest)) out
+    | NMatch _ bs -> last known found (arms bs rest) out
+    | NApp h xs -> match spread h xs with
+      | Call head args -> last known found rest (jump known i (mapGet found head) args out)
+    | _ -> last known found rest out
+
+arms : List (Branch Core) -> List Core -> List Core
+arms bs rest = match bs with
+  | Nil -> rest
+  | Cons (Branch _ b) more -> arms more (Cons b rest)
+
+jump : Map Nat Nat -> Nat -> Option Nat -> List Core -> List Jump -> List Jump
+jump known i target args out = match target with
+  | None -> out
+  | Some 0 -> out
+  | Some f -> match mapGet known f with
+    | None -> out
+    | Some n -> if n == 0 then out else if n == count args 0 then Cons (Jump i f args) out else out

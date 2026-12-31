@@ -1,0 +1,10 @@
+-- The editor's language server as a program of its own, started with --input and spoken to on standard input.
+-- gaucho/editor/build.sh lays it at the root of a tree with the compiler's modules, the editor and the store, writes
+-- the library it checks programs with into editor/library.gh, and the Gaucho-written compiler builds it.
+import editor.server (serve)
+import editor.library (libraryFiles)
+
+main : Unit ->{Grant, Console} Unit
+main = match withInput (\i -> serve i libraryFiles) with
+  | Err e -> print "error: start it with --input"
+  | Ok u -> ()

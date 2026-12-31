@@ -1,0 +1,91 @@
+-- The laws of the standard classes, each side worked out and compared on every sample, for Option, Result and
+-- Effect. A map that drops what it maps is caught by the same code.
+
+data Samples a = Last a | More a (Samples a)
+
+data Broken a = Broken Nat a
+
+-- Counts its uses, so mapping the identity changes it.
+instance Functor Broken
+  map g x = match x with
+    | Broken n a -> Broken (n + 1) (g a)
+
+-- What a sample says when it is written out.
+class Shown (f : Type -> Type)
+  shown : f Nat -> Text
+
+instance Shown Option
+  shown x = match x with
+    | None -> "None"
+    | Some n -> "Some " ++ showNat n
+
+instance Shown (Result Text)
+  shown x = match x with
+    | Err e -> "Err " ++ e
+    | Ok n -> "Ok " ++ showNat n
+
+instance Shown (Effect Text)
+  shown x = shown (run x)
+
+instance Shown Broken
+  shown x = match x with
+    | Broken n a -> showNat n ++ " " ++ showNat a
+
+same : Shown f => f Nat -> f Nat -> Nat
+same x y = if shown x == shown y then 1 else 0
+
+up : Nat -> Nat
+up n = n + 3
+
+twice : Nat -> Nat
+twice n = n * 2
+
+identity : (Functor f, Shown f) => f Nat -> Nat
+identity x = same (map (\a -> a) x) x
+
+composed : (Functor f, Shown f) => f Nat -> Nat
+composed x = same (map (\a -> up (twice a)) x) (map (\a -> up a) (map (\a -> twice a) x))
+
+-- Left identity, right identity and associativity, with steps that may fail.
+monad : (Monad f, Shown f) => f Nat -> (Nat -> f Nat) -> (Nat -> f Nat) -> Nat
+monad x k h = same (bind (pure 5) k) (k 5) + same (bind x (\a -> pure a)) x + same (bind (bind x k) h) (bind x (\a -> bind (k a) h))
+
+applied : (Applicative f, Shown f) => f Nat -> Nat
+applied x = same (ap (pure (\a -> up a)) x) (map (\a -> up a) x)
+
+-- A failure skips what follows, recovering answers for it, and a value needs no recovering.
+failing : (MonadError f e, Shown f) => e -> (Nat -> f Nat) -> (e -> f Nat) -> Nat
+failing e k h = same (bind (raise e) k) (raise e) + same (recover (raise e) h) (h e) + same (recover (pure 4) h) (pure 4)
+
+laws : (MonadError f e, Shown f) => e -> (Nat -> f Nat) -> (Nat -> f Nat) -> (e -> f Nat) -> Samples (f Nat) -> Nat -> Nat
+laws e k h fix samples n = match samples with
+  | Last x -> n + one e k h fix x
+  | More x rest -> laws e k h fix rest (n + one e k h fix x)
+
+one : (MonadError f e, Shown f) => e -> (Nat -> f Nat) -> (Nat -> f Nat) -> (e -> f Nat) -> f Nat -> Nat
+one e k h fix x = identity x + composed x + applied x + monad x k h + failing e k fix
+
+maybeStep : Nat -> Option Nat
+maybeStep n = if n < 7 then Some (n + 1) else None
+
+maybeTwice : Nat -> Option Nat
+maybeTwice n = if n == 3 then None else Some (n * 2)
+
+tryStep : Nat -> Result Text Nat
+tryStep n = if n < 7 then Ok (n + 1) else Err "too large"
+
+tryTwice : Nat -> Result Text Nat
+tryTwice n = if n == 3 then Err "three" else Ok (n * 2)
+
+doStep : Nat -> Effect Text Nat
+doStep n = Suspend (\u -> tryStep n)
+
+doTwice : Nat -> Effect Text Nat
+doTwice n = Suspend (\u -> tryTwice n)
+
+main : Unit ->{Console} Unit
+main =
+  print ("Option: " ++ showNat (laws () (\a -> maybeStep a) (\a -> maybeTwice a) (\u -> Some 9) (More None (More (Some 0) (More (Some 2) (Last (Some 8))))) 0) ++ " of 36")
+  print ("Result: " ++ showNat (laws "stop" (\a -> tryStep a) (\a -> tryTwice a) (\e -> Err (e ++ "!")) (More (Err "gone") (More (Ok 0) (More (Ok 2) (Last (Ok 8))))) 0) ++ " of 36")
+  print ("Effect: " ++ showNat (laws "stop" (\a -> doStep a) (\a -> doTwice a) (\e -> doStep 1) (More (raise "gone") (More (pure 0) (More (pure 2) (Last (doStep 7))))) 0) ++ " of 36")
+  print ("a functor that counts its uses: " ++ showNat (identity (Broken 0 1) + composed (Broken 0 1)) ++ " of 2")

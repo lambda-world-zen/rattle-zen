@@ -1,0 +1,40 @@
+-- What the back end reads: a program as numbered routines of flat steps. Every argument is a slot or a constant,
+-- each slot is written once, and what is evaluated first is written first. No lambda is left inside another
+-- routine: a closure is a routine's number and the first of its slots, already filled.
+export (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..), titled, holds)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+
+data Atom = Slot Nat | Number Nat | Truth Bool | Nothing | Words Text
+
+-- Native names an operation of the runtime, with the type it works on where that decides it: == Nat, print Text.
+-- Call gives a routine all its slots, Close the first few. Enter gives a closure more, in order: it may ask for
+-- fewer and answer with a function that takes the rest, or still wait.
+data Step = Same Atom | Make Nat Text (List Atom) | Native Text (List Atom) | Call Nat (List Atom) | Close Nat (List Atom) | Enter Atom (List Atom)
+
+-- Join runs the first code, whose Give fills the slot, then the second. Jump and Leap are Call and Enter as the
+-- last act of a routine: its frame is gone before they start. They never stand in the first code of a Join.
+data Code = Give Atom | Do Nat Step Code | Join Nat Code Code | Jump Nat (List Atom) | Leap Atom (List Atom) | Choose Atom Code Code | Switch Atom (List (Case Code)) (Option Code)
+
+-- A constructor's number and name, the slot of each field that is used, and the code. It takes the code as a
+-- parameter because the seed builds no two types that contain each other.
+data Case c = Case Nat Text (List (Option Nat)) c
+
+-- Its name, the slots it is given, what it does. The name ends in @: and a letter for each slot, b when it is boxed.
+data Routine = Routine Text (List Nat) Code
+
+-- Routine 0 is main. The number is one past the highest.
+data Routines = Routines Nat (Map Nat Routine)
+
+-- The name without that ending, to say to people.
+titled : Text -> Text
+titled name = beforeLetters (textBytes name) 0 name
+
+beforeLetters : Bytes -> Nat -> Text -> Text
+beforeLetters b i name = if bytesLength b < i + 2 then name else if code b i == 64 then (if code b (i + 1) == 58 then piece b 0 i else beforeLetters b (i + 1) name) else beforeLetters b (i + 1) name
+
+-- Whether slot i of the so many a routine is given is boxed.
+holds : Text -> Nat -> Nat -> Bool
+holds name arity i = let n = textByteLength name in match textSlice name (n + i - arity) (n + i - arity + 1) with
+  | Some "b" -> True
+  | _ -> False

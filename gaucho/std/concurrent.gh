@@ -1,0 +1,54 @@
+-- Concurrency written once over f: run two things at once, take the first to finish, give up after a time,
+-- and run clean-up whatever happens, also when cancelled. Io runs on the fiber runtime (lang/runtime/fiber);
+-- Effect e runs the same program in order, with no clock: race takes the left side and timeout never fires.
+
+-- The fiber runtime's primitives. Their bodies are the compiler's own, not user code: no unsafe, no C, no null.
+ioPure : a -> Io a
+ioBind : Io a -> (a -> Io b) -> Io b
+ioBoth : (a -> b -> c) -> Io a -> Io b -> Io c
+ioRace : Io a -> Io a -> Io a
+ioTimeout : Nat -> Io a -> Io (Option a)
+ioSleep : Nat -> Io Unit
+ioGuarantee : Io a -> Io Unit -> Io a
+ioNever : Io a
+ioStart : Io a -> Io (Fiber a)
+ioJoin : Fiber a -> Io (Option a)
+ioCancel : Fiber a -> Io Unit
+ioPrint : Text ->{Console} Io Unit
+ioRun : Io a ->{Console} Option a
+
+class Concurrent (f : Type -> Type) extends Monad
+  both : (a -> b -> c) -> f a -> f b -> f c
+  race : f a -> f a -> f a
+  timeout : Nat -> f a -> f (Option a)
+  sleep : Nat -> f Unit
+  guarantee : f a -> f Unit -> f a
+
+instance Functor Io
+  map g x = ioBind x (\a -> ioPure (g a))
+
+instance Applicative Io
+  pure a = ioPure a
+  ap mg x = ioBind mg (\g -> ioBind x (\a -> ioPure (g a)))
+
+instance Monad Io
+  bind x k = ioBind x k
+
+instance Concurrent Io
+  both g x y = ioBoth g x y
+  race x y = ioRace x y
+  timeout ms x = ioTimeout ms x
+  sleep ms = ioSleep ms
+  guarantee x fin = ioGuarantee x fin
+
+keepAfter : Result e a -> Result e Unit -> Result e a
+keepAfter r done = match done with
+  | Err e -> Err e
+  | Ok u -> r
+
+instance Concurrent (Effect e)
+  both g x y = liftA2 g x y
+  race x y = x
+  timeout ms x = map (\a -> Some a) x
+  sleep ms = pure ()
+  guarantee x fin = Suspend (\u -> keepAfter (run x) (run fin))

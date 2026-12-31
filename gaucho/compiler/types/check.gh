@@ -1,0 +1,65 @@
+export (CheckedUnit(..), checkUnit, checkTypes, checkProgram)
+import syntax.tree (List(..), Decl(..))
+import syntax.token (At(..), Refusal(..))
+import types.clauses (desugar)
+import types.datatypes (DataTable, loadData)
+import types.classes (loadClasses)
+import types.globals (Globals(..), loadGlobals)
+import types.instances (Instances, loadInstances)
+import types.infer (Context(..))
+import types.bodies (Program(..), checkBodies)
+import types.schemes (Poly(..))
+import types.primitives (libraryPrimitive, primitiveNames)
+import types.capture (checkCaptures)
+
+-- Evidence refers to dictionary numbers in this exact instance table.
+-- Keep the original written signatures alongside the generalised program
+-- so later passes can distinguish inferred definitions without reparsing.
+data CheckedUnit = CheckedUnit DataTable Instances (Map Text Poly) Program
+
+hostLibrary : Set Nat -> List Decl -> Bool
+hostLibrary std Nil = False
+hostLibrary std (Cons (DData "HostError" _ _ (At file _ _)) rest) =
+  if setHas std file then True else hostLibrary std rest
+hostLibrary std (Cons _ rest) = hostLibrary std rest
+
+library : List Text -> Map Text Poly -> Map Text Poly
+library Nil acc = acc
+library (Cons name rest) acc = match libraryPrimitive name with
+  | None -> library rest acc
+  | Some poly -> library rest (mapPut acc name poly)
+
+-- File numbers come from the resolved syntax tree. Only the library
+-- can introduce host operations or signatures supplied by the runtime.
+inferUnit : Set Nat -> Set Nat -> List Decl -> Result Refusal CheckedUnit
+inferUnit std unsigned source = match desugar source with
+  | Err e -> Err e
+  | Ok ds -> let host = hostLibrary std ds in match loadData host ds with
+    | Err e -> Err e
+    | Ok table -> match loadClasses table ds with
+      | Err e -> Err e
+      | Ok classes -> match loadGlobals std unsigned table classes ds with
+        | Err e -> Err e
+        | Ok (Globals cs defs polys) -> match loadInstances table cs ds with
+          | Err e -> Err e
+          | Ok dicts -> match checkBodies (Context table (Globals cs defs polys) host False (library primitiveNames mapEmpty)) dicts with
+            | Err e -> Err e
+            | Ok program -> Ok (CheckedUnit table dicts polys program)
+
+checkTypes : Set Nat -> Set Nat -> List Decl -> Result Refusal Program
+checkTypes std unsigned source = match inferUnit std unsigned source with
+  | Err e -> Err e
+  | Ok (CheckedUnit _ _ _ program) -> Ok program
+
+-- Capture analysis needs the original patterns and lexical scopes.
+checkUnit : Set Nat -> Set Nat -> List Decl -> Result Refusal CheckedUnit
+checkUnit std unsigned source = match inferUnit std unsigned source with
+  | Err e -> Err e
+  | Ok unit -> match checkCaptures source with
+    | Err e -> Err e
+    | Ok _ -> Ok unit
+
+checkProgram : Set Nat -> Set Nat -> List Decl -> Result Refusal Program
+checkProgram std unsigned source = match checkUnit std unsigned source with
+  | Err e -> Err e
+  | Ok (CheckedUnit _ _ _ program) -> Ok program

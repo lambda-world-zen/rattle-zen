@@ -1,0 +1,107 @@
+-- A finished scope can be imported through its explicit exports only.
+export (Scope(..), Member(..), Members(..), importsFor, checkExports, addOwn, Own(..))
+import syntax.tree (List(..), reversed)
+import syntax.names (Binding(..), generated)
+import syntax.items (Item(..), capital)
+import syntax.token (At(..), Refusal(..))
+import syntax.rename (ctorKey)
+import syntax.header (Import(..))
+import syntax.load (pathOf)
+
+data Scope = Scope (Option (List Item)) (Map Text Text)
+data Member = Member Text Text
+data Members = Members (Map Text (List Member))
+data Own = Own (Map Text Text) Members (List Text)
+
+full : Option Nat -> Text -> Text -> Text
+full file pre n = match file with
+  | None -> n
+  | Some i -> generated pre i n
+
+addOwn : List Binding -> Option Nat -> Text -> Bool -> Own -> Own
+addOwn bs file pre expose own = match bs with
+  | Nil -> own
+  | Cons (Binding n parts) rest -> match own with
+    | Own ns ms opened -> (
+      let target = full file pre n in
+      let next = Own (mapPut ns n target) ms (if expose then Cons n opened else opened) in
+      addOwn rest file pre expose (if capital n then addParts parts file pre expose next target Nil else next))
+
+addParts : List Text -> Option Nat -> Text -> Bool -> Own -> Text -> List Member -> Own
+addParts parts file pre expose own owner done = match own with
+  | Own ns (Members ms) opened -> match parts with
+    | Nil -> Own ns (Members (mapPut ms owner (reversed done))) opened
+    | Cons n rest -> (
+      let target = full file pre n in
+      let next = Own (mapPut ns (ctorKey n) target) (Members ms) (if expose then Cons n opened else opened) in
+      addParts rest file pre expose next owner (Cons (Member n target) done))
+
+partsOf : Members -> Text -> List Member
+partsOf members n = match members with
+  | Members ms -> match mapGet ms n with
+    | None -> Nil
+    | Some xs -> xs
+
+missing : At -> Text -> Refusal
+missing at n = Refusal at (n ++ " is exported but not declared here")
+
+checkExports : Members -> Map Text Text -> List Item -> Result Refusal Unit
+checkExports ms ns xs = match xs with
+  | Nil -> Ok ()
+  | Cons (Item at n all alias) rest -> match mapGet ns n with
+    | None -> Err (missing at n)
+    | Some target -> match checkParts ns at n (if all then partsOf ms target else Nil) with
+      | Err e -> Err e
+      | Ok u -> checkExports ms ns rest
+
+checkParts : Map Text Text -> At -> Text -> List Member -> Result Refusal Unit
+checkParts ns at n xs = match xs with
+  | Nil -> Ok ()
+  | Cons (Member part target) rest -> (
+    let known = (match mapGet ns (ctorKey part) with | None -> False | Some t -> t == target) in
+    if known then checkParts ns at n rest
+    else Err (Refusal at (n ++ "(..) cannot be exported: " ++ part ++ " was not imported here")))
+
+findItem : Text -> List Item -> Option Item
+findItem n xs = match xs with
+  | Nil -> None
+  | Cons (Item at name all alias) rest -> if n == name then Some (Item at name all alias) else findItem n rest
+
+insertName : Map Text Text -> At -> Text -> Text -> Text -> Result Refusal (Map Text Text)
+insertName ns at key n target = match mapGet ns key with
+  | None -> Ok (mapPut ns key target)
+  | Some old -> if old == target then Ok ns else Err (Refusal at (n ++ " already means something else in this file; import it under another name with as"))
+
+includeParts : Map Text Text -> At -> List Member -> Result Refusal (Map Text Text)
+includeParts ns at parts = match parts with
+  | Nil -> Ok ns
+  | Cons (Member part target) rest -> match insertName ns at (ctorKey part) part target with
+    | Err e -> Err e
+    | Ok next -> includeParts next at rest
+
+includeItems : Members -> Text -> List Item -> Map Text Text -> Map Text Text -> List Item -> Result Refusal (Map Text Text)
+includeItems ms modName exports source ns xs = match xs with
+  | Nil -> Ok ns
+  | Cons (Item at n all alias) rest -> match findItem n exports with
+    | None -> Err (Refusal at (modName ++ " does not export " ++ n))
+    | Some (Item there name given unused) -> (
+      if (if all then given == False else False) then Err (Refusal at (modName ++ " exports " ++ n ++ " without its constructors or methods"))
+      else match mapGet source n with
+        | None -> Err (missing there n)
+        | Some target -> (
+          let local = (match alias with | None -> n | Some new -> new) in
+          match insertName ns at local local target with
+            | Err e -> Err e
+            | Ok next -> match includeParts next at (if all then partsOf ms target else Nil) with
+              | Err e -> Err e
+              | Ok complete -> includeItems ms modName exports source complete rest))
+
+importsFor : Members -> Text -> Map Text Scope -> Map Text Text -> List Import -> Result Refusal (Map Text Text)
+importsFor ms root scopes ns imports = match imports with
+  | Nil -> Ok ns
+  | Cons (Import at name xs) rest -> match mapGet scopes (pathOf root name) with
+    | None -> Err (Refusal at (name ++ " must be read before the file that imports it"))
+    | Some (Scope None source) -> Err (Refusal at (name ++ " has no export list, so nothing in it can be imported"))
+    | Some (Scope (Some exports) source) -> match includeItems ms name exports source ns xs with
+      | Err e -> Err e
+      | Ok next -> importsFor ms root scopes next rest
