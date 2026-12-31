@@ -1,0 +1,175 @@
+-- Data as the facts one has (deploy/plans/lang/open-records.md). { name : Text, address : Text | rest } in a signature
+-- takes any value that has these facts, whatever else it has. Nothing after this step knows of them: rest is a type like
+-- any other with one need for each fact, a class of two types, the value's and the fact's, whose only method reads it.
+-- Each type with such a field gets the instance, unless its module keeps the fields from every other file; nothing is made for a
+-- name no signature asks for. The names of the class and its method hold a space, so nobody can write them.
+export (factType, factMethod, factOf, withFacts)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import std.fold (Foldable, foldl, foldr, any, all, find, between, concat, Monoid)
+import std.list (List(..), onto, split, filter)
+
+-- What the parser makes of the braces, until this step: the names, then a type for each and the rest.
+factType : At -> List Text -> List Ty -> Ty -> Ty
+factType at names types rest = foldl (\f t -> Ty at (TApp f t)) (Ty at (TCon ("facts " ++ between " " names))) (onto (onto types Nil) (Cons rest Nil))
+
+factClass : Text -> Text
+factClass name = "Fact " ++ name
+
+factMethod : Text -> Text
+factMethod name = "fact " ++ name
+
+-- The fact a class is about, when it is one of this step.
+factOf : Text -> Option Text
+factOf c = match split " " c with
+  | Cons "Fact" (Cons n Nil) -> Some n
+  | _ -> None
+
+-- A type with the variable in place of the braces, and what is asked of it, the last first.
+data Asked = Asked Ty (List Constraint)
+
+asked : Ty -> List Constraint -> Asked
+asked (Ty at form) needs = match form with
+  | TFun a b does -> match asked a needs with
+    | Asked x more -> match asked b more with
+      | Asked y all -> Asked (Ty at (TFun x y does)) all
+  | TApp f a -> (match parts (Ty at form) Nil with
+    | Some (Parts names args) -> met at names args needs
+    | None -> match asked f needs with
+      | Asked x more -> match asked a more with
+        | Asked y all -> Asked (Ty at (TApp x y)) all)
+  | _ -> Asked (Ty at form) needs
+
+-- The names of the braces and what they were applied to.
+data Parts = Parts (List Text) (List Ty)
+
+parts : Ty -> List Ty -> Option Parts
+parts (Ty _ form) args = match form with
+  | TApp f a -> parts f (Cons a args)
+  | TCon c -> (match split " " c with
+    | Cons "facts" names -> Some (Parts names args)
+    | _ -> None)
+  | _ -> None
+
+met : At -> List Text -> List Ty -> List Constraint -> Asked
+met at names args needs = match args with
+  | Cons rest Nil -> Asked rest needs
+  | Cons t more -> (match names with
+    | Cons n others -> (match asked t needs with
+      | Asked x all -> met at others more (Cons (Constraint (factClass n) (Cons (restOf more) (Cons x Nil)) at) all))
+    | Nil -> met at Nil more needs)
+  | Nil -> Asked (Ty at (TCon "Unit")) needs
+
+restOf : List Ty -> Ty
+restOf args = match args with
+  | Cons t Nil -> t
+  | Cons _ more -> restOf more
+  | Nil -> Ty (At 0 1 1) (TCon "Unit")
+
+-- One need for each fact of a type: said twice alike it is one, said in two ways it is refused.
+once : List Constraint -> List Constraint -> Result Refusal (List Constraint)
+once needs done = match needs with
+  | Nil -> Ok done
+  | Cons (Constraint c args at) more -> match find (\d -> match d with | Constraint e others _ -> if c == e then first args == first others else False) done with
+    | None -> once more (Cons (Constraint c args at) done)
+    | Some (Constraint _ others _) -> if between " " (map spelt args) == between " " (map spelt others) then once more done else Err (Refusal at ("the same record is asked for " ++ concat (factOf c) ++ " in two types"))
+
+-- A type as text, without its places, to tell two apart.
+spelt : Ty -> Text
+spelt (Ty _ form) = match form with
+  | TCon c -> c
+  | TVar v -> v
+  | TApp f a -> "(" ++ spelt f ++ " " ++ spelt a ++ ")"
+  | TFun a b does -> "(" ++ spelt a ++ " ->{" ++ concat does ++ "} " ++ spelt b ++ ")"
+
+first : List Ty -> Text
+first args = match args with
+  | Cons t _ -> spelt t
+  | Nil -> ""
+
+schemed : Scheme -> Result Refusal Scheme
+schemed (Scheme cs t) = match asked t Nil with
+  | Asked x needs -> map (\own -> Scheme (onto (onto cs Nil) own) x) (once needs Nil)
+
+-- Every signature with its needs written out, and the names that were asked for.
+data Written = Written (List Decl) (Set Text)
+
+written : List Decl -> List Decl -> Set Text -> Result Refusal Written
+written ds out names = match ds with
+  | Nil -> Ok (Written (reversed out) names)
+  | Cons (DSig n s at) rest -> bind (schemed s) (\t -> written rest (Cons (DSig n t at) out) (named t names))
+  | Cons (DData n ps cs at) rest -> match find (\c -> match c with | Ctor _ ts _ -> any bare ts) cs with
+    | Some (Ctor _ _ spot) -> Err (Refusal spot "facts in braces stand in a signature: a constructor says its fields, { name : Text }, right after its name")
+    | None -> written rest (Cons (DData n ps cs at) out) names
+  | Cons d rest -> written rest (Cons d out) names
+
+bare : Ty -> Bool
+bare t = match asked t Nil with
+  | Asked _ Nil -> False
+  | _ -> True
+
+named : Scheme -> Set Text -> Set Text
+named (Scheme cs _) names = foldl (\all c -> match c with | Constraint k _ _ -> match factOf k with
+  | Some n -> setPut all n
+  | None -> all) names cs
+
+-- What the program's types have: the names of a constructor's fields, the files that can name it, and the last file,
+-- which is the program itself.
+data Known = Known (Map Text (List Text)) (Set Text) Nat
+
+known : List Decl -> Known
+known ds = foldl (\k d -> match k with | Known fields sees end -> match d with
+  | DFields c names (At file _ _) -> Known (mapPut fields c names) sees (if end < file then file else end)
+  | DSees c (At file _ _) -> Known fields (setPut sees (seen file c)) (if end < file then file else end)
+  | DSig _ _ (At file _ _) -> Known fields sees (if end < file then file else end)
+  | _ -> k) (Known mapEmpty setEmpty 0) ds
+
+seen : Nat -> Text -> Text
+seen file c = showNat file ++ " " ++ c
+
+-- Whether a file from i on, other than its own, can name the constructor.
+shared : Set Text -> Text -> Nat -> Nat -> Nat -> Bool
+shared sees c own i end = if end < i then False else if (if i == own then False else setHas sees (seen i c)) then True else shared sees c own (i + 1) end
+
+withFacts : List Decl -> Result Refusal (List Decl)
+withFacts ds = match written ds Nil setEmpty with
+  | Err r -> Err r
+  | Ok (Written all names) -> if setLength names == 0 then Ok ds else (
+    let k = known ds in
+    let keys = setKeys names in
+    Ok (onto (reversed (classes keys 0)) (foldr (\d rest -> Cons d (having names k d rest)) Nil all)))
+
+classes : Array Text -> Nat -> List Decl
+classes names i = match arrayAt names i with
+  | None -> Nil
+  | Some n -> (
+    let at = At 0 1 1 in
+    let var = \v -> Ty at (TVar v) in
+    Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (var "t") None))) at) Nil) at) (classes names (i + 1)))
+
+-- The instances of a type, for the names somebody asks for that every constructor has with the same type.
+having : Set Text -> Known -> Decl -> List Decl -> List Decl
+having names k d rest = match d with
+  | DData n ps (Cons c more) at -> foldl (\out f -> match f with | Field name t -> if (if setHas names name then all (\other -> any (\g -> match g with | Field m u -> if m == name then spelt u == spelt t else False) (fieldsOf k at other)) more else False) then Cons (reads n ps name t at) out else out) rest (fieldsOf k at c)
+  | _ -> rest
+
+data Field = Field Text Ty
+
+-- The named fields of a constructor, none when only its own file can name it.
+fieldsOf : Known -> At -> Ctor -> List Field
+fieldsOf (Known fields sees end) (At file _ _) (Ctor c ts _) = match mapGet fields c with
+  | None -> Nil
+  | Some names -> if (if file == end then True else shared sees c file 0 end) then beside names ts else Nil
+
+beside : List Text -> List Ty -> List Field
+beside names ts = match names with
+  | Nil -> Nil
+  | Cons n more -> match ts with
+    | Nil -> Nil
+    | Cons t others -> Cons (Field n t) (beside more others)
+
+reads : Text -> List Text -> Text -> Ty -> At -> Decl
+reads n ps f t at =
+  let whole = foldl (\h p -> Ty at (TApp h (Ty at (TVar p)))) (Ty at (TCon n)) ps
+  let body = Expr at (EField (Expr at (EVar "'it")) f)
+  DInstance (factClass f) (Cons whole (Cons t Nil)) (Cons (Def (factMethod f) (Cons (Pat at (PVar "'it")) Nil) body at) Nil) at

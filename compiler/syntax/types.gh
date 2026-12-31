@@ -3,10 +3,11 @@ export (type, atype, atypes, beforeTypes, atType, scheme, kind)
 import syntax.token (At(..), Refusal(..), Token(..), Tokens(..), Placed(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
 import syntax.patterns (natural)
-import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, isUpper)
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, lower, isUpper)
+import syntax.facts (factType)
 
 atType : Tokens -> Bool
-atType ts = if atName ts then True else if sees "(" ts then True else atSize ts
+atType ts = if atName ts then True else if sees "(" ts then True else if sees "{" ts then True else atSize ts
 
 -- A number stands in a type as a size: Block 32.
 atSize : Tokens -> Bool
@@ -29,11 +30,17 @@ sum left ts = (
 -- The abilities between braces after an arrow, when there are any.
 abilities : Tokens -> Result Refusal (Parsed (Option Text))
 abilities ts = (
-  if sees "{" ts then (
+  if naming ts then Ok (Parsed None ts) else if sees "{" ts then (
     if sees "}" (beyond ts) then refused (here (beyond ts)) "expected at least one ability"
     else bind (ability (beyond ts) Nil "") (\(Parsed names rest) ->
       bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (Some names) end))))
   else Ok (Parsed None ts))
+
+-- A { that begins facts and no abilities: a fact's name is a small one.
+naming : Tokens -> Bool
+naming ts = if sees "{" ts then (match lower (beyond ts) with
+  | Err _ -> False
+  | Ok _ -> True) else False
 
 ability : Tokens -> List Text -> Text -> Result Refusal (Parsed Text)
 ability ts before joined = match upper ts with
@@ -66,6 +73,7 @@ atype ts = (
   if sees "(" ts then (
     if sees ")" (beyond ts) then Ok (Parsed (Ty (here ts) (TCon "Unit")) (beyond (beyond ts)))
     else bind (type (beyond ts)) (\(Parsed t rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed t end))))
+  else if sees "{" ts then record (here ts) (beyond ts) Nil Nil
   else if atSize ts then size ts
   else bind (word ts) (\(Parsed (Word at s) rest) -> Ok (Parsed (Ty at (if isUpper s then TCon s else TVar s)) rest)))
 
@@ -75,6 +83,20 @@ size ts = match ts with
   | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n more) ->
     if 4294967295 < n then refused at "a size in a type is at most 4294967295" else Ok (Parsed (Ty at (TCon (showNat n))) more))
   | _ -> refused (here ts) "expected a size"
+
+-- { name : Text, address : Text | rest }, after the {: a value with these facts (syntax/facts.gh). Without | rest what
+-- else it has gets a name nobody can write.
+record : At -> Tokens -> List Text -> List Ty -> Result Refusal (Parsed Ty)
+record at ts names types = bind (lower ts) (\(Parsed (Word spot n) a) ->
+  if among n names then refused spot ("two facts are called " ++ n) else bind (take ":" a) (\(Parsed _ b) -> bind (type b) (\(Parsed t rest) -> (
+    let all = Cons n names in
+    let known = Cons t types in
+    if sees "," rest then record at (beyond rest) all known
+    else if sees "|" rest then bind (lower (beyond rest)) (\(Parsed (Word place more) c) -> bind (take "}" c) (\(Parsed _ end) -> Ok (Parsed (factType at (reversed all) (reversed known) (Ty place (TVar more))) end)))
+    else bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (factType at (reversed all) (reversed known) (Ty at (TVar (unnamed at)))) end))))))
+
+unnamed : At -> Text
+unnamed (At _ line col) = "'" ++ showNat line ++ "'" ++ showNat col
 
 -- As many as there are, after those already read, which come last first.
 atypes : Tokens -> List Ty -> Result Refusal (Parsed (List Ty))

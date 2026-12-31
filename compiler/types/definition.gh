@@ -43,9 +43,9 @@ checkTests label s (Cons (Test at t what) rest) answer = match walk s t with
 complete : Context -> Instances -> Text -> List Predicate -> TypeTerm -> Inferred -> Result Refusal Inferred
 complete (Context table (Globals classes _ _) _ _ _) dictionaries label given result (Inferred (Work s n (Pending calls loans kept wants tests specs)) body) = match unify s result (typeOf body) (placeOf body) (label ++ ": ") with
   | Err e -> Err e
-  | Ok bound -> match solveWanted bound classes dictionaries given (reversed wants) False with
+  | Ok bound -> match solveWanted table bound classes dictionaries given (reversed wants) False with
     | Err e -> Err e
-    | Ok (Resolution partial pending) -> match solveWanted partial classes dictionaries given pending True with
+    | Ok (Resolution partial pending) -> match solveWanted table partial classes dictionaries given pending True with
       | Err e -> Err e
       | Ok (Resolution solved evidence) -> match propagate solved (reversed calls) with
         | Err e -> Err e

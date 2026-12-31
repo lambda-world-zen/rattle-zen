@@ -1,5 +1,6 @@
 export (Context(..), Scope(..), emptyScope, bindLocal, infer)
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..))
+import syntax.facts (factMethod)
 import syntax.token (At(..), Refusal(..))
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk)
 import types.diagnostics (unify, showType)
@@ -84,7 +85,14 @@ infer ctx scope row work (Expr at form) = match form with
     | Err e -> Err e
     | Ok (Inferred next x) -> match newMeta (stateOf next) with
       | Fresh s result -> inferArms ctx scope row (changeSolution next s) at x result (Coverage False "" setEmpty) arms Nil
-  | EField x name -> looked ctx scope row work at x (\table s t -> reading table s t at name)
+  | EField x name -> match infer ctx scope row work x with
+    | Err e -> Err e
+    | Ok (Inferred next y) -> match walk (stateOf next) (typeOf y) with
+      -- Any record with this fact: the need its signature names reads it (syntax/facts.gh).
+      | Rigid _ _ -> (match variable ctx work at (factMethod name) with
+        | Err _ -> Err (Refusal at ("no signature here says that this has " ++ name ++ ": write { " ++ name ++ " : ... | rest } for its type"))
+        | Ok (Inferred first head) -> arguments ctx scope row first at head (typeOf head) (Cons x Nil) Nil)
+      | _ -> settled ctx scope row next at y (\table s t -> reading table s t at name)
   | EWith x gs -> looked ctx scope row work at x (\table s t -> changing table s t at x gs)
   | EMake c gs -> match ctx with
     | Context table _ _ _ _ -> match making table at c gs with
@@ -104,10 +112,13 @@ infer ctx scope row work (Expr at form) = match form with
 
 -- A match on x whose arms its type decides.
 looked : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> (DataTable -> Solution -> TypeTerm -> Result Refusal (List (Arm Expr))) -> Result Refusal Inferred
-looked ctx scope row work at x arms = match ctx with
-  | Context table _ _ _ _ -> match infer ctx scope row work x with
-    | Err e -> Err e
-    | Ok (Inferred next y) -> match arms table (stateOf next) (typeOf y) with
+looked ctx scope row work at x arms = match infer ctx scope row work x with
+  | Err e -> Err e
+  | Ok (Inferred next y) -> settled ctx scope row next at y arms
+
+settled : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> (DataTable -> Solution -> TypeTerm -> Result Refusal (List (Arm Expr))) -> Result Refusal Inferred
+settled ctx scope row next at y arms = match ctx with
+  | Context table _ _ _ _ -> match arms table (stateOf next) (typeOf y) with
       | Err e -> Err e
       | Ok cases -> match newMeta (stateOf next) with
         | Fresh s result -> inferArms ctx scope row (changeSolution next s) at y result (Coverage False "" setEmpty) cases Nil

@@ -12,6 +12,7 @@ import syntax.names (generated, prefix, standIn, declared)
 import syntax.expect (Expecting(..), expecting)
 import syntax.rename (rename, ctorKey, lookupName)
 import syntax.open (gathered)
+import syntax.facts (withFacts)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
 import std.fold (Foldable, foldl)
 import std.list (onto, filter)
@@ -190,7 +191,7 @@ locals ctx taken modules ms opened done = match ctx with
 resolve : Context -> Members -> List Text -> List Local -> Map Text Scope -> List Decl -> Result Refusal (List Decl)
 resolve ctx ms opened todo scopes out = match ctx with
   | Context root pre used count -> match todo with
-    | Nil -> gathered (reversed out)
+    | Nil -> bind (gathered (reversed out)) withFacts
     | Cons (Local (Module i path lib (Header ex ims lines start) ds) own) rest -> (
       if lib then resolve ctx ms opened rest scopes (onto ds out)
       else match importsFor ms root scopes own ims with
