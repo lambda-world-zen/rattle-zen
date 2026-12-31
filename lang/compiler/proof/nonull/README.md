@@ -47,17 +47,26 @@ with its arena index, type hint before fusion and operation. A fusion limit
 records where the exporter retained a linked body that native code generation
 cannot yet optimise. A proof for that body says nothing about whether it builds.
 
-`scope.py` checks the projection's forms and primitive names and requires the
-concurrent example to fail export specifically for Io. `native.py` instantiates
-reachable definitions at concrete call types. `translate.py` generates proof
-obligations for each program. The evidence runner requires hello, generic,
+The standalone Linux check compares freshly exported cores with the eight
+reviewed hashes. A changed core needs a new review. It also checks the forms
+and primitive names and requires the concurrent example to fail export for Io.
+
+The December 31 review changed five input hashes. The concurrent library
+and the Rust exporter gained five fiber operations, and the compiler lost
+support for launching outside programs. The Mac and Linux exports matched
+for all eight programs. The translated terms were byte-for-byte identical to
+the previous translations. Rattle accepted all eight proofs again.
+
+For a score run, the Gaucho translator instantiates reachable definitions at
+concrete call types and generates fresh proof obligations. Linux checks the
+exports and runs Rattle on those obligations. The evidence runner requires hello, generic,
 effect, loops, mixed, rose, steps and defaults. The prover must reject a
 missing field. The translator must reject a null literal and a null operation.
 
 ## Trusted boundary
 
 The native front end, capture analysis, dictionary resolution, rewrites,
-JSON export and Python projection are trusted. The prover checks typing and
+JSON export and Gaucho projection are trusted. The prover checks typing and
 non-null evaluation of the translated terms. It does not establish equivalence
 to source, to the separate small-program path for hello, or to emitted code.
 Printing returns Unit in this model. Abilities, actual Io operations, worker
