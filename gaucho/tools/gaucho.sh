@@ -27,6 +27,11 @@ usage() {
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho add FILE.gh [as MODULE]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
+given= # the folder of the program as it was written on the command line
+placed() { # An error, its places named from where the command runs: the driver knows only the program's folder.
+  local line place='^( *--> )(.*)(:[0-9]+:[0-9]+)$'; while IFS= read -r line || [[ -n $line ]]; do
+    if [[ -n $given && $line =~ $place && -f $given${BASH_REMATCH[2]} ]]; then line=${BASH_REMATCH[1]}$given${BASH_REMATCH[2]}${BASH_REMATCH[3]}; fi
+    printf '%s\n' "$line"; done; }
 selection=
 if [[ $# == 1 && $1 == test ]]; then set -- test tests; fi
 if [[ $# -ge 2 && $1 == test && $2 == --replay ]]; then
@@ -71,7 +76,7 @@ fi
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
-parted "$file"; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
+parted "$file"; [[ $file != */* ]] || given=${dir%/}/; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
   check:*.gh|emit:*.gh|build:*.gh|run:*.gh) beside "$1"; shift ;;
@@ -86,7 +91,7 @@ if [[ $verb == build ]]; then
   [[ ! $out -ef $file ]] || { echo "gaucho: $out is the source itself" >&2; exit 64; }
   parted "$out"; [[ -d $dir ]] || { echo "gaucho: there is no folder $dir" >&2; exit 66; }
   real "$dir"; said=$(printf '%s\n%s%s\n' "${#name}" "$name" "$base" | "$kit/build" "$folder" "$at" --input) || : # a pipe: bash keeps a here-string in a file of the system's
-  case $said in built) ;; built$'\n'*) printf '%s\n' "${said#*$'\n'}" ;; *) printf '%s\n' "$said" >&2; exit 1 ;; esac # which plugins are in
+  case $said in built) ;; built$'\n'*) printf '%s\n' "${said#*$'\n'}" ;; *) printf '%s\n' "$said" | placed >&2; exit 1 ;; esac # which plugins are in
   exit 0
 fi
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
@@ -217,7 +222,7 @@ if [[ $verb == test ]]; then
   exit
 fi
 [[ $verb == run ]] && asked=build || asked=$verb
-if ! drive "$asked" "$name" > "$work/said"; then cat "$work/said" >&2; exit 1; fi
+if ! drive "$asked" "$name" > "$work/said"; then placed < "$work/said" >&2; exit 1; fi
 if [[ $asked == build ]]; then chmod 755 "$work/program"; fi
 cat "$work/said"
 if [[ $verb == run ]]; then
