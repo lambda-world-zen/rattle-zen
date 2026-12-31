@@ -14,6 +14,7 @@ import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
 import core.tree (Core(..), Node(..), Branch(..), Body(..), andThen)
 import core.bindings (resolveBody)
+import std.list (onto)
 
 -- Its name (a method is Class Head.member), its instances by number, its body, and the entry each global calls,
 -- by node.
@@ -35,20 +36,14 @@ sites todo out = match todo with
   | Nil -> reversed out
   | Cons (Core i _ _ node) rest -> match node with
     | NGlobal name -> sites rest (Cons (Site i name) out)
-    | NApp f xs -> sites (Cons f (before (reversed xs) rest)) out
+    | NApp f xs -> sites (Cons f (onto (reversed xs) rest)) out
     | NLam _ _ b -> sites (Cons b rest) out
     | NLet _ a b -> sites (Cons a (Cons b rest)) out
     | NSeq a b -> sites (Cons a (Cons b rest)) out
     | NOp _ a b -> sites (Cons a (Cons b rest)) out
     | NIf c a b -> sites (Cons c (Cons a (Cons b rest))) out
-    | NMatch x bs -> sites (Cons x (before (results bs Nil) rest)) out
+    | NMatch x bs -> sites (Cons x (onto (results bs Nil) rest)) out
     | _ -> sites rest out
-
--- The first list, given last first, before the second.
-before : List Core -> List Core -> List Core
-before xs rest = match xs with
-  | Nil -> rest
-  | Cons x more -> before more (Cons x rest)
 
 results : List (Branch Core) -> List Core -> List Core
 results bs out = match bs with

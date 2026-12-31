@@ -34,7 +34,7 @@ for f in "$root"/tools/gaucho-check/cases/*.gh "$root"/lang/compiler/capture/*.r
 done
 sort -u "$list" -o "$list"
 (cd "$root/lang/examples/modules"; for f in *.gh refusals/*.gh; do [[ -f $f ]] && echo "$root/lang/examples/modules $f"; done) >> "$list" || true
-mkdir "$work/self"; cp -R "$root"/gaucho/compiler/{main.gh,core,types,syntax,arm64,macho} "$work/self/"; echo "$work/self main.gh" >> "$list"
+mkdir "$work/self"; cp -R "$root"/gaucho/compiler/{main.gh,core,types,syntax,arm64,macho} "$root/gaucho/std" "$work/self/"; echo "$work/self main.gh" >> "$list"
 said=$work/said; mkdir "$said"; n=0
 while read -r folder file; do
   one "$folder" "$file" > "$said/$n" & n=$((n + 1)); ((n % 6)) || wait

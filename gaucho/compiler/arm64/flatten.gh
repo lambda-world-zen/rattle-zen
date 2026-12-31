@@ -16,6 +16,8 @@ import core.tails (arities)
 import arm64.std (keyed)
 import arm64.counts (counted, countAll)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import std.list (onto)
+import std.fold (length)
 
 -- A constructor's number in its type, and how many fields it has.
 data Built = Built Nat Nat
@@ -43,22 +45,12 @@ data Cases = Cases Work (List (Case Code)) (Option Code)
 data Callee = Known Nat | Builds Nat Text | Runtime Text | Value Core
 data Spread = Spread Core (List Core)
 
-length : List a -> Nat -> Nat
-length xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> length rest (n + 1)
-
-onto : List a -> List a -> List a
-onto back rest = match back with
-  | Nil -> rest
-  | Cons x more -> onto more (Cons x rest)
-
 -- ---------------------------------------------------------------- what the program declares
 
 variants : List Variant -> Nat -> Map Text Built -> Map Text Built
 variants vs tag out = match vs with
   | Nil -> out
-  | Cons (Variant name fields) rest -> variants rest (tag + 1) (mapPut out name (Built tag (length fields 0)))
+  | Cons (Variant name fields) rest -> variants rest (tag + 1) (mapPut out name (Built tag (length fields)))
 
 families : Map Text Family -> Array Text -> Nat -> Map Text Built -> Map Text Built
 families table keys i out = match arrayAt keys i with
@@ -371,7 +363,7 @@ applied scene w callee needs ks args = match callee with
 
 given : Work -> Callee -> Nat -> Text -> List Atom -> Last
 given w callee needs ks xs =
-  let n = length xs 0
+  let n = length xs
   (if n < needs then partly w callee needs ks xs
   else if n == needs then Last w (full callee xs)
   else match cut xs needs Nil with
@@ -478,7 +470,7 @@ cases (Scene (Facts s builds known texts fused) here found plan) leaves w a bs o
 -- ---------------------------------------------------------------- the program
 
 one : Facts -> Nat -> Function -> Plan -> Work -> Result Text Work
-one p i (Function name _ (Body params slotted core) found) plan (Work _ n _ made wraps) = match tail (Scene p name found plan) True (Work (length slotted 0) n Nil made (bare wraps)) core with
+one p i (Function name _ (Body params slotted core) found) plan (Work _ n _ made wraps) = match tail (Scene p name found plan) True (Work (length slotted) n Nil made (bare wraps)) core with
   | Err e -> Err (name ++ ": " ++ e)
   | Ok (Ended (Work _ next _ more wraps2) code) -> Ok (Work 0 next Nil (mapPut more i (Routine name params code)) (keptKinds i wraps2))
 
@@ -521,7 +513,7 @@ flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checke
   let builds = families table (mapKeys table) 0 mapEmpty
   let known = arities fs 0 mapEmpty
   let texts = names fs 0 mapEmpty
-  let start = Work 0 (length fs 0) Nil mapEmpty (Wraps mapEmpty mapEmpty mapEmpty mapEmpty)
+  let start = Work 0 (length fs) Nil mapEmpty (Wraps mapEmpty mapEmpty mapEmpty mapEmpty)
   match (match result with
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with

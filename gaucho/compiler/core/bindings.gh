@@ -7,6 +7,7 @@ import types.unify (TypeTerm(..))
 import types.typed (Typed(..))
 import types.signed (Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+import std.list (onto)
 
 -- An open lambda: its own slot, the outer slots found so far, and the same in reverse order of first use.
 data Frame = Frame Nat (Set Nat) (List Nat)
@@ -30,15 +31,10 @@ capture slot todo met = match todo with
   | Nil -> reversed met
   | Cons (Frame start has order) rest -> (
     if slot < start then capture slot rest (Cons (captured slot start has order) met)
-    else restored met todo)
+    else onto met todo)
 
 captured : Nat -> Nat -> Set Nat -> List Nat -> Frame
 captured slot start has order = if setHas has slot then Frame start has order else Frame start (setPut has slot) (Cons slot order)
-
-restored : List Frame -> List Frame -> List Frame
-restored met rest = match met with
-  | Nil -> rest
-  | Cons f more -> restored more (Cons f rest)
 
 use : Nat -> Walk -> Walk
 use slot (Walk n slots frames seen) = Walk n slots (capture slot frames Nil) seen

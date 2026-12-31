@@ -2,8 +2,7 @@
 -- nodes lie in tables and refer to each other by number.
 export (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.token (At(..))
-
-data List a = Nil | Cons a (List a)
+import std.list (List(..), reversed)
 
 data Kind = KType | KArrow Kind Kind
 
@@ -37,11 +36,3 @@ data Method = Method Text Scheme At
 data Param = Param Text Kind
 
 data Decl = DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def
-
-reversed : List a -> List a
-reversed xs = onto xs Nil
-
-onto : List a -> List a -> List a
-onto xs out = match xs with
-  | Nil -> out
-  | Cons x rest -> onto rest (Cons x out)

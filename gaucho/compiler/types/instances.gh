@@ -6,6 +6,7 @@ import types.classes (ClassTable(..), ClassInfo(..), Member(..))
 import types.schemes (InstanceHead(..), instanceHead, Poly(..), substitute)
 import types.kinds (K(..), Kinds(..))
 import types.unify (TypeTerm(..))
+import std.fold (append)
 
 data Implementation = Implementation Def Poly
 data Dictionary = Dictionary Nat Text Text (List TypeTerm) (List TypeTerm) (List Implementation) At
@@ -21,17 +22,12 @@ bindParameters ps args bound = match ps with
     | Nil -> bound
   | _ -> bound
 
-prepend : List TypeTerm -> List TypeTerm -> List TypeTerm
-prepend xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (prepend rest ys)
-
 -- The dictionary supplies the leading class constraint. Keep any other
 -- constraints at the method's original slots relative to one another.
 specialized : List TypeTerm -> Map Nat TypeTerm -> Poly -> Poly
 specialized own bound (Poly vars given t effect) = match given with
-  | Cons _ rest -> Poly (prepend own vars) rest (substitute bound t) effect
-  | Nil -> Poly (prepend own vars) Nil (substitute bound t) effect
+  | Cons _ rest -> Poly (append own vars) rest (substitute bound t) effect
+  | Nil -> Poly (append own vars) Nil (substitute bound t) effect
 
 findMember : Text -> List Member -> Option Poly
 findMember name ms = match ms with

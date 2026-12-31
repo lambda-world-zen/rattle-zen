@@ -4,14 +4,10 @@ export (sound)
 import syntax.tree (List(..))
 import arm64.counts (silent)
 import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import std.fold (length)
 
 -- The routines, this one's name, and every slot written so far in it on any path.
 data Watch = Watch (Map Nat Routine) Text
-
-length : List a -> Nat -> Nat
-length xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> length rest (n + 1)
 
 fault : Watch -> Text -> Result Text a
 fault (Watch _ name) why = Err (titled name ++ ": " ++ why)
@@ -43,7 +39,7 @@ gives : Watch -> Nat -> Nat -> Bool -> Result Text Unit
 gives (Watch routines name) f n all = match mapGet routines f with
   | None -> fault (Watch routines name) ("there is no routine " ++ showNat f)
   | Some (Routine callee params _) -> (
-    let has = length params 0 in
+    let has = length params in
     if (if all then n == has else n < has) then Ok () else fault (Watch routines name) (titled callee ++ " has " ++ showNat has ++ " slots and is given " ++ showNat n))
 
 then2 : Result Text Unit -> Result Text Unit -> Result Text Unit
@@ -56,8 +52,8 @@ step w seen s = match s with
   | Same a -> read w seen (Cons a Nil)
   | Make _ _ xs -> read w seen xs
   | Native _ xs -> read w seen xs
-  | Call f xs -> then2 (gives w f (length xs 0) True) (read w seen xs)
-  | Close f xs -> then2 (gives w f (length xs 0) False) (read w seen xs)
+  | Call f xs -> then2 (gives w f (length xs) True) (read w seen xs)
+  | Close f xs -> then2 (gives w f (length xs) False) (read w seen xs)
   | Enter a xs -> read w seen (Cons a xs)
 
 code : Watch -> Bool -> Set Nat -> Code -> Result Text Unit

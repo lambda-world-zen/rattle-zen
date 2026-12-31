@@ -3,7 +3,7 @@ export (parseFile, declarations)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.lexer (lexFile)
 import syntax.tree (List(..), reversed, Pat(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
-import syntax.cursor (Parsed(..), Word(..), after, refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, lower, upper, newlines)
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, lower, upper, newlines)
 import syntax.types (atype, atypes, atType, scheme, kind)
 import syntax.patterns (pattern, apatterns)
 import syntax.expressions (expr, letNode)
@@ -29,22 +29,22 @@ declaration ts = (
   if sees "data" ts then dataType (here ts) (beyond ts)
   else if sees "class" ts then classType (here ts) (beyond ts)
   else if sees "instance" ts then instanceOf (here ts) (beyond ts)
-  else if (if atName ts then sees ":" (beyond ts) else False) then after (signature ts) (\(Parsed (Method s t at) rest) -> Ok (Parsed (DSig s t at) rest))
-  else after (definition ts) (\(Parsed d rest) -> Ok (Parsed (DDef d) rest)))
+  else if (if atName ts then sees ":" (beyond ts) else False) then bind (signature ts) (\(Parsed (Method s t at) rest) -> Ok (Parsed (DSig s t at) rest))
+  else bind (definition ts) (\(Parsed d rest) -> Ok (Parsed (DDef d) rest)))
 
 -- name : type, on a line of its own.
 signature : Tokens -> Result Refusal (Parsed Method)
-signature ts = after (lower ts) (\(Parsed (Word at s) a) ->
-  after (take ":" a) (\(Parsed _ b) ->
-  after (scheme b) (\(Parsed t c) ->
-  after (newline c) (\(Parsed _ rest) -> Ok (Parsed (Method s t at) rest)))))
+signature ts = bind (lower ts) (\(Parsed (Word at s) a) ->
+  bind (take ":" a) (\(Parsed _ b) ->
+  bind (scheme b) (\(Parsed t c) ->
+  bind (newline c) (\(Parsed _ rest) -> Ok (Parsed (Method s t at) rest)))))
 
 dataType : At -> Tokens -> Result Refusal (Parsed Decl)
-dataType at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
-  after (variables a Nil) (\(Parsed params b) ->
-  after (take "=" b) (\(Parsed _ c) ->
-  after (constructors c Nil) (\(Parsed all d) ->
-  after (newline d) (\(Parsed _ rest) -> Ok (Parsed (DData s params all at) rest))))))
+dataType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
+  bind (variables a Nil) (\(Parsed params b) ->
+  bind (take "=" b) (\(Parsed _ c) ->
+  bind (constructors c Nil) (\(Parsed all d) ->
+  bind (newline d) (\(Parsed _ rest) -> Ok (Parsed (DData s params all at) rest))))))
 
 variables : Tokens -> List Text -> Result Refusal (Parsed (List Text))
 variables ts done = (
@@ -59,16 +59,16 @@ constructors ts done = match constructor ts with
   | Ok (Parsed c rest) -> if sees "|" rest then constructors (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
 
 constructor : Tokens -> Result Refusal (Parsed Ctor)
-constructor ts = after (upper ts) (\(Parsed (Word at s) a) -> after (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
+constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> bind (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
 
 classType : At -> Tokens -> Result Refusal (Parsed Decl)
-classType at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
-  after (parameters a Nil) (\(Parsed params b) -> match params with
+classType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
+  bind (parameters a Nil) (\(Parsed params b) -> match params with
     | Nil -> refused at ("class " ++ s ++ " needs a parameter such as (f : Type -> Type)")
-    | Cons p more -> after (parents b) (\(Parsed supers c) ->
-      after (newline c) (\(Parsed _ d) ->
-      after (indent d) (\(Parsed _ e) ->
-      after (methods e Nil) (\(Parsed all rest) -> Ok (Parsed (DClass s params supers all at) rest)))))))
+    | Cons p more -> bind (parents b) (\(Parsed supers c) ->
+      bind (newline c) (\(Parsed _ d) ->
+      bind (indent d) (\(Parsed _ e) ->
+      bind (methods e Nil) (\(Parsed all rest) -> Ok (Parsed (DClass s params supers all at) rest)))))))
 
 parameters : Tokens -> List Param -> Result Refusal (Parsed (List Param))
 parameters ts done = (
@@ -78,10 +78,10 @@ parameters ts done = (
   else Ok (Parsed (reversed done) ts))
 
 parameter : Tokens -> Result Refusal (Parsed Param)
-parameter ts = after (lower ts) (\(Parsed (Word _ s) a) ->
-  after (take ":" a) (\(Parsed _ b) ->
-  after (kind b) (\(Parsed k c) ->
-  after (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (Param s k) rest)))))
+parameter ts = bind (lower ts) (\(Parsed (Word _ s) a) ->
+  bind (take ":" a) (\(Parsed _ b) ->
+  bind (kind b) (\(Parsed k c) ->
+  bind (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (Param s k) rest)))))
 
 parents : Tokens -> Result Refusal (Parsed (List Text))
 parents ts = if sees "extends" ts then parent (beyond ts) Nil else Ok (Parsed Nil ts)
@@ -99,11 +99,11 @@ methods ts done = (
     | Ok (Parsed m rest) -> methods rest (Cons m done))
 
 instanceOf : At -> Tokens -> Result Refusal (Parsed Decl)
-instanceOf at ts = after (upper ts) (\(Parsed (Word _ s) a) ->
-  after (atype a) (\(Parsed t b) ->
-  after (atypes b (Cons t Nil)) (\(Parsed args c) ->
-  after (newline c) (\(Parsed _ d) ->
-  after (members d) (\(Parsed all rest) -> Ok (Parsed (DInstance s args all at) rest))))))
+instanceOf at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
+  bind (atype a) (\(Parsed t b) ->
+  bind (atypes b (Cons t Nil)) (\(Parsed args c) ->
+  bind (newline c) (\(Parsed _ d) ->
+  bind (members d) (\(Parsed all rest) -> Ok (Parsed (DInstance s args all at) rest))))))
 
 members : Tokens -> Result Refusal (Parsed (List Def))
 members ts = match indent ts with
@@ -118,19 +118,19 @@ member ts done = (
     | Ok (Parsed d rest) -> member rest (Cons d done))
 
 definition : Tokens -> Result Refusal (Parsed Def)
-definition ts = after (lower ts) (\(Parsed (Word at s) a) ->
-  after (apatterns a Nil) (\(Parsed ps b) ->
-  after (take "=" b) (\(Parsed _ c) ->
-  after (if atNewline c then block (beyond c) else line c) (\(Parsed body rest) -> Ok (Parsed (Def s ps body at) rest)))))
+definition ts = bind (lower ts) (\(Parsed (Word at s) a) ->
+  bind (apatterns a Nil) (\(Parsed ps b) ->
+  bind (take "=" b) (\(Parsed _ c) ->
+  bind (if atNewline c then block (beyond c) else line c) (\(Parsed body rest) -> Ok (Parsed (Def s ps body at) rest)))))
 
 line : Tokens -> Result Refusal (Parsed Expr)
-line ts = after (expr ts) (\(Parsed e a) -> after (newline a) (\(Parsed _ rest) -> Ok (Parsed e rest)))
+line ts = bind (expr ts) (\(Parsed e a) -> bind (newline a) (\(Parsed _ rest) -> Ok (Parsed e rest)))
 
 -- A block: lets and expressions, a line each, the last an expression.
 data Step = Let Pat Expr At | Run Expr At
 
 block : Tokens -> Result Refusal (Parsed Expr)
-block ts = after (indent ts) (\(Parsed _ a) -> after (steps a Nil) (\(Parsed all rest) -> nested all rest))
+block ts = bind (indent ts) (\(Parsed _ a) -> bind (steps a Nil) (\(Parsed all rest) -> nested all rest))
 
 -- The steps, last first.
 steps : Tokens -> List Step -> Result Refusal (Parsed (List Step))
@@ -142,10 +142,10 @@ steps ts done = (
 
 step : Tokens -> Result Refusal (Parsed Step)
 step ts = (
-  if (if sees "let" ts then (if hasIn ts 0 0 then False else True) else False) then after (pattern (beyond ts)) (\(Parsed p a) ->
-    after (take "=" a) (\(Parsed _ b) ->
-    after (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
-  else after (line ts) (\(Parsed e rest) -> Ok (Parsed (Run e (here ts)) rest)))
+  if (if sees "let" ts then (if hasIn ts 0 0 then False else True) else False) then bind (pattern (beyond ts)) (\(Parsed p a) ->
+    bind (take "=" a) (\(Parsed _ b) ->
+    bind (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
+  else bind (line ts) (\(Parsed e rest) -> Ok (Parsed (Run e (here ts)) rest)))
 
 -- Whether an in outside brackets stands on this line. Counts the brackets opened and closed so far.
 hasIn : Tokens -> Nat -> Nat -> Bool

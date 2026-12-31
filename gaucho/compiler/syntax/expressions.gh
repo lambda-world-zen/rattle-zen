@@ -3,7 +3,7 @@ export (expr, letNode)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..))
-import syntax.cursor (Parsed(..), after, refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atAtom, expected, isUpper)
+import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atAtom, expected, isUpper)
 import syntax.patterns (pattern, apattern, apatterns, natural)
 
 expr : Tokens -> Result Refusal (Parsed Expr)
@@ -15,10 +15,10 @@ expr ts = match ts with
   | _ -> binary 1 ts
 
 lambda : At -> Tokens -> Result Refusal (Parsed Expr)
-lambda at ts = after (apattern ts) (\(Parsed p a) ->
-  after (apatterns a (Cons p Nil)) (\(Parsed ps b) ->
-  after (take "->" b) (\(Parsed _ c) ->
-  after (expr c) (\(Parsed body rest) -> Ok (Parsed (if named ps then curried (reversed ps) body else Expr at (EPLam ps body)) rest)))))
+lambda at ts = bind (apattern ts) (\(Parsed p a) ->
+  bind (apatterns a (Cons p Nil)) (\(Parsed ps b) ->
+  bind (take "->" b) (\(Parsed _ c) ->
+  bind (expr c) (\(Parsed body rest) -> Ok (Parsed (if named ps then curried (reversed ps) body else Expr at (EPLam ps body)) rest)))))
 
 named : List Pat -> Bool
 named ps = match ps with
@@ -38,11 +38,11 @@ binder form = match form with
   | _ -> "_"
 
 letIn : At -> Tokens -> Result Refusal (Parsed Expr)
-letIn at ts = after (pattern ts) (\(Parsed p a) ->
-  after (take "=" a) (\(Parsed _ b) ->
-  after (expr b) (\(Parsed value c) ->
-  after (take "in" c) (\(Parsed _ d) ->
-  after (expr d) (\(Parsed body rest) -> Ok (Parsed (letNode p at value body) rest))))))
+letIn at ts = bind (pattern ts) (\(Parsed p a) ->
+  bind (take "=" a) (\(Parsed _ b) ->
+  bind (expr b) (\(Parsed value c) ->
+  bind (take "in" c) (\(Parsed _ d) ->
+  bind (expr d) (\(Parsed body rest) -> Ok (Parsed (letNode p at value body) rest))))))
 
 letNode : Pat -> At -> Expr -> Expr -> Expr
 letNode p at value body = match p with
@@ -51,20 +51,20 @@ letNode p at value body = match p with
   | _ -> Expr at (EPLet p value body)
 
 choice : At -> Tokens -> Result Refusal (Parsed Expr)
-choice at ts = after (expr ts) (\(Parsed c a) ->
-  after (take "then" a) (\(Parsed _ b) ->
-  after (expr b) (\(Parsed yes d) ->
-  after (take "else" d) (\(Parsed _ e) ->
-  after (expr e) (\(Parsed no rest) -> Ok (Parsed (Expr at (EIf c yes no)) rest))))))
+choice at ts = bind (expr ts) (\(Parsed c a) ->
+  bind (take "then" a) (\(Parsed _ b) ->
+  bind (expr b) (\(Parsed yes d) ->
+  bind (take "else" d) (\(Parsed _ e) ->
+  bind (expr e) (\(Parsed no rest) -> Ok (Parsed (Expr at (EIf c yes no)) rest))))))
 
 -- Arms under a match end their own lines, so the end of the block stands for the end of the match's line.
 matching : At -> Tokens -> Result Refusal (Parsed Expr)
-matching at ts = after (expr ts) (\(Parsed value a) ->
-  after (take "with" a) (\(Parsed _ b) ->
-    if atNewline b then after (indent (beyond b)) (\(Parsed _ c) ->
-      after (arms True c Nil) (\(Parsed all d) ->
-      after (dedent d) (\(Parsed end rest) -> matched at value all (Next (Placed end Newline) rest))))
-    else after (arms False b Nil) (\(Parsed all rest) -> matched at value all rest)))
+matching at ts = bind (expr ts) (\(Parsed value a) ->
+  bind (take "with" a) (\(Parsed _ b) ->
+    if atNewline b then bind (indent (beyond b)) (\(Parsed _ c) ->
+      bind (arms True c Nil) (\(Parsed all d) ->
+      bind (dedent d) (\(Parsed end rest) -> matched at value all (Next (Placed end Newline) rest))))
+    else bind (arms False b Nil) (\(Parsed all rest) -> matched at value all rest)))
 
 matched : At -> Expr -> List (Arm Expr) -> Tokens -> Result Refusal (Parsed Expr)
 matched at value all rest = match all with
@@ -79,15 +79,15 @@ arms lines ts done = (
   else Ok (Parsed (reversed done) ts))
 
 arm : Bool -> Tokens -> Result Refusal (Parsed (Arm Expr))
-arm lines ts = after (pattern ts) (\(Parsed p a) ->
-  after (guard a) (\(Parsed g b) ->
-  after (take "->" b) (\(Parsed _ c) ->
-  after (expr c) (\(Parsed body d) ->
-    if lines then after (newline d) (\(Parsed _ rest) -> Ok (Parsed (Arm p g body) rest))
+arm lines ts = bind (pattern ts) (\(Parsed p a) ->
+  bind (guard a) (\(Parsed g b) ->
+  bind (take "->" b) (\(Parsed _ c) ->
+  bind (expr c) (\(Parsed body d) ->
+    if lines then bind (newline d) (\(Parsed _ rest) -> Ok (Parsed (Arm p g body) rest))
     else Ok (Parsed (Arm p g body) d)))))
 
 guard : Tokens -> Result Refusal (Parsed (Option Expr))
-guard ts = if sees "if" ts then after (expr (beyond ts)) (\(Parsed g rest) -> Ok (Parsed (Some g) rest)) else Ok (Parsed None ts)
+guard ts = if sees "if" ts then bind (expr (beyond ts)) (\(Parsed g rest) -> Ok (Parsed (Some g) rest)) else Ok (Parsed None ts)
 
 -- Inspect the next operator once. Only a tighter right operand nests.
 -- Repeated operators use the loop, and a comparison ends the expression.
@@ -138,7 +138,7 @@ atoms ts done = (
 
 atom : Tokens -> Result Refusal (Parsed Expr)
 atom ts = match ts with
-  | Next (Placed at (Number s)) rest -> after (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Expr at (ENat n)) end))
+  | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Expr at (ENat n)) end))
   | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Expr at (EText (unescaped s))) rest)
   | Next (Placed at (Name s)) rest -> Ok (Parsed (Expr at (name s)) rest)
   | Next (Placed at (Symbol "(")) rest -> grouped at rest
@@ -147,7 +147,7 @@ atom ts = match ts with
 grouped : At -> Tokens -> Result Refusal (Parsed Expr)
 grouped at ts = (
   if sees ")" ts then Ok (Parsed (Expr at EUnit) (beyond ts))
-  else after (expr ts) (\(Parsed e rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed e end))))
+  else bind (expr ts) (\(Parsed e rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed e end))))
 
 name : Text -> Form Expr
 name s = match s with

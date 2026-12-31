@@ -4,11 +4,11 @@ import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code)
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
-import syntax.cursor (Parsed(..), Word(..), after, refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper)
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper)
 
 -- Alternatives. A | with nothing after it on its line is not one of them.
 pattern : Tokens -> Result Refusal (Parsed Pat)
-pattern ts = after (built ts) (\(Parsed p rest) -> if another rest then alternatives p rest (Cons p Nil) else Ok (Parsed p rest))
+pattern ts = bind (built ts) (\(Parsed p rest) -> if another rest then alternatives p rest (Cons p Nil) else Ok (Parsed p rest))
 
 another : Tokens -> Bool
 another ts = if sees "|" ts then (if atNewline (beyond ts) then False else True) else False
@@ -24,7 +24,7 @@ alternatives first ts done = (
 -- A constructor with its fields, or a pattern that needs no parentheses.
 built : Tokens -> Result Refusal (Parsed Pat)
 built ts = match ts with
-  | Next (Placed at (Name s)) rest -> if isUpper s then after (apatterns rest Nil) (\(Parsed ps end) -> constructed at s ps end) else apattern ts
+  | Next (Placed at (Name s)) rest -> if isUpper s then bind (apatterns rest Nil) (\(Parsed ps end) -> constructed at s ps end) else apattern ts
   | _ -> apattern ts
 
 constructed : At -> Text -> List Pat -> Tokens -> Result Refusal (Parsed Pat)
@@ -45,7 +45,7 @@ apatterns ts done = (
 
 apattern : Tokens -> Result Refusal (Parsed Pat)
 apattern ts = match ts with
-  | Next (Placed at (Number s)) rest -> after (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Pat at (PNat n)) end))
+  | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Pat at (PNat n)) end))
   | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Pat at (PText (unescaped s))) rest)
   | Next (Placed at (Name s)) rest -> named (Word at s) rest
   | Next (Placed at (Symbol "(")) rest -> grouped at rest
@@ -54,13 +54,13 @@ apattern ts = match ts with
 grouped : At -> Tokens -> Result Refusal (Parsed Pat)
 grouped at ts = (
   if sees ")" ts then Ok (Parsed (Pat at (PCon "()" Nil)) (beyond ts))
-  else after (pattern ts) (\(Parsed p rest) -> after (take ")" rest) (\(Parsed _ end) -> Ok (Parsed p end))))
+  else bind (pattern ts) (\(Parsed p rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed p end))))
 
 named : Word -> Tokens -> Result Refusal (Parsed Pat)
 named (Word at s) ts = (
   if isUpper s then Ok (Parsed (Pat at (PCon s Nil)) ts)
   else if s == "_" then Ok (Parsed (Pat at PWild) ts)
-  else if sees "@" ts then after (apattern (beyond ts)) (\(Parsed p rest) -> Ok (Parsed (Pat at (PAs s p)) rest))
+  else if sees "@" ts then bind (apattern (beyond ts)) (\(Parsed p rest) -> Ok (Parsed (Pat at (PAs s p)) rest))
   else Ok (Parsed (Pat at (PVar s)) ts))
 
 -- The number these digits write.

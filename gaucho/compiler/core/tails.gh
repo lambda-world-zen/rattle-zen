@@ -5,6 +5,7 @@ export (Jump(..), jumps, arities)
 import syntax.tree (List(..))
 import core.tree (Core(..), Node(..), Branch(..), Body(..))
 import core.linked (Function(..))
+import std.fold (length, append)
 
 -- The node of the call, the function it goes to, and its arguments from left to right. All are evaluated before
 -- any parameter changes.
@@ -15,22 +16,12 @@ data Call = Call Nat (List Core)
 arities : List Function -> Nat -> Map Nat Nat -> Map Nat Nat
 arities fs i out = match fs with
   | Nil -> out
-  | Cons (Function _ _ (Body params _ _) _) rest -> arities rest (i + 1) (mapPut out i (count params 0))
-
-count : List a -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons _ rest -> count rest (n + 1)
-
-before : List a -> List a -> List a
-before xs rest = match xs with
-  | Nil -> rest
-  | Cons x more -> Cons x (before more rest)
+  | Cons (Function _ _ (Body params _ _) _) rest -> arities rest (i + 1) (mapPut out i (length params))
 
 -- Parentheses may split one call, as in (f a) b.
 spread : Core -> List Core -> Call
 spread (Core i _ _ node) args = match node with
-  | NApp h xs -> spread h (before xs args)
+  | NApp h xs -> spread h (append xs args)
   | _ -> Call i args
 
 -- main is called once, by the start of the program, never by a jump.
@@ -60,4 +51,4 @@ jump known i target args out = match target with
   | Some 0 -> out
   | Some f -> match mapGet known f with
     | None -> out
-    | Some n -> if n == 0 then out else if n == count args 0 then Cons (Jump i f args) out else out
+    | Some n -> if n == 0 then out else if n == length args then Cons (Jump i f args) out else out
