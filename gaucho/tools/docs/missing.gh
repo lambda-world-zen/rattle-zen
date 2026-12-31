@@ -1,8 +1,8 @@
 -- Which public functions of a source have no comment above them. A function is public when the export line names it;
 -- in a source without an export line every function with a signature is. Types and classes are not counted.
 export (Missing(..), missing, exports, public)
-import std.list (List(..), reversed)
-import syntax.chars (code, piece, inName)
+import std.list (List(..), reversed, filter)
+import syntax.chars (code, piece, nameEnd, isSmall)
 import store.text (lines, words, starts, dropped)
 
 -- The public functions without a comment, in the order they were named, and how many public functions there are.
@@ -22,20 +22,12 @@ exports : List Text -> Option (List Text)
 exports ls = match ls with
   | Nil -> None
   | Cons l rest -> match dropped l "export (" with
-    | Some names -> Some (small (words names) Nil)
+    | Some names -> Some (small (words names))
     | None -> exports rest
 
 -- The names that start with a small letter, without what follows the name.
-small : List Text -> List Text -> List Text
-small items out = match items with
-  | Nil -> reversed out
-  | Cons item rest -> let b = textBytes item in if isSmall (code b 0) then small rest (Cons (piece b 0 (nameEnd b 0)) out) else small rest out
-
-isSmall : Nat -> Bool
-isSmall c = if c < 97 then False else c < 123
-
-nameEnd : Bytes -> Nat -> Nat
-nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
+small : List Text -> List Text
+small items = map (\item -> piece (textBytes item) 0 (nameEnd (textBytes item) 0)) (filter (\item -> isSmall (code (textBytes item) 0)) items)
 
 -- Every name with a signature that starts its line.
 signed : List Text -> List Text -> List Text
