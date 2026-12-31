@@ -12,12 +12,18 @@ data Params = Params Kinds Scope Variables (List K)
 data Fields = Fields Kinds (Set Text) (List TypeTerm)
 data Variants = Variants Kinds (Set Text) (List Variant) (Map Text Text)
 
+-- The library's operations are declared over these: a type of a program's own would be handed the runtime's values.
+fiberType : Text -> Bool
+fiberType name = match name with
+  | "Io" | "Fiber" | "Promise" | "Shared" -> True
+  | _ -> False
+
 -- Reserve every name before checking fields so forward references share
 -- the same unknown kind as the later declaration.
 reserveNames : List Decl -> Kinds -> Map Text K -> Result Refusal DataTable
 reserveNames ds state names = match ds with
   | Nil -> Ok (DataTable state 0 names mapEmpty mapEmpty)
-  | Cons (DData name _ _ at) rest -> match mapGet names name with
+  | Cons (DData name _ _ at) rest -> if fiberType name then Err (Refusal at (name ++ " is a type of the library, choose another name")) else match mapGet names name with
     | Some _ -> Err (Refusal at ("type " ++ name ++ " is defined twice"))
     | None -> match freshKind state (Scope names mapEmpty) with
       | Inferred s _ k -> reserveNames rest s (mapPut names name k)
