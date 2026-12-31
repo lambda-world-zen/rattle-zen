@@ -70,10 +70,10 @@ codesign -dv "$bin" 2>&1 | grep -x 'Signature=adhoc' >/dev/null
 [[ $(otool -L "$bin" | awk 'NR>1 {print $1}') == /usr/lib/libSystem.B.dylib ]]
 allowed='abort|calloc|free|malloc|memcmp|memcpy|write'
 [[ " ${objects[*]} " != *"/host.o "* ]] || allowed+='|_NSGetArgc|_NSGetArgv|__error|close|closedir|fcntl|fdopendir|fstat|getpid|mkdirat|openat|poll|pread|read|readdir|renameat|signal|unlinkat|socket|bind|listen|accept|connect|setsockopt|getsockopt'
-[[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|clock_gettime_nsec_np|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
+[[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|clock_gettime_nsec_np|dispatch_release|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
-grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
+grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 sort -u "$work/own" "$work/defined" > "$work/known"; echo __mh_execute_header >> "$work/known"
 names -Uj "$bin" | grep -Fvx -f "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 [[ ! -s $work/bad ]] || { cat "$work/bad" >&2; exit 1; }

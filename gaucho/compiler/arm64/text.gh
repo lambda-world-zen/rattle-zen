@@ -208,14 +208,15 @@ renamed : Text -> Text -> Named
 renamed name t = match literalRoutine t with
   | Named _ e -> Named name e
 
--- The program: the heap's table, routine 0, then exit code 0. X28 is given back as it was.
-begun : Frame -> Machine
-begun f =
+-- The program: the heap's table (what is in it, arm64/memory.gh), routine 0, then exit code 0. X28 is given back as it was.
+begun : Bool -> Frame -> Machine
+begun io f =
   let c1 = emit (Shifted Add (X 19) XZR (X 28) Lsl 0) (enter f 0)
-  let c2 = invoke "_calloc" (literal (X 1) 1024 (literal (X 0) 1 c1))
+  let c2 = invoke "_calloc" (literal (X 1) (if io then 4096 else 1024) (literal (X 0) 1 c1))
   let c3 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c2)
   let c4 = emit (Shifted Add (X 28) XZR (X 0) Lsl 0) c3
-  let c5 = invoke "_gh0" (literal (X 0) 0 c4)
+  let shared = if io then emit (Memory Store Full (X 28) (X 28) Plain (Plus 2048)) c4 else c4
+  let c5 = invoke "_gh0" (literal (X 0) 0 shared)
   let c6 = emit (Shifted Add (X 28) XZR (X 19) Lsl 0) c5
   leave f (literal (X 0) 0 c6)
 
@@ -249,6 +250,6 @@ runtimeFor io width =
     | Ok all -> Ok (Cons (renamed "_gbool_true" "true") (Cons (renamed "_gbool_false" "false") all))
   match frame 1 width with
     | Err e -> Err e
-    | Ok f -> match named "_main" (begun f) r7 with
+    | Ok f -> match named "_main" (begun io f) r7 with
       | Err e -> Err e
       | Ok all -> memoryRoutines io all
