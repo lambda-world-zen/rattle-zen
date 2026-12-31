@@ -285,9 +285,10 @@ rawRoutine name = match name with
   | "rawCopy" -> framed 4 (\f -> copied f)
   | _ -> sortRoutine name
 
--- The loops of a sort by digits; a function of its own, since the frozen compiler takes only so many arms in one.
+-- The loops of a sort by digits, and the place of a key in a table of objects; a function of their own, since the frozen compiler takes only so many arms in one.
 sortRoutine : Text -> Option (Result Text Encoded)
 sortRoutine name = match name with
+  | "rawPlace" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409287809 (Cons 4181723151 (Cons 4181724176 (Cons 4181725201 (Cons 4166976041 (Cons 4043310399 (Cons 1409287617 (Cons 4181722602 (Cons 3019900298 (Cons 3506439498 (Cons 3532620459 (Cons 4071614795 (Cons 4073666347 (Cons 4076062443 (Cons 2601221163 (Cons 3546348907 (Cons 2315911531 (Cons 2332757484 (Cons 4181723533 (Cons 3019899277 (Cons 4043310527 (Cons 1409286304 (Cons 2332888590 (Cons 4181721550 (Cons 3942711775 (Cons 1409286272 (Cons 2432697707 (Cons 2315911531 (Cons 402653173 (Cons 3506439584 (Cons 3596551104 (Cons 4166975977 (Cons 4043310399 (Cons 1409286753 (Cons 4166976009 (Cons 4043310399 (Cons 1409286657 (Cons 4181721613 (Cons 4181722638 (Cons 3943563711 (Cons 1409286530 (Cons 2432698798 (Cons 4177529230 (Cons 2332888590 (Cons 4177529281 (Cons 2432697773 (Cons 4177527309 (Cons 4181722126 (Cons 2432697806 (Cons 4177527822 (Cons 2852979680 (Cons 3596551104 (Cons 3531603968 (Cons 3596551104 Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   | "rawVaried" -> only (Cons 4181721097 (Cons 2432712714 (Cons 4181721419 (Cons 3531603968 (Cons 3019899081 (Cons 4164977996 (Cons 3389718924 (Cons 2852913152 (Cons 3506439465 (Cons 402653179 (Cons 3596551104 Nil)))))))))))
   | "rawTally" -> only (Cons 4181721097 (Cons 2432712714 (Cons 2432712811 (Cons 3019899177 (Cons 4164977996 (Cons 2596349324 (Cons 2315387276 (Cons 4167858541 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653176 (Cons 3531603968 (Cons 3596551104 Nil))))))))))))))
   | "rawDeal" -> only (Cons 4181721096 (Cons 2852652009 (Cons 2432712714 (Cons 2432712811 (Cons 2432712847 (Cons 3019899209 (Cons 4164977998 (Cons 2596349388 (Cons 2315387276 (Cons 4167858541 (Cons 4163729902 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653175 (Cons 2852652000 (Cons 3596551104 Nil)))))))))))))))))

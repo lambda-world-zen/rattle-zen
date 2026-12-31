@@ -840,6 +840,12 @@ rawValue t p = rawValue t p
 rawSet : Table Nat Nat -> Nat -> Nat -> Nat
 rawSet t w v = rawSet t w v
 
+-- For values that are objects, whose holders the compiler counts: finds the place of w in a table nobody else holds, or
+-- makes one for it behind the others, and answers that place and 1; the value is left to the caller, who stores a new one
+-- when the values do not reach so far yet. Else 0, and nothing is written.
+rawPlace : Table Nat v -> Nat -> Nat
+rawPlace t w = rawPlace t w
+
 -- For a sort by digits, three loops over a buffer of keys. The bits in which some key differs from the first; the buffer
 -- has one. Counts in the last buffer how many keys have each digit, the bits of `last` from the bit `at` on; answers 0.
 -- Writes each key to where its digit's next one goes, as the fourth buffer says, in the fifth, which is full; answers
@@ -869,6 +875,14 @@ hashLengthOf t = match t with
 
 hashGetOf : Table k v -> k -> Option v
 hashGetOf t k = let p = rawLook t (rawWord k) in if p == 0 then None else Some (rawValue t p)
+
+-- The value goes to its place in the table, which stays the same object.
+heldAt : Table k v -> Nat -> v -> Table k v
+heldAt t i v = match t with
+  | Table _ _ _ vs -> wrote (rawTaken (if i == rawTaken vs then rawStore vs i v else rawOver vs i v)) t
+
+wrote : Nat -> Table k v -> Table k v
+wrote n t = if n == 0 then hashEmptyOf else t
 
 hashHasOf : Table k v -> k -> Bool
 hashHasOf t k = if rawLook t (rawWord k) == 0 then False else True
@@ -993,7 +1007,7 @@ std_hashGet_ub : Table Nat Held -> Nat -> Option Held
 std_hashGet_ub a0 a1 = hashGetOf a0 a1
 
 std_hashPut_ub : Table Nat Held -> Nat -> Held -> Table Nat Held
-std_hashPut_ub a0 a1 a2 = hashPutOf a0 a1 a2
+std_hashPut_ub a0 a1 a2 = let at = rawPlace a0 a1 in if at == 0 then hashPutOf a0 a1 a2 else heldAt a0 (rawSub at 1) a2
 
 std_hashCut_ub : Table Nat Held -> Nat -> Table Nat Held
 std_hashCut_ub a0 a1 = hashCutOf a0 a1
