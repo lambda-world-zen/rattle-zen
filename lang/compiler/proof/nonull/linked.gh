@@ -15,8 +15,8 @@ countGlobals defs = match defs with
 position : Globals -> Nat -> Json -> Option Nat
 position defs i t = match defs with
   | NoGlobals -> None
-  | Definition n j ty _ _ _ rest ->
-    if (if i == j then written ty == written t else False) then Some n else position rest i t
+  | Definition n j ty _ _ _ rest -> (
+    if (if i == j then written ty == written t else False) then Some n else position rest i t)
 
 target : Json -> Nat -> Result Text Json
 target fs i = match fs with

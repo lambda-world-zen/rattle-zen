@@ -22,11 +22,11 @@ abstraction arg body = match body with
 application : Term -> Term -> Result Text Term
 application head arg = match head with
   | Term (JArr (JItem (JStr "fn") (JItem expected (JItem result JEnd)))) f hf _ -> match arg with
-    | Term ty x hx (Numbering table texts) ->
+    | Term ty x hx (Numbering table texts) -> (
       if written expected == written ty then (match modelType ty table with
         | Err e -> Err e
         | Ok (Printed a next) -> Ok (Term result ("(app " ++ f ++ " " ++ x ++ ")") ("(" ++ a ++ ", " ++ hf ++ ", " ++ hx ++ ")") (Numbering next texts)))
-      else Err "wrong argument type"
+      else Err "wrong argument type")
   | _ -> Err "application of a non-function"
 
 binding : Term -> Term -> Result Text Term
@@ -40,13 +40,13 @@ conditional : Bool -> Term -> Term -> Term -> Result Text Term
 conditional bound subject yes no = match subject with
   | Term (JStr "Bool") s hs _ -> match yes with
     | Term a x hx _ -> match no with
-      | Term b y hy state ->
+      | Term b y hy state -> (
         if written a == written b then (
           let sides = " " ++ x ++ " " ++ y ++ ")" in
           let proofs = ", " ++ hx ++ ", " ++ hy ++ ")" in
           if bound then Ok (Term a ("(tlet " ++ s ++ " (tif (var 0)" ++ sides ++ ")") ("(tbool, " ++ hs ++ ", (refl" ++ proofs ++ ")") state)
           else Ok (Term a ("(tif " ++ s ++ sides) ("(" ++ hs ++ proofs) state))
-        else Err "branches disagree"
+        else Err "branches disagree")
   | _ -> Err "non-Boolean test"
 
 operation : Bool -> Text -> Arguments -> Result Text Term
@@ -58,12 +58,12 @@ operation infixOp name args = match args with
       | Ok result -> Ok (Term result ("(prim " ++ op ++ " " ++ xs ++ ")") ("(refl, " ++ hs ++ ")") state)
 
 operationName : Bool -> Text -> Json -> Result Text Text
-operationName infixOp name first =
+operationName infixOp name first = (
   if infixOp then binary name first
   else if name == "print" then (match first with
     | JStr ty -> Ok ("print" ++ ty)
     | _ -> Err "unsupported print")
-  else Ok name
+  else Ok name)
 
 -- Field count is proved by HasAll. In particular the deliberately empty
 -- Box must reach the prover with its actual empty argument list.
@@ -80,10 +80,10 @@ construct ty tag args = match args with
 
 constructorAt : Json -> Text -> Nat -> Json -> Text -> Text -> Arguments -> Result Text Term
 constructorAt cs tag n ty prefix decl args = match cs with
-  | JItem (JArr (JItem (JStr name) (JItem (JArr fs) JEnd))) rest ->
+  | JItem (JArr (JItem (JStr name) (JItem (JArr fs) JEnd))) rest -> (
     if tag == name then (match args with
       | Arguments _ xs hs (Numbering table texts) -> match typeList fs table with
         | Err e -> Err e
         | Ok (Printed types next) -> Ok (Term ty (prefix ++ showNat n ++ " " ++ xs ++ ")") ("(refl, " ++ decl ++ ", refl, " ++ types ++ ", refl, " ++ hs ++ ")") (Numbering next texts)))
-    else constructorAt rest tag (n + 1) ty prefix decl args
+    else constructorAt rest tag (n + 1) ty prefix decl args)
   | _ -> Err ("unknown constructor " ++ tag)

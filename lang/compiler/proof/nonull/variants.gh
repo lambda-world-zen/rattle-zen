@@ -31,11 +31,11 @@ applyParams head params = match params with
 
 findData : Json -> Text -> Json -> Result Text Json
 findData decls name t = match decls with
-  | JItem (JArr (JItem (JStr key) (JItem (JArr params) (JItem (JArr entries) JEnd)))) rest ->
+  | JItem (JArr (JItem (JStr key) (JItem (JArr params) (JItem (JArr entries) JEnd)))) rest -> (
     if key == name then (match unifyType (applyParams (JStr name) params) t EmptyTypes with
       | Err e -> Err e
       | Ok bindings -> instantiate entries bindings)
-    else findData rest name t
+    else findData rest name t)
   | JEnd -> Err ("unknown type " ++ name)
   | _ -> Err "malformed declaration"
 

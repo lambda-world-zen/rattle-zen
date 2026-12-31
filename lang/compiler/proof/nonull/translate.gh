@@ -1,0 +1,20 @@
+-- Read the linked final core. The caller supplies an empty output
+-- directory and accepts only a newly written proof module.
+import editor.json (parseText)
+import render (render)
+
+translate : Files ->{Files} Text
+translate files = match readFile files Source "core.json" 8000000 with
+  | Err _ -> "cannot read linked core"
+  | Ok raw -> match parseText raw with
+    | Err e -> e
+    | Ok doc -> match render doc with
+      | Err e -> e
+      | Ok proof -> match writeFile files "Program.antt" proof with
+        | Err _ -> "cannot write proof"
+        | Ok _ -> "translated"
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles translate with
+  | Ok answer -> print answer
+  | Err _ -> print "missing input and output folders"

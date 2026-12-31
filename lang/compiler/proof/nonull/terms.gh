@@ -148,8 +148,8 @@ data Arms = Arms Text Text Numbering
 
 findBranch : Json -> Json -> Branch
 findBranch tag rows = match rows with
-  | JItem (JArr (JItem key (JItem (JArr slots) (JItem body JEnd)))) rest ->
-    if written tag == written key then Branch slots body else findBranch tag rest
+  | JItem (JArr (JItem key (JItem (JArr slots) (JItem body JEnd)))) rest -> (
+    if written tag == written key then Branch slots body else findBranch tag rest)
   | _ -> Absent
 
 validate : Json -> Json -> Json -> Result Text Unit
