@@ -2,7 +2,7 @@ export (Context(..), Scope(..), emptyScope, bindLocal, infer)
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..))
 import syntax.facts (factMethod)
 import syntax.token (At(..), Refusal(..))
-import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk)
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk, headOf)
 import types.diagnostics (unify, showType)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
 import types.names (Reference(..), lookupGlobal)
@@ -80,6 +80,7 @@ infer ctx scope row work (Expr at form) = match form with
     | Ok (Inferred next x) -> match infer ctx scope row next b with
       | Err e -> Err e
       | Ok (Inferred done y) -> operation done at op x y
+  | EApp (Expr _ (EVar "`text")) (Cons x (Cons shower Nil)) -> written ctx scope row work x shower
   | EApp h args -> if isPrint scope h then printing ctx scope row work at h args else application ctx scope row work at h args
   | EMatch scrut arms -> match infer ctx scope row work scrut with
     | Err e -> Err e
@@ -122,6 +123,30 @@ settled ctx scope row next at y arms = match ctx with
       | Err e -> Err e
       | Ok cases -> match newMeta (stateOf next) with
         | Fresh s result -> inferArms ctx scope row (changeSolution next s) at y result (Coverage False "" setEmpty) cases Nil
+
+-- A value inside a text: a Text is itself, a number and a Bool are written as they always are, anything else by show of
+-- std.derive, which the file has to have.
+written : Context -> Scope -> TypeTerm -> Work -> Expr -> Expr -> Result Refusal Inferred
+written ctx scope row work x shower = match infer ctx scope row work x with
+  | Err e -> Err e
+  | Ok (Inferred next y) -> match headOf (stateOf next) (typeOf y) with
+    | Some "Text" -> Ok (Inferred next y)
+    | Some "Nat" -> shownBy (variable ctx next (placeOf y) "showNat") row y
+    | Some "Bool" -> (match finish next (placeOf y) (Con "Text") (EText "True") with
+      | Inferred a yes -> match finish a (placeOf y) (Con "Text") (EText "False") with
+        | Inferred b no -> Ok (finish b (placeOf y) (Con "Text") (EIf y yes no)))
+    | _ -> match infer ctx scope row next (match shower with | Expr _ form -> Expr (placeOf y) form) with
+      | Err _ -> Err (Refusal (placeOf y) (match walk (stateOf next) (typeOf y) with
+        | Meta _ -> "the type of this value is not known here: write a signature for it"
+        | _ -> "a value of type " ++ showType (stateOf next) (typeOf y) ++ " is written in a text by show: import std.derive (Show, show), and let the type say deriving Show"))
+      | Ok shown -> shownBy (Ok shown) row y
+
+shownBy : Result Refusal Inferred -> TypeTerm -> Typed -> Result Refusal Inferred
+shownBy shower row y = match shower with
+  | Err e -> Err e
+  | Ok (Inferred next head) -> match applyArgument (stateOf next) row (typeOf head) (typeOf y) (placeOf y) with
+    | Err e -> Err e
+    | Ok (Application s result call) -> Ok (finish (addCall next s call) (placeOf y) result (EApp head (Cons y Nil)))
 
 -- ---------------------------------------------------------------- name <- step
 -- What a step is by its type: tried, with the constructor of its failure, that one's fields and the constructor of
@@ -242,7 +267,8 @@ filled ctx scope row work at head t slots acc = match slots with
     | Err e -> Err e
     | Ok (Inferred next x) -> filled ctx scope row next at head t rest (Cons x acc)
 
--- A function written on the spot that reads a named field: what it is given has to be known by then.
+-- A function written on the spot that reads a named field or writes a value inside a text: what it is given has to be
+-- known by then.
 waits : Expr -> Bool
 waits (Expr _ form) = match form with
   | ELam _ body -> readsField body
