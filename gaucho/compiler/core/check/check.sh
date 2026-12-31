@@ -42,6 +42,9 @@ wrong jump-short-of-arguments tails 'if n == length args then Cons' 'if 0 < leng
 bad=0; for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [[ $bad == 0 ]] || exit 1
 echo "built in $SECONDS s"
 cd "$root"; list=$(find lang tools gaucho -type f \( -name '*.gh' -o -name '*.rz' \) | sort)
+# A Gaucho program starts no other program: the frozen compiler still takes these and ours refuses them, so they are not compared.
+starts='tools/gaucho-host-wired/no-program/|tools/gaucho-host-wired/refused/process-leaves\.gh|lang/fork/examples/grants/starts\.gh'
+all=$(wc -l <<< "$list"); list=$(grep -vE "$starts" <<< "$list"); echo "left out $((all - $(wc -l <<< "$list"))) programs that ask to start another"
 "$work/witness" "$work/lib" "$work/in" "$work/rust" $parts $list
 limited() { env -i /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
 start=$SECONDS
