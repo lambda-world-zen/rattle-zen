@@ -1,14 +1,31 @@
 -- Classify only resolved native steps. A call to a user definition with the
 -- same spelling has a routine number and never reaches this table.
-export (structures, storage, Need(..), Storage(..))
+export (structures, preference, storage, Need(..), Storage(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), titled)
 import syntax.tree (List(..))
+import std.list (split)
 import std.fold (foldl, foldEntries)
 import std.shape (Both(..))
 
 data Need = Infer | Reads | Writes | OrderedWalk | Few
 data Use = Starts Text | Changes Text | ReadsKey Text | Counts Text | Walks | Other
 data Storage = Tree Text | Hashed Text
+
+-- Only the resolved empty primitives can carry a preference. Keep the
+-- ordinary operation with its full layout so a declined hint costs nothing.
+preference : Text -> Both Need Text
+preference name = match split "/" name with
+  | Cons op (Cons layout Nil) -> (match op with
+    | "mapForReads" -> Both Reads ("mapEmpty/" ++ layout)
+    | "mapForWrites" -> Both Writes ("mapEmpty/" ++ layout)
+    | "mapForOrder" -> Both OrderedWalk ("mapEmpty/" ++ layout)
+    | "mapForFew" -> Both Few ("mapEmpty/" ++ layout)
+    | "setForReads" -> Both Reads ("setEmpty/" ++ layout)
+    | "setForWrites" -> Both Writes ("setEmpty/" ++ layout)
+    | "setForOrder" -> Both OrderedWalk ("setEmpty/" ++ layout)
+    | "setForFew" -> Both Few ("setEmpty/" ++ layout)
+    | _ -> Both Infer name)
+  | _ -> Both Infer name
 
 -- Keep the key and value layout suffix. A boxed value still needs the
 -- reference-counted operations even when its key is a plain number.
@@ -39,11 +56,11 @@ storage need escapes walks reads writes = if escapes then Tree "a use needs the 
 
 -- A root is a local mapEmpty. A change shares that root even when both
 -- versions stay live. A map passed outside the routine keeps its ABI.
-data Uses = Uses (Map Nat (Both Nat Nat)) (Map Nat Storage)
+data Uses = Uses (Map Nat (Both Nat Nat)) (Map Nat Storage) (Map Nat (Both Need Text))
 
 mark : Uses -> Nat -> Use -> Uses
-mark (Uses roots plans) slot use = match mapGet roots slot with
-  | None -> Uses roots plans
+mark (Uses roots plans hints) slot use = match mapGet roots slot with
+  | None -> Uses roots plans hints
   | Some (Both root _) -> (
     let next = match mapGet plans root with
       | Some (Tree why) -> Tree why
@@ -55,7 +72,7 @@ mark (Uses roots plans) slot use = match mapGet roots slot with
         | _ -> (match previous with
           | Some p -> p
           | None -> storage Infer False False False False)) in
-    Uses roots (mapPut plans root next))
+    Uses roots (mapPut plans root next) hints)
 
 escape : Uses -> Atom -> Uses
 escape u a = match a with
@@ -65,18 +82,26 @@ escape u a = match a with
 -- Count successive puts on each version. Two forks from the same small
 -- map do not make a longer chain. Replacements also count as puts.
 alias : Uses -> Nat -> Nat -> Nat -> Uses
-alias (Uses roots plans) s from added = match mapGet roots from with
-  | None -> Uses roots plans
-  | Some (Both root n) -> Uses (mapPut roots s (Both root (n + added))) plans
+alias (Uses roots plans hints) s from added = match mapGet roots from with
+  | None -> Uses roots plans hints
+  | Some (Both root n) -> Uses (mapPut roots s (Both root (n + added))) plans hints
 
 observe : Nat -> Step -> Uses -> Uses
 observe s step u = match step with
   | Same (Slot x) -> alias u s x 0
   | Same _ -> u
   | Native name args -> (match args with
-    | Nil -> (match operation name with
-      | Starts _ -> (match u with | Uses roots plans -> Uses (mapPut roots s (Both s 0)) plans)
-      | _ -> u)
+    | Nil -> (match preference name with
+      | Both Infer _ -> (match operation name with
+        | Starts _ -> (match u with | Uses roots plans hints -> Uses (mapPut roots s (Both s 0)) plans hints)
+        | _ -> u)
+      | Both need plain -> (match u with
+        | Uses roots plans hints -> (
+          let next = match plain with
+            | "setEmpty/u" | "setEmpty/b" -> Tree "the set uses its standard ordering"
+            | "mapEmpty/uu" | "mapEmpty/ub" -> storage need False False False False
+            | _ -> Tree "keys need their original ordering" in
+          Uses (mapPut roots s (Both s 0)) (mapPut plans s next) (mapPut hints s (Both need plain)))))
     | Cons (Slot x) rest -> (
       let use = operation name in
       let others = foldl escape u rest in
@@ -102,9 +127,34 @@ inspect c u = match c with
     let seen = foldl (\v (Case _ _ _ body) -> inspect body v) (escape u a) arms in
     match other with | None -> seen | Some body -> inspect body seen)
 
+-- Count lookups on the same version. Both sides of a Join run in order.
+-- A branch inherits earlier counts, but its reads cannot count for its
+-- siblings or after the branch. Only the set of qualifying slots survives.
+lookups : Code -> Both (Map Nat Nat) (Map Nat Bool) -> Both (Map Nat Nat) (Map Nat Bool)
+lookups c (Both counts ready) = match c with
+  | Do _ step rest -> (match step with
+    | Native name (Cons (Slot x) _) -> (match operation name with
+      | ReadsKey _ -> (
+        let n = match mapGet counts x with | Some k -> k + 1 | None -> 1 in
+        lookups rest (Both (mapPut counts x n) (if n == 16 then mapPut ready x True else ready)))
+      | _ -> lookups rest (Both counts ready))
+    | _ -> lookups rest (Both counts ready))
+  | Join _ a b -> lookups b (lookups a (Both counts ready))
+  | Choose _ a b -> (
+    match lookups a (Both counts ready) with
+      | Both _ left -> (match lookups b (Both counts left) with
+        | Both _ right -> Both counts right))
+  | Switch _ arms other -> (
+    let done = foldl (\out (Case _ _ _ body) -> match lookups body (Both counts out) with | Both _ found -> found) ready arms in
+    match other with
+      | None -> Both counts done
+      | Some body -> (match lookups body (Both counts done) with | Both _ found -> Both counts found))
+  | _ -> Both counts ready
+
 replace : Uses -> Nat -> Step -> Step
-replace (Uses roots plans) s step = match step with
-  | Native name args -> (
+replace (Uses roots plans hints) s step = match step with
+  | Native original args -> (
+    let name = match mapGet hints s with | Some (Both _ plain) -> plain | None -> original in
     let x = match args with | Nil -> Some s | Cons (Slot i) _ -> Some i | _ -> None in
     match bind (bind x (\i -> mapGet roots i)) (\(Both r _) -> mapGet plans r) with
       | Some (Hashed _) -> (match operation name with
@@ -112,8 +162,8 @@ replace (Uses roots plans) s step = match step with
         | Changes op -> Native op args
         | Counts op -> Native op args
         | ReadsKey op -> Native op args
-        | _ -> step)
-      | _ -> step)
+        | _ -> Native name args)
+      | _ -> Native name args)
   | _ -> step
 
 rewrite : Uses -> Code -> Code
@@ -126,8 +176,8 @@ rewrite u c = match c with
 
 -- The decision and the rewritten operations share the same plans. A slot
 -- number distinguishes separate collections in one routine.
-describe : Text -> Nat -> Storage -> Text
-describe name root plan = titled name ++ " map " ++ showNat root ++ " uses " ++ (match plan with
+describe : Text -> Text -> Nat -> Storage -> Text
+describe name kind root plan = titled name ++ kind ++ showNat root ++ " uses " ++ (match plan with
   | Tree why -> "an ordered tree because " ++ why
   | Hashed why -> "a hash table because " ++ why)
 
@@ -140,16 +190,26 @@ chooseAll routines keys i lines = match arrayAt keys i with
   | Some k -> (match mapGet routines k with
     | None -> chooseAll routines keys (i + 1) lines
     | Some (Routine name ps body) -> (
-      let u = inspect body (Uses mapEmpty mapEmpty) in
+      let u = inspect body (Uses mapEmpty mapEmpty mapEmpty) in
       match u with
-        | Uses roots candidates -> if mapLength candidates == 0 then chooseAll routines keys (i + 1) lines else (
+        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll routines keys (i + 1) lines else (
           -- At 17 puts the first resize past 16 still lost to the tree.
           -- Apply the cost decision once for both the report and the code.
-          let large = foldEntries (\acc _ (Both root n) -> if n == 24 then mapPut acc root True else acc) mapEmpty roots in
+          let often = match lookups body (Both mapEmpty mapEmpty) with | Both _ found -> found in
+          let large = foldEntries (\acc slot (Both root n) -> if n == 24 then mapPut acc root True else match mapGet often slot with
+            | Some _ -> if n == 0 then acc else mapPut acc root False
+            | None -> acc) mapEmpty roots in
           let plans = foldEntries (\acc root plan -> mapPut acc root (match plan with
             | Tree _ -> plan
             | Hashed _ -> (match mapGet large root with
-              | Some _ -> plan
-              | None -> Tree "fewer than 24 successive puts"))) mapEmpty candidates in
-          let more = foldEntries (\out root plan -> Cons (describe name root plan) out) lines plans in
-          chooseAll (mapPut routines k (Routine name ps (rewrite (Uses roots plans) body))) keys (i + 1) more)))
+              | None -> Tree "fewer than 24 successive puts"
+              | Some False -> Hashed "at least 16 lookups on one version"
+              | Some True -> (match mapGet hints root with
+                | Some (Both need _) -> storage need False False False False
+                | None -> plan)))) mapEmpty candidates in
+          let more = foldEntries (\out root plan -> (
+            let kind = match mapGet hints root with
+              | Some (Both _ "setEmpty/u") | Some (Both _ "setEmpty/b") -> " set "
+              | _ -> " map " in
+            Cons (describe name kind root plan) out)) lines plans in
+          chooseAll (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) body))) keys (i + 1) more)))

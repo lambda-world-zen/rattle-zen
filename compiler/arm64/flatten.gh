@@ -18,7 +18,7 @@ import core.fuse (Plan(..), Optimised(..), factsOf, optimise)
 import core.chains (chained)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
-import core.structures (structures)
+import core.structures (structures, preference)
 import core.choices (choiceLines)
 import arm64.std (keyed)
 import arm64.counts (counted, countAll, reuseAll)
@@ -37,7 +37,7 @@ import std.fold (length)
 -- A constructor's number in its type, and how many fields it has.
 data Built = Built Nat Nat
 
-data Facts = Facts Solution (Map Text Built) (Map Nat Nat) (Map Nat Text) Bool
+data Facts = Facts Bool Solution (Map Text Built) (Map Nat Nat) (Map Nat Text) Bool
 
 -- The program, the routine's name, what its globals call, what fusion settled.
 data Scene = Scene Facts Text (Map Nat Nat) Plan
@@ -113,6 +113,7 @@ letter kind = if kind == "b" then "b" else if kind == "B" then "b" else "u"
 
 collection : Text -> Bool
 collection name = match name with
+  | "mapForReads" | "mapForWrites" | "mapForOrder" | "mapForFew" | "setForReads" | "setForWrites" | "setForOrder" | "setForFew" -> True
   | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "hashEmpty" | "hashLength" | "hashKeys" | "setEmpty" | "setLength" | "setKeys" -> True
   | _ -> keyed name
 
@@ -138,7 +139,7 @@ runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else i
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
-machine (Scene (Facts _ _ _ texts _) _ _ _) step = match step with
+machine (Scene (Facts _ _ _ _ texts _) _ _ _) step = match step with
   | Call f _ -> (match mapGet texts f with
     | None -> False
     | Some name -> match textSlice name 0 3 with
@@ -147,7 +148,7 @@ machine (Scene (Facts _ _ _ texts _) _ _ _) step = match step with
   | _ -> False
 
 kindIn : Scene -> TypeTerm -> Text
-kindIn (Scene (Facts s _ _ _ _) _ _ _) t = kindOf s t
+kindIn (Scene (Facts _ s _ _ _ _) _ _ _) t = kindOf s t
 
 note : Work -> Nat -> Text -> Work
 note (Work slot n steps made (Wraps wraps kinds all callers)) k kind = Work slot n steps made (Wraps wraps (if kind == "v" then kinds else mapPut kinds k kind) all callers)
@@ -161,7 +162,7 @@ inputs s t n = if n == 0 then "" else match walk s t with
   | _ -> ""
 
 inputsIn : Scene -> Core -> Nat -> Text
-inputsIn (Scene (Facts s _ _ _ _) _ _ _) (Core _ _ t _) n = inputs s t n
+inputsIn (Scene (Facts _ s _ _ _ _) _ _ _) (Core _ _ t _) n = inputs s t n
 
 noteLambdas : Scene -> Work -> Core -> Work
 noteLambdas scene w (Core i at t node) = match node with
@@ -290,7 +291,7 @@ first s t = match walk s t with
 data Called = Called Callee Nat
 
 calleeOf : Scene -> Core -> Result Text Called
-calleeOf (Scene (Facts s builds known texts fused) here found (Plan oks errs calls pass)) (Core i at t node) = match node with
+calleeOf (Scene (Facts own s builds known texts fused) here found (Plan oks errs calls pass)) (Core i at t node) = match node with
   | NCon name -> match mapGet builds name with
     | None -> Err ("no constructor " ++ name)
     | Some (Built tag n) -> Ok (Called (Builds tag name) n)
@@ -301,12 +302,12 @@ calleeOf (Scene (Facts s builds known texts fused) here found (Plan oks errs cal
       | Some f -> (match mapGet known f with
         | None -> Err ("no function " ++ showNat f)
         | Some n -> Ok (Called (Known f) n))
-      | None -> Ok (Called (Runtime (if name == "ioStart" then placedName name at else runtimeName s name t)) (operands s name t)))
+      | None -> Ok (Called (Runtime (if name == "ioStart" then placedName name at else if own then runtimeName s name t else (match preference (runtimeName s name t) with | Both _ plainName -> plainName))) (operands s name t)))
   | _ -> Ok (Called (Value (Core i at t node)) 0)
 
 -- Fused code gives run the Result itself.
 isRun : Scene -> Core -> Bool
-isRun (Scene (Facts _ _ _ texts fused) _ found _) (Core i _ _ node) = match node with
+isRun (Scene (Facts _ _ _ _ texts fused) _ found _) (Core i _ _ node) = match node with
   | NGlobal _ -> (if fused then (match mapGet found i with
     | None -> False
     | Some f -> match mapGet texts f with
@@ -432,8 +433,8 @@ opName s op at (Core _ _ t _) = match op with
 
 -- What an expression's last step is. Everything before it is already written.
 last : Scene -> Work -> Core -> Result Text Last
-last (Scene (Facts s builds known texts fused) here found plan) w (Core i at t node) =
-  let scene = Scene (Facts s builds known texts fused) here found plan
+last (Scene (Facts own s builds known texts fused) here found plan) w (Core i at t node) =
+  let scene = Scene (Facts own s builds known texts fused) here found plan
   match node with
     | NNat n -> Ok (Last w (Same (Number n)))
     | NText x -> Ok (Last w (Same (Words x)))
@@ -493,8 +494,8 @@ wholeKind : Scene -> Core -> Text
 wholeKind scene (Core _ _ t _) = kindIn scene t
 
 cases : Scene -> Bool -> Work -> Atom -> List (Branch Core) -> List (Case Code) -> Result Text Cases
-cases (Scene (Facts s builds known texts fused) here found plan) leaves w a bs out =
-  let scene = Scene (Facts s builds known texts fused) here found plan
+cases (Scene (Facts own s builds known texts fused) here found plan) leaves w a bs out =
+  let scene = Scene (Facts own s builds known texts fused) here found plan
   match bs with
     | Nil -> Ok (Cases w (reversed out) None)
     | Cons (Branch shape b) rest -> match tail scene leaves w b with
@@ -538,7 +539,7 @@ fusedOnes p kept keys k w = match arrayAt keys k with
         | Ok v -> fusedOnes p kept keys (k + 1) v)
 
 skips : Facts -> Text -> Bool
-skips (Facts _ _ _ _ fused) name = if fused then name == "run" else False
+skips (Facts _ _ _ _ _ fused) name = if fused then name == "run" else False
 
 -- Machine routines and the library's own are known by how their names begin. A program may name a function so too:
 -- that one gets a name no source can write, and is counted as any other.
@@ -614,8 +615,8 @@ flattened own (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s ch
   let texts = names fs 0 mapEmpty
   let start = Work 0 (length fs) Nil mapEmpty (Wraps mapEmpty mapEmpty mapEmpty mapEmpty)
   match (match result with
-    | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
-    | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
+    | Ok kept -> fusedOnes (Facts own s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
+    | Err _ -> plain (Facts own s builds known texts False) fs 0 start) with
     | Err e -> Err e
     | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (
       match (if own then structures made else Both made Nil) with
