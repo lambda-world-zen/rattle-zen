@@ -10,7 +10,7 @@ import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, alone, supply, takes, give)
 import carried (carried, takenIn)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
-import core.report (report)
+import core.lessons (told)
 import core.print (showProgram)
 import arm64.flatten (flatten, flattenProgram)
 import arm64.program (executable)
@@ -72,11 +72,11 @@ compiled files verb path = match readFile files Source (alone path) most with
       | Need missing pending -> Rejected ("error: cannot read " ++ missing)
       | Stopped (Refusal (At file line col) message) own -> (
         let pre = libraryOf library text own in
-        Rejected (report (append pre own) (Refusal (At (file + length pre) line col) message)))
+        Rejected (told (append pre own) (Refusal (At (file + length pre) line col) message)))
       | Loaded own -> (
         let all = append (libraryOf library text own) own in
         match compile all with
-          | Err (Mistake r) -> Rejected (report all r)
+          | Err (Mistake r) -> Rejected (told all r)
           | Err (Unlinked why) -> Rejected ("error: " ++ why)
           | Ok ready -> generated files verb path ready)
 
