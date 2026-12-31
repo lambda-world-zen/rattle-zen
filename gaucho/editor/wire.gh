@@ -4,8 +4,8 @@
 -- A header block or a body over its bound is refused before it is gathered. After a refusal the stream cannot be
 -- followed again, so the reader stays refused.
 export (WireRefusal(..), Limits(..), Reader(..), Next(..), usual, newReader, fed, nextMessage, finished, frame, wireWords)
-import std.bytes (noBytes, byteOf)
-import syntax.chars (code, piece, isDigit)
+import std.bytes (noBytes, byteOf, slice, allFrom)
+import syntax.chars (code, piece, isDigit, isSmall)
 import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, ranged)
 import store.text (Halves(..), halves, dropped, trim)
 
@@ -61,7 +61,7 @@ header (Limits most mostBody) seen buffer =
       if most < end + 4 then refused (Limits most mostBody) HeaderTooLarge
       else if inOrder b end (if seen == 0 then 0 else seen - 1) then (match bodyLength b end mostBody with
         | Err why -> refused (Limits most mostBody) why
-        | Ok length -> body (Limits most mostBody) length (grown emptyBuffer (between b (end + 4) n)))
+        | Ok length -> body (Limits most mostBody) length (grown emptyBuffer (slice b (end + 4) n)))
       else refused (Limits most mostBody) BareNewline)
 
 body : Limits -> Nat -> Buffer -> Next
@@ -70,11 +70,6 @@ body limits n buffer = (
   else match textFromBytes (ranged buffer 0 n) with
     | Err e -> refused limits NotUtf8
     | Ok t -> Message t (Reader limits (Heading 0) (grown emptyBuffer (ranged buffer n (held buffer)))))
-
-between : Bytes -> Nat -> Nat -> Bytes
-between b from to = match bytesSlice b from to with
-  | Some s -> s
-  | None -> noBytes
 
 -- Where CR LF CR LF first stands, from i on.
 blankLine : Bytes -> Nat -> Nat -> Option Nat
@@ -96,7 +91,7 @@ inOrder b n i = (
   else True)
 
 bodyLength : Bytes -> Nat -> Nat -> Result WireRefusal Nat
-bodyLength b end most = match textFromBytes (between b 0 end) with
+bodyLength b end most = match textFromBytes (slice b 0 end) with
   | Err e -> Err MalformedHeader
   | Ok block -> headerLines (textBytes block) end most 0 None
 
@@ -138,10 +133,7 @@ nameEnd : Bytes -> Nat -> Nat -> Nat
 nameEnd b stop i = if i < stop then (if inHeaderName (code b i) then nameEnd b stop (i + 1) else i) else i
 
 inHeaderName : Nat -> Bool
-inHeaderName c = if isDigit c then True else if c == 45 then True else isLetter (lower c)
-
-isLetter : Nat -> Bool
-isLetter c = if c < 97 then False else c < 123
+inHeaderName c = if isDigit c then True else if c == 45 then True else isSmall (lower c)
 
 lower : Nat -> Nat
 lower c = if c < 65 then c else if c < 91 then c + 32 else c
@@ -165,10 +157,7 @@ isPad : Nat -> Bool
 isPad c = if c == 32 then True else c == 9
 
 digits : Bytes -> Bool
-digits b = if bytesLength b == 0 then False else digitsFrom b 0
-
-digitsFrom : Bytes -> Nat -> Bool
-digitsFrom b i = if i < bytesLength b then (if isDigit (code b i) then digitsFrom b (i + 1) else False) else True
+digits b = if bytesLength b == 0 then False else allFrom isDigit b 0
 
 -- None as soon as it passes the bound, so no number is too long to read.
 number : Bytes -> Nat -> Nat -> Nat -> Option Nat

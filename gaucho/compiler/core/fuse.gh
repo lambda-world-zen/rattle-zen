@@ -3,6 +3,7 @@
 -- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
 -- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
 export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
+import std.bytes (textUntil)
 import syntax.token (At(..))
 import syntax.tree (List(..), reversed, Def(..))
 import syntax.chars (code, piece)
@@ -92,10 +93,7 @@ method : Bytes -> Nat -> Bool
 method b i = if i == bytesLength b then False else if code b i == 32 then True else method b (i + 1)
 
 origin : Text -> Text
-origin name = upTo (textBytes name) 0 name
-
-upTo : Bytes -> Nat -> Text -> Text
-upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
+origin name = textUntil 64 name
 
 roleOf : Facts -> Text -> Option Role
 roleOf (Facts s types prelude) name = match (if setHas prelude (origin name) then library (origin name) else None) with

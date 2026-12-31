@@ -1,6 +1,7 @@
 -- SHA-256, which names every definition and object, and SHA-1, which Git names its objects by (FIPS 180-4).
 -- Both answer in lower-case hexadecimal.
 export (sha256, sha1, isHex, sha256Bytes)
+import std.bytes (byteAt, digitOf)
 
 -- A table of 32-bit words, written as hexadecimal.
 table : Text -> Array U32
@@ -10,17 +11,7 @@ entries : Bytes -> Nat -> Array U32 -> Array U32
 entries b i out = if i < bytesLength b then entries b (i + 8) (arrayPush out (word (number b i (i + 8) 0))) else out
 
 number : Bytes -> Nat -> Nat -> Nat -> Nat
-number b i end n = if i < end then number b (i + 1) end (n * 16 + digit (byte b i)) else n
-
-digit : Nat -> Nat
-digit c = if c < 58 then c - 48 else c - 87
-
-byte : Bytes -> Nat -> Nat
-byte b i = match bytesAt b i with
-  | None -> 0
-  | Some u -> match u8ToNat u with
-    | Ok n -> n
-    | Err e -> 0
+number b i end n = if i < end then number b (i + 1) end (n * 16 + digitOf (byteAt b i)) else n
 
 -- Every number given here is below 2^32.
 word : Nat -> U32
@@ -61,7 +52,7 @@ majority x y z = u32BitOr (u32BitAnd x y) (u32BitAnd z (u32BitOr x y))
 -- The message as it is hashed: its bytes, then 128, zeros, and its length in bits in the last eight bytes.
 padded : Bytes -> Nat -> Nat -> Nat
 padded b end i = (
-  if i < bytesLength b then byte b i
+  if i < bytesLength b then byteAt b i
   else if i == bytesLength b then 128
   else if i + 8 < end then 0
   else lengthByte (bytesLength b * 8) (end - 1 - i))
@@ -113,7 +104,7 @@ isHex : Text -> Bool
 isHex t = hexFrom (textBytes t) 0
 
 hexFrom : Bytes -> Nat -> Bool
-hexFrom b i = if i < bytesLength b then (if isDigit (byte b i) then hexFrom b (i + 1) else False) else True
+hexFrom b i = if i < bytesLength b then (if isDigit (byteAt b i) then hexFrom b (i + 1) else False) else True
 
 isDigit : Nat -> Bool
 isDigit c = if c < 48 then False else if c < 58 then True else if c < 97 then False else c < 103

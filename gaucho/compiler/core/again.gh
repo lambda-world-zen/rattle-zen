@@ -2,6 +2,7 @@
 -- Result it goes on with, and names in its plan the constructor that passes through; the check sees both. A copy of a generic function answers
 -- to the signature and the class choices of the function it was copied from.
 export (verifyFused, origin)
+import std.bytes (textUntil)
 import syntax.token (Refusal(..), At(..))
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
@@ -16,10 +17,7 @@ import core.verify (Facts, factsOf, proofsOf, verifyBody)
 
 -- map@412@ is a copy of map.
 origin : Text -> Text
-origin name = upTo (textBytes name) 0 name
-
-upTo : Bytes -> Nat -> Text -> Text
-upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
+origin name = textUntil 64 name
 
 byName : List Checked -> Map Text Checked -> Map Text Checked
 byName cs out = match cs with

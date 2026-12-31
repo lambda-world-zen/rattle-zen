@@ -2,7 +2,7 @@
 -- with offset and reference deltas. Every object is hashed again before its bytes are used. Alternates, replace
 -- refs, grafts and settings are never read, nor is the work tree.
 export (Repository(..), openRepository, readObject)
-import std.bytes (noBytes, byteOf, slice)
+import std.bytes (noBytes, byteOf, slice, allFrom)
 import std.digest (sha1)
 import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, half)
 import store.bytes (readRange, readAll, sizeOf, hexOf, unhex)
@@ -184,10 +184,7 @@ sortOf name = match name with
 
 -- One to nineteen digits.
 isNumber : Bytes -> Bool
-isNumber b = if bytesLength b == 0 then False else if 19 < bytesLength b then False else allDigits b 0
-
-allDigits : Bytes -> Nat -> Bool
-allDigits b i = if i < bytesLength b then (if isDigit (code b i) then allDigits b (i + 1) else False) else True
+isNumber b = if bytesLength b == 0 then False else if 19 < bytesLength b then False else allFrom isDigit b 0
 
 decimal : Bytes -> Nat -> Nat -> Nat
 decimal b i n = if i < bytesLength b then decimal b (i + 1) (n * 10 + (code b i - 48)) else n

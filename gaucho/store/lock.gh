@@ -6,7 +6,7 @@ import std.fold (Foldable, length)
 import std.digest (isHex)
 import store.objects (Trouble(..), matching, readObject, troubled)
 import store.text (Halves(..), lines, trim, starts, dropped, halves)
-import syntax.chars (code, inName)
+import syntax.chars (code, inName, isSmall)
 import syntax.tree (List(..))
 
 -- Alias to prefix. name is the file's, for refusals.
@@ -58,9 +58,6 @@ isAlias b i first = (
     else if inName c then isAlias b (i + 1) False
     else False)
   else if first then False else True)
-
-isSmall : Nat -> Bool
-isSmall c = if c < 97 then False else c < 123
 
 lockOf : Files -> Place -> Text -> Map Text Text ->{Files} Result Text Text
 lockOf files place store wanted = lockFrom files place store wanted (mapKeys wanted) 0 "gaucho-lock 1\n"
