@@ -1475,11 +1475,12 @@ impl Emit<'_> {
         let f = &self.graph[self.owner];
         let mut values = vec![];
         for (j, &i) in args.iter().enumerate() {
-            if j < takes && self.looks[target].params.contains(&dest.body.params[j]) {
+            // A definition may name fewer parameters than it takes (f x = \y -> ...); the others are owned.
+            if j < takes && dest.body.params.get(j).is_some_and(|p| self.looks[target].params.contains(p)) {
                 values.push(self.look(i)?);
                 continue;
             }
-            if j < takes && !self.borrowed[target].is_empty() && self.borrowed[target].contains(&dest.body.params[j]) {
+            if j < takes && dest.body.params.get(j).is_some_and(|p| self.borrowed[target].contains(p)) {
                 let value = self.expr(i)?;
                 values.push(match f.body.refs.get(&i) {
                     Some(Ref::Local(s)) if self.borrowed[self.owner].contains(s) => value,

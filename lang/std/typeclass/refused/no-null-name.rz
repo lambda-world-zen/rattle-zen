@@ -1,4 +1,4 @@
--- expect: unknown name null
+-- expect: null is reserved, choose a binding name
 bad : Option Nat
 bad = null
 main : Unit ->{Console} Unit
