@@ -18,7 +18,7 @@ ioShape name = match name with
   | "ioSleep" -> Some (Descriptor 5 1)
   | "ioGuarantee" -> Some (Descriptor 6 2)
   | "ioNever" -> Some (Descriptor 7 0)
-  | "ioStart" -> Some (Descriptor 8 1)
+  | "ioStart" -> Some (Descriptor 8 2)
   | "ioJoin" -> Some (Descriptor 9 1)
   | "ioCancel" -> Some (Descriptor 10 1)
   | "ioPrint" -> Some (Descriptor 11 1)

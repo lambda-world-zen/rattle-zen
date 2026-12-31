@@ -210,7 +210,7 @@ joinFiber h = match pollFiber h with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action Text | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell
 
 data Fn = FnCell
 
@@ -295,8 +295,24 @@ raw_pin x = unbound ()
 raw_unpin : Engine ->{Trusted} Unit
 raw_unpin x = unbound ()
 
-raw_ticketNew : Atom -> Nat ->{Trusted} Ticket
-raw_ticketNew win side = unbound ()
+raw_ticketNew : Atom -> Nat -> Text -> Nat ->{Trusted} Ticket
+raw_ticketNew win side place number = unbound ()
+
+-- What the fiber waits for from now on; that it goes on; and both, looked at from another thread.
+raw_ticketWaits : Ticket -> Wake ->{Trusted} Unit
+raw_ticketWaits t wake = unbound ()
+
+raw_ticketRuns : Ticket ->{Trusted} Unit
+raw_ticketRuns t = unbound ()
+
+raw_ticketDoing : Ticket ->{Trusted} Wake
+raw_ticketDoing t = unbound ()
+
+raw_ticketPlace : Ticket ->{Trusted} Text
+raw_ticketPlace t = unbound ()
+
+raw_ticketNumber : Ticket ->{Trusted} Nat
+raw_ticketNumber t = unbound ()
 
 raw_ticketTake : Ticket ->{Trusted} Unit
 raw_ticketTake t = unbound ()
@@ -340,13 +356,25 @@ raw_cellAction x = unbound ()
 raw_sayAction : Text ->{Trusted} Unit
 raw_sayAction text = unbound ()
 
+-- Says it on standard error and goes on.
+raw_tellAction : Text ->{Trusted} Unit
+raw_tellAction text = unbound ()
+
+-- Holds back the signals of this set in this thread and all it starts; then whether one came since the last look.
+raw_listens : Atom ->{Trusted} Unit
+raw_listens set = unbound ()
+
+raw_heard : Atom ->{Trusted} Bool
+raw_heard seen = unbound ()
+
 -- Says it on standard error and ends the program with 2.
 raw_stuckAction : Text ->{Trusted} Unit
 raw_stuckAction text = unbound ()
 
 data Frames = Done | Next Fn Frames | Cleanup Action Frames | Restore Action Frames | Filling Ticket Frames | Sharing Frames
 data Hooks = NoHooks | Hook Gate Hooks | Bell Parker Hooks | Fired
--- stop, answer, winner, side, guard, watchers of the answer, the poke of its own suspension
+-- stop, answer, winner, side, guard, watchers of the answer, the poke of its own suspension, what it waits for, where it
+-- was started and its number. A promise has no place, and the number of the fiber that made it.
 data Ticket = TicketCell
 data Gate = GateCell
 data Waiting = Quiet | Pending Nat Gate Waiting
@@ -369,7 +397,8 @@ data Bench = Bench (Slot Awaited)
 data Awaited = NoneWait | Awaited Nat Gate Atom Awaited
 data Sockets = Sockets Nat Nat Cells
 data Cells = NoCells | More Cell Cells
-data Wake = OnStop | OnTimer Nat | OnTicket Ticket | OnPair Ticket Ticket
+-- What wakes a fiber, and so what it waits for. Runs is the one without fields and first: the machine code knows it so.
+data Wake = Runs | OnStop | OnTimer Nat | OnNetwork | OnTicket Ticket | OnPair Bool Ticket Ticket | OnQueues Cases
 
 -- No list of suspended work is scanned. A suspended continuation is poked by
 -- what it waits for: an answer it watches, its own cancellation, or its timer.
@@ -406,15 +435,16 @@ addTimer (Engine pool lock waiting bell children console reader) due p =
 
 arm : Engine -> Wake -> Gate ->{Trusted} Unit
 arm engine wake p = match wake with
-  | OnStop -> ()
   | OnTimer due -> addTimer engine due p
   | OnTicket t -> watch t p
-  | OnPair a b -> let left = watch a p in watch b p
+  | OnPair every a b -> let left = watch a p in watch b p
+  | _ -> ()
 
 -- A ticket has one runnable continuation or one suspended continuation.
 -- A masked suspension ignores its own cancellation, so it is not parked.
 suspendWith : Engine -> Ticket -> Nat -> Wake -> (Unit ->{Trusted} Bool) ->{Trusted} Unit
 suspendWith engine h mask wake check =
+  let told = raw_ticketWaits h wake
   let gate = raw_gateNew check
   let stopped = if mask == 0 then raw_ticketPark h gate else ()
   let wired = arm engine wake gate
@@ -462,13 +492,18 @@ earliest timers = match timers with
 -- Race and both own their branches. A plain start belongs to the run.
 -- Register it before its parent can finish, so shutdown also finds children
 -- started from a finaliser while the pool is draining.
-launchChild : Engine -> Action ->{Trusted} Ticket
-launchChild engine body = match engine with
+-- Its number is one more than the last one's; main is 1.
+launchChild : Engine -> Action -> Text ->{Trusted} Ticket
+launchChild engine body place = match engine with
   | Engine pool lock waiting bell children console reader -> (
-    let child = beginAction engine body (raw_atomNew 0) 1 in
     let held = raw_lockTake lock in
-    let saved = raw_slotSet children (Child child (raw_slotGet children)) in
-    let free = raw_lockGive lock in child)
+    let before = raw_slotGet children in
+    let child = raw_ticketNew (raw_atomNew 0) 1 place (match before with
+      | NoChildren -> 2
+      | Child last rest -> raw_ticketNumber last + 1) in
+    let saved = raw_slotSet children (Child child before) in
+    let free = raw_lockGive lock in
+    let sent = resume engine child body Done 0 in child)
 
 drainChildren : Children -> Children ->{Trusted} Children
 drainChildren todo keep = match todo with
@@ -563,8 +598,123 @@ nextLook : Watch -> Nat -> Nat
 nextLook watch limit = match watch with
   | Watch next before spares -> if next == 0 then limit else if next < limit then next else limit
 
-drive : Engine -> Ticket -> Timers -> Watch ->{Trusted} Option Action
-drive engine root timers watch = match engine with
+-- ---------------------------------------------------------------- what the fibers do, told when asked
+-- Control-T in a terminal, or kill -INFO, asks. The driver looks for it ten times a second and the fibers know nothing of
+-- it: what each waits for stands in its ticket since it waits. When it looks again, the signals asked for, a place to look.
+data Asks = Asks Atom Atom Atom
+
+asked1 : Asks ->{Trusted} Bool
+asked1 (Asks next set seen) = let now = raw_clockNs () in if now < raw_atomLoad next then False else let later = raw_atomStore next (now + 90000000) in raw_heard seen
+
+-- What one fiber does: which kind of waiting, said for many; the same said exactly; how long is left.
+data Doing = Doing Text Text Nat
+-- Fibers started on one line that do the same: the line, the kind, what is said of the first, whether it goes for all;
+-- how many, the first and the last number; the least and the most time left; and the lines of the first few.
+data Alike = Alike Text Text Text Bool
+data Span = Span Nat Nat Nat Nat Nat
+data Group = Group Alike Span Told
+data Told = NoneTold | Line1 Text Told
+data Groups = NoGroups | AndGroup Group Groups
+
+table : Engine -> Ticket ->{Trusted} Text
+table (Engine pool lock waiting bell children console reader) root =
+  let now = raw_clockNs ()
+  let held = raw_lockTake lock
+  let all = raw_slotGet children
+  let free = raw_lockGive lock
+  let groups = grouped now (oldest all NoChildren) (match answerOf root with
+    | None -> joined now root NoGroups
+    | Some x -> NoGroups)
+  "fibers: " ++ showNat (members groups 0) ++ "\n" ++ lines groups ""
+
+oldest : Children -> Children -> Children
+oldest todo out = match todo with
+  | NoChildren -> out
+  | Child t rest -> oldest rest (Child t out)
+
+grouped : Nat -> Children -> Groups ->{Trusted} Groups
+grouped now todo groups = match todo with
+  | NoChildren -> groups
+  | Child t rest -> grouped now rest (match answerOf t with
+    | None -> joined now t groups
+    | Some x -> groups)
+
+joined : Nat -> Ticket -> Groups ->{Trusted} Groups
+joined now t groups = match doing now 3 t with
+  | Doing kind words left -> among1 (raw_ticketPlace t) kind words left (raw_ticketNumber t) groups
+
+among1 : Text -> Text -> Text -> Nat -> Nat -> Groups -> Groups
+among1 place kind words left number groups = match groups with
+  | NoGroups -> AndGroup (Group (Alike place kind words True) (Span 1 number number left left) (Line1 (oneLine place words number) NoneTold)) NoGroups
+  | AndGroup (Group (Alike place2 kind2 first same) (Span n low high least most) told) rest -> (if (if kind == kind2 then place == place2 else False)
+    then AndGroup (Group (Alike place2 kind2 first (if same then words == first else False)) (Span (n + 1) low number (if left < least then left else least) (if most < left then left else most)) (if n < 8 then Line1 (oneLine place words number) told else NoneTold)) rest
+    else AndGroup (Group (Alike place2 kind2 first same) (Span n low high least most) told) (among1 place kind words left number rest))
+
+oneLine : Text -> Text -> Nat -> Text
+oneLine place words number = "  fiber " ++ showNat number ++ ", " ++ place ++ ": " ++ words ++ "\n"
+
+members : Groups -> Nat -> Nat
+members groups sum = match groups with
+  | NoGroups -> sum
+  | AndGroup (Group alike (Span n low high least most) told) rest -> members rest (sum + n)
+
+-- Up to eight alike have a line each, more have one line for all.
+lines : Groups -> Text -> Text
+lines groups out = match groups with
+  | NoGroups -> out
+  | AndGroup (Group (Alike place kind first same) (Span n low high least most) told) rest -> lines rest (if n < 9 then toldLines told out else (
+      out ++ "  " ++ showNat n ++ " fibers from " ++ showNat low ++ " to " ++ showNat high ++ ", " ++ place ++ ": " ++ (if same then first else kind) ++ (if most == 0 then "" else if same then "" else ", " ++ shortly least ++ " to " ++ shortly most ++ " left") ++ "\n"))
+
+toldLines : Told -> Text -> Text
+toldLines told out = match told with
+  | NoneTold -> out
+  | Line1 line rest -> toldLines rest out ++ line
+
+-- Seconds with one place behind the point: all digits of the billionths but the last eight.
+shortly : Nat -> Text
+shortly ns = let digits = showNat (ns + 50000000) in let n = textByteLength digits in if n < 9 then "0.0 s" else (if n == 9 then "0" else partOf digits 0 (n - 9)) ++ "." ++ partOf digits (n - 9) (n - 8) ++ " s"
+
+partOf : Text -> Nat -> Nat -> Text
+partOf t from to = match textSlice t from to with
+  | None -> ""
+  | Some x -> x
+
+-- A fiber that runs two things at once waits for both, and what they do is told with it, three deep.
+doing : Nat -> Nat -> Ticket ->{Trusted} Doing
+doing now deep t = match raw_ticketDoing t with
+  | Runs -> plain1 "computes"
+  | OnStop -> plain1 "waits for ever, until it is stopped"
+  | OnTimer due -> let left = if now < due then due - now else 0 in Doing "sleeps" ("sleeps, " ++ shortly left ++ " left") left
+  | OnNetwork -> plain1 "waits for a connection"
+  | OnTicket other -> let place = raw_ticketPlace other in let who = "fiber " ++ showNat (raw_ticketNumber other) in if place == "" then Doing "waits for a promise" ("waits for a promise that " ++ who ++ " made") 0 else Doing "waits for the end of a fiber" ("waits for the end of " ++ who ++ ", " ++ place) 0
+  | OnPair every a b -> let kind = if every then "waits for two at once" else "waits for the first of two" in if deep == 0 then plain1 kind else Doing kind (kind ++ ": one " ++ branch now deep a ++ "; the other " ++ branch now deep b) 0
+  | OnQueues cases -> match cases with
+    | Taking channel frames NoCases -> Doing "waits to take from a queue" (sides cases "") 0
+    | Giving channel x frames NoCases -> Doing "waits to give to a full queue" (sides cases "") 0
+    | _ -> Doing "waits for the first of several queues" (sides cases "") 0
+
+plain1 : Text -> Doing
+plain1 words = Doing words words 0
+
+branch : Nat -> Nat -> Ticket ->{Trusted} Text
+branch now deep t = match answerOf t with
+  | Some x -> "has ended"
+  | None -> match doing now (deep - 1) t with
+    | Doing kind words left -> words
+
+sides : Cases -> Text -> Text
+sides cases out = match cases with
+  | NoCases -> out
+  | Taking channel frames rest -> sides rest (side out ("waits to take from queue " ++ showNat (numberOf channel)))
+  | Giving channel x frames rest -> sides rest (side out ("waits to give to queue " ++ showNat (numberOf channel) ++ ", which is full"))
+  | Due when frames rest -> sides rest (side out "waits for its time to be over")
+  | AtHand action frames rest -> sides rest out
+
+side : Text -> Text -> Text
+side out words = if out == "" then words else out ++ ", or " ++ words
+
+drive : Engine -> Ticket -> Asks -> Timers -> Watch ->{Trusted} Option Action
+drive engine root asks timers watch = match engine with
   | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
       | Some x -> let stop = (match pool with
           | Pool qs stopped stolen -> raw_atomStore stopped 1) in let done = (match watch with
@@ -574,13 +724,14 @@ drive engine root timers watch = match engine with
         let held = raw_lockTake lock in
         let fresh = raw_slotSwap waiting Quiet in
         let free = raw_lockGive lock in
-        let ended = if stuck resting fresh timers root then raw_stuckAction "this program cannot go on: every fiber left waits for another, and nothing can wake them\n" else () in
+        let ended = if stuck resting fresh timers root then raw_stuckAction ("this program cannot go on: every fiber left waits for another, and nothing can wake them\n" ++ table engine root) else () in
+        let told = if asked1 asks then raw_tellAction (table engine root) else () in
         let left = expire (placed fresh timers) (raw_clockNs ()) in
         let seen = looked pool watch in
         let soonest = earliest left in
         let limit = nextLook seen (raw_clockNs () + 100000000) in
         let woke = raw_parkerWait bell (if soonest < limit then soonest else limit) in
-        drive engine root left seen)
+        drive engine root asks left seen)
 
 requestStop : Ticket ->{Trusted} Unit
 requestStop t = raw_ticketStop t
@@ -627,11 +778,11 @@ change (Cell lock slot) f =
 
 resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 resume engine h action frames mask = match engine with
-  | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> advance engine h action frames mask 1024)
+  | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submit pool 0 (\u -> advance engine h action frames mask 1024)
 
-beginAction : Engine -> Action -> Atom -> Nat ->{Trusted} Ticket
-beginAction engine action win side =
-  let h = raw_ticketNew win side
+beginAction : Engine -> Action -> Atom -> Nat -> Text -> Nat ->{Trusted} Ticket
+beginAction engine action win side place number =
+  let h = raw_ticketNew win side place number
   let sent = resume engine h action Done 0
   h
 
@@ -670,9 +821,11 @@ pairReady engine h frames mask mode win a b =
 pairActions : Engine -> Ticket -> Frames -> Nat -> PairMode -> Action -> Action ->{Trusted} Unit
 pairActions engine h frames mask mode left right =
   let win = raw_atomNew 0
-  let a = beginAction engine left win 1
-  let b = beginAction engine right win 2
-  suspendWith engine h mask (OnPair a b) (\u -> pairReady engine h frames mask mode win a b)
+  let a = beginAction engine left win 1 (raw_ticketPlace h) (raw_ticketNumber h)
+  let b = beginAction engine right win 2 (raw_ticketPlace h) (raw_ticketNumber h)
+  suspendWith engine h mask (OnPair (match mode with
+    | Combine f kind -> True
+    | _ -> False) a b) (\u -> pairReady engine h frames mask mode win a b)
 
 awaitAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Bool ->{Trusted} Unit
 awaitAction engine h frames mask child stopping =
@@ -729,14 +882,14 @@ advance engine h action frames mask fuel =
         | Sharing rest -> advance engine h (raw_cellAction (Cell (raw_lockNew ()) (raw_slotNew action))) rest mask (fuel - 1)
       | BindAction body f -> advance engine h body (Next f frames) mask (fuel - 1)
       | Say text -> let sent = writeLine engine text in advance engine h (Return 0) frames mask (fuel - 1)
-      | Launch body -> let child = launchChild engine body in advance engine h (raw_childAction child) frames mask (fuel - 1)
+      | Launch body place -> let child = launchChild engine body place in advance engine h (raw_childAction child) frames mask (fuel - 1)
       | Await child -> awaitAction engine h frames mask child False
       | Stop child -> awaitAction engine h frames mask child True
       | Together f a b kind -> pairActions engine h frames mask (Combine f kind) a b
       | First a b -> pairActions engine h frames mask Winner a b
       | Within ms body -> pairActions engine h frames mask Deadline body (Delay ms)
       | Delay ms -> delayAction engine h frames mask ms
-      | Promise -> advance engine h (raw_childAction (raw_ticketNew (raw_atomNew 0) 1)) frames mask (fuel - 1)
+      | Promise -> advance engine h (raw_childAction (raw_ticketNew (raw_atomNew 0) 1 "" (raw_ticketNumber h))) frames mask (fuel - 1)
       | Fill t answer -> advance engine h answer (Filling t frames) mask (fuel - 1)
       | Share first -> advance engine h first (Sharing frames) mask (fuel - 1)
       | Change cell f -> advance engine h (change cell f) frames mask (fuel - 1)
@@ -998,6 +1151,7 @@ standing engine h cases all frames mask =
   let result = raw_slotNew NotYet
   let time = soonest cases NoTime
   let gate = raw_gateNew (\u -> wakened engine h all frames mask win result time)
+  let told = raw_ticketWaits h (OnQueues cases)
   let locked = lockAll all
   let second = found cases
   let stood = (match second with
@@ -1005,7 +1159,7 @@ standing engine h cases all frames mask =
     | _ -> raw_atomStore win 1)
   let free = freeAll all
   match second with
-    | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask 1024
+    | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll gates in advance engine h x after mask 1024
     | NotFound -> (
       let stopped = if mask == 0 then raw_ticketPark h gate else () in
       let timed = (match time with
@@ -1036,6 +1190,7 @@ untilReady : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 untilReady engine h action frames mask =
   let mark = raw_atomNew 0
   let due = raw_clockNs () + 1000000000
+  let told = raw_ticketWaits h OnNetwork
   let gate = raw_gateNew (\u -> if raw_atomLoad mark == 0 then (if delayReady h mask False due then goesOn engine h action frames mask mark else False) else goesOn engine h action frames mask mark)
   let stopped = if mask == 0 then raw_ticketPark h gate else ()
   let wired = addTimer engine due gate
@@ -1050,7 +1205,7 @@ goesOn engine h action frames mask mark =
 
 again : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 again engine h action frames mask = match engine with
-  | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> reaching engine h action frames mask)
+  | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submit pool 0 (\u -> reaching engine h action frames mask)
 
 awaiting : Engine -> Action -> Gate -> Atom ->{Trusted} Unit
 awaiting (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action gate mark = match raw_slotGet net with
@@ -1243,11 +1398,14 @@ runLent reader net action =
   let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
   let pinned = raw_pin engine
   let ready = lendTo engine reader net
+  let asks = Asks (raw_atomNew 0) (raw_atomNew 268435456) (raw_atomNew 0)
+  let held = (match asks with
+    | Asks next set seen -> raw_listens set)
   let ears = listening net
   let ws = launchIn engine
-  let root = beginAction engine action (raw_atomNew 0) 1
+  let root = beginAction engine action (raw_atomNew 0) 1 "main" 1
   let rung = watchRoot engine root
-  let answer = drive engine root NoTimers (Watch 0 0 NoSpares)
+  let answer = drive engine root asks NoTimers (Watch 0 0 NoSpares)
   let closed = stopWorkers ws
   let deaf = unheard net ears
   let left = leave engine

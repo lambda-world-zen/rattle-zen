@@ -12,7 +12,7 @@ import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
 import arm64.deep (deepened)
-import arm64.stops (Stop, Marked(..), marked, quiet, told)
+import arm64.stops (placeIn, Stop, Marked(..), marked, quiet, told)
 import std.fold (foldl, length)
 import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
@@ -68,17 +68,28 @@ placed texts names i out = match arrayAt names i with
     | None -> out
     | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
 
-routines : List SourceFile -> Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
-routines files width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (mapKeys texts) 0 (told files stops acc)) else match arrayAt keys (left - 1) with
+-- With the file and the line in the steps that start a fiber, which had their numbers.
+startedIn : List SourceFile -> Code -> Code
+startedIn files c = match c with
+  | Do k (Native "ioStart" (Cons body (Cons (Words place) Nil))) rest -> Do k (Native "ioStart" (Cons body (Cons (Words (placeIn files place)) Nil))) (startedIn files rest)
+  | Do k s rest -> Do k s (startedIn files rest)
+  | Join k first rest -> Join k (startedIn files first) (startedIn files rest)
+  | Choose a yes no -> Choose a (startedIn files yes) (startedIn files no)
+  | Switch a arms other -> Switch a (map (\arm -> match arm with
+    | Case tag name fields body -> Case tag name fields (startedIn files body)) arms) (map (startedIn files) other)
+  | _ -> c
+
+routines : List SourceFile -> Bool -> Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
+routines files starts width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (mapKeys texts) 0 (told files stops acc)) else match arrayAt keys (left - 1) with
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
-    | Some (Routine name params body) -> match machine width i (Routine name params body) with
+    | Some (Routine name params written) -> let body = if starts then startedIn files written else written in match machine width i (Routine name params body) with
       | Err e -> Err (titled name ++ ": " ++ e)
       | Ok code -> match prefixes name width i (countArgs params) (countArgs params) acc with
         | Err e -> Err (titled name ++ ": " ++ e)
         | Ok rest -> match (if length files == 0 then Marked (quiet code) Nil else marked (routineName i) code stops) with
-          | Marked own more -> routines files width table keys (left - 1) (Got (Cons (Named (routineName i) own) rest) (literals body texts) more)
+          | Marked own more -> routines files starts width table keys (left - 1) (Got (Cons (Named (routineName i) own) rest) (literals body texts) more)
 
 -- The linker driver supplies the process entry and runtime routines. A main written with its Unit gets 0 from the entry.
 emitProgram : Routines -> Result Text (List Named)
@@ -167,7 +178,7 @@ assemble files width (Routines n table) whole =
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
       | Err e -> Err e
-      | Ok size -> routines files width table (mapKeys table) size (Got runtime mapEmpty Nil)
+      | Ok size -> routines files (anyDoes "ioStart" table (mapKeys table) 0) width table (mapKeys table) size (Got runtime mapEmpty Nil)
 
 machine : Nat -> Nat -> Routine -> Result Text Encoded
 machine width i (Routine name params body) =

@@ -332,13 +332,15 @@ gatePoke code =
   zero 0 (Mark 9 (invoke "_gh_drop" (move 0 22 open)))
 
 -- A ticket: 0 its answer, 1 its watchers, 2 the gate of its suspension, 3 the winner's cell, 4 its side, 5 asked to
--- stop, 6 a lock. Its answer is written once, so it is read without the lock.
+-- stop, 6 a lock, 7 what it waits for, 8 where it was started, 9 its number. Its answer is written once, so it is
+-- read without the lock; so are the last two, written before anybody else has it.
 ticketNew : Machine -> Machine
 ticketNew code =
-  let fresh = nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 56 code)))
-  let empty = st 9 21 16 (st 9 21 8 (st 9 21 0 fresh))
+  let place = move 23 0 (invoke "_gh_keep" (move 0 21 code))
+  let fresh = st 22 21 72 (st 23 21 64 (nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 80 place)))))
+  let empty = st 9 21 56 (st 9 21 16 (st 9 21 8 (st 9 21 0 fresh)))
   let won = st 20 21 32 (st 0 21 24 (invoke "_gh_keep" (move 0 19 empty)))
-  invoke "_gh_mask" (literal (X 1) 15 (move 0 21 (st 9 21 48 (st 9 21 40 (zero 9 won)))))
+  invoke "_gh_mask" (literal (X 1) 399 (move 0 21 (st 9 21 48 (st 9 21 40 (zero 9 won)))))
 
 ticketSettle : Machine -> Machine
 ticketSettle code =
@@ -357,6 +359,34 @@ ticketStop code =
   let gate = give 19 48 (move 21 0 (invoke "_gh_keep" (ld 0 19 16 (grab 19 48 1 asked))))
   let poked = invoke "_raw_gatePoke" (move 0 21 (IfZero (X 9) 9 (minus 9 21 9 (nothingIn 9 gate))))
   zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 poked)))
+
+-- What it waits for from now on, x20; the reader may be another thread.
+ticketWaits : Machine -> Machine
+ticketWaits code =
+  let locked = grab 19 48 1 (invoke "_gh_keep" (move 0 20 code))
+  zero 0 (invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 locked)))))
+
+-- It goes on. Only who runs or wakes it writes this word, so a look without the lock says whether there is anything to do.
+ticketRuns : Machine -> Machine
+ticketRuns code =
+  let some = IfZero (X 9) 9 (minus 9 9 20 (ld 9 19 56 (nothingIn 20 code)))
+  let locked = grab 19 48 1 some
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 locked))))))
+
+-- The signal a terminal on macOS sends for control-T, SIGINFO, is held back in this thread and in all it starts, so it
+-- interrupts nobody and waits until it is looked for. A signal without a handler of its own would be thrown away.
+listens : Machine -> Machine
+listens code =
+  let caught = invoke "_signal" (Address (X 1) "_raw_fence" (literal (X 0) 29 code))
+  zero 0 (invoke "_pthread_sigmask" (zero 2 (move 1 19 (literal (X 0) 1 caught))))
+
+-- Whether it came since the last look; ignored for a moment, it is no longer waiting. x19 is a cell to look into.
+heard : Machine -> Machine
+heard code =
+  let looked = invoke "_sigpending" (move 0 19 (st 9 19 0 (zero 9 code)))
+  let came = IfZero (X 20) 1 (right 20 20 63 (left 20 9 35 (ld 9 19 0 looked)))
+  let gone = invoke "_signal" (literal (X 1) 1 (literal (X 0) 29 came))
+  move 0 20 (Mark 1 (invoke "_signal" (Address (X 1) "_raw_fence" (literal (X 0) 29 gone))))
 
 counted : Text -> Machine -> Machine
 counted name code = match name with
@@ -386,6 +416,9 @@ counted name code = match name with
   | "_raw_parkerWait" -> park code
   | "_raw_sayAction" -> zero 0 (invoke "_gtext_say" (move 0 19 code))
   | "_raw_stuckAction" -> zero 0 (invoke "__exit" (literal (X 0) 2 (invoke "_write" (literal (X 0) 2 (addi 1 19 8 (ld 2 19 0 code))))))
+  | "_raw_tellAction" -> zero 0 (invoke "_write" (literal (X 0) 2 (addi 1 19 8 (ld 2 19 0 code))))
+  | "_raw_listens" -> listens code
+  | "_raw_heard" -> heard code
   | "_raw_applyAction" -> applyAction code
   | "_raw_pairAction" -> pairAction code
   | "_raw_answered" -> answered code
@@ -410,14 +443,20 @@ counted name code = match name with
   | "_raw_ticketWatched" -> move 0 21 (st 0 19 8 (invoke "_gh_keep" (move 0 20 (ld 21 19 8 code))))
   | "_raw_ticketPark" -> ticketPark code
   | "_raw_ticketStop" -> ticketStop code
+  | "_raw_ticketWaits" -> ticketWaits code
+  | "_raw_ticketRuns" -> ticketRuns code
+  | "_raw_ticketDoing" -> move 0 21 (give 19 48 (invoke "_gh_keep" (move 0 21 (ld 21 19 56 (grab 19 48 1 (seen 19 code))))))
+  | "_raw_ticketPlace" -> invoke "_gh_keep" (ld 0 19 64 (seen 19 code))
+  | "_raw_ticketNumber" -> ld 0 19 72 (seen 19 code)
   | "_raw_ticketStopped" -> invoke "_atomLoad" (addi 0 19 40 code)
   | _ -> Invalid "unknown counted operation"
 
 countedNames : List Text
 countedNames =
-  let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" Nil)))))))))
+  let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" (Cons "_raw_ticketWaits" (Cons "_raw_ticketRuns" (Cons "_raw_ticketDoing" (Cons "_raw_ticketPlace" (Cons "_raw_ticketNumber" Nil))))))))))))))
   let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
-  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" (Cons "_raw_plain" (Cons "_raw_onNet" gates)))))))))))))))
+  let signals = Cons "_raw_tellAction" (Cons "_raw_listens" (Cons "_raw_heard" gates))
+  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" (Cons "_raw_plain" (Cons "_raw_onNet" signals)))))))))))))))
   let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
   let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
   let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotSet" threads)))

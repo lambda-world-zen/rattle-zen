@@ -3,6 +3,7 @@
 export (flatten, flattenProgram)
 import syntax.token (At(..))
 import syntax.tree (List(..), Def(..), reversed)
+import syntax.chars (piece)
 import types.unify (TypeTerm(..), Solution(..), walk, headOf)
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.check (CheckedUnit(..))
@@ -296,7 +297,7 @@ calleeOf (Scene (Facts s builds known texts fused) here found (Plan oks errs cal
       | Some f -> (match mapGet known f with
         | None -> Err ("no function " ++ showNat f)
         | Some n -> Ok (Called (Known f) n))
-      | None -> Ok (Called (Runtime (runtimeName s name t)) (operands s name t)))
+      | None -> Ok (Called (Runtime (if name == "ioStart" then placedName name at else runtimeName s name t)) (operands s name t)))
   | _ -> Ok (Called (Value (Core i at t node)) 0)
 
 -- Fused code gives run the Result itself.
@@ -332,7 +333,9 @@ full callee xs = match callee with
   | Builds tag name -> (match xs with
     | Nil -> Same (Words (spaces tag))
     | _ -> Make tag name xs)
-  | Runtime name -> Native name xs
+  | Runtime name -> (match textSlice name 0 8 with
+    | Some "ioStart@" -> Native "ioStart" (onto (reversed xs) (Cons (Words (piece (textBytes name) 7 (textByteLength name))) Nil))
+    | _ -> Native name xs)
   | Value _ -> Same Nothing
 
 numbered : Nat -> Nat -> List Nat -> List Nat
