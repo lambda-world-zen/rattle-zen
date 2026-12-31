@@ -1,0 +1,31 @@
+export (Eq, Show, Ord, equal, show, lessThan)
+import std.order (Ordered(..))
+
+class Eq (a : Type)
+  equal : a -> a -> Bool
+class Show (a : Type)
+  show : a -> Text
+class Ord (a : Type) extends Eq
+  lessThan : a -> a -> Bool
+
+instance Eq Nat
+  equal a b = a == b
+
+instance Eq Text
+  equal a b = a == b
+
+instance Show Nat
+  show a = showNat a
+
+instance Show Text
+  show a = a
+
+instance Ord Nat
+  lessThan a b = match compare a b with
+    | Less -> True
+    | _ -> False
+
+instance Ord Text
+  lessThan a b = match compare a b with
+    | Less -> True
+    | _ -> False
