@@ -10,8 +10,15 @@ export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 parted() { if [[ $1 == */* ]]; then dir=${1%/*}; base=${1##*/}; dir=${dir:-/}; else dir=.; base=$1; fi; } # PATH: its folder and its name
 real() { at=$(cd "$1" && pwd -P && echo .); at=${at%$'\n.'}; } # FOLDER: where it really is; the dot keeps a name that ends in a new line
 parted "${BASH_SOURCE[0]}"; kit=$(cd "$dir" && pwd -P)
+beside() { # FILE.gh: a plugin, named beside the program; it stands in the program's folder or below it, and is its module
+  [[ -f $1 ]] || { echo "gaucho: $1 is not a .gh file here" >&2; exit 66; }
+  parted "$1"; real "$dir"; local whole=$at/$base; whole=${whole//\/\//\/}
+  local part=${whole#"$folder"/}
+  [[ $part != "$whole" && ${part%.gh} != *.* && $part != *$'\n'* ]] || { echo "gaucho: a file named beside $file stands in its folder or below, with no dot in its name: $1" >&2; exit 66; }
+  name=$name//$part; }
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
+  echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 [[ $# -ge 2 ]] || usage
 verb=$1; file=$2; shift 2
@@ -20,6 +27,7 @@ case $verb in check|emit|build|run|test) ;; *) usage ;; esac
 parted "$file"; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
+  check:*.gh|emit:*.gh|build:*.gh|run:*.gh) beside "$1"; shift ;;
   run:--files) files=("$(cd "${2:?}" && pwd -P)" "$(cd "${3:?}" && pwd -P)"); shift 3 ;;
   run:--program) echo 'gaucho: --program is gone: a Gaucho program starts no other program' >&2; exit 64 ;;
   run:--input) lent+=(--input); shift ;;

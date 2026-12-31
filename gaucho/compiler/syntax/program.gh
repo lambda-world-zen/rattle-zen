@@ -146,7 +146,14 @@ remember paths path index = match mapGet paths path with
 dependencies : List SourceFile -> Text -> Map Text Nat -> Nat -> List Module -> Set Text -> Result Refusal (List Decl)
 dependencies files root paths count modules taken = match required root paths modules Nil setEmpty with
   | Err e -> Err e
-  | Ok used -> locals (Context root (prefix files) used count) taken modules (Members mapEmpty) Nil Nil
+  | Ok used -> locals (Context root (prefix files) (besides modules used) count) taken modules (Members mapEmpty) Nil Nil
+
+-- Only the last file is the program. One before it that no file imports was named beside it, and keeps its names to
+-- itself as an imported one does.
+besides : List Module -> Set Nat -> Set Nat
+besides modules used = match modules with
+  | Cons (Module i path lib _ _) (Cons next rest) -> besides (Cons next rest) (if (if lib then True else standIn path) then used else setPut used i)
+  | _ -> used
 
 required : Text -> Map Text Nat -> List Module -> List Import -> Set Nat -> Result Refusal (Set Nat)
 required root paths modules imports used = match imports with

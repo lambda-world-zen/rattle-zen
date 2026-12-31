@@ -1,12 +1,13 @@
 -- The caller supplies each requested file from a granted folder or an editor buffer.
 -- Errors keep discovery order for provisional file numbers. Success returns dependencies first.
-export (Load(..), Pending, load, loadFrom, supply, takes, give, folder, pathOf)
+export (Load(..), Pending, load, alone, loadFrom, supply, takes, give, folder, pathOf)
 import syntax.chars (code, piece)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.spans (SourceFile(..))
 import syntax.header (Import(..), Header(..), header)
 import syntax.embedded (isTaken, takenPath, contentOf)
+import std.list (onto, split)
 
 data Frame = Frame Text SourceFile (List Import)
 data State = State Text Nat (List SourceFile) (List SourceFile) (Map Text Bool)
@@ -28,8 +29,35 @@ segments b i start out = (
   else if code b i == 46 then segments b (i + 1) (i + 1) (out ++ piece b start i ++ "/")
   else segments b (i + 1) start out)
 
+-- app.gh//greet.gh//shout.gh is app.gh with two more files named beside it: app.gh is read as if it imported them last,
+-- in this order, which is how a program gets its plugins. No path holds // by itself.
 load : Text -> Text -> Nat -> Load
-load path source first = loadFrom (folder path) path source first
+load path source first = match split "//" path with
+  | Cons own more -> (
+    let root = folder own in
+    let file = SourceFile own source False in
+    match header first source with
+      | Err r -> Stopped r (Cons file Nil)
+      | Ok (Header exports imports lines offset) -> (
+        let beside = map (\f -> Import (At first 1 1) (moduleAt root f) Nil) more in
+        advance (State root (first + 1) (Cons file Nil) Nil (mapPut mapEmpty own True)) (Cons (Frame "" file (onto (reversed imports) beside)) Nil)))
+  | Nil -> loadFrom (folder path) path source first
+
+-- The file a program is named by, without those beside it.
+alone : Text -> Text
+alone path = match split "//" path with
+  | Cons own _ -> own
+  | Nil -> path
+
+-- plugins/greet.gh, beside app.gh, is the module plugins.greet.
+moduleAt : Text -> Text -> Text
+moduleAt root path = let b = textBytes path in dotted b (textByteLength root) (bytesLength b - 3) (textByteLength root) ""
+
+dotted : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+dotted b i end start out = (
+  if i == end then out ++ piece b start i
+  else if code b i == 47 then dotted b (i + 1) end (i + 1) (out ++ piece b start i ++ ".")
+  else dotted b (i + 1) end start out)
 
 loadFrom : Text -> Text -> Text -> Nat -> Load
 loadFrom root path source first = enter "" path source (State root first Nil Nil mapEmpty) Nil
