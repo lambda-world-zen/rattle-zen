@@ -78,12 +78,14 @@ arrayOf hs out = match hs with
   | Nil -> out
   | Cons h rest -> arrayOf rest (arrayPush out h)
 
+-- The caller may be busy with another node's answer when this one asks, so what was asked for is awaited as long as
+-- a call may take, not the five seconds of a message in a conversation.
 fetch : Store -> Link -> Bytes -> List Bytes ->{Net} Fetched
 fetch s l id hs = match hs with
   | Nil -> Fetched s l 0
   | Cons h rest -> let need = Need id (arrayOf hs arrayEmpty) in match tell l (NeedOf need) with
     | Unsent why -> Broken s why
-    | Sent after -> match hear after with
+    | Sent after -> match hearFor after 60000 with
       | Ended why -> Broken s why
       | Heard m next -> supplied s next need m
 
