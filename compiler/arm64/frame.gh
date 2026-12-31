@@ -1,6 +1,6 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers, x19 to x27; x28 is the heap's (arm64/memory.gh). FP always points at the previous FP and LR.
-export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
+export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, enterAfter, leave, readSlot, writeSlot, argument, address, release, finish)
 import arm64.words (Reg(..), Instruction(..), Condition(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
@@ -64,12 +64,16 @@ receive f n code =
   incoming f i next
 
 enter : Frame -> Nat -> Machine
-enter f arity = match f with
-  | Frame slots _ _ size -> prologue f arity slots size
+enter f arity = enterAfter Empty f arity
 
-prologue : Frame -> Nat -> Nat -> Nat -> Machine
-prologue f arity slots size =
-    let start = Ins (PairMem Store (X 29) (X 30) SP Pre (Minus 16)) Empty
+-- The frame of a routine that first tries, in the code given, to answer without one.
+enterAfter : Machine -> Frame -> Nat -> Machine
+enterAfter before f arity = match f with
+  | Frame slots _ _ size -> prologue before f arity slots size
+
+prologue : Machine -> Frame -> Nat -> Nat -> Nat -> Machine
+prologue before f arity slots size =
+    let start = Ins (PairMem Store (X 29) (X 30) SP Pre (Minus 16)) before
     let fp = Ins (Immediate Add (X 29) SP 0 0) start
     let stack = Ins (Immediate Sub SP SP size 0) fp
     if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 9 then slots else 9) size stack)

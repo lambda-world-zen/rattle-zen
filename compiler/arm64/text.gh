@@ -8,7 +8,7 @@ import std.digest (sha256)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
-import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, emit, invoke, literal, address, finish)
+import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, emit, invoke, literal, address, finish, enterAfter)
 import macho.objects.macho (Words(..), Relocs(..))
 import arm64.memory (memoryRoutines)
 import macho.pack (Named(..))
@@ -30,6 +30,8 @@ textRoutine name = match name with
   | "grow 6" -> Some "_gtext_grow6"
   | "grow 7" -> Some "_gtext_grow7"
   | "== Text" -> Some "_gtext_same"
+  | "hasPiece" -> Some "_gtext_has"
+  | "isPiece" -> Some "_gtext_part"
   | "print Text" -> Some "_gtext_say"
   | "print Nat" -> Some "_gtext_say_nat"
   | "print Bool" -> Some "_gtext_say_bool"
@@ -83,6 +85,47 @@ same f =
   let c13 = emit (Csel (X 0) (X 9) XZR (Cond 0)) c12
   let c14 = Mark 2 c13
   leave f c14
+
+-- Whether text X0 has a piece from byte X1 to byte X2: in order, not past the end, neither inside a character.
+has : Machine
+has =
+  let c1 = emit (Memory Load Full (X 9) (X 0) Plain (Plus 0)) Empty
+  let c2 = When (Cond 8) 1 (emit (Shifted Subs XZR (X 2) (X 9) Lsl 0) c1)
+  let c3 = When (Cond 8) 1 (emit (Shifted Subs XZR (X 1) (X 2) Lsl 0) c2)
+  let c4 = uncut 2 3 (uncut 1 2 c3)
+  let c5 = emit (Ret (X 30)) (literal (X 0) 1 c4)
+  emit (Ret (X 30)) (literal (X 0) 0 (Mark 1 c5))
+
+-- On to 1 when byte X at of the text X0, X9 long, goes on with a character; k is a mark of its own.
+uncut : Nat -> Nat -> Machine -> Machine
+uncut at k c =
+  let c1 = When (Cond 0) k (emit (Shifted Subs XZR (X at) (X 9) Lsl 0) c)
+  let c2 = emit (Shifted Add (X 10) (X 0) (X at) Lsl 0) c1
+  let c3 = emit (Memory Load Octet (W 10) (X 10) Plain (Plus 8)) c2
+  let c4 = emit (Shifted Add (X 10) XZR (X 10) Lsr 6) c3
+  Mark k (When (Cond 0) 1 (emit (Immediate Subs XZR (X 10) 2 0) c4))
+
+-- Whether the piece of text X0 from byte X1 to byte X2, which it has, is the text X3: eight letters at a time, then one.
+part : Machine
+part =
+  let c1 = emit (Memory Load Full (X 9) (X 3) Plain (Plus 0)) Empty
+  let c2 = emit (Shifted Sub (X 2) (X 2) (X 1) Lsl 0) c1
+  let c3 = When (Cond 1) 4 (emit (Shifted Subs XZR (X 2) (X 9) Lsl 0) c2)
+  let c4 = emit (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c3
+  let c5 = When (Cond 3) 2 (emit (Immediate Subs XZR (X 2) 8 0) (Mark 1 c4))
+  let c6 = Go 1 (letters Full 8 c5)
+  let c7 = IfZero (X 2) 3 (Mark 2 c6)
+  let c8 = Go 2 (letters Octet 1 c7)
+  let c9 = emit (Ret (X 30)) (literal (X 0) 1 (Mark 3 c8))
+  emit (Ret (X 30)) (literal (X 0) 0 (Mark 4 c9))
+
+-- The next n letters of both, on to 4 when they differ.
+letters : Size -> Nat -> Machine -> Machine
+letters size n c =
+  let into = \r -> if n == 8 then X r else W r
+  let c1 = emit (Memory Load size (into 11) (X 3) Plain (Plus 8)) (emit (Memory Load size (into 10) (X 0) Plain (Plus 8)) c)
+  let c2 = When (Cond 1) 4 (emit (Shifted Subs XZR (X 10) (X 11) Lsl 0) c1)
+  emit (Immediate Sub (X 2) (X 2) n 0) (emit (Immediate Add (X 3) (X 3) n 0) (emit (Immediate Add (X 0) (X 0) n 0) c2))
 
 -- X19 X20 the two, X21 the length of both, X22 the new text.
 join : Frame -> Machine
@@ -166,19 +209,42 @@ room io f =
 
 -- n texts joined, the first used up: X19 on the texts, then how long they are together, later where the next letters go,
 -- then how long the first is.
-growAll : Nat -> Frame -> Machine
-growAll n f =
+growAll : Bool -> Nat -> Frame -> Machine
+growAll io n f =
   let next = X (19 + n)
   let had = X (20 + n)
-  let c1 = lengths 1 n (emit (Memory Load Full next (X 19) Plain (Plus 0)) (enter f n))
+  let c1 = lengths 1 n (emit (Memory Load Full next (X 19) Plain (Plus 0)) (enterAfter (if n == 2 then added io else Empty) f n))
   let c2 = emit (Memory Load Full had (X 19) Plain (Plus 0)) c1
   let c3 = invoke "_gtext_room" (emit (Shifted Add (X 1) XZR next Lsl 0) (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c2))
   let c4 = emit (Memory Store Full next (X 0) Plain (Plus 0)) (emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c3)
   let c5 = emit (Shifted Add next next had Lsl 0) (emit (Immediate Add next (X 19) 8 0) c4)
   leave f (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) (copies 1 n c5))
 
-growsUpTo : Nat -> Result Text (List Named) -> Result Text (List Named)
-growsUpTo n rest = if n < 2 then rest else growsUpTo (n - 1) (named ("_gtext_grow" ++ showNat n) (framed (n + 2) (\f -> growAll n f)) rest)
+growsUpTo : Bool -> Nat -> Result Text (List Named) -> Result Text (List Named)
+growsUpTo io n rest = if n < 2 then rest else growsUpTo io (n - 1) (named ("_gtext_grow" ++ showNat n) (framed (n + 2) (\f -> growAll io n f)) rest)
+
+-- Up to 16 letters X1 written behind the text X0 and done, when X0 is held once and has the room; on to 1 when not. The
+-- room follows from the size in the flags, or for a text the system made, whose steps are 512 bytes at least, from its
+-- length: the room is the same as long as no such step is passed (arm64/memory.gh, space and rounded).
+added : Bool -> Machine
+added io =
+  let c1 = emit (Memory Load Full (X 9) (X 10) Plain (Plus 0)) (emit (Immediate Sub (X 10) (X 0) 16 0) Empty)
+  let c2 = When (Cond 1) 1 (emit (Immediate Subs XZR (X 9) 1 0) (emit (Memory Load Full (X 11) (X 10) Plain (Plus 8)) c1))
+  let c3 = if io then emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c2)) else c2
+  let c4 = emit (Memory Load Full (X 12) (X 1) Plain (Plus 0)) (emit (Memory Load Full (X 9) (X 0) Plain (Plus 0)) c3)
+  let c5 = When (Cond 8) 1 (emit (Immediate Subs XZR (X 12) 16 0) c4)
+  let c6 = emit (Shifted Add (X 13) (X 9) (X 12) Lsl 0) c5
+  let c7 = emit (Shifted Add (X 11) XZR (X 11) Lsr 57) (emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c6)
+  let c8 = emit (Immediate Add (X 14) (X 13) 24 0) (IfZero (X 11) 2 c7)
+  let c9 = Go 3 (When (Cond 8) 1 (emit (Shifted Subs XZR (X 14) (X 11) Lsl 4) c8))
+  let c10 = emit (Immediate Add (X 14) (X 13) 7 0) (emit (Immediate Add (X 10) (X 9) 7 0) (Mark 2 c9))
+  let c11 = emit (Shifted Add (X 14) XZR (X 14) Lsr 9) (emit (Shifted Add (X 10) XZR (X 10) Lsr 9) c10)
+  let c12 = Mark 3 (When (Cond 1) 1 (emit (Shifted Subs XZR (X 10) (X 14) Lsl 0) c11))
+  let c13 = emit (Shifted Add (X 9) (X 0) (X 9) Lsl 0) (emit (Memory Store Full (X 13) (X 0) Plain (Plus 0)) c12)
+  let c14 = emit (Memory Load Octet (W 10) (X 1) Plain (Plus 8)) (IfZero (X 12) 5 (Mark 4 c13))
+  let c15 = emit (Immediate Add (X 1) (X 1) 1 0) (emit (Memory Store Octet (W 10) (X 9) Plain (Plus 8)) c14)
+  let c16 = Go 4 (emit (Immediate Sub (X 12) (X 12) 1 0) (emit (Immediate Add (X 9) (X 9) 1 0) c15))
+  Mark 1 (emit (Ret (X 30)) (Mark 5 c16))
 
 -- X19 the number, X20 how many digits: counted first, then written from the last.
 shown : Frame -> Machine
@@ -295,8 +361,8 @@ textRoutines u = runtimeFor False 0 0 0
 -- it starts at (arm64/answer.gh).
 runtimeFor : Bool -> Nat -> Nat -> Nat -> Result Text (List Named)
 runtimeFor io width kept start =
-  let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
-  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 (growsUpTo 7 (named "_gtext_room" (framed 3 (\f -> room io f)) r1)))
+  let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (named "_gtext_has" has (named "_gtext_part" part (Ok (Cons (literalRoutine "\n") Nil))))
+  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 (growsUpTo io 7 (named "_gtext_room" (framed 3 (\f -> room io f)) r1)))
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3
   let r5 = named "_gtext_say_nat" (framed 1 (\f -> saidNat f)) r4
