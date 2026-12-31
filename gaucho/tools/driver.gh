@@ -11,7 +11,7 @@ import std.fold (Semigroup, Foldable, append, length)
 import std.list (List(..), lines, split, cut, firstAt)
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, alone, supply, takes, give)
-import carried (carried, takenIn)
+import carried (carried, takenIn, modular, runtimeOnly)
 import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
 import core.lessons (told)
 import core.report (fileAt)
@@ -48,14 +48,37 @@ asked t = match lines t with
 
 -- Imports are read from Source; a module of std that is not there is the kit's. The trusted library is the kit's only.
 gathered : Files -> Text -> Load ->{Files} Load
-gathered files program step = match step with
-  | Need path pending -> gathered files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
-    | Ok t -> Some t
+gathered files program step = gatheredBy (\t -> t) files program step
+
+-- The same, each source read through a change first.
+gatheredBy : (Text -> Text) -> Files -> Text -> Load ->{Files} Load
+gatheredBy seen files program step = match step with
+  | Need path pending -> gatheredBy seen files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
+    | Ok t -> Some (seen t)
     | Err Missing -> (match carried program path with
       | None -> None
-      | Some name -> kept files ("in/library/" ++ name))
+      | Some name -> map seen (kept files ("in/library/" ++ name)))
     | Err e -> None))
   | other -> other
+
+-- What the compiler said of the program built with the runtime's own Set, Map and Array, when it can be built so. A
+-- check alone is never answered this way: the modules ask of a key what the runtime does not.
+quick : Files -> Text -> Text -> Text -> List SourceFile ->{Files} Result Text Text
+quick files verb path text library = if verb == "check" then Err "a check" else if verb == "core" then Err "the core" else match gatheredBy runtimeOnly files (alone path) (load path (runtimeOnly text) 0) with
+  | Loaded own -> (match compile (append (libraryOf library text own) own) with
+    | Err (Mistake (Refusal (At file line col) message)) -> Err ("file " ++ showNat file ++ " line " ++ showNat line ++ ": " ++ message)
+    | Err (Unlinked why) -> Err why
+    | Ok ready -> (match generated files verb path (append (libraryOf library text own) own) ready with
+      | Accepted said -> Ok said
+      | Rejected why -> Err why))
+  | Stopped (Refusal at message) own -> Err message
+  | other -> Err "a file cannot be read"
+
+whole : Files -> Text -> Text -> List SourceFile -> List SourceFile ->{Files} Verdict
+whole files verb path library all = match compile all with
+  | Err (Mistake r) -> Rejected (advised files path library all r)
+  | Err (Unlinked why) -> Rejected ("error: " ++ why)
+  | Ok ready -> generated files verb path all ready
 
 offered : Files -> List Text ->{Files} Result Text (List SourceFile)
 offered files names = match names with
@@ -83,12 +106,9 @@ compileSource files verb path text =
       | Stopped (Refusal (At file line col) message) own -> (
         let pre = libraryOf library text own in
         Rejected (told (append pre own) (Refusal (At (file + length pre) line col) message)))
-      | Loaded own -> (
-        let all = append (libraryOf library text own) own in
-        match compile all with
-          | Err (Mistake r) -> Rejected (advised files path library all r)
-          | Err (Unlinked why) -> Rejected ("error: " ++ why)
-          | Ok ready -> generated files verb path all ready)
+      | Loaded own -> match (if modular own then (if right (append (libraryOf library text own) own) then quick files verb path text library else Err "not right") else Err "no module") with
+        | Ok said -> Accepted said
+        | Err why -> whole files verb path library (append (libraryOf library text own) own)
 
 -- The error, with a change that makes the program right when there is one: in the program's own files, or the import of a
 -- library name it uses. Each is tried on the whole program first.

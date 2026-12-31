@@ -14,12 +14,12 @@ import store.text (joinedWith)
 import std.fold (Semigroup, Foldable, append, length, find)
 import syntax.plugins (pluginsOf)
 import syntax.load (Load(..), load, alone, supply, takes, give)
-import carried (carried, takenIn)
+import carried (carried, takenIn, modular, runtimeOnly)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import core.lessons (told)
-import core.stage (Ready(..), Failure(..), libraryOf, compile)
+import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
 import arm64.flatten (flattenProgram)
 import arm64.program (executableOf)
 
@@ -36,19 +36,23 @@ module name = match find (\file -> match file with
   | Some (SourceFile path text lib) -> Some text
 
 -- Imports are read from the source folder; a module of std that is not there is the one carried.
-gathered : Files -> Text -> Load ->{Files} Load
-gathered files program step = match step with
-  | Need path pending -> gathered files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
-    | Ok t -> Some t
-    | Err Missing -> bind (carried program path) module
+gathered : (Text -> Text) -> Files -> Text -> Load ->{Files} Load
+gathered seen files program step = match step with
+  | Need path pending -> gathered seen files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
+    | Ok t -> Some (seen t)
+    | Err Missing -> map seen (bind (carried program path) module)
     | Err e -> None))
   | other -> other
 
 sources : Files -> Text ->{Files} Result Text (List SourceFile)
-sources files path = match readFile files Source (alone path) most with
+sources files path = sourcesBy (\t -> t) files path
+
+-- The program and what it imports, each source read through a change first.
+sourcesBy : (Text -> Text) -> Files -> Text ->{Files} Result Text (List SourceFile)
+sourcesBy seen files path = match readFile files Source (alone path) most with
   | Err IsLink -> Err ("error: " ++ alone path ++ " is a link: name the file it leads to")
   | Err e -> Err ("error: cannot read " ++ alone path)
-  | Ok text -> match gathered files (alone path) (load path text 0) with
+  | Ok read -> let text = seen read in match gathered seen files (alone path) (load path text 0) with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
     | Stopped (Refusal (At file line col) message) own -> (
       let pre = libraryOf library text own in
@@ -92,13 +96,26 @@ finished b = bind (facts b) (\program -> bind (pieces (Cons "std" (Cons "host" (
       | Cons n rest -> Err ("the program must not be used: " ++ joined (Cons n rest))))))))
 
 built : Files -> Request ->{Files} Text
+-- The runtime's own Set, Map and Array are tried only for a program that is right as written, with the modules: they
+-- ask less of a key than the modules do, and a wrong program must not be built by another way.
 built files (Request path out) = match sources files path with
   | Err e -> trimmed e
-  | Ok all -> match bind (object all) finished with
-    | Err e -> trimmed e
-    | Ok image -> match writeProgram files out image with
-      | Err e -> "error: cannot write " ++ out ++ " in the output folder"
-      | Ok u -> joinedWith "\n" (Cons "built" (pluginsOf all))
+  | Ok all -> (match (if modular all then (if right all then made (sourcesBy runtimeOnly files path) else Err "") else Err "") with
+    | Ok done -> kept files out done
+    | Err e -> (match made (Ok all) with
+      | Err why -> trimmed why
+      | Ok done -> kept files out done))
+
+-- The finished program and the sources it was made of.
+data Made = Made Bytes (List SourceFile)
+
+made : Result Text (List SourceFile) -> Result Text Made
+made found = bind found (\all -> bind (bind (object all) finished) (\image -> Ok (Made image all)))
+
+kept : Files -> Text -> Made ->{Files} Text
+kept files out (Made image all) = match writeProgram files out image with
+  | Err e -> "error: cannot write " ++ out ++ " in the output folder"
+  | Ok u -> joinedWith "\n" (Cons "built" (pluginsOf all))
 
 trimmed : Text -> Text
 trimmed t = let n = textByteLength t in if n == 0 then t else match textSlice t (n - 1) n with

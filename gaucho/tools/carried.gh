@@ -1,7 +1,9 @@
 -- The shared library travels with the gaucho command: std.list and the others of gaucho/std are there for every program,
 -- also when no folder std stands beside it.
-export (carried, takenIn)
-import std.list (cut)
+export (carried, takenIn, modular, runtimeOnly)
+import std.list (List(..), cut, split, firstAt)
+import std.fold (Foldable, Semigroup, Monoid, any, foldMap, isSome)
+import syntax.spans (SourceFile(..))
 import syntax.load (folder)
 
 -- The name in the kit, such as std/list.gh, of a file that a program at this path asks for; None when it is not in std.
@@ -18,3 +20,25 @@ takenIn files path most = match readPart files Source path 0 most with
   | Err IsLink -> Err (path ++ " is a link: name the file it leads to")
   | Err NotAFile -> Err (path ++ " is not a file")
   | Err e -> Err (path ++ " cannot be read")
+
+-- The library's modules std.set, std.map and std.array are written in Gaucho, for keys of a person's own type, sets of
+-- named choices and the unions of maps; the runtime's own Set, Map and Array are several times faster and take numbers,
+-- texts and bytes as keys. A program that imports the modules is first built with the runtime's, its import lines of
+-- the three read as empty lines; when it does not check or build that way it is built with the modules.
+modular : List SourceFile -> Bool
+modular own = any (\(SourceFile p _ _) -> if isSome (firstAt "std/set.gh" p 0) then True else if isSome (firstAt "std/map.gh" p 0) then True else isSome (firstAt "std/array.gh" p 0)) own
+
+-- A text with every line that begins so left empty.
+lineless : Text -> Text -> Text
+lineless start text = match split ("\n" ++ start) ("\n" ++ text) with
+  | Nil -> text
+  | Cons first rest -> let all = first ++ foldMap (\part -> "\n" ++ lineEnd part) rest in cut all 1 (textByteLength all)
+
+-- From the end of its first line on.
+lineEnd : Text -> Text
+lineEnd part = match firstAt "\n" part 0 with
+  | None -> ""
+  | Some i -> cut part i (textByteLength part)
+
+runtimeOnly : Text -> Text
+runtimeOnly text = lineless "import std.set " (lineless "import std.map " (lineless "import std.array " text))
