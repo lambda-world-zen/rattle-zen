@@ -1,0 +1,113 @@
+-- Bytes as the peer rules need them: one byte at a time, slices, big-endian numbers, hexadecimal, and
+-- the HMAC-SHA256 every proof and frame is sealed with (RFC 2104 over gaucho/std/digest).
+export (byteAt, one, noBytes, cat, slice, be8, be4, beNat, sameBytes, hexOf, hmac)
+import std.digest (sha256Bytes)
+
+-- The byte at i, 0 past the end.
+byteAt : Bytes -> Nat -> Nat
+byteAt b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+one : Nat -> Bytes
+one n = match u8FromNat n with
+  | Ok u -> bytesOne u
+  | Err e -> textBytes ""
+
+noBytes : Bytes
+noBytes = textBytes ""
+
+cat : Bytes -> Bytes -> Bytes
+cat a b = bytesConcat a b
+
+-- The bytes from one place to another; nothing when the range is not inside.
+slice : Bytes -> Nat -> Nat -> Bytes
+slice b from to = match bytesSlice b from to with
+  | None -> noBytes
+  | Some s -> s
+
+word64 : Nat -> U64
+word64 n = match u64FromNat n with
+  | Ok w -> w
+  | Err e -> word64 0
+
+byteOfWord : U64 -> Nat -> Nat
+byteOfWord w shift = match u64ShiftRight w shift with
+  | Err e -> 0
+  | Ok v -> match u64ToNat (u64BitAnd v (word64 255)) with
+    | Ok n -> n
+    | Err e -> 0
+
+bigEndian : U64 -> Nat -> Bytes -> Bytes
+bigEndian w k out = if k == 0 then out else bigEndian w (k - 1) (cat out (one (byteOfWord w (8 * (k - 1)))))
+
+-- A number as eight and as four bytes, most significant first.
+be8 : Nat -> Bytes
+be8 n = bigEndian (word64 n) 8 noBytes
+
+be4 : Nat -> Bytes
+be4 n = bigEndian (word64 n) 4 noBytes
+
+-- A short big-endian number (at most four bytes here).
+beNat : Bytes -> Nat -> Nat -> Nat
+beNat b i n = if i < bytesLength b then beNat b (i + 1) (n * 256 + byteAt b i) else n
+
+xorByte : Nat -> Nat -> Nat
+xorByte a b = match u8FromNat a with
+  | Err e -> 0
+  | Ok x -> match u8FromNat b with
+    | Err e -> 0
+    | Ok y -> match u8ToNat (u8BitXor x y) with
+      | Ok n -> n
+      | Err e -> 0
+
+orByte : Nat -> Nat -> Nat
+orByte a b = match u8FromNat a with
+  | Err e -> 0
+  | Ok x -> match u8FromNat b with
+    | Err e -> 0
+    | Ok y -> match u8ToNat (u8BitOr x y) with
+      | Ok n -> n
+      | Err e -> 0
+
+-- Every byte compared, the differences gathered, no early answer: the time says nothing of where a MAC went wrong.
+differences : Bytes -> Bytes -> Nat -> Nat -> Nat
+differences a b i acc = if i < bytesLength a then differences a b (i + 1) (orByte acc (xorByte (byteAt a i) (byteAt b i))) else acc
+
+sameBytes : Bytes -> Bytes -> Bool
+sameBytes a b = if bytesLength a == bytesLength b then differences a b 0 0 == 0 else False
+
+hexDigit : Nat -> Text
+hexDigit n = if n < 10 then showNat n else if n == 10 then "a" else if n == 11 then "b" else if n == 12 then "c" else if n == 13 then "d" else if n == 14 then "e" else "f"
+
+hexByte : Nat -> Nat -> Text
+hexByte n high = if n < 16 then hexDigit high ++ hexDigit n else hexByte (n - 16) (high + 1)
+
+-- Text said so far, latest first, longer pieces deeper, so that joining copies little.
+data Pieces = Empty | Piece Text Pieces
+
+added : Text -> Pieces -> Pieces
+added t ps = match ps with
+  | Empty -> Piece t ps
+  | Piece last rest -> if textByteLength t < textByteLength last then Piece t ps else added (last ++ t) rest
+
+joined : Pieces -> Text -> Text
+joined ps rest = match ps with
+  | Empty -> rest
+  | Piece t more -> joined more (t ++ rest)
+
+hexFrom : Bytes -> Nat -> Pieces -> Pieces
+hexFrom b i out = if i < bytesLength b then hexFrom b (i + 1) (added (hexByte (byteAt b i) 0) out) else out
+
+-- Lower-case hexadecimal, two digits a byte.
+hexOf : Bytes -> Text
+hexOf b = joined (hexFrom b 0 Empty) ""
+
+padded : Bytes -> Nat -> Nat -> Bytes -> Bytes
+padded key pad i out = if i == 64 then out else padded key pad (i + 1) (cat out (one (xorByte (byteAt key i) pad)))
+
+-- HMAC-SHA256 of a message under a 32-byte key, the key filled out to the 64-byte block with zeros.
+hmac : Bytes -> Bytes -> Bytes
+hmac key message = sha256Bytes (cat (padded key 92 0 noBytes) (sha256Bytes (cat (padded key 54 0 noBytes) message)))
