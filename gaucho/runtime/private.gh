@@ -296,6 +296,9 @@ raw_ticketWaits t wake = unbound ()
 raw_ticketRuns : Ticket ->{Trusted} Unit
 raw_ticketRuns t = unbound ()
 
+raw_ticketHalted : Ticket ->{Trusted} Wake
+raw_ticketHalted t = unbound ()
+
 raw_ticketDoing : Ticket ->{Trusted} Wake
 raw_ticketDoing t = unbound ()
 
@@ -399,7 +402,7 @@ data Awaited = NoneWait | Awaited Nat Gate Atom Awaited
 data Sockets = Sockets Nat Nat Cells
 data Cells = NoCells | More Cell Cells
 -- What wakes a fiber, and so what it waits for. Runs is the one without fields and first: the machine code knows it so.
-data Wake = Runs | OnStop | OnTimer Nat | OnNetwork | OnTicket Ticket | OnPair Bool Ticket Ticket | OnQueues Cases
+data Wake = Runs | OnStop | OnTimer Nat | OnNetwork | OnTicket Ticket | OnPair Bool Ticket Ticket | OnQueues Cases | Halted Frames
 
 -- No list of suspended work is scanned. A suspended continuation is poked by
 -- what it waits for: an answer it watches, its own cancellation, or its timer.
@@ -541,19 +544,19 @@ drainChildren todo keep = match todo with
     | _ -> drainChildren rest keep
 
 -- Stop children outside the engine lock: a stop pokes suspended work.
-stopAll : Children ->{Trusted} Unit
-stopAll todo = match todo with
+stopAll : Engine -> Children ->{Trusted} Unit
+stopAll engine todo = match todo with
   | NoChildren -> ()
-  | Child h rest -> let sent = requestStop h in stopAll rest
+  | Child h rest -> let sent = requestStop engine h in stopAll engine rest
 
 finishedRun : Engine -> Ticket ->{Trusted} Option (Option Action)
-finishedRun (Engine pool lock waiting bell children console reader) root = match answerOf root with
+finishedRun engine root = match answerOf root with
   | Unended -> None
-  | x -> (
+  | x -> match engine with | Engine pool lock waiting bell children console reader -> (
     let held = raw_lockTake lock in
     let pending = stillRunning children in
     let free = raw_lockGive lock in
-    let stopped = stopAll pending in
+    let stopped = stopAll engine pending in
     match pending with | NoChildren -> Some (endOf x) | Child h rest -> let rung = watchBell h bell in None)
 
 -- The driver sleeps until the earliest timer or until it is rung: by the root's answer, a child it waits for at
@@ -711,6 +714,7 @@ doing : Nat -> Nat -> Ticket ->{Trusted} Doing
 doing now deep t = match raw_ticketDoing t with
   | Runs -> plain1 "computes"
   | OnStop -> plain1 "waits for ever, until it is stopped"
+  | Halted frames -> plain1 "waits for ever, until it is stopped"
   | OnTimer due -> let left = if now < due then due - now else 0 in Doing "sleeps" ("sleeps, " ++ shortly left ++ " left") left
   | OnNetwork -> plain1 "waits for a connection"
   | OnTicket other -> let place = raw_ticketPlace other in let who = "fiber " ++ showNat (raw_ticketNumber other) in if place == "" then Doing "waits for a promise" ("waits for a promise that " ++ who ++ " made") 0 else Doing "waits for the end of a fiber" ("waits for the end of " ++ who ++ ", " ++ place) 0
@@ -760,8 +764,20 @@ drive engine root asks timers watch = match engine with
         let woke = raw_parkerWait bell (if soonest < limit then soonest else limit) in
         drive engine root asks left seen)
 
-requestStop : Ticket ->{Trusted} Unit
-requestStop t = raw_ticketStop t
+requestStop : Engine -> Ticket ->{Trusted} Unit
+requestStop engine t = let asked = raw_ticketStop t in unhalt engine t
+
+-- Whoever waits for nothing but its own end needs no gate: what is left to do lies with its ticket, and the one who
+-- takes it from there sends the fiber on. The stop is asked for before that look, and looked for after it is laid there.
+-- The fiber is sent on and then nothing is answered: as a last call that would hand over a ticket of its own, which makes
+-- every step of every fiber count its ticket up and down (arm64/counts.gh, borrowing).
+halt : Engine -> Ticket -> Frames ->{Trusted} Unit
+halt engine h frames = let told = raw_ticketWaits h (Halted frames) in if raw_ticketStopped h then unhalt engine h else ()
+
+unhalt : Engine -> Ticket ->{Trusted} Unit
+unhalt engine h = match raw_ticketHalted h with
+  | Halted frames -> let sent = resume engine h Forever frames 0 in ()
+  | _ -> ()
 
 answerOf : Ticket ->{Trusted} Answer
 answerOf t = raw_ticketAnswer t
@@ -829,8 +845,8 @@ pairReady engine h frames mask mode win a b =
   let racing = (match mode with
     | Combine f kind -> False
     | _ -> True)
-  let left = if aborting then requestStop a else if racing then (if picked == 2 then requestStop a else ()) else ()
-  let right = if aborting then requestStop b else if racing then (if picked == 1 then requestStop b else ()) else ()
+  let left = if aborting then requestStop engine a else if racing then (if picked == 2 then requestStop engine a else ()) else ()
+  let right = if aborting then requestStop engine b else if racing then (if picked == 1 then requestStop engine b else ()) else ()
   match answerOf a with
     | Unended -> False
     | x -> match answerOf b with
@@ -870,7 +886,7 @@ awaitAction engine h frames mask child = match answerOf child with
 -- through when the turn comes back, and nobody had to be laid up and called.
 stopAction : Engine -> Ticket -> Frames -> Nat -> Ticket ->{Trusted} Unit
 stopAction engine h frames mask child = match answerOf child with
-  | Unended -> let sent = resume engine h (Ending child) frames mask in requestStop child
+  | Unended -> let sent = resume engine h (Ending child) frames mask in let asked = requestStop engine child in ()
   | x -> advance engine h (Return 0) frames mask turnSteps
 
 -- It waits until the stopped one has ended, also when it is stopped itself meanwhile.
@@ -955,7 +971,7 @@ advance engine h action frames mask fuel =
       | Give channel x -> aloneOr engine h channel action frames mask (fuel - 1)
       | Choose a b -> choosing engine h (spread action frames NoCases) frames mask
       | Held channel -> advance engine h (Return (held channel)) frames mask (fuel - 1)
-      | Forever -> suspendWith engine h mask OnStop (\u -> if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
+      | Forever -> if mask == 0 then halt engine h frames else suspendWith engine h mask OnStop (\u -> False)
       | Ensure body fin -> unbound ()
       | Ending child -> unbound ()
 
