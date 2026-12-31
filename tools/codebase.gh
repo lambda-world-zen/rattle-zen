@@ -466,32 +466,35 @@ gathered files todo seen out = match todo with
     | None -> Err ("the store has lost " ++ short id)
     | Some text -> gathered files (reached (textBytes text) 0 rest) (Cons id seen) (Cons text out)
 
-shapesOf : Files -> List Text -> Text ->{Files} Result Text Text
-shapesOf files ids out = match ids with
+shapesOf : Files -> Text -> List Text -> Text ->{Files} Result Text Text
+shapesOf files cut ids out = match ids with
   | Nil -> Ok out
-  | Cons id rest -> if id == "" then shapesOf files rest out else match kept files ("shape/" ++ id) with
+  | Cons id rest -> if id == "" then shapesOf files cut rest out else match kept files ("shape/" ++ id) with
     | None -> Err ("the store has lost the shape " ++ short id)
-    | Some text -> shapesOf files rest (out ++ text ++ "\n\n")
+    | Some text -> shapesOf files cut rest (out ++ cut ++ text ++ "\n\n")
 
--- In a program written out, a function is called by its identity; the one asked for is main.
-plain : Text -> Text -> Text
-plain root id = if id == root then "main" else "h" ++ piece (textBytes id) 0 24
+-- In a program written out, a function is called by its identity; the one asked for is main, or keeps its name.
+plain : Text -> Text -> Text -> Text
+plain entry root id = if id == root then entry else "h" ++ piece (textBytes id) 0 24
 
-texts : List Text -> Text -> Text -> Text
-texts ts root out = match ts with
+texts : List Text -> Text -> Text -> Text -> Text -> Text
+texts ts cut entry root out = match ts with
   | Nil -> out
-  | Cons t rest -> texts rest root (out ++ named (textBytes t) 0 0 (plain root) ++ "\n\n")
+  | Cons t rest -> texts rest cut entry root (out ++ cut ++ named (textBytes t) 0 0 (plain entry root) ++ "\n\n")
 
-wrote : Files -> Text ->{Files} Result Text Text
-wrote files name =
+-- `cut` stands before each stored thing and `entry` is what the function asked for is called: nothing and main for a
+-- program to build here; a line `-- piece` and its own name for one that travels, each thing an object of its own
+-- whose bytes are the same in every program that reaches it.
+wrote : Files -> Text -> Text -> Text ->{Files} Result Text Text
+wrote files cut entry name =
   let ls = labels (orEmpty (kept files "names"))
   match pointed ls name with
     | None -> Err ("no function is called " ++ name)
     | Some root -> match gathered files (Cons root Nil) Nil Nil with
       | Err why -> Err why
-      | Ok ts -> match shapesOf files (lines (shapesWith files root)) "" with
+      | Ok ts -> match shapesOf files cut (lines (shapesWith files root)) "" with
         | Err why -> Err why
-        | Ok shapes -> Ok (shapes ++ texts ts root "")
+        | Ok shapes -> Ok (shapes ++ texts ts cut entry root "")
 
 -- A function stored before functions had shapes beside them is written with those of the last program added.
 shapesWith : Files -> Text ->{Files} Text
@@ -506,7 +509,7 @@ answered files = match asked files "verb" with
   | Err why -> Err why
   | Ok verb -> if trim verb == "add" then adding files else match asked files "name" with
     | Err why -> Err why
-    | Ok name -> if trim verb == "view" then viewed files (trim name) else if trim verb == "write" then wrote files (trim name) else if trim verb == "rename" then renaming files (trim name) else Err ("no verb " ++ trim verb)
+    | Ok name -> if trim verb == "view" then viewed files (trim name) else if trim verb == "write" then wrote files "" "main" (trim name) else if trim verb == "pieces" then wrote files "-- piece\n" (trim name) (trim name) else if trim verb == "rename" then renaming files (trim name) else Err ("no verb " ++ trim verb)
 
 adding : Files ->{Files, Console} Result Text Text
 adding files = match asked files "program" with
