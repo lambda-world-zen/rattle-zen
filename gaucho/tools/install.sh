@@ -9,8 +9,6 @@ tools=$(cd "$(dirname "$0")" && pwd -P); gaucho=$(cd "$tools/.." && pwd -P); [[ 
 one=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1"); mkdir -p "$2"; kit=$(cd "$2" && pwd -P)
 work=$(mktemp -d "$kit/.work.XXXXXX"); work=$(cd "$work" && pwd -P); ready=0; trap 'rm -rf "$work"; [[ $ready == 1 ]] || rm -rf "${kit:?}"' EXIT
 mkdir "$kit/library" "$kit/pieces"; cp "$one" "$kit/compiler"; cp "$gaucho"/std/{prelude,concurrent,host,integers,text}.gh "$kit/library/"
-launch=$gaucho/runtime/host/launch.c; [[ -e $launch ]] || launch=$gaucho/../lang/runtime/host/launch.c
-cc -O2 -Wall -Werror -o "$kit/launch" "$launch"
 mkdir "$work/src"; cp -R "$gaucho/compiler"/{syntax,core,types,arm64,macho} "$gaucho/store" "$gaucho/sign" "$gaucho/std" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools/driver.gh" "$work/src/"
 cp -R "$kit/library" "$work/src/library"; echo 'object driver.gh' > "$work/src/job"
 bash "$gaucho/compiler/macho/build.sh" "$kit/compiler" "$work/src" "$work/driver" > "$work/log" 2>&1 || { tail -c 3000 "$work/log" >&2; exit 1; }
