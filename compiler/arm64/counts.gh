@@ -15,7 +15,7 @@ import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
 import arm64.known (known)
 import arm64.grown (grown)
 import arm64.reached (reached)
-import arm64.reuse (reused, refilled)
+import arm64.reuse (reused, refilled, looked)
 import syntax.chars (code, piece)
 
 -- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), the names of the program's functions, and
@@ -298,7 +298,7 @@ countedShort k (Routine name params body) =
 
 -- The list representation must be settled before a block is reused.
 reuseOne : Routine -> Routine
-reuseOne (Routine name params body) = Routine name params (reused (1 + highest body (highestOf params 0)) body)
+reuseOne (Routine name params body) = Routine name params (reused (1 + highest body (highestOf params 0)) (looked body))
 
 reuseAll : Routines -> Routines
 reuseAll (Routines n table) = Routines n (reuseEach table (mapKeys table) 0)

@@ -1,7 +1,8 @@
 export (Context(..), Scope(..), emptyScope, bindLocal, infer)
-import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..))
-import syntax.facts (factMethod)
+import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..))
+import syntax.facts (factMethod, factSetter)
 import syntax.token (At(..), Refusal(..))
+import std.fold (Foldable, any, foldl, foldr)
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk, headOf)
 import types.diagnostics (unify, showType)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
@@ -94,7 +95,11 @@ infer ctx scope row work (Expr at form) = match form with
         | Err _ -> Err (Refusal at ("no signature here says that this has " ++ name ++ ": write { " ++ name ++ " : ... | rest } for its type"))
         | Ok (Inferred first head) -> arguments ctx scope row first at head (typeOf head) (Cons x Nil) Nil)
       | _ -> settled ctx scope row next at y (\table s t -> reading table s t at name)
-  | EWith x gs -> looked ctx scope row work at x (\table s t -> changing table s t at x gs)
+  | EWith x gs -> match infer ctx scope row work x with
+    | Err e -> Err e
+    | Ok (Inferred next y) -> match walk (stateOf next) (typeOf y) with
+      | Rigid _ _ -> setting ctx scope row work at x gs
+      | _ -> settled ctx scope row next at y (\table s t -> changing table s t at x gs)
   | EMake c gs -> match ctx with
     | Context table _ _ _ _ -> match making table at c gs with
       | Err e -> Err e
@@ -110,6 +115,31 @@ infer ctx scope row work (Expr at form) = match form with
       | Unknown -> Err (Refusal (placeOf x) "the type of this step is not known here: write a signature for what it uses")
       | Neither -> Err (Refusal (placeOf x) ("a step gives a Result, an Option or something with a bind, not " ++ showType (stateOf next) (typeOf x)))
   | _ -> Err (Refusal at "expected a normalized expression")
+
+-- A changed copy of a record of any kind: each fact is set by the need its signature names. What the facts become is
+-- worked out first, from the record as it was, so that nobody else holds the record when it changes.
+setting : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List (Given Expr) -> Result Refusal Inferred
+setting ctx scope row work at x gs = match x with
+  | Expr _ (EVar _) -> (match unasked ctx work gs Nil with
+    | Some r -> Err r
+    | None -> infer ctx scope row work (foldr (\g e -> match g with | Given n _ v -> if function v then e else Expr at (ELet (becomes n) v e)) (foldl (\r g -> match g with | Given n spot v -> Expr spot (EApp (Expr spot (EVar (factSetter n))) (Cons r (Cons (if function v then v else Expr spot (EVar (becomes n))) Nil)))) x gs) gs))
+  | _ -> infer ctx scope row work (Expr at (ELet "'it" x (Expr at (EWith (Expr at (EVar "'it")) gs))))
+
+becomes : Text -> Text
+becomes n = "'to " ++ n
+
+function : Expr -> Bool
+function e = match e with
+  | Expr _ (ELam _ _) | Expr _ (EPLam _ _) -> True
+  | _ -> False
+
+-- The first field given twice, or that no signature here says the record has.
+unasked : Context -> Work -> List (Given Expr) -> List Text -> Option Refusal
+unasked ctx work gs done = match gs with
+  | Nil -> None
+  | Cons (Given n spot _) rest -> if any (\m -> m == n) done then Some (Refusal spot ("the field " ++ n ++ " is given twice")) else match variable ctx work spot (factSetter n) with
+    | Err _ -> Some (Refusal spot ("no signature here says that this has " ++ n ++ ": write { " ++ n ++ " : ... | rest } for its type"))
+    | Ok _ -> unasked ctx work rest (Cons n done)
 
 -- A match on x whose arms its type decides.
 looked : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> (DataTable -> Solution -> TypeTerm -> Result Refusal (List (Arm Expr))) -> Result Refusal Inferred
