@@ -1,0 +1,46 @@
+-- The routines something can still come to. A routine whose every call was given a copy of its own, or was copied in, is
+-- called by nobody, and is not written down. Starts from main and from what other programs and the runtime call by name.
+export (reached)
+import syntax.tree (List(..))
+import arm64.steps (Step(..), Code(..), Case(..), Routine(..))
+import arm64.inline (entry)
+
+reached : Map Nat Routine -> Map Nat Routine
+reached made = walked made (starts made (mapKeys made) 0 (Cons 0 Nil)) mapEmpty
+
+starts : Map Nat Routine -> Array Nat -> Nat -> List Nat -> List Nat
+starts made keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> starts made keys (i + 1) (match mapGet made n with
+    | Some (Routine name _ _) -> if entry name then Cons n out else out
+    | None -> out)
+
+walked : Map Nat Routine -> List Nat -> Map Nat Routine -> Map Nat Routine
+walked made next out = match next with
+  | Nil -> out
+  | Cons n rest -> match mapGet out n with
+    | Some _ -> walked made rest out
+    | None -> match mapGet made n with
+      | None -> walked made rest out
+      | Some (Routine name params body) -> walked made (named body rest) (mapPut out n (Routine name params body))
+
+-- The routines the code calls or makes closures of, in front of the others.
+named : Code -> List Nat -> List Nat
+named c out = match c with
+  | Do _ (Call f _) rest -> named rest (Cons f out)
+  | Do _ (Close f _) rest -> named rest (Cons f out)
+  | Do _ _ rest -> named rest out
+  | Join _ first rest -> named rest (named first out)
+  | Jump f _ -> Cons f out
+  | Choose _ yes no -> named no (named yes out)
+  | Switch _ arms other -> (
+    let inArms = namedArms arms out in
+    match other with
+      | None -> inArms
+      | Some o -> named o inArms)
+  | _ -> out
+
+namedArms : List (Case Code) -> List Nat -> List Nat
+namedArms arms out = match arms with
+  | Nil -> out
+  | Cons (Case _ _ _ body) rest -> namedArms rest (named body out)

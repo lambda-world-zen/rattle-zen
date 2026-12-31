@@ -4,7 +4,7 @@
 -- and one more; and u8ToNat, which cannot fail, is the byte itself.
 -- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
 -- answer of a join is used only by a later join, its pieces are handed to that one, up to seven.
-export (Direct(..), direct)
+export (Direct(..), direct, inCode)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
 
