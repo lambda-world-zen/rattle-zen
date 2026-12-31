@@ -1,6 +1,6 @@
 -- What a refusal says, in the words of the person's own files: names the checker made to keep files apart go back
 -- to the written ones, as module.name when two files declare it. As syntax.rs's top_names and modules::shown.
-export (topNames, shown)
+export (topNames, shown, number)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece, inName, isDigit, nameEnd, digitsEnd)
 import syntax.spans (SourceFile(..))

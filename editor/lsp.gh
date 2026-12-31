@@ -3,11 +3,11 @@
 -- imported file is read from there when the editor does not hold it open. It writes nothing.
 -- gaucho/editor/build.sh lays it at the root of a tree with the compiler's modules, the editor and the store, writes
 -- the library it checks programs with into editor/library.gh, and the Gaucho-written compiler builds it.
-import editor.server (serve)
-import editor.library (libraryFiles)
+import editor.server (Library(..), serve)
+import editor.library (libraryFiles, shelf)
 
 spoken : Files ->{Files, Grant, Console} Unit
-spoken files = match withInput (\i -> serve i files libraryFiles) with
+spoken files = match withInput (\i -> serve i files (Library libraryFiles shelf)) with
   | Err e -> print "error: start it with --input after the two folders"
   | Ok u -> ()
 
