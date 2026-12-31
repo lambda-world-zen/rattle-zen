@@ -81,7 +81,7 @@ code() { { nm -n "$1"; echo "= code"; otool -t "$1"; } | awk '
       pc += 4 }
     said() }' | sort; }
 for c in uses:uses.gh collections:$root/tools/gaucho-std-wired/collections.gh finalisers:$root/tools/gaucho-finalisers/finalisers.rz; do
-  n=${c%%:*}; f=${c#*:}; mkdir "$work/s-$n"; cp -R "$work/kit/library" lib "$work/s-$n/"; cp "$f" "$work/s-$n/$n.gh"; [[ -e $n.gh ]] || cp "$f" "$n.gh"; echo "object $n.gh" > "$work/s-$n/job"
+  n=${c%%:*}; f=${c#*:}; mkdir "$work/s-$n"; cp -R "$work/kit/library" lib "$work/s-$n/"; cp "$f" "$work/s-$n/$n.gh"; [[ -e $n.gh ]] || cp "$f" "$n.gh"; echo "told $n.gh" > "$work/s-$n/job"
   bash "$root/gaucho/compiler/macho/build.sh" "$one" "$work/s-$n" "$work/$n.shell" > "$work/log" 2>&1 || { tail -3 "$work/log"; bad=1; continue; }
   "$g" build "$n.gh" -o "$work/$n.gaucho"; code "$work/$n.shell" > "$work/$n.a"; code "$work/$n.gaucho" > "$work/$n.b"; many=$(wc -l < "$work/$n.b" | tr -d ' ')
   if [[ $many -gt 20 ]] && cmp -s "$work/$n.a" "$work/$n.b"; then echo "ok    $n: its $many routines are those of the shell driver's program"; else echo "WRONG $n: $many routines, $(diff "$work/$n.a" "$work/$n.b" | grep -c '^[<>]') lines differ: $(diff "$work/$n.a" "$work/$n.b" | grep '^[<>]' | head -2 | cut -c1-150)"; bad=1; fi

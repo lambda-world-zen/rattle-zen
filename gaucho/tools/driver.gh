@@ -13,7 +13,7 @@ import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import core.lessons (told)
 import core.print (showProgram)
 import arm64.flatten (flatten, flattenProgram)
-import arm64.program (executable)
+import arm64.program (executableOf)
 import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
@@ -78,10 +78,10 @@ compiled files verb path = match readFile files Source (alone path) most with
         match compile all with
           | Err (Mistake r) -> Rejected (told all r)
           | Err (Unlinked why) -> Rejected ("error: " ++ why)
-          | Ok ready -> generated files verb path ready)
+          | Ok ready -> generated files verb path all ready)
 
-generated : Files -> Text -> Text -> Ready ->{Files} Verdict
-generated files verb path (Ready definitions unit linkedCore functions fused) = (
+generated : Files -> Text -> Text -> List SourceFile -> Ready ->{Files} Verdict
+generated files verb path all (Ready definitions unit linkedCore functions fused) = (
   let said = path ++ ": " ++ showNat definitions ++ " definitions checked, main among them" in
   if verb == "check" then Accepted said
   else if verb == "core" then (match writeFile files "out/core" (showProgram unit functions fused) with
@@ -89,7 +89,7 @@ generated files verb path (Ready definitions unit linkedCore functions fused) = 
     | Ok u -> Accepted said)
   else match (if verb == "library" then flatten unit functions fused else if verb == "scheduler" then flatten unit functions fused else flattenProgram unit functions fused) with
     | Err e -> Rejected ("error: " ++ e)
-    | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executable flat) with
+    | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executableOf all flat) with
       | Err e -> Rejected ("error: " ++ e)
       | Ok routines -> match pack routines with
         | Err e -> Rejected ("error: " ++ e)
