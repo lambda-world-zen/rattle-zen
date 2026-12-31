@@ -1,0 +1,86 @@
+-- Examples in comments, made into a program that runs them. In a module, a comment line that starts with > is an
+-- expression and the comment line under it is what it must give:
+--
+--   -- > twice 4
+--   -- 8
+--
+-- A native program lent two folders. The first holds `source`, the module's text; `module`, its name as others import
+-- it; and `file`, the name to say in a failure. Into the second it writes examples.gh, which imports what the module
+-- exports and checks every example with std.expect: a wrong one says file, line, the expression as written and both
+-- values, and the others still run. A value is shown as std.expect shows it: a number, a text or a truth value.
+import std.list (List(..), reversed, split, lines)
+import std.fold (between)
+import store.text (trim, dropped)
+
+-- The line of the expression, the expression and what it must give.
+data Example = Example Nat Text Text
+
+examples : List Text -> Nat -> List Example -> List Example
+examples ls n out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> match dropped (trim l) "-- > " with
+    | None -> examples rest (n + 1) out
+    | Some asked -> match rest with
+      | Nil -> reversed out
+      | Cons next after -> match dropped (trim next) "-- " with
+        | None -> examples rest (n + 1) out
+        | Some gives -> examples after (n + 2) (Cons (Example n (trim asked) (trim gives)) out)
+
+-- What the module gives to others, as its export line says it.
+exported : List Text -> Option Text
+exported ls = match ls with
+  | Nil -> None
+  | Cons l rest -> match dropped l "export (" with
+    | None -> exported rest
+    | Some names -> Some ("(" ++ trim names)
+
+-- A text as it is written inside quotes.
+quoted : Text -> Text
+quoted t = "\"" ++ between "\\\"" (split "\"" (between "\\\\" (split "\\" t))) ++ "\""
+
+checks : Text -> List Example -> Text
+checks file exs = match exs with
+  | Nil -> "Nil"
+  | Cons (Example line asked gives) rest -> "Cons (expectSame " ++ quoted (file ++ ":" ++ showNat line) ++ " " ++ quoted asked ++ " (" ++ asked ++ ") (" ++ gives ++ ")) (" ++ checks file rest ++ ")"
+
+program : Text -> Text -> Text -> List Example -> Text
+program file name names exs =
+  (if name == "std.list" then "" else "import std.list (List(..))\n") ++ "import std.expect (expectSame, report)\nimport " ++ name ++ " " ++ names ++ "\n\nmain : Unit ->{Console} Unit\nmain = report (" ++ checks file exs ++ ")\n"
+
+size : List a -> Nat -> Nat
+size items n = match items with
+  | Nil -> n
+  | Cons x rest -> size rest (n + 1)
+
+asked : Files -> Text ->{Files} Result Text Text
+asked files name = match readFile files Source name 4000000 with
+  | Err e -> Err ("nothing was given as " ++ name)
+  | Ok t -> Ok t
+
+made : Files -> Text -> Text -> Text ->{Files} Result Text Text
+made files text name file =
+  let ls = lines text
+  let exs = examples ls 1 Nil
+  match exs with
+    | Nil -> Ok ("no examples in " ++ file)
+    | _ -> match exported ls with
+      | None -> Err (file ++ " has examples and no export line: examples are for a module")
+      | Some names -> match writeFile files "examples.gh" (program file name names exs) with
+        | Err e -> Err "examples.gh could not be written"
+        | Ok u -> Ok (showNat (size exs 0) ++ " examples in " ++ file)
+
+answered : Files ->{Files} Result Text Text
+answered files = match asked files "source" with
+  | Err why -> Err why
+  | Ok text -> match asked files "module" with
+    | Err why -> Err why
+    | Ok name -> match asked files "file" with
+      | Err why -> Err why
+      | Ok file -> made files text (trim name) (trim file)
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles answered with
+  | Err e -> print "refused: no folders were lent"
+  | Ok answer -> match answer with
+    | Err why -> print ("refused: " ++ why)
+    | Ok t -> print t
