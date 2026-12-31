@@ -5,7 +5,7 @@
 -- which writes over that object, or makes one when it is given 0. Only where every way through the arm comes to such a
 -- Make, so that a reclaimed object is never left over, and only between two objects with the same boxed words, so that
 -- its flags stay right. Runs on counted code (arm64/counts.gh); lower.gh and memory.gh have the two steps.
-export (reused)
+export (reused, refilled)
 import syntax.tree (List(..))
 import std.fold (length)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -84,3 +84,26 @@ marks : Code -> Bool
 marks c = match c with
   | Do 0 (Native "mask" _) _ -> True
   | _ -> False
+
+-- Before anything is counted: whether an arm makes, on every way through it, another value of as many words as the one it
+-- took apart. A routine does better to own such a value, to write over it, than to look at it and make a new one.
+refilled : List (Case Code) -> Bool
+refilled arms = match arms with
+  | Nil -> False
+  | Cons (Case _ _ xs body) rest -> if (if 0 < length xs then makes (length xs) body else False) then True else refilled rest
+
+makes : Nat -> Code -> Bool
+makes n c = match c with
+  | Do _ (Make _ _ xs) rest -> if length xs == n then True else makes n rest
+  | Do _ _ rest -> makes n rest
+  | Join _ first rest -> if makes n first then True else makes n rest
+  | Choose _ yes no -> if makes n yes then makes n no else False
+  | Switch _ arms other -> if makesAll n arms then (match other with
+    | None -> True
+    | Some o -> makes n o) else False
+  | _ -> False
+
+makesAll : Nat -> List (Case Code) -> Bool
+makesAll n arms = match arms with
+  | Nil -> True
+  | Cons (Case _ _ _ body) rest -> if makes n body then makesAll n rest else False

@@ -10,7 +10,7 @@ import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
-import arm64.reuse (reused)
+import arm64.reuse (reused, refilled)
 import syntax.chars (code, piece)
 
 -- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), the names of the program's functions, and
@@ -300,7 +300,7 @@ paramsOf k xs out = match xs with
 -- compares, measures or hands it, or a field matched out of it, to another place that only looks. Its caller keeps
 -- the argument, holds it through the call and gives it back after; the routine neither keeps nor drops it nor the
 -- fields it matches out of it. Worked out for the whole program at once, from every boxed position assumed borrowed
--- down to the positions that hold. A tail call that would hand an owned value to a borrowing place makes that place
+-- down to the positions that hold. A value matched to make another of its size is owned, to be written over (reuse.gh). A tail call that would hand an owned value to a borrowing place makes that place
 -- owning, so the last act of a routine stays a jump and loops keep a flat stack.
 
 data Kill = Kill Nat Nat
@@ -351,7 +351,7 @@ countEach kindsOf names lends made keys i = match arrayAt keys i with
 
 -- The routine's kinds with its borrowed arguments, and every slot matched out of or standing for them, as not boxed.
 unboxing : List Nat -> Set Nat -> Code -> Map Nat Text -> Map Nat Text
-unboxing params ps body kinds = unboxAll (mapKeys (derived body (roots params ps 0 mapEmpty))) 0 kinds
+unboxing params ps body kinds = unboxAll (mapKeys (standing kinds params ps body)) 0 kinds
 
 -- A borrowed buffer of boxed elements is L: not the routine's to count, but what is written over in it is given back.
 unboxAll : Array Nat -> Nat -> Map Nat Text -> Map Nat Text
@@ -366,7 +366,19 @@ roots params ps j out = match params with
   | Nil -> out
   | Cons s rest -> roots rest ps (j + 1) (if setHas ps j then mapPut out s s else out)
 
--- Every slot that stands for a borrowed argument: the argument, a copy of it, a field matched out of either.
+-- Every slot that stands for a borrowed argument, but for the plain numbers among them: a number read out of a lent value
+-- is nobody's to count, so a routine may answer with it, store it or write its slot again and still only look.
+standing : Map Nat Text -> List Nat -> Set Nat -> Code -> Map Nat Nat
+standing kinds params ps body = let lds = derived body (roots params ps 0 mapEmpty) in withoutNumbers kinds (mapKeys lds) 0 lds
+
+withoutNumbers : Map Nat Text -> Array Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+withoutNumbers kinds keys i lds = match arrayAt keys i with
+  | None -> lds
+  | Some s -> withoutNumbers kinds keys (i + 1) (match mapGet kinds s with
+    | Some "u" -> mapCut lds s
+    | _ -> lds)
+
+-- The argument, a copy of it, a field matched out of either.
 derived : Code -> Map Nat Nat -> Map Nat Nat
 derived c lds = match c with
   | Give _ -> lds
@@ -481,7 +493,7 @@ round kindsOf names made lends keys i out = match arrayAt keys i with
       let mine = (match mapGet lends n with
         | Some ps -> ps
         | None -> setEmpty) in
-      let lds = derived body (roots params mine 0 mapEmpty) in
+      let lds = standing kinds params mine body in
       match look k lds body (clash lds (defined body lds (ownParams params mine 0 setEmpty)) (Seen setEmpty Nil)) with
         | Seen bad kills -> round kindsOf names made lends keys (i + 1) (killAll kills (unlend n params bad 0 out)))
 
@@ -517,11 +529,19 @@ look k lds c seen = match c with
   | Jump f xs -> handed k lds f xs 0 True seen
   | Leap a xs -> misuse lds (Cons a xs) seen
   | Choose _ yes no -> look k lds no (look k lds yes seen)
-  | Switch _ arms other -> (
-    let inArms = lookArms k lds arms seen in
+  | Switch a arms other -> (
+    let inArms = lookArms k lds arms (if refilled arms then misuse (themselves lds a) (Cons a Nil) seen else seen) in
     match other with
       | None -> inArms
       | Some o -> look k lds o inArms)
+
+-- An argument matched itself, not a value inside it.
+themselves : Map Nat Nat -> Atom -> Map Nat Nat
+themselves lds a = match a with
+  | Slot s -> (match mapGet lds s with
+    | Some r -> if r == s then lds else mapEmpty
+    | None -> mapEmpty)
+  | _ -> mapEmpty
 
 lookArms : Know -> Map Nat Nat -> List (Case Code) -> Seen -> Seen
 lookArms k lds arms seen = match arms with
