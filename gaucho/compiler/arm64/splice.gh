@@ -1,0 +1,63 @@
+-- After direct has joined the three pieces, before holders are counted. Keep each
+-- failure branch in place: computing the second index can itself stop a program.
+export (spliceText)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.direct (Arm(..), arm, looked, inCode)
+
+spliceText : Nat -> Code -> Code
+spliceText fresh c = match c with
+  | Do s step (Join j first more) -> (
+    let after = spliceText fresh more in
+    let original = Do s step (Join j (spliceText fresh first) after) in
+    if inCode s more then original else match prefixOf fresh s step first with
+      | None -> original
+      | Some better -> Join j better after)
+  | Do s step rest -> (match prefixOf fresh s step rest with
+    | None -> Do s step (spliceText fresh rest)
+    | Some better -> better)
+  | Join s first rest -> Join s (spliceText fresh first) (spliceText fresh rest)
+  | Choose a yes no -> Choose a (spliceText fresh yes) (spliceText fresh no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (spliceText fresh body)) arms) (map (spliceText fresh) other)
+  | _ -> c
+
+boundary : Nat -> Nat -> Atom -> Code -> Code -> Code
+boundary flag t i yes no = Do flag (Native "textBoundary" (Cons (Slot t) (Cons i Nil))) (Choose (Slot flag) yes no)
+
+prefixOf : Nat -> Nat -> Step -> Code -> Option Code
+prefixOf fresh s step rest = match step with
+  | Native "textSlice" (Cons (Slot t) (Cons (Number 0) (Cons start Nil))) -> (if inCode s (Give start) then None else if s == t then None else match looked s rest with
+    | Some (Switch _ arms other) -> (match arm "Some" arms other with
+      | Some (Arm (Some left) body) -> (if left == t then None else if inCode left (Give start) then None else match arm "None" arms other with
+        | None -> None
+        | Some (Arm _ missing) -> map (\ok -> boundary (fresh + s) t start ok missing) (suffixOf fresh t left start body))
+      | _ -> None)
+    | _ -> None)
+  | _ -> None
+
+-- The suffix must reach the end of this same text. Do not move the index
+-- arithmetic or allow it to read the prefix we are removing.
+suffixOf : Nat -> Nat -> Nat -> Atom -> Code -> Option Code
+suffixOf fresh t left start c = match c with
+  | Do size (Native "textByteLength" (Cons (Slot x) Nil)) (Do s (Native "textSlice" (Cons (Slot y) (Cons end (Cons (Slot n) Nil)))) rest) -> (
+    if (if size == t then True else if size == left then True else inCode size (Give start)) then None else if (if x == t then (if y == t then (if n == size then (if inCode left (Give end) then False else True) else False) else False) else False) then (match looked s rest with
+      | Some (Switch _ arms other) -> (match arm "Some" arms other with
+        | Some (Arm (Some right) body) -> (if (if right == t then True else if right == left then True else if s == t then True else inCode right (Jump 0 (Cons start (Cons end Nil)))) then None else match arm "None" arms other with
+          | None -> None
+          | Some (Arm _ missing) -> (
+          if inCode left missing then None else map (\ok -> Do size (Native "textByteLength" (Cons (Slot t) Nil)) (boundary (fresh + s) t end ok missing)) (joinedRange t start end left right body)))
+        | _ -> None)
+      | _ -> None) else None)
+  -- once may have replaced the second calculation of the start by a slot.
+  | Do s step rest -> (
+    if (if s == t then True else if s == left then True else if inCode s (Give start) then True else inCode left (Do s step (Give Nothing))) then None else map (\ok -> Do s step ok) (suffixOf fresh t left start rest))
+  | _ -> None
+
+joinedRange : Nat -> Atom -> Atom -> Nat -> Nat -> Code -> Option Code
+joinedRange t start end left right c = match c with
+  | Do s (Native "join 3" (Cons (Slot a) (Cons middle (Cons (Slot b) Nil)))) rest -> (
+    if (if a == left then b == right else False) then (
+      let result = Do s (Native "textSplice" (Cons (Slot t) (Cons start (Cons end (Cons middle Nil))))) rest in
+      if (if inCode left result then True else inCode right result) then None else Some result)
+    else None)
+  | _ -> None
