@@ -1,0 +1,105 @@
+-- Number applied data types as the proof first encounters them. Insert
+-- a placeholder before descending into fields, including recursive ones.
+export (Table(..), Entries(..), Printed(..), modelType, typeList, declaration, signaturesOf, declarations, dataIndex)
+import editor.json (Json(..), written)
+import linked (Globals(..))
+import variants (variants)
+
+data Entries = EmptyTable | Entry Nat Json Text Entries
+data Table = Table Json Entries
+data Printed = Printed Text Table
+
+sizeOfTable : Entries -> Nat
+sizeOfTable entries = match entries with
+  | EmptyTable -> 0
+  | Entry i _ _ _ -> i + 1
+
+lookupIndex : Text -> Entries -> Option Nat
+lookupIndex key entries = match entries with
+  | EmptyTable -> None
+  | Entry i t _ rest -> if written t == key then Some i else lookupIndex key rest
+
+dataIndex : Json -> Table -> Option Nat
+dataIndex t table = match table with
+  | Table _ entries -> lookupIndex (written t) entries
+
+complete : Nat -> Text -> Entries -> Entries
+complete i decl entries = match entries with
+  | EmptyTable -> EmptyTable
+  | Entry n t value rest -> if i == n then Entry n t decl rest else Entry n t value (complete i decl rest)
+
+dataType : Json -> Table -> Result Text Printed
+dataType t table = match dataIndex t table with
+  | Some i -> Ok (Printed ("(tdat " ++ showNat i ++ ")") table)
+  | None -> match table with
+    | Table ds entries -> match variants ds t with
+      | Err e -> Err e
+      | Ok cs -> registerType ds entries (sizeOfTable entries) t cs
+
+registerType : Json -> Entries -> Nat -> Json -> Json -> Result Text Printed
+registerType ds entries i t cs = match declaration cs (Table ds (Entry i t "" entries)) with
+  | Err e -> Err e
+  | Ok (Printed decl (Table _ next)) -> Ok (Printed ("(tdat " ++ showNat i ++ ")") (Table ds (complete i decl next)))
+
+modelType : Json -> Table -> Result Text Printed
+modelType t table = match t with
+  | JStr "Nat" -> Ok (Printed "tnat" table)
+  | JStr "Text" -> Ok (Printed "ttext" table)
+  | JStr "Bool" -> Ok (Printed "tbool" table)
+  | JStr "Unit" -> Ok (Printed "tunit" table)
+  | JArr (JItem (JStr "fn") (JItem a (JItem b JEnd))) -> match modelType a table with
+    | Err e -> Err e
+    | Ok (Printed x afterA) -> match modelType b afterA with
+      | Err e -> Err e
+      | Ok (Printed y afterB) -> Ok (Printed ("(tfn " ++ x ++ " " ++ y ++ ")") afterB)
+  | _ -> dataType t table
+
+typeList : Json -> Table -> Result Text Printed
+typeList fields table = match fields with
+  | JEnd -> Ok (Printed "([])" table)
+  | JItem _ _ -> parenthesise (fieldList fields table)
+  | _ -> Err "invalid field list"
+
+parenthesise : Result Text Printed -> Result Text Printed
+parenthesise result = match result with
+  | Err e -> Err e
+  | Ok (Printed text table) -> Ok (Printed ("(" ++ text ++ ")") table)
+
+prependType : Text -> Result Text Printed -> Result Text Printed
+prependType text tail = match tail with
+  | Err e -> Err e
+  | Ok (Printed rest table) -> Ok (Printed (text ++ " ∷ " ++ rest) table)
+
+fieldList : Json -> Table -> Result Text Printed
+fieldList fields table = match fields with
+  | JEnd -> Ok (Printed "[]" table)
+  | JItem t ts -> match modelType t table with
+    | Err e -> Err e
+    | Ok (Printed name next) -> prependType name (fieldList ts next)
+  | _ -> Err "bad fields"
+
+declaration : Json -> Table -> Result Text Printed
+declaration cs table = parenthesise (constructors cs table)
+
+constructors : Json -> Table -> Result Text Printed
+constructors cs table = match cs with
+  | JEnd -> Ok (Printed "[]" table)
+  | JItem (JArr (JItem (JStr _) (JItem (JArr fields) JEnd))) rest -> match typeList fields table with
+    | Err e -> Err e
+    | Ok (Printed types next) -> prependType types (constructors rest next)
+  | _ -> Err "bad constructor declaration"
+
+-- Definitions are stored newest first. Visit the oldest signature first.
+signaturesOf : Globals -> Table -> Result Text Printed
+signaturesOf defs table = match defs with
+  | NoGlobals -> Ok (Printed "" table)
+  | Definition _ _ t _ _ _ rest -> match signaturesOf rest table with
+    | Err e -> Err e
+    | Ok (Printed before next) -> match modelType t next with
+      | Err e -> Err e
+      | Ok (Printed name after) -> Ok (Printed (before ++ name ++ " ∷ ") after)
+
+declarations : Entries -> Text -> Text
+declarations entries tail = match entries with
+  | EmptyTable -> tail
+  | Entry _ _ decl rest -> declarations rest (decl ++ " ∷ " ++ tail)
