@@ -89,6 +89,11 @@ ioName name = match name with
   | "ioStart" -> True
   | "ioJoin" -> True
   | "ioCancel" -> True
+  | "ioPromise" -> True
+  | "ioFill" -> True
+  | "ioAwait" -> True
+  | "ioShared" -> True
+  | "ioChange" -> True
   | "ioRun" -> True
   | _ -> False
 

@@ -22,6 +22,11 @@ ioShape name = match name with
   | "ioJoin" -> Some (Descriptor 9 1)
   | "ioCancel" -> Some (Descriptor 10 1)
   | "ioPrint" -> Some (Descriptor 11 1)
+  | "ioPromise" -> Some (Descriptor 12 0)
+  | "ioFill" -> Some (Descriptor 13 2)
+  | "ioAwait" -> Some (Descriptor 9 1)
+  | "ioShared" -> Some (Descriptor 14 1)
+  | "ioChange" -> Some (Descriptor 15 2)
   | "ioRun" -> Some RunIo
   | _ -> None
 

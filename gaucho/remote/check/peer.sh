@@ -16,8 +16,7 @@ work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho-peer-check.XXXXXX")" && pwd -P)
 trap 'kill $(jobs -p) 2>/dev/null || true; chmod -R u+rwX "$work"; rm -rf "$work"' EXIT
 export TMPDIR=$work; std=$release/release/lang/std; mkdir "$work/copy" "$work/library"; cd "$work"
 (cd "$root" && tar cf - gaucho lang seed tools) | tar xf - -C copy; touch copy/.disposable; bash copy/tools/gaucho-arm64-whole/lay.sh copy
-cp "$std/typeclass/prelude.rz" library/prelude.gh; cp "$std/typeclass/concurrent.rz" library/concurrent.gh
-cp "$std/host/host.gh" "$std/integers/integers.gh" "$std/text/text.gh" library/
+cp copy/gaucho/std/{prelude,concurrent,host,integers,text}.gh library/   # the one gaucho build carries
 bash copy/seed/build.sh "$release" copy/gaucho/compiler/main.gh "$work/one" > build.log 2>&1 || { grep -v ^note: build.log | tail -20; exit 1; }
 cp -R copy/gaucho cheat; mkdir cheating; mv cheat cheating/gaucho; ln -s "$work/copy/tools" cheating/tools; ln -s "$work/copy/lang" cheating/lang; ln -s "$work/copy/seed" cheating/seed
 swap() { FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "cheating/gaucho/remote/$1"; grep -qF -- "$3" "cheating/gaucho/remote/$1" || { echo "FAIL the cheating copy was not changed: $1"; exit 1; }; }

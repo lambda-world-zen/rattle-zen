@@ -193,9 +193,12 @@ joinFiber h = match pollFiber h with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn
 
 data Fn = FnCell
+
+-- What fibers share: a Return action, changed under the lock.
+data Cell = Cell Lock (Slot Action)
 
 raw_applyAction : Fn -> Action ->{Trusted} Action
 raw_applyAction f x = unbound ()
@@ -254,10 +257,13 @@ raw_gatePoke g = unbound ()
 raw_childAction : Ticket ->{Trusted} Action
 raw_childAction x = unbound ()
 
+raw_cellAction : Cell ->{Trusted} Action
+raw_cellAction x = unbound ()
+
 raw_sayAction : Text ->{Trusted} Unit
 raw_sayAction text = unbound ()
 
-data Frames = Done | Next Fn Frames | Cleanup Action Frames | Restore Action Frames
+data Frames = Done | Next Fn Frames | Cleanup Action Frames | Restore Action Frames | Filling Ticket Frames | Sharing Frames
 data Hooks = NoHooks | Hook Gate Hooks | Bell Parker Hooks | Fired
 -- stop, answer, winner, side, guard, watchers of the answer, the poke of its own suspension
 data Ticket = TicketCell
@@ -425,6 +431,32 @@ complete engine t x =
   let free = raw_ticketGive t
   runHooks hooks
 
+-- Only the first answer counts, and wakes all that wait for it.
+fill : Ticket -> Action ->{Trusted} Bool
+fill t answer =
+  let held = raw_ticketTake t
+  let first = (match raw_ticketAnswer t with
+    | None -> True
+    | Some x -> False)
+  let saved = if first then raw_ticketSettle t (Some (Some answer)) else ()
+  let hooks = if first then raw_ticketWatched t Fired else NoHooks
+  let free = raw_ticketGive t
+  let ran = runHooks hooks
+  first
+
+-- The value before the step, or the step itself when it is more than a value: then nothing changes and it runs.
+change : Cell -> Fn ->{Trusted} Action
+change (Cell lock slot) f =
+  let held = raw_lockTake lock
+  let before = raw_slotGet slot
+  let after = raw_applyAction f before
+  let plain = (match after with
+    | Return x -> True
+    | _ -> False)
+  let saved = if plain then raw_slotSet slot after else ()
+  let free = raw_lockGive lock
+  if plain then before else after
+
 resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 resume engine h action frames mask = match engine with
   | Engine pool lock waiting bell children console -> submit pool 0 (\u -> advance engine h action frames mask 1024)
@@ -509,6 +541,8 @@ unwindAction : Engine -> Ticket -> Frames ->{Trusted} Unit
 unwindAction engine h frames = match frames with
   | Done -> complete engine h None
   | Next f rest -> unwindAction engine h rest
+  | Filling t rest -> unwindAction engine h rest
+  | Sharing rest -> unwindAction engine h rest
   | Cleanup (Say text) rest -> unwindAction engine h (flushCleanup engine frames)
   | Cleanup fin rest -> advance engine h fin (Restore Forever rest) 1 1024
   | Restore saved rest -> unwindAction engine h rest
@@ -523,6 +557,8 @@ advance engine h action frames mask fuel =
         | Next f rest -> advance engine h (raw_applyAction f action) rest mask (fuel - 1)
         | Cleanup fin rest -> advance engine h fin (Restore action rest) (mask + 1) (fuel - 1)
         | Restore saved rest -> advance engine h saved rest (mask - 1) (fuel - 1)
+        | Filling t rest -> advance engine h (Return (if fill t action then 1 else 0)) rest mask (fuel - 1)
+        | Sharing rest -> advance engine h (raw_cellAction (Cell (raw_lockNew ()) (raw_slotNew action))) rest mask (fuel - 1)
       | BindAction body f -> advance engine h body (Next f frames) mask (fuel - 1)
       | Say text -> let sent = writeLine engine text in advance engine h (Return 0) frames mask (fuel - 1)
       | Launch body -> let child = launchChild engine body in advance engine h (raw_childAction child) frames mask (fuel - 1)
@@ -532,6 +568,10 @@ advance engine h action frames mask fuel =
       | First a b -> pairActions engine h frames mask Winner a b
       | Within ms body -> pairActions engine h frames mask Deadline body (Delay ms)
       | Delay ms -> delayAction engine h frames mask ms
+      | Promise -> advance engine h (raw_childAction (raw_ticketNew (raw_atomNew 0) 1)) frames mask (fuel - 1)
+      | Fill t answer -> advance engine h answer (Filling t frames) mask (fuel - 1)
+      | Share first -> advance engine h first (Sharing frames) mask (fuel - 1)
+      | Change cell f -> advance engine h (change cell f) frames mask (fuel - 1)
       | Forever -> suspendWith engine h mask OnStop (\u -> if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
       | Ensure body fin -> unbound ()
 
