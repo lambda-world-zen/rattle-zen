@@ -730,11 +730,11 @@ enum Local {
     Poly(usize),
 }
 
-const PRIMS: [&str; 13] = [
+const PRIMS: [&str; 18] = [
     "ioPure", "ioBind", "ioBoth", "ioRace", "ioTimeout", "ioSleep", "ioGuarantee", "ioPrint", "ioNever", "ioStart", "ioJoin",
-    "ioCancel", "ioRun",
+    "ioCancel", "ioRun", "ioPromise", "ioFill", "ioAwait", "ioShared", "ioChange",
 ];
-const PRIM_TYPES: [&str; 2] = ["Io", "Fiber"];
+const PRIM_TYPES: [&str; 4] = ["Io", "Fiber", "Promise", "Shared"];
 /// Capabilities the capture pass watches: plain types here, made only by their grants.
 const CAPABILITY_TYPES: [&str; 2] = ["Network", "Config"];
 /// Grants, capability reads and fiber start and wait, when no definition of the name is in scope. Which
@@ -1621,6 +1621,11 @@ impl Checker {
         let decls = self.unit.decls.clone();
         for d in &decls {
             if let CDecl::Data(name, _, _, at) = d {
+                // The library's operations are declared over these names: a program's own type would be handed the
+                // runtime's values and take them apart.
+                if PRIM_TYPES.contains(&name.as_str()) && !self.std_files.contains(&at.file) {
+                    return no(*at, format!("{name} is a type of the library, choose another name"));
+                }
                 if self.kind_named(name).is_some() {
                     return no(*at, format!("type {name} is defined twice"));
                 }

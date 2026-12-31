@@ -55,15 +55,16 @@ fn data_ctor(name: &str) -> Result<([u8; 32], usize), String> {
 }
 
 /// Types the compiler itself defines, named rather than hashed.
-const PRIMITIVE: [&str; 14] =
-    ["Nat", "Unit", "Bool", "Text", "Io", "Fiber", "U8", "U32", "U64", "I64", "Bytes", "Array", "Set", "Map"];
+const PRIMITIVE: [&str; 16] =
+    ["Nat", "Unit", "Bool", "Text", "Io", "Fiber", "Promise", "Shared", "U8", "U32", "U64", "I64", "Bytes", "Array", "Set", "Map"];
 
 /// Functions the compiler itself defines, beside print: showNat, the Io functions, and the fixed-width number,
 /// bytes, text and collection primitives the checker knows. Grants and capability reads are not here: what
 /// they may touch is the receiver's to decide, not a pure meaning both peers share.
 fn is_primitive(name: &str) -> bool {
-    const IO: [&str; 14] = ["showNat", "ioPure", "ioBind", "ioBoth", "ioRace", "ioTimeout", "ioSleep", "ioGuarantee",
-        "ioNever", "ioStart", "ioJoin", "ioCancel", "ioPrint", "ioRun"];
+    const IO: [&str; 19] = ["showNat", "ioPure", "ioBind", "ioBoth", "ioRace", "ioTimeout", "ioSleep", "ioGuarantee",
+        "ioNever", "ioStart", "ioJoin", "ioCancel", "ioPrint", "ioRun",
+        "ioPromise", "ioFill", "ioAwait", "ioShared", "ioChange"];
     IO.contains(&name)
         || crate::check::fixed_prim_names().iter().any(|n| n == name)
         || crate::check::std_prim_list().iter().any(|l| l.split(" : ").next() == Some(name))
