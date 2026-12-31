@@ -1,0 +1,11 @@
+-- The shared library travels with the gaucho command: std.list and the others of gaucho/std are there for every program,
+-- also when no folder std stands beside it.
+export (carried)
+import std.list (cut)
+import syntax.load (folder)
+
+-- The name in the kit, such as std/list.gh, of a file that a program at this path asks for; None when it is not in std.
+carried : Text -> Text -> Option Text
+carried program wanted = (
+  let name = cut wanted (textByteLength (folder program)) (textByteLength wanted) in
+  if textByteLength name < 5 then None else if cut name 0 4 == "std/" then Some name else None)

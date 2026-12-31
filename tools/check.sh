@@ -21,6 +21,10 @@ printf 'x' > "$work/in/a"
 gives "run" "hello, ñandú [0]" "$g" run hello.gh
 gives "run with an import" "42 [0]" "$g" run uses.gh
 gives "check" "uses.gh: 2 definitions checked, main among them [0]" "$g" check uses.gh
+printf 'import std.fold (Foldable, foldl)\nimport std.list (List(..))\nmain : Unit ->{Console} Unit\nmain = print (showNat (foldl (\\n x -> n + x) 0 (Cons 20 (Cons 22 Nil))))\n' > shares.gh; mkdir -p own/std sub; cp shares.gh sub/deep.gh; printf 'import std.list (mine)\nmain : Unit ->{Console} Unit\nmain = print mine\n' > own/first.gh; printf 'export (mine)\nmine : Text\nmine = "its own"\n' > own/std/list.gh; printf 'import std.none (x)\nmain : Unit ->{Console} Unit\nmain = print x\n' > nostd.gh; printf 'import sub.std.list (List(..))\nmain : Unit ->{Console} Unit\nmain = print "found"\n' > astray.gh
+for f in shares sub/deep; do gives "$f imports the shared library" "42 [0]" "$g" run $f.gh; gives "$f is built with it" " [0]" "$g" build $f.gh -o "$work/shares"; gives "$f runs" "42 [0]" env -i "$work/shares"; done
+gives "a std of its own comes first" "its own [0]" "$g" run own/first.gh; gives "also in build" " [0]" "$g" build own/first.gh -o "$work/first"; gives "and it runs" "its own [0]" env -i "$work/first"
+for v in check build; do for f in nostd:std.none astray:sub.std.list; do got=$("$g" $v ${f%:*}.gh 2>&1) && code=0 || code=$?; expect "$v names the missing module ${f#*:}" "1 no module ${f#*:}" "$code $(grep -o "no module ${f#*:}" <<< "$got" | head -1)"; done; done
 gives "build" " [0]" "$g" build uses.gh -o "$work/uses"; gives "the program built" "42 [0]" env -i "$work/uses"
 got=$("$g" emit hello.gh | head -c 200); [[ -n $got ]] && echo "ok    emit" || { echo "WRONG emit prints nothing"; bad=1; }
 got=$("$g" check wrong.gh 2>&1) && code=0 || code=$?; expect "a mistake is named and ends with 1" "1 --> wrong.gh:2:" "$code $(grep -o -- '--> wrong.gh:2:' <<< "$got" | head -1)"
