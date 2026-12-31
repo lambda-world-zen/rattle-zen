@@ -826,6 +826,20 @@ rawFind ix ks w = rawFind ix ks w
 rawIndex : Buffer Nat -> Buffer k -> Nat
 rawIndex ix ks = rawIndex ix ks
 
+-- The same search from the table itself, by the layout of Table above (a word for the case, then live, the index, the
+-- keys, the values): what the index says where w pointed, the key's place and 2, or 0 when w is not in or the table is
+-- empty. And the value at such a place. A look-up is these two and takes nothing out of the table.
+rawLook : Table k v -> Nat -> Nat
+rawLook t w = rawLook t w
+
+rawValue : Table k v -> Nat -> v
+rawValue t p = rawValue t p
+
+-- Puts a plain value under w where the table stands and answers 1, when nobody else holds the table or its values and,
+-- for a key that is not in, nobody else holds the index or the keys and there is room; else 0, and nothing is written.
+rawSet : Table Nat Nat -> Nat -> Nat -> Nat
+rawSet t w v = rawSet t w v
+
 -- The first free place from i on.
 free : Buffer Nat -> Nat -> Nat
 free ix i = if rawRead ix i == 0 then i else free ix (onward ix i)
@@ -841,12 +855,10 @@ hashLengthOf t = match t with
   | Table live _ _ _ -> live
 
 hashGetOf : Table k v -> k -> Option v
-hashGetOf t k = match t with
-  | Table _ ix ks vs -> if rawRoom ix == 0 then None else (let p = rawRead ix (rawFind ix ks (rawWord k)) in if p == 0 then None else Some (rawRead vs (rawSub p 2)))
+hashGetOf t k = let p = rawLook t (rawWord k) in if p == 0 then None else Some (rawValue t p)
 
 hashHasOf : Table k v -> k -> Bool
-hashHasOf t k = match t with
-  | Table _ ix ks _ -> if rawRoom ix == 0 then False else (if rawRead ix (rawFind ix ks (rawWord k)) == 0 then False else True)
+hashHasOf t k = if rawLook t (rawWord k) == 0 then False else True
 
 hashPutOf : Table k v -> k -> v -> Table k v
 hashPutOf t k v = match t with
@@ -909,7 +921,7 @@ std_hashGet_uu : Table Nat Nat -> Nat -> Option Nat
 std_hashGet_uu a0 a1 = hashGetOf a0 a1
 
 std_hashPut_uu : Table Nat Nat -> Nat -> Nat -> Table Nat Nat
-std_hashPut_uu a0 a1 a2 = hashPutOf a0 a1 a2
+std_hashPut_uu a0 a1 a2 = if rawSet a0 a1 a2 == 1 then a0 else hashPutOf a0 a1 a2
 
 std_hashCut_uu : Table Nat Nat -> Nat -> Table Nat Nat
 std_hashCut_uu a0 a1 = hashCutOf a0 a1
