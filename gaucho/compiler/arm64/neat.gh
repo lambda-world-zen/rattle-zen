@@ -270,6 +270,8 @@ name r = match r with
   | W n -> Some n
   | _ -> None
 
+-- Every instruction is named, so that a new one is refused here until it is said what it reads. Then see asks and
+-- writes too.
 reads : Instruction -> Live -> Live
 reads i s = match i with
   | Move Movk d _ _ -> also d s
@@ -287,7 +289,13 @@ reads i s = match i with
   | Memory Load _ _ a _ _ -> also a s
   | Memory Store _ d a _ _ -> also d (also a s)
   | PairMem _ d e a _ _ -> also d (also e (also a s))
-  | _ -> s
+  | Branch _ -> s
+  | Call _ -> s
+  | BranchIf _ _ -> s
+  | Br a -> also a s
+  | Blr a -> also a s
+  | Ret a -> also a s
+  | Adrp _ _ -> s
 
 -- Whether an instruction reads register d.
 asks : Nat -> Instruction -> Bool

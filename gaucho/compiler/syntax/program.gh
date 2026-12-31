@@ -8,6 +8,7 @@ import syntax.spans (SourceFile(..))
 import syntax.header (header, body, Header(..), Import(..))
 import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
+import syntax.expect (Expecting(..), expecting)
 import syntax.rename (rename, ctorKey, lookupName)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
 import std.fold (Foldable, foldl)
@@ -66,11 +67,11 @@ readAll files remaining index done = match index with
           | Err e -> Err e
           | Ok ts -> match declarations (if lib then ts else blockMain ts) with
             | Err e -> Err e
-            | Ok ds -> (
+            | Ok read -> match (if lib then Expecting imports read else expecting path source imports read) with | Expecting named ds -> (
               let dir = if standIn path then root else folder path in
               let reserved = if lib then foldl reserve taken ds else taken in
               let next = Index dir (if lib then paths else remember paths path i) (i + 1) reserved in
-              readAll files rest next (Cons (Module i path lib h ds) done)))
+              readAll files rest next (Cons (Module i path lib (Header exports named lines start) ds) done)))
 
 -- What the library's files keep for themselves: the names they declare, and those they call without declaring them,
 -- the primitives. A name that only stands for an argument or a local there is free for anybody.
