@@ -1,0 +1,125 @@
+-- What the linker writes at the head of a program: the header and the load commands of a Mach-O file. macOS reads each at
+-- a fixed length, and a command says its own in its second number. Here the length is in the type too, and the checker
+-- adds the fields up: a field left out, or one too many, is refused when the linker is built.
+export (start, over, put, four, eight, fours, zeros, padded, Block, bytes, quad, header, segment, section, filling, naming, sorting, loader, number, made, entry, libSystem)
+import std.bytes (noBytes, byteOf)
+import std.fold (Foldable, foldr)
+import std.list (List(..))
+import store.buffer (half)
+
+-- ---------------------------------------------------------------- numbers and bytes
+
+over : Nat -> Nat -> Nat
+over n d = match u64FromNat n with
+  | Err e -> 0
+  | Ok a -> match u64FromNat d with
+    | Err e -> 0
+    | Ok b -> match u64Divide a b with
+      | Err e -> 0
+      | Ok q -> match u64ToNat q with
+        | Ok r -> r
+        | Err e -> 0
+
+-- A number in `count` bytes, lowest first.
+put : Nat -> Nat -> Bytes
+put n count = if count == 0 then noBytes else (let high = over n 256 in bytesConcat (byteOf (n - 256 * high)) (put high (count - 1)))
+
+four : Nat -> Bytes
+four n = put n 4
+
+eight : Nat -> Bytes
+eight n = put n 8
+
+fours : List Nat -> Bytes
+fours ns = foldr (\n more -> bytesConcat (four n) more) noBytes ns
+
+zeros : Nat -> Bytes
+zeros n = if n == 0 then noBytes else if n == 1 then byteOf 0 else (let h = half n in let some = zeros h in let twice = bytesConcat some some in if n == h + h then twice else bytesConcat twice (byteOf 0))
+
+-- A text in exactly so many bytes, the rest zero.
+padded : Text -> Nat -> Bytes
+padded t size = bytesConcat (textBytes t) (zeros (size - textByteLength t))
+
+-- ---------------------------------------------------------------- bytes that know how many they are
+
+data Block (n : Size) = Block Bytes
+
+-- These four are trusted to make as many bytes as they say; everything after them is added up.
+word : Nat -> Block 4
+word n = Block (four n)
+
+long : Nat -> Block 8
+long n = Block (eight n)
+
+name16 : Text -> Block 16
+name16 t = Block (padded t 16)
+
+nothing16 : Block 16
+nothing16 = Block (zeros 16)
+
+add : Block m -> Block n -> Block (m + n)
+add a b = match a with
+  | Block x -> match b with
+    | Block y -> Block (bytesConcat x y)
+
+bytes : Block n -> Bytes
+bytes b = match b with
+  | Block x -> x
+
+pair : Nat -> Nat -> Block 8
+pair a b = add (word a) (word b)
+
+quad : Nat -> Nat -> Nat -> Nat -> Block 16
+quad a b c d = add (pair a b) (pair c d)
+
+-- ---------------------------------------------------------------- the header and the commands
+
+start : Nat
+start = 4294967296
+
+header : Nat -> Nat -> Block 32
+header commands size = add (quad 4277009103 16777228 0 2) (quad commands size 2097285 0)
+
+-- A segment without its sections, which follow it, 80 bytes each.
+segmentHead : Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Block 72
+segmentHead name at size from long_ may sections flags =
+  add (add (pair 25 (72 + 80 * sections)) (name16 name)) (add (add (add (long at) (long size)) (add (long from) (long long_))) (quad may may sections flags))
+
+segment : Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes
+segment name at size from long_ may sections flags body = bytesConcat (bytes (segmentHead name at size from long_ may sections flags)) body
+
+sectionBlock : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Block 80
+sectionBlock name inside from size align flags first each =
+  add (add (add (name16 name) (name16 inside)) (add (long (start + from)) (long size))) (add (quad from align 0 0) (quad flags first each 0))
+
+section : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+section name inside from size align flags first each = bytes (sectionBlock name inside from size align flags first each)
+
+-- How the loader fills the table of macOS calls (LC_DYLD_CHAINED_FIXUPS).
+filling : Nat -> Nat -> Block 16
+filling at size = quad 2147483700 16 at size
+
+-- The names (LC_SYMTAB): where they stand and how many, then their letters.
+naming : Nat -> Nat -> Nat -> Nat -> Block 24
+naming symbolsAt symbols stringsAt strings = add (quad 2 24 symbolsAt symbols) (pair stringsAt strings)
+
+-- Which names are the program's and which are macOS's (LC_DYSYMTAB). Two gaps are of kinds this linker never writes.
+sorting : Nat -> Nat -> Nat -> Block 80
+sorting defined calls indirectAt =
+  add (add (quad 11 80 0 0) (quad 0 defined defined calls)) (add (add (add nothing16 (pair 0 0)) (pair indirectAt (2 * calls))) nothing16)
+
+loader : Block 32
+loader = add (add (pair 14 32) (word 12)) (add (name16 "/usr/lib/dyld") (word 0))
+
+number : Block 16 -> Block 24
+number id = add (pair 27 24) id
+
+-- For macOS 13 or later, made with this SDK (LC_BUILD_VERSION).
+made : Nat -> Block 24
+made sdk = add (quad 50 24 1 851968) (pair sdk 0)
+
+entry : Nat -> Block 24
+entry main = add (pair 2147483688 24) (add (long main) (long 0))
+
+libSystem : Block 56
+libSystem = add (add (quad 12 56 24 2) (pair 65536 65536)) (add (name16 "/usr/lib/libSyst") (name16 "em.B.dylib"))
