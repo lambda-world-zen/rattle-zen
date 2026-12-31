@@ -1,6 +1,6 @@
 -- The optimiser can remove a routine without renumbering the remaining calls.
 -- Keep the original numbers both in direct branches and in partial applications.
-export (emitProgram, executable, uncounted, literals, placed)
+export (emitProgram, executable, executableOf, uncounted, literals, placed)
 import syntax.tree (List(..))
 import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)
@@ -11,6 +11,9 @@ import arm64.std (rawRoutine)
 import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
+import arm64.stops (Stop, Marked(..), marked, quiet, told)
+import std.fold (length)
+import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
 import arm64.keeping (keptRoutines)
 import arm64.many (manyRoutine)
@@ -53,7 +56,8 @@ cases arms other out = match arms with
     | None -> out
     | Some body -> literals body out
 
-data Got = Got (List Named) (Map Text Text)
+-- The routines, the texts they name and the places where they may stop.
+data Got = Got (List Named) (Map Text Text) (List Stop)
 
 placed : Map Text Text -> Array Text -> Nat -> List Named -> List Named
 placed texts names i out = match arrayAt names i with
@@ -62,8 +66,8 @@ placed texts names i out = match arrayAt names i with
     | None -> out
     | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
 
-routines : Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
-routines width table keys left (Got acc texts) = if left == 0 then Ok (placed texts (mapKeys texts) 0 acc) else match arrayAt keys (left - 1) with
+routines : List SourceFile -> Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
+routines files width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (mapKeys texts) 0 (told files stops acc)) else match arrayAt keys (left - 1) with
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
@@ -71,21 +75,26 @@ routines width table keys left (Got acc texts) = if left == 0 then Ok (placed te
       | Err e -> Err (titled name ++ ": " ++ e)
       | Ok code -> match prefixes name width i (countArgs params) (countArgs params) acc with
         | Err e -> Err (titled name ++ ": " ++ e)
-        | Ok rest -> routines width table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
+        | Ok rest -> match (if length files == 0 then Marked (quiet code) Nil else marked (routineName i) code stops) with
+          | Marked own more -> routines files width table keys (left - 1) (Got (Cons (Named (routineName i) own) rest) (literals body texts) more)
 
 -- The linker driver supplies the process entry and runtime routines. A main written with its Unit gets 0 from the entry.
 emitProgram : Routines -> Result Text (List Named)
-emitProgram program = assemble 0 program Nil
+emitProgram program = assemble Nil 0 program Nil
 
 executable : Routines -> Result Text (List Named)
-executable (Routines n table) = withRuntime (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table)
+executable app = executableOf Nil app
+
+-- The files are those the program was read from: it says in which and where it stops.
+executableOf : List SourceFile -> Routines -> Result Text (List Named)
+executableOf files (Routines n table) = withRuntime files (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table)
 
 -- For the scheduler, whose objects several threads hold.
 uncounted : Routines -> Result Text (List Named)
-uncounted app = withRuntime True app
+uncounted app = withRuntime Nil True app
 
-withRuntime : Bool -> Routines -> Result Text (List Named)
-withRuntime io (Routines n table) =
+withRuntime : List SourceFile -> Bool -> Routines -> Result Text (List Named)
+withRuntime files io (Routines n table) =
   let width = widest table (mapKeys table) 0 0
   let room = keptIn table
   match (match runtimeFor io width room with
@@ -94,7 +103,7 @@ withRuntime io (Routines n table) =
     | Err e -> Err e
     | Ok runtime -> match callback width with
       | Err e -> Err e
-      | Ok bridge -> assemble width (Routines n table) (Cons (Named "_gh_apply" bridge) runtime)
+      | Ok bridge -> assemble files width (Routines n table) (Cons (Named "_gh_apply" bridge) runtime)
 
 -- Even a unary caller may tail-call a routine with stack arguments.
 -- Reserve the same incoming argument area along every internal call path.
@@ -148,15 +157,15 @@ asked op table runtime = match manyRoutine op with
   | None -> runtime
   | Some routine -> if anyDoes op table (mapKeys table) 0 then Cons routine runtime else runtime
 
-assemble : Nat -> Routines -> List Named -> Result Text (List Named)
-assemble width (Routines n table) whole =
+assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
+assemble files width (Routines n table) whole =
   let bools = if anyDoes "print Bool" table (mapKeys table) 0 then whole else withoutBool whole
   let runtime = asked "sumOfBytes" table (asked "bytesFrom" table bools)
   match mapGet table 0 with
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
       | Err e -> Err e
-      | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)
+      | Ok size -> routines files width table (mapKeys table) size (Got runtime mapEmpty Nil)
 
 machine : Nat -> Nat -> Routine -> Result Text Encoded
 machine width i (Routine name params body) =

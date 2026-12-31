@@ -8,6 +8,7 @@ import arm64.sound (sound)
 import arm64.frame (Encoded(..))
 import arm64.closure (routineName)
 import arm64.lower (lowerAs)
+import arm64.stops (quiet)
 import arm64.std (rawRoutine)
 import arm64.host (hostRoutine)
 import arm64.program (literals, placed)
@@ -50,7 +51,7 @@ native i (Routine name params body) = match rawRoutine (written name 0) with
    | Some call -> call
    | None -> match textSlice name 0 3 with
      | Some "raw" -> Err "no machine routine has this name"
-     | _ -> lowerAs 0 (Some i) (Routine name params body)
+     | _ -> map quiet (lowerAs 0 (Some i) (Routine name params body))
 
 each : Nat -> Nat -> Map Nat Routine -> Map Text Text -> List Named -> Result Text (List Named)
 each i end all table out = if i == end then Ok out else match mapGet all i with

@@ -8,7 +8,7 @@
 -- Runs on counted code. What followed the last byte becomes a routine of its own, given the new total.
 export (manyAtOnce, manyRoutine)
 import syntax.tree (List(..))
-import std.bytes (byteAt, digitOf)
+import arm64.stops (operation, placeOfStep, spelt)
 import std.list (traverse)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.inline (highest, highestOf)
@@ -50,7 +50,7 @@ together f n (Routine name params body) = match body with
           | None -> None
           | Some what -> (
             let free = highest body (highestOf params 0) + 1 in
-            Some (Both (Routine name params (asked n free b i params place what)) (Routine name params (Do s (Same (Number 0)) no))))) else None
+            Some (Both (Routine name params (asked n free b i params place what (addition (slotAt params place) yes))) (Routine name params (Do s (Same (Number 0)) no))))) else None
   | _ -> None
 
 placeOf : Nat -> List Nat -> Nat -> Option Nat
@@ -129,7 +129,7 @@ heldAll known xs = traverse (\a -> held known a) xs
 worked : Map Nat Value -> Step -> Option Value
 worked known step = match step with
   | Same a -> held known a
-  | Native op (Cons x (Cons y Nil)) -> bind (held known x) (\v -> bind (held known y) (\w -> counted op v w))
+  | Native op (Cons x (Cons y Nil)) -> bind (held known x) (\v -> bind (held known y) (\w -> counted (operation op) v w))
   | _ -> None
 
 counted : Text -> Value -> Value -> Option Value
@@ -184,18 +184,52 @@ at table v = match arrayAt table v with
 
 -- free: the first of six slots nothing uses. What came after the last byte goes on with the index past the end, where the
 -- loop would have left it, and with the new total.
-asked : Nat -> Nat -> Nat -> Nat -> List Nat -> Nat -> Adds -> Code
-asked n free b i params place what =
+asked : Nat -> Nat -> Nat -> Nat -> List Nat -> Nat -> Adds -> Text -> Code
+asked n free b i params place what sum =
   let length = Do free (Native "bytesLength" (Cons (Slot b) Nil))
   let short = Do (free + 1) (Native "< Nat" (Cons (Slot i) (Cons (Slot free) Nil)))
   let end = Join (free + 2) (Choose (Slot (free + 1)) (Give (Slot free)) (Give (Slot i)))
   length (short (end (match what with
-    | Itself -> Do (free + 3) (Native "sumOfBytes" (Cons (Slot b) (Cons (Slot i) Nil))) (Do (free + 5) (plus params place (free + 3)) (Jump n (after params 0 i place free)))
+    | Itself -> Do (free + 3) (Native "sumOfBytes" (Cons (Slot b) (Cons (Slot i) Nil))) (Do (free + 5) (plus sum params place (free + 3)) (Jump n (after params 0 i place free)))
     | InRange amount lowest span -> Do (free + 3) (Native "bytesFrom" (Cons (Slot b) (Cons (Slot i) (Cons (Number lowest) (Cons (Number span) Nil))))) (
-      Do (free + 4) (Native "*" (Cons (Slot (free + 3)) (Cons (Number amount) Nil))) (Do (free + 5) (plus params place (free + 4)) (Jump n (after params 0 i place free)))))))
+      Do (free + 4) (Native ("*" ++ placeOfStep sum) (Cons (Slot (free + 3)) (Cons (Number amount) Nil))) (Do (free + 5) (plus sum params place (free + 4)) (Jump n (after params 0 i place free)))))))
 
-plus : List Nat -> Nat -> Nat -> Step
-plus params place more = Native "+" (Cons (Slot (slotAt params place)) (Cons (Slot more) Nil))
+-- The step that adds to the total, with the place it was written on: a total too large stops the program there.
+addition : Nat -> Code -> Text
+addition total c = match added (\x -> x == total) c with
+  | Some name -> name
+  | None -> match added (\_ -> True) c with
+    | Some name -> name
+    | None -> "+"
+
+added : (Nat -> Bool) -> Code -> Option Text
+added wanted c = match c with
+  | Do _ (Native name xs) rest -> if (if operation name == "+" then reads wanted xs else False) then Some name else added wanted rest
+  | Do _ _ rest -> added wanted rest
+  | Join _ one rest -> (match added wanted one with
+    | Some name -> Some name
+    | None -> added wanted rest)
+  | Choose _ yes no -> (match added wanted yes with
+    | Some name -> Some name
+    | None -> added wanted no)
+  | Switch _ arms other -> addedIn wanted arms other
+  | _ -> None
+
+addedIn : (Nat -> Bool) -> List (Case Code) -> Option Code -> Option Text
+addedIn wanted arms other = match arms with
+  | Nil -> bind other (\c -> added wanted c)
+  | Cons (Case _ _ _ body) rest -> match added wanted body with
+    | Some name -> Some name
+    | None -> addedIn wanted rest other
+
+reads : (Nat -> Bool) -> List Atom -> Bool
+reads wanted xs = match xs with
+  | Nil -> False
+  | Cons (Slot x) rest -> if wanted x then True else reads wanted rest
+  | Cons _ rest -> reads wanted rest
+
+plus : Text -> List Nat -> Nat -> Nat -> Step
+plus sum params place more = Native sum (Cons (Slot (slotAt params place)) (Cons (Slot more) Nil))
 
 slotAt : List Nat -> Nat -> Nat
 slotAt params j = match params with
@@ -216,13 +250,6 @@ manyRoutine op = match op with
   | "bytesFrom" -> Some (Named "_gtext_from" (Encoded (spelt (textBytes from) 0) REnd))
   | "sumOfBytes" -> Some (Named "_gtext_sum" (Encoded (spelt (textBytes sum) 0) REnd))
   | _ -> None
-
--- Eight digits a word.
-spelt : Bytes -> Nat -> Words
-spelt b i = if i == bytesLength b then WEnd else Word (word b i 8 0) (spelt b (i + 8))
-
-word : Bytes -> Nat -> Nat -> Nat -> Nat
-word b i left n = if left == 0 then n else word b (i + 1) (left - 1) (n * 16 + digitOf (byteAt b i))
 
 from : Text
 from = (

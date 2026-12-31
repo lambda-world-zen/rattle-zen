@@ -1,0 +1,142 @@
+-- A program that stops says where and why. The step of a sum or a product carries the file and line it was written on,
+-- "+@3:12", and so does the call that ends the program when the answer is too large, as far as the finished machine
+-- code. There each such call becomes one of _gh_stop, and a table beside the code says for its place which file, line
+-- and sentence. Only _gh_stop reads the table: a program that does not stop runs the same instructions as without it.
+export (placedName, operation, placeOfStep, spelt, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
+import std.bytes (byteAt, digitOf)
+import std.fold (length)
+import std.list (item)
+import syntax.token (At(..))
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import syntax.spans (SourceFile(..))
+import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
+import arm64.frame (Encoded(..))
+import arm64.text (literalRoutine)
+import macho.pack (Named(..))
+
+placedName : Text -> At -> Text
+placedName op (At file line _) = if (if op == "+" then True else op == "*") then op ++ "@" ++ showNat file ++ ":" ++ showNat line else op
+
+carries : Text -> Bool
+carries name = let b = textBytes name in if code b 1 == 64 then (if code b 0 == 43 then True else code b 0 == 42) else False
+
+-- The operation without its place.
+operation : Text -> Text
+operation name = if carries name then piece (textBytes name) 0 1 else name
+
+-- Its place alone, for a product made of many sums (arm64/many.gh): too large, it is the sum that is said to be.
+placeOfStep : Text -> Text
+placeOfStep name = if carries name then piece (textBytes name) 1 (textByteLength name) ++ "+" else ""
+
+-- The call after a sum or product that is too large.
+stopping : Text -> Text
+stopping name = if carries name then "_abort" ++ name else "_abort"
+
+-- Whether a call never comes back.
+ending : Text -> Bool
+ending name = match textSlice name 0 6 with
+  | Some "_abort" -> True
+  | _ -> False
+
+-- Where a call stands: its routine and how many bytes from its start; then the sentence, the file and the line.
+data Stop = Stop Text Nat Nat Nat Nat
+
+data Marked = Marked Encoded (List Stop)
+
+data Seen = Seen Relocs (List Stop)
+
+number : Bytes -> Nat -> Nat -> Nat
+number b i n = let c = code b i in if c < 48 then n else if 57 < c then n else number b (i + 1) (n * 10 + (c - 48))
+
+past : Bytes -> Nat -> Nat
+past b i = if code b i == 58 then i + 1 else if code b i == 0 then i else past b (i + 1)
+
+stopAt : Text -> Nat -> Text -> Stop
+stopAt routine offset name = let b = textBytes name in Stop routine offset (if (if code b 6 == 43 then True else code b (bytesLength b - 1) == 43) then 1 else 2) (number b 8 0) (number b (past b 8) 0)
+
+calls : Text -> Relocs -> List Stop -> Seen
+calls routine rs stops = match rs with
+  | REnd -> Seen REnd stops
+  | RMore (Reloc offset kind name) rest -> match calls routine rest stops with
+    | Seen others found -> (if (if ending name then name == "_abort" else True) then Seen (RMore (Reloc offset kind name) others) found
+      else Seen (RMore (Reloc offset kind "_gh_stop") others) (Cons (stopAt routine offset name) found))
+
+marked : Text -> Encoded -> List Stop -> Marked
+marked routine (Encoded ws rs) stops = match calls routine rs stops with
+  | Seen others found -> Marked (Encoded ws others) found
+
+-- The library and the scheduler are objects of their own and say nothing yet.
+quiet : Encoded -> Encoded
+quiet (Encoded ws rs) = Encoded ws (plain rs)
+
+plain : Relocs -> Relocs
+plain rs = match rs with
+  | REnd -> REnd
+  | RMore (Reloc offset kind name) rest -> RMore (Reloc offset kind (if ending name then "_abort" else name)) (plain rest)
+
+used : List Stop -> Set Nat -> Set Nat
+used stops out = match stops with
+  | Nil -> out
+  | Cons (Stop _ _ _ file _) rest -> used rest (setPut out file)
+
+ranks : Array Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+ranks files i out = match arrayAt files i with
+  | None -> out
+  | Some file -> ranks files (i + 1) (mapPut out file i)
+
+following : Words -> Words -> Words
+following ws rest = match ws with
+  | WEnd -> rest
+  | Word w more -> Word w (following more rest)
+
+-- As a literal keeps it, without the count before it.
+kept : Text -> Words -> Words
+kept t rest = match literalRoutine t with
+  | Named _ (Encoded (Word _ (Word _ (Word _ (Word _ ws)))) _) -> following ws rest
+  | _ -> rest
+
+paths : List SourceFile -> Array Nat -> Nat -> Words
+paths files numbers i = match arrayAt numbers i with
+  | None -> WEnd
+  | Some n -> kept (match item n files with
+    | Some (SourceFile path _ _) -> path
+    | None -> "?") (paths files numbers (i + 1))
+
+entries : List Stop -> Map Nat Nat -> Words -> Words
+entries stops rank texts = match stops with
+  | Nil -> texts
+  | Cons (Stop _ offset sentence file line) rest -> Word 2483027968 (Word offset (Word (8 * (3 + (match mapGet rank file with
+    | Some i -> i
+    | None -> 0)) + sentence) (Word line (entries rest rank texts))))
+
+branches : List Stop -> Nat -> Relocs
+branches stops pos = match stops with
+  | Nil -> REnd
+  | Cons (Stop routine _ _ _ _) rest -> RMore (Reloc pos branch26 routine) (branches rest (pos + 16))
+
+-- The table and its reader, for a program that has such a call.
+told : List SourceFile -> List Stop -> List Named -> List Named
+told files stops out = match stops with
+  | Nil -> out
+  | _ -> (
+    let numbers = setKeys (used stops setEmpty) in
+    let texts = kept ":" (kept " this sum is larger than the largest number, 18446744073709551615\n" (kept " this product is larger than the largest number, 18446744073709551615\n" (paths files numbers 0))) in
+    Cons (Named "_gh_stop" (Encoded (spelt (textBytes reader) 0) (RMore (Reloc 8 page21 "_gh_stops") (RMore (Reloc 12 pageoff12 "_gh_stops") (RMore (Reloc 132 branch26 "_write") (RMore (Reloc 152 branch26 "_abort") (RMore (Reloc 196 branch26 "_write") REnd))))))) (Cons (Named "_gh_stops" (Encoded (Word (length stops) (entries stops (ranks numbers 0 mapEmpty) texts)) (branches stops 4))) out))
+
+-- Eight digits a word.
+spelt : Bytes -> Nat -> Words
+spelt b i = if i == bytesLength b then WEnd else Word (word b i 8 0) (spelt b (i + 8))
+
+word : Bytes -> Nat -> Nat -> Nat -> Nat
+word b i left n = if left == 0 then n else word b (i + 1) (left - 1) (n * 16 + digitOf (byteAt b i))
+
+-- tools/gaucho-stops/stop.s, assembled; its check.sh compares them.
+reader : Text
+reader = (
+  "d10013d3d100c3ff9000001491000294b84046958b15129634000415b9400289934065298b090a89b940068a8b0a0129eb13013f54000080" ++
+  "91004294510006b517fffff62941629753037ee09400001452800000940000129100a3e1d28000025280014a1aca0b0b1b0ae16c1100c18c" ++
+  "381ffc2c910004422a0b03f835ffff585280004094000000528000009400000412000ae09400000294000000aa1603e1f8408422340000c0" ++
+  "91000c42927ef4428b0200215100040017fffffaaa1e03f95280004094000000d65f0320000000c4 1     2      1      2       0  " ++
+  "       400000098 1     2      1      2       0         200000084 1     2      1      2       0         40000000c" ++
+  " 0     2      1      4       0         300000008 1     2      1      3       0         3")
