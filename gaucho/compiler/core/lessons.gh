@@ -2,14 +2,14 @@
 -- and where to learn more. The compiler's passes say a short sentence of their own, which the comparisons with the
 -- frozen compiler read; here that sentence is looked up. One that is not in the table is printed as it is. The rules
 -- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
-export (told, sentences, whole, reach, moduleOf, Unknown(..), unknown)
+export (told, sentences, whole, elsewhere, reach, moduleOf, Unknown(..), unknown)
 import syntax.token (At(..), Refusal(..))
 import syntax.chars (code, isDigit, digitsEnd)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd)
 import syntax.inside (textEnd, closing)
 import syntax.embedded (wordEnd)
-import core.report (marked)
+import core.report (marked, Told(..), Second(..), apart, both, standing)
 import core.written (topNames)
 import std.fold (find, isSome)
 import std.list (List(..), firstAt, cut)
@@ -18,13 +18,34 @@ import std.list (List(..), firstAt, cut)
 data Lesson = Lesson Text Text Text
 
 told : List SourceFile -> Refusal -> Text
-told files refusal = match placed refusal with | Refusal at message -> match lesson files message with
+told files refusal = match placed refusal with | Refusal at words -> match apart words with | Told message second -> match lesson files message with
   | None -> marked whole files (Refusal at message)
-  | Some (Lesson what help name) -> marked whole files (Refusal at what) ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
+  | Some (Lesson what help name) -> drawn files (Refusal at what) message second ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
+
+-- The line with its mark; when the other type comes from a place of its own, that one too.
+drawn : List SourceFile -> Refusal -> Text -> Option Second -> Text
+drawn files refusal message second = match second with
+  | None -> marked whole files refusal
+  | Some (Second at kind) -> match between "expected " ", found " message with
+    | None -> marked whole files refusal
+    | Some wanted -> both whole files refusal ("this is " ++ plainType (rest ", found " message) 0 0 "") (Second at kind) (source kind (plainType wanted 0 0 ""))
+
+-- The other place and what is said there, for an editor.
+elsewhere : List SourceFile -> Refusal -> Option Refusal
+elsewhere files (Refusal _ words) = match apart words with
+  | Told message (Some (Second near kind)) -> (match between "expected " ", found " message with
+    | None -> None
+    | Some wanted -> match standing files (Second near kind) with
+      | None -> None
+      | Some at -> Some (Refusal at (source kind (plainType wanted 0 0 ""))))
+  | _ -> None
+
+source : Text -> Text -> Text
+source kind wanted = wanted ++ (if kind == "signature" then " is asked for here" else " comes from here")
 
 -- The same words without the lines, for an editor that marks the place itself.
 sentences : List SourceFile -> Refusal -> Text
-sentences files refusal = match placed refusal with | Refusal _ message -> match lesson files message with
+sentences files refusal = match placed refusal with | Refusal _ words -> match apart words with | Told message _ -> match lesson files message with
   | None -> message
   | Some (Lesson what help name) -> what ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name
 
@@ -66,24 +87,112 @@ hinted known message = match known with
   | Cons (Lesson part help name) more -> if isSome (firstAt part message 0) then Some (Lesson message help name) else hinted more message
 
 hints : List Lesson
-hints = (Cons (Lesson "this arm can never be reached" "An arm above it already takes everything that would come here. Take this one out, or move it up." "match") (
+hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signature says Using lang Language hands lang on by itself to those it calls. Whoever has no such line says the value at the call:\n\n    request 31 (using spanish)" "using") (
+  Cons (Lesson " match. Choose one with (using " "Two values of this type are at hand here, and the compiler does not choose between them." "using") (
+  Cons (Lesson "give one (using value) for each Using parameter" "Say all of them at the call, in the order of the signature, or none and let them be handed on." "using") (
+  Cons (Lesson "write Using followed by a name and a type" "It stands before the arrow of the constraints:\n\n    request : Using lang Language => Nat -> Text" "using") (
+  Cons (Lesson " needs a signature to be a " "Write its type on the line above it, with what it touches on the arrow." "lent") (
+  Cons (Lesson "; one instance per class and type" "Take one of the two out. If you want two behaviours for one type, give the type a second name of its own." "classes") (
+  Cons (Lesson "no instance " "Write one for this type, or let the type say deriving, when the class can be derived:\n\n    data Colour = Red | Blue deriving Eq, Show" "classes") (
+  Cons (Lesson " is missing " "Write it under the instance, as its class names it." "classes") (
+  Cons (Lesson "instance " "An instance says what every method of the class does for this type:\n\n    instance Shown Colour\n      shown c = \"a colour\"" "classes") (
+  Cons (Lesson "ambiguous: " "Say the type where the value is given a name." "types") (
+  Cons (Lesson "class " "A class has a name, one parameter and its methods, and stands once in a program:\n\n    class Shown (a : Type)\n      shown : a -> Text" "classes") (
+  Cons (Lesson " is not a method of " "Look at the methods the class names. A function of your own stands outside the instance." "classes") (
+  Cons (Lesson "method " "Each method of a class has its own name, and its type speaks of the parameter of the class." "classes") (
+  Cons (Lesson " has kind " "A type that takes another, such as Option, is written with it: Option Nat. A class such as Functor wants it alone: Option." "types") (
+  Cons (Lesson "deriving follows a data declaration" "deriving stands at the end of the type it is for:\n\n    data Colour = Red | Blue deriving Eq, Show" "classes") (
+  Cons (Lesson "unknown class for deriving" "Import the class: import std.derive (Show, show)." "classes") (
+  Cons (Lesson "a type parameter is needed" "This class is for types that hold others, such as Option a." "classes") (
+  Cons (Lesson "a user class needs a type without parameters" "Write the instance by hand for a type that has parameters." "classes") (
+  Cons (Lesson "use concrete fields without functions or self references" "Write the instance by hand for this type." "classes") (
+  Cons (Lesson "use the last parameter directly in a field" "Write the instance by hand for this type." "classes") (
+  Cons (Lesson " is not open: " "Only a list its own file calls open grows from another file." "imports") (
+  Cons (Lesson "a file has one export list" "Put all the names in the first one." "imports") (
+  Cons (Lesson "import needs a module" "The name of the file goes in the middle and what you want of it in brackets:\n\n    import std.list (List(..), filter)" "imports") (
+  Cons (Lesson "say which names: " "Name in brackets what you want of the file:\n\n    import std.list (List(..), filter)" "imports") (
+  Cons (Lesson "this list names nothing" "Name in brackets what you want of the file, or take the line out." "imports") (
+  Cons (Lesson " without its constructors or methods" "That file keeps them to itself. Use the functions it offers for making and reading one." "imports") (
+  Cons (Lesson "(..) to include every constructor" "Write the type with two dots in brackets, such as List(..)." "imports") (
+  Cons (Lesson "(..) cannot be exported: " "Import the type with (..) in this file first." "imports") (
+  Cons (Lesson " as needs a name of the same kind" "A name with a capital stays one with a capital, and a small one a small one." "imports") (
+  Cons (Lesson " is in this list twice" "Take one of the two out." "imports") (
+  Cons (Lesson " must be read before the file that imports it" "Hand the files over in the order they need each other." "imports") (
+  Cons (Lesson "a file is taken in " "Say its name, a name for it, and how you want it:\n\n    import \"page.html\" as page : Text" "imports") (
+  Cons (Lesson " is not in the program's folder" "Copy it into the folder of the program." "imports") (
+  Cons (Lesson "expected a name in this list" "Between the brackets stand names, with a comma between two of them." "imports") (
+  Cons (Lesson "expected , or ) in this list" "Between the brackets stand names, with a comma between two of them." "imports") (
+  Cons (Lesson " is lent only inside " "What is lent ends with the function it was lent to. Read or write there, and hand out only what you read." "lent") (
+  Cons (Lesson " is lent by with" "It is lent, not made: use it inside the function the program hands over." "lent") (
+  Cons (Lesson " has no constructor: only " "It is lent, not made: use it inside the function the program hands over." "lent") (
+  Cons (Lesson " callback" "Hand over a function written on the spot, or one with a signature:\n\n    withFiles (\\files -> ...)" "lent") (
+  Cons (Lesson " is not a function of the " "Look at what is lent here: each has its own functions." "lent") (
+  Cons (Lesson " would start another program" "A Gaucho program does its work itself. Look for a library function that does this." "lent") (
+  Cons (Lesson ", but the function it runs in does not say so" "Name it on the arrow of that function, and of whoever calls it." "abilities") (
+  Cons (Lesson ", but a type parameter or a value kept in data is pure" "Call it here and keep its answer, not the function." "abilities") (
+  Cons (Lesson "a program needs main" "A program begins at main:\n\n    main : Unit ->{Console} Unit\n    main = print \"hello\"" "abilities") (
+  Cons (Lesson "main : Unit ->{Console} Unit or main" "A program begins at main, and main takes nothing:\n\n    main : Unit ->{Console} Unit\n    main = print \"hello\"" "abilities") (
+  Cons (Lesson ", which is used once" "Such a value goes from hand to hand. Give it to one function and go on with what that one gives back." "lent") (
+  Cons (Lesson ", which holds a " "Such a value goes from hand to hand. Give it to one function and go on with what that one gives back." "lent") (
+  Cons (Lesson " needs all its arguments at once" "Give it everything it takes here." "lent") (
+  Cons (Lesson "this alternative can never match" "Take it out, or move it before the one that takes it." "match") (
+  Cons (Lesson "both sides of | must name the same values" "Whichever side fits, the line after it uses the same names." "match") (
+  Cons (Lesson "one column mixes " "All the lines of a match look at one value, and so at one type." "match") (
+  Cons (Lesson " is not a constructor of " "All the lines of a match look at one value, and so at one type." "match") (
+  Cons (Lesson "every clause of " "Each line of the function takes the same number of things." "match") (
+  Cons (Lesson ", the pattern goes " "Write one name or _ for each field." "match") (
+  Cons (Lesson "null is reserved" "There is no null here: a value that may be missing is an Option, None or Some." "match") (
+  Cons (Lesson " is reserved" "Choose another name." "names") (
+  Cons (Lesson " is a type of the library, choose another name" "The library has a type of this name already." "names") (
+  Cons (Lesson " names a parameter twice" "Give each parameter a name of its own." "names") (
+  Cons (Lesson "type variable " "Name it after the type: data Box a = Box a." "names") (
+  Cons (Lesson " is not used by any constructor" "Use it in a constructor, or take it out." "names") (
+  Cons (Lesson " the fields of " "That file keeps the constructor to itself. Use the functions it offers." "names") (
+  Cons (Lesson "the fields of " "That file keeps the constructor to itself. Use the functions it offers." "names") (
+  Cons (Lesson "the field " "Each field gets one value." "names") (
+  Cons (Lesson " has no field called " "Look at the spelling: the fields are named above." "names") (
+  Cons (Lesson " has no fields with names" "Give them names where the type is declared, or read them with a match:\n\n    data Point = Point { x : Nat, y : Nat }" "names") (
+  Cons (Lesson " too" "Every field gets a value when one is made." "names") (
+  Cons (Lesson "no signature here says that this has " "Say in the signature what the record has to have." "types") (
+  Cons (Lesson "this may have no " "Read it first: what may be missing is an Option." "types") (
+  Cons (Lesson "whether this has " "Say in the signature that it may be missing, with a ? behind its name." "types") (
+  Cons (Lesson "the same record is asked for " "Ask for it once." "types") (
+  Cons (Lesson "facts in braces " "What a record has to have stands in the type of a function, not of a constructor." "types") (
+  Cons (Lesson "a step gives a Result" "Name what an ordinary value is with let:\n\n    let n = 3" "types") (
+  Cons (Lesson " is asked for" "Give what is asked for, or ask for what is there." "types") (
+  Cons (Lesson "print shows Nat, Text or Bool, not " "Let the type say deriving Show, and print what show makes of it:\n\n    import std.derive (Show, show)\n    data Colour = Red | Blue deriving Show\n    main = print (show Red)" "classes") (
+  Cons (Lesson " Nat, Text or Bool, not " "Compare a part of it, or let the type say deriving Eq and ask with equal, from std.derive." "classes") (
+  Cons (Lesson " is written in a text by show" "The type has to say how it is written." "classes") (
+  Cons (Lesson "this recursive call requires ever larger types" "Each call works on a larger type than the one before, and that has no end. Keep the type the same." "types") (
+  Cons (Lesson " goes from " "The type allows only these numbers." "types") (
+  Cons (Lesson " takes a number written beside it" "A number that is known only when the program runs may be outside, so that one answers with a Result." "types") (
+  Cons (Lesson " is a label of " "Look at how the type is declared: what stands there is a mark, not a type." "types") (
+  Cons (Lesson " is a size" "Look at how the type is declared: a size is a number, such as 32." "types") (
+  Cons (Lesson " takes a size here" "A size is a number, such as 32, or a sum of them." "types") (
+  Cons (Lesson " takes a label here" "Use one of those named above." "types") (
+  Cons (Lesson " type argument(s)" "Write as many types behind it as it takes: Result Text Nat." "types") (
+  Cons (Lesson "an instance of " "An instance is for a type with a name, such as Option." "classes") (
+  Cons (Lesson "unexpected character " "Take it out. Inside a text it may stand." "lines") (
+  Cons (Lesson " has no closing bracket before the line ends" "A value inside a text stands in brackets, on one line: \"\\(name)\"." "lines") (
+  Cons (Lesson " list is not closed" "Close it with )." "lines") (
+  Cons (Lesson "this arm can never be reached" "An arm above it already takes everything that would come here. Take this one out, or move it up." "match") (
   Cons (Lesson " field(s), the pattern names " "An arm names every field of its case. One you do not use is written _:\n\n    | Circle _ -> ..." "match") (
   Cons (Lesson " is defined twice" "Keep one of the two, or give one of them another name." "names") (
   Cons (Lesson " already has a signature" "Keep one of the two signatures." "names") (
   Cons (Lesson " is named twice" "Every parameter has a name of its own. One you do not use is written _." "names") (
   Cons (Lesson " has a signature but no definition" "Write what it is on the line below the signature." "names") (
   Cons (Lesson " is exported but not declared here" "Take it out of the export list, or write it in this file." "names") (
-  Cons (Lesson " does not export " "A file gives others only what its export list names. Add it there, or import another name." "names") (
-  Cons (Lesson " has no export list" "The first line of that file says what others may use:\n\n    export (area, Shape(..))" "names") (
-  Cons (Lesson " already means something else in this file" "Import it under another name:\n\n    import shapes (area as shapeArea)" "names") (
-  Cons (Lesson "there is no readable file " "A module is a file that stands beside the program: text.chars is the file text/chars.gh." "names") (
-  Cons (Lesson "files import each other in a circle" "Put what both of them need into a third file, and let both import that one." "names") (
+  Cons (Lesson " does not export " "A file gives others only what its export list names. Add it there, or import another name." "imports") (
+  Cons (Lesson " has no export list" "The first line of that file says what others may use:\n\n    export (area, Shape(..))" "imports") (
+  Cons (Lesson " already means something else in this file" "Import it under another name:\n\n    import shapes (area as shapeArea)" "imports") (
+  Cons (Lesson "there is no readable file " "A module is a file that stands beside the program: text.chars is the file text/chars.gh." "imports") (
+  Cons (Lesson "files import each other in a circle" "Put what both of them need into a third file, and let both import that one." "imports") (
   Cons (Lesson " takes more parameters than its type " "Each parameter has an arrow of its own in the type:\n\n    add : Nat -> Nat -> Nat\n    add a b = a + b" "types") (
   Cons (Lesson "print takes one value" "Join the pieces into one text:\n\n    print \"\\(name) is \\(age)\"" "types") (
   Cons (Lesson ": write a signature for " "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " needs a signature" "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " ability, which its signature does not give" "Name it on the arrow, beside the others:\n\n    greet : Text ->{Console} Unit" "abilities") (
-  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil))))))))))))))))))
+  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 -- The text between two others, the first of each.
 between : Text -> Text -> Text -> Option Text

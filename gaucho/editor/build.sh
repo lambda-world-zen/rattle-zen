@@ -19,8 +19,10 @@ written() { # FILE
   [[ ! -s $1 || -z $(tail -c 1 "$1") ]] || { echo "$(basename "$1") does not end with a newline" >&2; return 1; }
   printf '"'; LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$(printf '\t')/\\\\t/g" "$1" | LC_ALL=C awk '{ printf "%s\\n", $0 }'; printf '"'
 }
-{ printf '%s\n' '-- Written by gaucho/editor/build.sh: the library a program is checked with.' 'export (libraryFiles)' 'import syntax.tree (List(..))' 'import syntax.spans (SourceFile(..))' '' 'libraryFiles : List SourceFile'
+{ printf '%s\n' '-- Written by gaucho/editor/build.sh: the library a program is checked with.' 'export (libraryFiles, shelf)' 'import syntax.tree (List(..))' 'import syntax.spans (SourceFile(..))' '' 'libraryFiles : List SourceFile'
   printf 'libraryFiles = '
   for n in prelude concurrent host integers text; do printf 'Cons (SourceFile "library/%s.gh" ' "$n"; written "$library/$n.gh"; printf ' True) ('; done
-  printf 'Nil)))))\n'; } > "$work/in/editor/library.gh"
+  printf 'Nil)))))\n\n-- What a program imports as std.NAME.\nshelf : List SourceFile\nshelf = '; ends=
+  for f in "$gaucho"/std/*.gh; do grep -q '^export ' "$f" || continue; printf 'Cons (SourceFile "std/%s" ' "$(basename "$f")"; written "$f"; printf ' False) ('; ends+=')'; done
+  printf 'Nil%s\n' "$ends"; } > "$work/in/editor/library.gh"
 bash "$gaucho/compiler/macho/build.sh" "$one" "$work/in" "$out" > "$work/build.log" 2>&1 || { tail -c 2000 "$work/build.log" >&2; exit 1; }

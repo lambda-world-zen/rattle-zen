@@ -1,9 +1,12 @@
 -- A refusal as the seed's command prints it: the words, the place, and the line with the place marked.
-export (report, marked, lineStart, fileAt)
+export (report, marked, lineStart, fileAt, Told(..), Second(..), apart, both, standing)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import syntax.chars (piece, chars)
 import syntax.lexer (lineEnd)
+import syntax.embedded (wordEnd)
+import core.written (number)
+import std.list (firstAt, cut, split)
 import syntax.spans (SourceFile(..), Place(..), place, atByte)
 
 fileAt : List SourceFile -> Nat -> Option SourceFile
@@ -39,7 +42,7 @@ plain : Text -> Text
 plain message = "error: " ++ message
 
 report : List SourceFile -> Refusal -> Text
-report files (Refusal at message) = let said = marked (\b from size -> size) files (Refusal at message) in if said == plain message then said else said ++ "\n\nfound 1 error"
+report files (Refusal at words) = let message = (match apart words with | Told first _ -> first) in let said = marked (\b from size -> size) files (Refusal at message) in if said == plain message then said else said ++ "\n\nfound 1 error"
 
 -- The words, the place and the marked line. The first argument says how many bytes to mark: it is given the source, the
 -- place and how many the character there takes.
@@ -55,3 +58,75 @@ onFile : (Bytes -> Nat -> Nat -> Nat) -> List SourceFile -> Nat -> Nat -> Nat ->
 onFile long files f from size message = match fileAt files f with
   | None -> plain message
   | Some (SourceFile path source lib) -> drawn (SourceFile path source lib) from (long (textBytes source) from size) message
+
+-- ---------------------------------------------------------------- two places
+-- The words, and the place that asked for the other type when the second reading found one (types/blame.gh).
+data Told = Told Text (Option Second)
+data Second = Second At Text
+
+apart : Text -> Told
+apart message = match firstAt "\n@" message 0 with
+  | None -> Told message None
+  | Some i -> Told (cut message 0 i) (match split ":" (cut message (i + 2) (textByteLength message)) with
+    | Cons file (Cons line (Cons column (Cons kind Nil))) -> Some (Second (At (whole file) (whole line) (whole column)) kind)
+    | _ -> None)
+
+whole : Text -> Nat
+whole t = let b = textBytes t in number b 0 (bytesLength b) 0
+
+-- Where a mark stands: its line, its column, how wide it is, and the line itself.
+data Spot = Spot Nat Nat Nat Text
+
+spot : (Bytes -> Nat -> Nat -> Nat) -> Text -> Nat -> Nat -> Spot
+spot long source from size = match atByte 0 source from with
+  | At _ line column -> (
+    let b = textBytes source in
+    let wide = chars b from (from + long b from size) 0 in
+    Spot line column (if wide == 0 then 1 else wide) (piece b (lineStart b from) (lineEnd b (bytesLength b) from)))
+
+-- Where the second place is in its file.
+standing : List SourceFile -> Second -> Option At
+standing files (Second near kind) = if kind == "signature" then (match place (Some near) files with
+  | ByteRange f _ first _ -> (match fileAt files f with
+    | None -> None
+    | Some (SourceFile _ source _) -> match signed source first with
+      | None -> None
+      | Some i -> Some (atByte f source i))
+  | _ -> None) else Some near
+
+-- The line and both marks, each with its label. The second stands before the first in the same file, or is left out.
+both : (Bytes -> Nat -> Nat -> Nat) -> List SourceFile -> Refusal -> Text -> Second -> Text -> Text
+both long files (Refusal at message) label (Second near kind) other =
+  let alone = marked long files (Refusal at message)
+  match place (Some at) files with
+    | ByteRange f _ from size -> (match place (Some near) files with
+      | ByteRange g _ first small -> if f == g then (match fileAt files f with
+        | None -> alone
+        | Some (SourceFile path source _) -> let here = spot long source from size in if kind == "signature" then (match signed source first with
+          | None -> alone
+          | Some i -> together path message here label (spot toLineEnd source i 1) other alone) else together path message here label (spot long source first small) other alone) else alone
+      | _ -> alone)
+    | _ -> alone
+
+toLineEnd : Bytes -> Nat -> Nat -> Nat
+toLineEnd b from size = lineEnd b (bytesLength b) from - from
+
+-- Where the type begins in the signature of the definition that stands at this byte: the nearest line above that begins
+-- with its name and a colon.
+signed : Text -> Nat -> Option Nat
+signed source from =
+  let b = textBytes source
+  above b (piece b from (wordEnd b from (lineEnd b (bytesLength b) from)) ++ " : ") (lineStart b from)
+
+above : Bytes -> Text -> Nat -> Option Nat
+above b name start = if start == 0 then None else let line = lineStart b (start - 1) in let end = line + textByteLength name in if bytesLength b < end then above b name line else if piece b line end == name then Some end else above b name line
+
+together : Text -> Text -> Spot -> Text -> Spot -> Text -> Text -> Text
+together path message (Spot line column wide text) label (Spot high left broad over) other alone =
+  let number = showNat line
+  let edge = times (textByteLength number) " " ""
+  let head = "error: " ++ message ++ "\n" ++ edge ++ "--> " ++ path ++ ":" ++ number ++ ":" ++ showNat column ++ "\n" ++ edge ++ " |\n"
+  let mark = times wide "^" "" ++ " " ++ label
+  (if high == line then (if left + broad < column then head ++ number ++ " | " ++ text ++ "\n" ++ edge ++ " | " ++ times (left - 1) " " "" ++ times broad "-" "" ++ times (column - left - broad) " " "" ++ mark ++ "\n" ++ edge ++ " | " ++ times (left - 1) " " "" ++ other else alone)
+  else if high < line then head ++ times (textByteLength number - textByteLength (showNat high)) " " "" ++ showNat high ++ " | " ++ over ++ "\n" ++ edge ++ " | " ++ times (left - 1) " " "" ++ times broad "-" "" ++ " " ++ other ++ "\n" ++ (if high + 1 == line then "" else "...\n") ++ number ++ " | " ++ text ++ "\n" ++ edge ++ " | " ++ times (column - 1) " " "" ++ mark
+  else alone)

@@ -2,8 +2,9 @@
 -- by the request coordinator, each opened or changed program checked by the compiler's own stage and its mistake
 -- published at its place, and hole fills offered as completions and code actions. The library comes from the
 -- compiler's lent folder; the program is started as the lsp job with --input.
-export (serve)
-import std.fold (Foldable, length, Semigroup, append)
+export (Library(..), serve)
+import std.fold (Foldable, find, foldl, isSome, length, Semigroup, append)
+import std.list (cut)
 import std.bytes (byteOf)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
@@ -11,10 +12,10 @@ import syntax.chars (code, piece)
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), Pending, loadFrom, supply, folder, pathOf)
 import syntax.header (Header(..), Import(..), header)
-import core.stage (Failure(..), libraryOf, compile)
+import core.stage (Failure(..), libraryOf, compile, right)
 import core.written (topNames, shown)
-import core.lessons (sentences, whole as lengthAt)
-import core.repair (Repair(..), repair)
+import core.lessons (sentences, moduleOf, elsewhere as otherPlace, whole as lengthAt)
+import core.repair (Repair(..), repair, Wanted(..), wanted, importings)
 import types.holes (holeFills, holeReport)
 import editor.wire (Reader(..), Next(..), usual, newReader, fed, nextMessage, wireWords)
 import editor.json (Json(..), parseText, field, textOf, natOf, i64Of, items, written, quoted)
@@ -26,7 +27,10 @@ import editor.diagnostic (Found(..), Target(..), target)
 data Use = Use Text (Option (List Text))
 
 -- The disk the server may read, the library offered to every program, and what each open document reads.
-data Kit = Kit Files (List SourceFile) (List Use)
+data Kit = Kit Files Library (List Use)
+
+-- What every program is checked with, and the modules it may import as std.NAME, by their path.
+data Library = Library (List SourceFile) (List SourceFile)
 
 -- The documents, what they are checked with, whether shutdown was asked.
 data Server = Server Coordinator Kit Bool
@@ -37,7 +41,7 @@ data Step = Step Server (List Text) Bool
 -- A hole of the program: its number among the holes, the first byte and the one after its last.
 data Spot = Spot Nat Nat Nat
 
-serve : Input -> Files -> List SourceFile ->{Input, Files, Console} Unit
+serve : Input -> Files -> Library ->{Input, Files, Console} Unit
 serve i files library = serving i (Server (newCoordinator 16) (Kit files library Nil) False) (newReader usual)
 
 -- Bytes are read when no whole message is held; a quiet minute is no reason to stop.
@@ -235,11 +239,12 @@ aliased b = if tagged b (textBytes "tmp/") then True else if tagged b (textBytes
 -- One try at a program's folder: the files read from there, and the mistake that stopped the reading.
 data Tried = Tried Text (List SourceFile) (Option Refusal)
 
-gathered : Files -> Coordinator -> Text -> Load ->{Files} Tried
-gathered files docs root step = match step with
+-- A module of the library that has no file beside the program is the one the server carries.
+gathered : Files -> List SourceFile -> Coordinator -> Text -> Load ->{Files} Tried
+gathered files shelf docs root step = match step with
   | Need p pending -> (match fetched files docs (root ++ p) with
-    | Had t -> gathered files docs root (supply pending (Some t))
-    | Absent -> gathered files docs root (supply pending None)
+    | Had t -> gathered files shelf docs root (supply pending (Some t))
+    | Absent -> gathered files shelf docs root (supply pending (map (\(SourceFile _ t _) -> t) (find (\(SourceFile path _ _) -> path == p) shelf)))
     | ThroughLink -> linked root (supply pending None))
   | Loaded own -> Tried root own None
   | Stopped r own -> Tried root own (Some r)
@@ -250,17 +255,17 @@ linked root step = match step with
   | Loaded own -> Tried root own None
   | Need p pending -> Tried root Nil None
 
-tried : Files -> Coordinator -> Text -> Text -> Text ->{Files} Tried
-tried files docs root path text = gathered files docs root (loadFrom "" (piece (textBytes path) (textByteLength root) (textByteLength path)) text 0)
+tried : Files -> List SourceFile -> Coordinator -> Text -> Text -> Text ->{Files} Tried
+tried files shelf docs root path text = gathered files shelf docs root (loadFrom "" (piece (textBytes path) (textByteLength root) (textByteLength path)) text 0)
 
 -- A document that is only a module (an export list and no main) belongs to a program whose folder may be further up:
 -- the nearest one that finds what it imports, else the one that read most.
-rooted : Files -> Coordinator -> Text -> Text -> Bool -> Text -> Option Tried ->{Files} Tried
-rooted files docs path text only root best = (
-  let kept = better best (tried files docs root path text) in
+rooted : Files -> List SourceFile -> Coordinator -> Text -> Text -> Bool -> Text -> Option Tried ->{Files} Tried
+rooted files shelf docs path text only root best = (
+  let kept = better best (tried files shelf docs root path text) in
   if only then (if whole kept then kept else match above root with
     | None -> kept
-    | Some up -> rooted files docs path text only up (Some kept))
+    | Some up -> rooted files shelf docs path text only up (Some kept))
   else kept)
 
 better : Option Tried -> Tried -> Tried
@@ -288,11 +293,11 @@ onlyModule text = match header 0 text with
 -- document is; the program's folder, ending in /; and a mistake in reading the modules, such as one that is not there.
 data Sources = Sources (List SourceFile) Nat Text (Option Refusal)
 
-sourcesFor : Files -> List SourceFile -> Coordinator -> Text -> Text ->{Files} Sources
-sourcesFor files library docs uri text = (
+sourcesFor : Files -> Library -> Coordinator -> Text -> Text ->{Files} Sources
+sourcesFor files (Library library shelf) docs uri text = (
   let path = diskPath uri in
   let only = onlyModule text in
-  assembled library text only (rooted files docs path text only (folder path) None))
+  assembled library text only (rooted files shelf docs path text only (folder path) None))
 
 -- The document is read first; when all went well it stands after what it imports. A module is checked with an empty main.
 assembled : List SourceFile -> Text -> Bool -> Tried -> Sources
@@ -359,14 +364,27 @@ data Mark = Mark Range Text
 marksOf : Sources -> Document -> Text
 marksOf (Sources all user root refused) doc = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" ++ quoted (documentUri doc) ++ ",\"version\":" ++ i64ShowFixed (documentVersion doc) ++ ",\"diagnostics\":[" ++ (match foundIn all user refused (documentText doc) with
   | None -> ""
-  | Some (Found at words) -> item (markOf all user (documentText doc) at words)) ++ "]}}"
+  | Some (Seen (Found at words) refusal) -> item (markOf all user (documentText doc) at words) (match refusal with
+    | Some r -> related all user doc r
+    | None -> "")) ++ "]}}"
 
-item : Mark -> Text
-item (Mark range words) = "{\"range\":" ++ jsonRange range ++ ",\"severity\":1,\"source\":\"Gaucho\",\"message\":" ++ quoted words ++ "}"
+-- The other place of a mistake, when it is in this document too.
+related : List SourceFile -> Nat -> Document -> Refusal -> Text
+related all user doc refusal = match otherPlace all refusal with
+  | None -> ""
+  | Some (Refusal at words) -> match target (Some at) all with
+    | Ok (InSource file _ (Range from to)) -> if file == user then ",\"relatedInformation\":[{\"location\":{\"uri\":" ++ quoted (documentUri doc) ++ ",\"range\":" ++ jsonRange (Range from (wholeTo (documentText doc) from to)) ++ "},\"message\":" ++ quoted words ++ "}]" else ""
+    | _ -> ""
 
-foundIn : List SourceFile -> Nat -> Option Refusal -> Text -> Option Found
+item : Mark -> Text -> Text
+item (Mark range words) more = "{\"range\":" ++ jsonRange range ++ ",\"severity\":1,\"source\":\"Gaucho\",\"message\":" ++ quoted words ++ more ++ "}"
+
+-- What a check found, and the refusal it was read from.
+data Seen = Seen Found (Option Refusal)
+
+foundIn : List SourceFile -> Nat -> Option Refusal -> Text -> Option Seen
 foundIn all user refused text = match refused with
-  | Some (Refusal at words) -> Some (Found (Some at) (sentences all (Refusal at words)))
+  | Some refusal -> Some (refusedAt all refusal)
   | None -> verdict all user (textBytes text)
 
 markOf : List SourceFile -> Nat -> Text -> Option At -> Text -> Mark
@@ -418,17 +436,20 @@ imported imports name = match imports with
 
 -- A program with a hole is reported at its first hole with the checker's report of every hole; otherwise the
 -- compiler's own stage judges it.
-verdict : List SourceFile -> Nat -> Bytes -> Option Found
+refusedAt : List SourceFile -> Refusal -> Seen
+refusedAt files (Refusal at words) = Seen (Found (Some at) (sentences files (Refusal at words))) (Some (Refusal at words))
+
+verdict : List SourceFile -> Nat -> Bytes -> Option Seen
 verdict files user text = match firstHole text with
   | Some (Spot k from to) -> match holeReport (libraryIndices files 0 setEmpty) (ghIndices files 0 setEmpty) files with
-    | Some words -> Some (Found (Some (rowCol user text 0 from 1 1)) (shown files words))
+    | Some words -> Some (Seen (Found (Some (rowCol user text 0 from 1 1)) (shown files words)) None)
     | None -> compiled files
   | None -> compiled files
 
-compiled : List SourceFile -> Option Found
+compiled : List SourceFile -> Option Seen
 compiled files = match compile files with
-  | Err (Mistake (Refusal at words)) -> Some (Found (Some at) (sentences files (Refusal at words)))
-  | Err (Unlinked why) -> Some (Found None why)
+  | Err (Mistake refusal) -> Some (refusedAt files refusal)
+  | Err (Unlinked why) -> Some (Seen (Found None why) None)
   | Ok ready -> None
 
 rowCol : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> At
@@ -455,16 +476,34 @@ fillsAt (Kit files library uses) docs doc at action = match offset (documentText
         | Some lines -> "[" ++ offered doc (Spot k from to) (fillsOf (textBytes (shown all lines)) 0 (showNat k) Nil) action ++ "]"
 
 -- On the line of the mistake: the change that makes the program right, when the compiler finds one in this document.
-repairAt : Files -> List SourceFile -> Coordinator -> Document -> Nat ->{Files} Text
+repairAt : Files -> Library -> Coordinator -> Document -> Nat ->{Files} Text
 repairAt files library docs doc place = match sourcesFor files library docs (documentUri doc) (documentText doc) with
   | Sources all user root refused -> match (match refused with | Some r -> Some r | None -> refusalOf all) with
     | None -> ""
     | Some (Refusal (At file line col) words) -> match rowCol user (textBytes (documentText doc)) 0 place 1 1 with
       | At _ here _ -> (
-        if (if file == user then line == here else False) then (match repair all (Refusal (At file line col) words) with
+        if (if file == user then line == here else False) then (match (match repair all (Refusal (At file line col) words) with
+            | None -> brought files library docs doc (wanted all (Refusal (At file line col) words)) user
+            | found -> found) with
           | Some (Repair f from to new) -> if f == user then mending doc from to new else ""
           | None -> "")
         else "")
+
+-- A name nobody in the program has and a module of the library does: the import that brings it, tried on the whole program.
+brought : Files -> Library -> Coordinator -> Document -> Option Wanted -> Nat ->{Files} Option Repair
+brought files (Library trusted shelf) docs doc lacking user = match lacking with
+  | None -> None
+  | Some (Wanted f path name) -> (
+    if f == user then working files (Library trusted shelf) docs doc (foldl (\out (SourceFile module text _) -> if setHas (topNames text) name then append out (importings f (documentText doc) (moduleOf module) name) else out) Nil shelf)
+    else None)
+
+working : Files -> Library -> Coordinator -> Document -> List Repair ->{Files} Option Repair
+working files library docs doc changes = match changes with
+  | Nil -> None
+  | Cons (Repair f from to new) rest -> (
+    let old = documentText doc in
+    match sourcesFor files library docs (documentUri doc) (cut old 0 from ++ new ++ cut old to (textByteLength old)) with
+      | Sources all user root refused -> if (if isSome refused then False else right all) then Some (Repair f from to new) else working files library docs doc rest)
 
 refusalOf : List SourceFile -> Option Refusal
 refusalOf files = match compile files with

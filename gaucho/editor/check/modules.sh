@@ -27,8 +27,11 @@ ask() { send "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"textDocument/completio
 ask 2 modules/hole.gh 2 21; l=$(labels); step "fills asked there use the names the program imported" eval '[[ $l == *"\"label\":\"box 0\""* && $l != *lib.* && $l != *od1_* ]]'
 start $lib "${box/$'open b = match b with\n  | Box n -> n'/open b = ?n}"; said $lib; step "a hole inside the module itself is reported there" one "$M" 11 "?n : Nat"
 ask 3 $lib 11 9; l=$(labels); step "and filled with the module's own names" eval '[[ -n $l && $l != *od1_* ]]'
+start modules/shelf.gh $'import std.fold (length)\nimport std.list (List(..))\n\nmain : Unit ->{Console} Unit\nmain = print (showNat (length [1, 2, 3]))\n'
+said modules/shelf.gh; step "a program that imports the library's own modules checks clean" clean "$M"
+edit modules/shelf.gh $'import std.nothing (length)\n\nmain : Unit ->{Console} Unit\nmain = print "a"\n'; said modules/shelf.gh; step "a module the library has not" one "$M" 0 "no module std.nothing"
 start grants/program.gh; said grants/program.gh; step "a program that is lent folders and a program checks clean" clean "$M"
-start grants/ungranted.gh; said grants/ungranted.gh; words=$(sed 's/.*"message":"//; s/"[,}].*//; s/\\"/"/g' <<< "$M")
+start grants/ungranted.gh; said grants/ungranted.gh; words=$(sed 's/.*"message":"//; s/"[,}].*//; s/\\"/"/g; s/\\n.*//' <<< "$M") # the sentence, without its hint
 step "one that does not say so is refused as gaucho check refuses it" eval '[[ $(marks "$M") == 1 && -n $words ]] && grep -qF -- "$words" "$examples/grants/ungranted.out"'
 send '{"jsonrpc":"2.0","id":9,"method":"shutdown"}'; answer 9; send '{"jsonrpc":"2.0","method":"exit"}'
 [[ -z $silent ]] || kill "$server" 2>/dev/null || true; rc=0; wait "$server" || rc=$?; server=; M="exit $rc"; step "exit 0 after shutdown" test "$rc" == 0
