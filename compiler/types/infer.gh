@@ -52,7 +52,7 @@ infer ctx scope row work (Expr at form) = match form with
       | Some t -> Ok (finish work at t (EVar name))
       | None -> match mapGet copies name with
         | Some value -> infer ctx emptyScope row work value
-        | None -> variable ctx work at name
+        | None -> if marked ctx name then sighted ctx scope row work at name else variable ctx work at name
   | ELam name body -> match newMeta (stateOf work) with
     | Fresh first arg -> match newMeta first with
       | Fresh next inner -> match infer ctx (bindLocal scope name arg) inner (changeSolution work next) body with
@@ -202,3 +202,39 @@ checkFields scope s t seen name fields at family params types = match applyConst
     | Ok done -> match fieldScope scope fields args with
       | Err e -> Err e
       | Ok inner -> Ok (Branch inner done (Coverage False family (setPut seen name)))
+
+-- ---------------------------------------------------------------- typed holes
+-- A hole, renamed by the hole reporter to a name it marked in the library table, is a fresh unknown. Its node keeps
+-- the locals in scope beside it, each a node of its own name and type, so the report reads them after checking.
+marked : Context -> Text -> Bool
+marked (Context _ _ _ _ library) name = match mapGet library name with
+  | Some (Poly Nil Nil (Con "{hole}") False) -> True
+  | _ -> False
+
+sighted : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Result Refusal Inferred
+sighted ctx (Scope mono copies names) row work at name = match newMeta (stateOf work) with
+  | Fresh next t -> match monoLocals (changeSolution work next) at mono (mapKeys mono) 0 Nil with
+    | Locals w0 ls0 -> match copyLocals ctx row w0 at copies (mapKeys copies) 0 ls0 with
+      | Err e -> Err e
+      | Ok (Locals w1 ls) -> match finish w1 at t (EVar name) with
+        | Inferred w2 h -> Ok (finish w2 at t (EApp h (reversed ls)))
+
+data Locals = Locals Work (List Typed)
+
+monoLocals : Work -> At -> Map Text TypeTerm -> Array Text -> Nat -> List Typed -> Locals
+monoLocals work at mono keys i acc = match arrayAt keys i with
+  | None -> Locals work acc
+  | Some k -> match mapGet mono k with
+    | None -> monoLocals work at mono keys (i + 1) acc
+    | Some t -> match finish work at t (EVar k) with
+      | Inferred next x -> monoLocals next at mono keys (i + 1) (Cons x acc)
+
+copyLocals : Context -> TypeTerm -> Work -> At -> Map Text Expr -> Array Text -> Nat -> List Typed -> Result Refusal Locals
+copyLocals ctx row work at copies keys i acc = match arrayAt keys i with
+  | None -> Ok (Locals work acc)
+  | Some k -> match mapGet copies k with
+    | None -> copyLocals ctx row work at copies keys (i + 1) acc
+    | Some value -> match infer ctx emptyScope row work value with
+      | Err e -> Err e
+      | Ok (Inferred next v) -> match finish next at (typeOf v) (EVar k) with
+        | Inferred last x -> copyLocals ctx row last at copies keys (i + 1) (Cons x acc)
