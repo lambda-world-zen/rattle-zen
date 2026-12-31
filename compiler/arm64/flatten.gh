@@ -106,6 +106,16 @@ collection name = match name with
   | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "setEmpty" | "setLength" | "setKeys" -> True
   | _ -> keyed name
 
+-- The letter of a in ... -> Io (Result e a).
+okAnswer : Solution -> TypeTerm -> Text
+okAnswer s t = match walk s t with
+  | Apply f b -> (match walk s f with
+    | Con _ -> (match walk s b with
+      | Apply _ a -> letter (kindOf s a)
+      | _ -> "u")
+    | _ -> okAnswer s b)
+  | _ -> "u"
+
 answer : Solution -> TypeTerm -> Text
 answer s t = match walk s t with
   | Apply f b -> (match walk s f with
@@ -114,7 +124,7 @@ answer s t = match walk s t with
   | _ -> "u"
 
 runtimeName : Solution -> Text -> TypeTerm -> Text
-runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
+runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if name == "ioOnNet" then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
@@ -372,7 +382,7 @@ lending : Work -> Text -> Text -> List Atom -> Last
 lending w asked serve xs = match xs with
   | Cons files io -> (match partly w (Runtime asked) 2 "bb" (Cons files Nil) with
     | Last made closure -> match put made None "b" closure with
-     | Got v reader -> match put v None "b" (Native serve (Cons reader io)) with
+     | Got v reader -> match put v None "b" (Native serve (Cons reader (if serve == "ioServeNet" then Cons files io else io))) with
        | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
   | Nil -> Last w (Same Nothing)
 

@@ -41,6 +41,12 @@ of2 s x y answer = match newMeta s with
   | Fresh t r -> match of1 t y answer with
     | Builtin next inner loan -> Builtin next (functionType x inner r) loan
 
+-- The answer of plain network code may not carry the network out, as with withNet.
+onNet : Solution -> At -> Builtin
+onNet s at = match newMeta s with
+  | Fresh next a -> match of1 next (functionType (Con "Net") a (Apply (Con "Net") (Con "pure"))) (later a) with
+    | Builtin after t none -> Builtin after t (Some (Loan a "Net" at))
+
 -- A run that is lent the folders or the network.
 runLent : Solution -> Text -> Builtin
 runLent s cap = match newMeta s with
@@ -64,6 +70,7 @@ runLent s cap = match newMeta s with
 --   ioSend : Socket -> Bytes -> Nat -> Io (Result HostError Nat)   the bytes from there on; how many went
 --   ioCloseSocket : Socket -> Io (Result HostError Unit)
 --   ioRunNet : Net -> Io a ->{Net} Option a
+--   ioOnNet : (Net ->{Net} a) -> Io (Result HostError a)   plain code lent the network while it runs; it holds a thread
 -- and queues for fibers. A choice is taken by the first step of each side, a take, a give, a sleep or a value at hand;
 -- one side happens and the other has done nothing. A value at hand is taken only when no queue is ready:
 --   ioChannel : Nat -> Io (Channel a)            one that holds at most so many, one at the least
@@ -91,6 +98,7 @@ hostOperation s at name = match name with
   | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (later (Con "Bytes")))
   | "ioRunFiles" -> Some (runLent s "Files")
   | "ioRunNet" -> Some (runLent s "Net")
+  | "ioOnNet" -> Some (onNet s at)
   | "ioAccept" -> Some (operation s "" Nil (later (Con "Socket")))
   | "ioDial" -> Some (operation s "" (Cons "Nat" Nil) (later (Con "Socket")))
   | "ioReceive" -> Some (operation s "" (Cons "Nat" (Cons "Socket" Nil)) (later (Con "Bytes")))
