@@ -1,4 +1,4 @@
--- Runs the store over the cases check.py wrote: `plan` in the source folder has one command a line, and the answer
+-- Runs the store over the saved cases: `plan` in the source folder has one command a line, and the answer
 -- to the n-th goes to the output file n, `ok` and the text or `refused` and the reason.
 import store.data (typesOf, dataObject, constructorObject, declarations, merged)
 import store.invalidate (graph, affected)
