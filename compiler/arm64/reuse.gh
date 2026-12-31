@@ -1,0 +1,86 @@
+-- The memory of a value taken apart, used again. An arm that is the last to need the value it matches takes it, and often
+-- makes another of as many words soon after: the next cell of a list, the next state of a loop. When nobody else holds the
+-- first, the second is written over it, and no memory is given back, asked for or marked. The step take becomes reclaim,
+-- which answers with the object, or with 0 when somebody else holds it and take has done its work; Make becomes remake,
+-- which writes over that object, or makes one when it is given 0. Only where every way through the arm comes to such a
+-- Make, so that a reclaimed object is never left over, and only between two objects with the same boxed words, so that
+-- its flags stay right. Runs on counted code (arm64/counts.gh); lower.gh and memory.gh have the two steps.
+export (reused)
+import syntax.tree (List(..))
+import std.fold (length)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+
+-- next: a number above every slot of the routine. A value is taken once on a way through the code, so next and its slot
+-- together make a number nothing else has there. Inner arms choose first.
+reused : Nat -> Code -> Code
+reused next c = match c with
+  | Do s step rest -> Do s step (reused next rest)
+  | Join s first rest -> Join s (reused next first) (reused next rest)
+  | Choose a yes no -> Choose a (reused next yes) (reused next no)
+  | Switch a arms other -> Switch a (reusedArms next arms) (match other with
+    | None -> None
+    | Some o -> Some (reused next o))
+  | _ -> c
+
+reusedArms : Nat -> List (Case Code) -> List (Case Code)
+reusedArms next arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs body) rest -> Cons (Case tag name xs (reclaimed next (length xs) (reused next body))) (reusedArms next rest)
+
+reclaimed : Nat -> Nat -> Code -> Code
+reclaimed next n c = match c with
+  | Do 0 (Native "take" (Cons (Slot s) (Cons (Number mask) Nil))) rest -> if n == 0 then c else if 54 < n then c else (match remade (next + s) n mask rest with
+    | None -> c
+    | Some better -> Do (next + s) (Native "reclaim" (Cons (Slot s) (Cons (Number mask) Nil))) better)
+  | _ -> c
+
+-- The code with a Make of n words and this mask written over the object in slot r, one on every way through it.
+remade : Nat -> Nat -> Nat -> Code -> Option Code
+remade r n mask c = match c with
+  | Do s step rest -> (match over r n mask s step rest with
+    | Some done -> Some done
+    | None -> match remade r n mask rest with
+      | None -> None
+      | Some more -> Some (Do s step more))
+  | Join s first rest -> (match remade r n mask first with
+    | Some done -> Some (Join s done rest)
+    | None -> match remade r n mask rest with
+      | None -> None
+      | Some more -> Some (Join s first more))
+  | Choose a yes no -> (match remade r n mask yes with
+    | None -> None
+    | Some y -> match remade r n mask no with
+      | None -> None
+      | Some z -> Some (Choose a y z))
+  | Switch a arms other -> (match remadeArms r n mask arms with
+    | None -> None
+    | Some made -> match other with
+      | None -> Some (Switch a made None)
+      | Some o -> match remade r n mask o with
+        | None -> None
+        | Some z -> Some (Switch a made (Some z)))
+  | _ -> None
+
+remadeArms : Nat -> Nat -> Nat -> List (Case Code) -> Option (List (Case Code))
+remadeArms r n mask arms = match arms with
+  | Nil -> Some Nil
+  | Cons (Case tag name xs body) rest -> match remade r n mask body with
+    | None -> None
+    | Some b -> match remadeArms r n mask rest with
+      | None -> None
+      | Some more -> Some (Cons (Case tag name xs b) more)
+
+-- This step, if it is such a Make, with the step after it that says which of its words are boxed.
+over : Nat -> Nat -> Nat -> Nat -> Step -> Code -> Option Code
+over r n mask s step rest = match step with
+  | Make tag _ xs -> if length xs == n then (
+    let again = Native "remake" (Cons (Slot r) (Cons (Number tag) (Cons (Number mask) xs))) in
+    if mask == 0 then (if marks rest then None else Some (Do s again rest)) else match rest with
+      | Do 0 (Native "mask" (Cons _ (Cons (Number m) Nil))) more -> if m == mask then Some (Do s again more) else None
+      | _ -> None) else None
+  | _ -> None
+
+marks : Code -> Bool
+marks c = match c with
+  | Do 0 (Native "mask" _) _ -> True
+  | _ -> False

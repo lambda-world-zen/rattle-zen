@@ -106,6 +106,7 @@ compile (Homes f n) own dest body (Built k c) =
   let h = Homes f n
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
+    | Do s (Native "remake" (Cons r (Cons (Number tag) (Cons (Number mask) xs)))) rest -> compile h own dest rest (Built (k + 2) (save h s (X 0) (remake h k r tag mask xs c)))
     | Do s step rest -> compile h own dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
     | Jump i xs -> if itself own i then Built k (Go 0 (settled h xs 0 (again h xs 0 c))) else Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
     | Leap a xs -> Built k (applyArgs h True xs (load h a (X 0) c))
@@ -114,6 +115,13 @@ compile (Homes f n) own dest body (Built k c) =
     | Choose a yes no -> match compile h own dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
       | Built j one -> compile h own dest no (Built j (Mark k one))
     | Switch a arms other -> selectArm h own dest arms other (Built k (load h a (X 10) c))
+
+-- Written over the object in r, whose flags are right already, or over a new one when r is 0 (arm64/reuse.gh).
+remake : Homes -> Nat -> Atom -> Nat -> Nat -> List Atom -> Machine -> Machine
+remake h k r tag mask xs c =
+  let fresh = allocate (1 + countArgs xs) (Mark k (Go (k + 1) (IfZero (X 0) k (load h r (X 0) c))))
+  let ready = Mark (k + 1) (if mask == 0 then fresh else invoke "_gh_mask" (literal (X 1) mask fresh))
+  fill h xs 1 (field 0 (X 9) (literal (X 9) tag ready))
 
 itself : Option Nat -> Nat -> Bool
 itself own i = match own with

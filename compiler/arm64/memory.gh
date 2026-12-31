@@ -349,6 +349,27 @@ parted f =
   let c25 = emit (Memory Store Full (X 19) (X 14) Plain (Plus 0)) c24
   leave f c25
 
+-- take, for an object that is written over next: X0 stays when nobody else holds it and its boxed fields are those in X1.
+reclaimed : Bool -> Machine
+reclaimed io =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
+  let c2 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c1
+  let c3 = emit (Shifted Add (X 12) XZR (X 11) Lsr 8) c2
+  let c4 = emit (Immediate Sub (X 13) (X 10) 1 0) c3
+  let c5 = IfZero (X 13) 1 c4
+  let c6 = jump "_gh_retake" c5
+  let c7 = Mark 1 c6
+  let c8 = emit (Shifted Sub (X 13) (X 12) (X 1) Lsl 0) c7
+  let c9 = IfZero (X 13) 2 c8
+  let c10 = jump "_gh_retake" c9
+  let c11 = Mark 2 c10
+  emit (Ret (X 30)) (if io then emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c11)) else c11)
+
+-- Any other is taken as always, and the answer is 0: there is nothing to write over.
+retaken : Frame -> Machine
+retaken f = leave f (literal (X 0) 0 (invoke "_gh_take" (enter f 2)))
+
 framed : Nat -> (Frame -> Machine) -> Machine
 framed n body = match frame n 0 with
   | Err why -> Invalid why
@@ -378,7 +399,9 @@ memoryRoutines io rest =
   let r10 = named "clear" (cleared ()) r9
   let r11 = named "open" (if io then framed 2 (\f -> ioOpened f) else opened ()) r10
   let r12 = named "take" (if io then framed 4 (\f -> ioTaken f) else taken ()) r11
-  named "part" (framed 5 (\f -> parted f)) r12
+  let r13 = named "part" (framed 5 (\f -> parted f)) r12
+  let r14 = named "retake" (framed 2 (\f -> retaken f)) r13
+  named "reclaim" (reclaimed io) r14
 
 -- ---------------------------------------------------------------- a program that runs an Io
 -- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
