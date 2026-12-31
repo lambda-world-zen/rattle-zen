@@ -17,6 +17,11 @@ textRoutine : Text -> Option Text
 textRoutine name = match name with
   | "showNat" -> Some "_gtext_show"
   | "++" -> Some "_gtext_join"
+  | "join 3" -> Some "_gtext_join3"
+  | "join 4" -> Some "_gtext_join4"
+  | "join 5" -> Some "_gtext_join5"
+  | "join 6" -> Some "_gtext_join6"
+  | "join 7" -> Some "_gtext_join7"
   | "== Text" -> Some "_gtext_same"
   | "print Text" -> Some "_gtext_say"
   | "print Nat" -> Some "_gtext_say_nat"
@@ -94,6 +99,31 @@ join f =
   let c19 = invoke "_memcpy" c18
   let c20 = emit (Shifted Add (X 0) XZR (X 22) Lsl 0) c19
   leave f c20
+
+-- n texts joined into one, for arm64/direct.gh: X19 on the n texts, then where the next letters go, then the new text.
+joinAll : Nat -> Frame -> Machine
+joinAll n f =
+  let next = X (19 + n)
+  let new = X (20 + n)
+  let c1 = lengths 1 n (emit (Memory Load Full next (X 19) Plain (Plus 0)) (enter f n))
+  let c2 = invoke "_gh_new" (emit (Immediate Add (X 0) next 8 0) c1)
+  let c3 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c2)
+  let c4 = emit (Memory Store Full next new Plain (Plus 0)) (emit (Shifted Add new XZR (X 0) Lsl 0) c3)
+  let c5 = copies 0 n (emit (Immediate Add next new 8 0) c4)
+  leave f (emit (Shifted Add (X 0) XZR new Lsl 0) c5)
+
+lengths : Nat -> Nat -> Machine -> Machine
+lengths i n c = if i == n then c else lengths (i + 1) n (emit (Shifted Add (X (19 + n)) (X (19 + n)) (X 9) Lsl 0) (emit (Memory Load Full (X 9) (X (19 + i)) Plain (Plus 0)) c))
+
+copies : Nat -> Nat -> Machine -> Machine
+copies i n c =
+  if i == n then c else (
+    let from = emit (Immediate Add (X 1) (X (19 + i)) 8 0) (emit (Shifted Add (X 0) XZR (X (19 + n)) Lsl 0) c) in
+    let many = emit (Memory Load Full (X 2) (X (19 + i)) Plain (Plus 0)) from in
+    copies (i + 1) n (invoke "_memcpy" (emit (Shifted Add (X (19 + n)) (X (19 + n)) (X 2) Lsl 0) many)))
+
+joinsUpTo : Nat -> Result Text (List Named) -> Result Text (List Named)
+joinsUpTo n rest = if n < 3 then rest else joinsUpTo (n - 1) (named ("_gtext_join" ++ showNat n) (framed (n + 2) (\f -> joinAll n f)) rest)
 
 -- X19 the number, X20 how many digits: counted first, then written from the last.
 shown : Frame -> Machine
@@ -209,7 +239,7 @@ textRoutines u = runtimeFor False 0
 runtimeFor : Bool -> Nat -> Result Text (List Named)
 runtimeFor io width =
   let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
-  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) r1
+  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 r1)
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3
   let r5 = named "_gtext_say_nat" (framed 1 (\f -> saidNat f)) r4

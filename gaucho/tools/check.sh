@@ -31,6 +31,20 @@ gives "programs not lent" "not lent [0]" "$g" run runs.gh
 gives "two programs lent" $'0 a b\n1 refused [0]' "$g" run runs.gh --program /bin/echo --program /usr/bin/false
 gives "no such file" "gaucho: none.gh is not a .gh file here [66]" "$g" run none.gh
 got=$("$g" build hello.gh -o "$work/x.app" 2>&1) && code=0 || code=$?; expect "a name macOS would stop" 64 "$code"
+# The reference programs, and lists that must fail for the reason given.
+if [[ -d $root/lang/examples ]]; then got=$(cd "$root" && "$g" test gaucho/tools/golden/programs 2>&1 | tail -1) || true; expect "the reference programs" "20/20 exact" "$got"; fi
+printf '42\n' > uses.out; printf '43\n' > changed.out; mkdir src; printf 'x' > src/a; printf 'copied\na -> xx\n' > w.out; printf 'copied\nb -> xx\n' > b.out; printf 'copied\nb -> xy\n' > bad.out
+sed 's/"copied"/"copied\\nb -> xx"/; s/writeFile f "b"/writeFile f "b.out"/' files.gh > w.gh; printf 'f : Nat -> Nat\nf n = if n == 0 then 0 else 1 + f (n + 1)\nmain : Unit ->{Console} Unit\nmain = print (showNat (f 1))\n' > dies.gh
+fails() { local code=0 got; echo "$2" > list; got=$("$g" test list 2>&1) || code=$?; expect "test: $1" "$3 0/1 exact [1]" "$(tr '\n' ' ' <<< "$got")[$code]"; }
+fails "a changed output" "uses.gh changed.out" "failed uses.gh: another output"
+fails "no saved output" "uses.gh none.out" "failed uses.gh: cannot read none.out"
+fails "a program that dies" "dies.gh uses.out" "failed dies.gh: the program: it was stopped by signal 11"
+fails "another file written" "w.gh bad.out src" "failed w.gh: another output"
+fails "a file it did not write" "w.gh w.out src" "failed w.gh: another output"
+fails "files not lent" "w.gh b.out" "failed w.gh: another output"
+printf 'wrong.gh uses.out\nuses.gh uses.out\nw.gh b.out src\n' > list; code=0; got=$("$g" test list 2>&1) || code=$?
+expect "test: one that does not build among good ones" "failed wrong.gh, exact uses.gh exact w.gh 2/3 exact [1]" "$(grep -o 'failed wrong.gh' <<< "$got"), $(grep -v wrong <<< "$got" | grep '^exact\|/3' | tr '\n' ' ')[$code]"
+sed 's/b.out" (t ++ t)/b.out" t/' w.gh > lies.gh; fails "a file that is not what it says" "lies.gh b.out src" "failed lies.gh: it wrote something else in b.out"
 # The same programs by the shell driver.
 bare() { cp "$1" "$work/bare"; codesign --remove-signature "$work/bare"; at=$(otool -l "$work/bare" | awk '/uuid/ {print $2}' | tr -d -); xxd -p "$work/bare" | tr -d '\n' | sed "s/$(tr A-F a-f <<< "$at")//" | shasum -a 256 | cut -c1-16; }
 for c in uses:uses.gh collections:$root/tools/gaucho-std-wired/collections.gh finalisers:$root/tools/gaucho-finalisers/finalisers.rz; do

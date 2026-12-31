@@ -1,0 +1,20 @@
+lang/examples/hello.gh gaucho/tools/golden/hello.out
+lang/examples/concurrent.gh lang/examples/concurrent.out
+lang/compiler/proof/nonull/programs/defaults.rz lang/compiler/proof/nonull/programs/defaults.out
+lang/std/typeclass/examples/generic.rz lang/std/typeclass/examples/generic.out
+lang/compiler/core/examples/effect.rz lang/compiler/core/examples/effect.out
+lang/compiler/core/examples/loops.rz lang/compiler/core/examples/loops.out
+lang/compiler/core/examples/mixed.rz lang/compiler/core/examples/mixed.out
+lang/compiler/core/examples/rose.rz lang/compiler/core/examples/rose.out
+lang/compiler/core/examples/steps.rz lang/compiler/core/examples/steps.out
+lang/compiler/inference/examples/local-poly.rz lang/compiler/inference/examples/local-poly.out
+lang/compiler/patterns/examples/patterns.rz lang/compiler/patterns/examples/patterns.out
+lang/fork/examples/std/limits.gh lang/fork/examples/std/limits.out
+lang/fork/examples/modules/ok.gh lang/fork/examples/modules/ok.out
+lang/fork/examples/mutual/classes.gh lang/fork/examples/mutual/classes.out
+lang/fork/examples/mutual/io.gh lang/fork/examples/mutual/io.out
+lang/examples/modules/main.gh lang/examples/modules/main.out
+lang/examples/modules/build.gh lang/examples/modules/build.out lang/examples/modules/sources
+tools/gaucho-std-wired/numbers.gh tools/gaucho-std-wired/numbers.out
+tools/gaucho-std-wired/collections.gh tools/gaucho-std-wired/collections.out
+tools/gaucho-std-wired/text.gh tools/gaucho-std-wired/text.out

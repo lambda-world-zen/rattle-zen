@@ -2,6 +2,8 @@
 -- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
 -- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
 -- and one more; and u8ToNat, which cannot fail, is the byte itself.
+-- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
+-- answer of a join is used only by a later join, its pieces are handed to that one, up to seven.
 export (Direct(..), direct)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -17,7 +19,7 @@ data Arm = Arm (Option Nat) Code
 direct : Code -> Map Nat Text -> Direct
 direct c kinds = match c with
   | Do s step rest -> (match short s step rest with
-    | Some shorter -> direct shorter (mapPut kinds s "u")
+    | Some shorter -> direct shorter (if joined step then kinds else mapPut kinds s "u")
     | None -> match direct rest kinds with
       | Direct r ks -> Direct (Do s step r) ks)
   | Join s first rest -> (match direct first kinds with
@@ -32,6 +34,11 @@ direct c kinds = match c with
       | Some o -> match direct o ks with
         | Direct r all -> Direct (Switch a made (Some r)) all)
   | _ -> Direct c kinds
+
+joined : Step -> Bool
+joined step = match step with
+  | Native op _ -> joins op
+  | _ -> False
 
 each : List (Case Code) -> Map Nat Text -> Arms
 each arms kinds = match arms with
@@ -57,7 +64,53 @@ short s step rest = match step with
       | None -> None
       | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
     | Some _ -> None)
+  | Native op xs -> if joins op then handed s xs rest else None
   | _ -> None
+
+joins : Text -> Bool
+joins op = match op with
+  | "++" | "textConcat" | "bytesConcat" | "join 3" | "join 4" | "join 5" | "join 6" | "join 7" -> True
+  | _ -> False
+
+-- The code after a join into slot s, with its pieces xs put in the place of s in the join that uses it. None when s is
+-- used in any other way, or not before the code parts.
+handed : Nat -> List Atom -> Code -> Option Code
+handed s xs c = match c with
+  | Do t step rest -> (
+    if inStep s step then (match step with
+      | Native op ys -> if joins op then (if inCode s rest then None else match spliced s xs ys 0 with
+        | None -> None
+        | Some zs -> Some (Do t (Native (joinOf (count zs 0)) zs) rest)) else None
+      | _ -> None)
+    else match handed s xs rest with
+      | None -> None
+      | Some more -> Some (Do t step more))
+  | Join t first rest -> (
+    if inCode s first then None else match handed s xs rest with
+      | None -> None
+      | Some more -> Some (Join t first more))
+  | _ -> None
+
+joinOf : Nat -> Text
+joinOf n = if n == 2 then "++" else "join " ++ showNat n
+
+count : List Atom -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons _ rest -> count rest (n + 1)
+
+-- ys with xs in the place of slot s, which must stand there once; None past seven pieces.
+spliced : Nat -> List Atom -> List Atom -> Nat -> Option (List Atom)
+spliced s xs ys before = match ys with
+  | Nil -> None
+  | Cons y rest -> if inAtoms s (Cons y Nil) then (if inAtoms s rest then None else if 7 < before + count xs 0 + count rest 0 then None else Some (followed xs rest)) else match spliced s xs rest (before + 1) with
+    | None -> None
+    | Some zs -> Some (Cons y zs)
+
+followed : List Atom -> List Atom -> List Atom
+followed xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (followed rest ys)
 
 named : Option Nat -> Step -> Code -> Code
 named field step c = match field with
