@@ -9,10 +9,11 @@
 -- twelve bytes of code per macOS call, which jump through a table the loader fills; that table, on pages of its own;
 -- then what the loader reads: how to fill the table, and the names.
 export (Loose(..), join)
+import std.bytes (littleAt, noBytes, byteOf)
 import std.fold (Foldable, foldl, foldr, length)
 import std.list (List(..))
 import syntax.chars (code)
-import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, noBytes, byteOf, half)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, half)
 
 data Loose = Loose Text Bytes
 
@@ -35,10 +36,7 @@ rest n d = n - d * over n d
 up : Nat -> Nat -> Nat
 up n to = to * over (n + to - 1) to
 
--- `count` bytes from `at`, lowest first; and a number in that many bytes.
-number : Bytes -> Nat -> Nat -> Nat
-number b at count = if count == 0 then 0 else code b at + 256 * number b (at + 1) (count - 1)
-
+-- A number in `count` bytes, lowest first.
 put : Nat -> Nat -> Bytes
 put n count = if count == 0 then noBytes else (let high = over n 256 in bytesConcat (byteOf (n - 256 * high)) (put high (count - 1)))
 
@@ -89,33 +87,33 @@ commands : Bytes -> Nat -> Nat -> Met -> Met
 commands b at left met = if left == 0 then met else match met with
   | Wrong e -> met
   | Met section table -> (
-    let size = number b (at + 4) 4 in
-    let kind = number b at 4 in
+    let size = littleAt b (at + 4) 4 in
+    let kind = littleAt b at 4 in
     if size == 0 then Wrong "a command without a size"
-    else if kind == 25 then (if number b (at + 64) 4 == 1 then (if section == 0 then commands b (at + size) (left - 1) (Met (at + 72) table) else Wrong "more than one segment") else Wrong "not exactly one section")
+    else if kind == 25 then (if littleAt b (at + 64) 4 == 1 then (if section == 0 then commands b (at + size) (left - 1) (Met (at + 72) table) else Wrong "more than one segment") else Wrong "not exactly one section")
     else if kind == 2 then commands b (at + size) (left - 1) (Met section at)
     else commands b (at + size) (left - 1) met)
 
 opened : Text -> Bytes -> Nat -> Result Text Part
 opened name b address = if bytesLength b < 32 then Err "too short for an object" else (
-  if number b 0 4 == 4277009103 then (if number b 4 4 == 16777228 then (if number b 12 4 == 1 then (match commands b 32 (number b 16 4) (Met 0 0) with
+  if littleAt b 0 4 == 4277009103 then (if littleAt b 4 4 == 16777228 then (if littleAt b 12 4 == 1 then (match commands b 32 (littleAt b 16 4) (Met 0 0) with
     | Wrong e -> Err e
     | Met section table -> if section == 0 then Err "no code" else if table == 0 then Err "no names" else described name b address section table) else Err "not an object file") else Err "not for ARM64") else Err "not a 64-bit Mach-O file")
 
 described : Text -> Bytes -> Nat -> Nat -> Nat -> Result Text Part
 described name b address section table = (
-  let size = number b (section + 40) 8 in
-  let from = number b (section + 48) 4 in
-  let places = number b (section + 56) 4 in
-  let count = number b (section + 60) 4 in
-  let symbols = number b (table + 8) 4 in
-  let names = number b (table + 12) 4 in
-  let strings = number b (table + 16) 4 in
-  let stop = strings + number b (table + 20) 4 in
+  let size = littleAt b (section + 40) 8 in
+  let from = littleAt b (section + 48) 4 in
+  let places = littleAt b (section + 56) 4 in
+  let count = littleAt b (section + 60) 4 in
+  let symbols = littleAt b (table + 8) 4 in
+  let names = littleAt b (table + 12) 4 in
+  let strings = littleAt b (table + 16) 4 in
+  let stop = strings + littleAt b (table + 20) 4 in
   let long = bytesLength b in
   if nameAt b section (section + 16) == "__text" then (
-    if number b (section + 32) 8 == 0 then (
-      if 4 < number b (section + 52) 4 then Err "code aligned to more than 16 bytes"
+    if littleAt b (section + 32) 8 == 0 then (
+      if 4 < littleAt b (section + 52) 4 then Err "code aligned to more than 16 bytes"
       else if long < from + size then Err "the code runs past the file"
       else if long < places + 8 * count then Err "the places to fill run past the file"
       else if long < symbols + 16 * names then Err "the names run past the file"
@@ -154,12 +152,12 @@ definingIn p i known = match p with
   | Part name b from size places count symbols names strings stop address -> if i == names then Ok known else (
     let at = symbols + 16 * i in
     let kind = code b (at + 4) in
-    let n = nameAt b (strings + number b at 4) stop in
+    let n = nameAt b (strings + littleAt b at 4) stop in
     match known with
       | Known where order asked -> (
         if kind == 1 then definingIn p (i + 1) (Known where order (mapPut asked n 0))
         else if kind == 15 then (
-          let value = number b (at + 8) 8 in
+          let value = littleAt b (at + 8) 8 in
           if value < size then (match mapGet where n with
             | Some twice -> Err ("defined twice: " ++ n)
             | None -> definingIn p (i + 1) (Known (mapPut where n (address + value)) (Cons n order) asked))
@@ -186,14 +184,14 @@ jumping ns at where = match ns with
 targets : Part -> Map Text Nat -> Nat -> Array Nat -> Array Nat
 targets p where i out = match p with
   | Part name b from size places count symbols names strings stop address -> if i == names then out else (
-    match mapGet where (nameAt b (strings + number b (symbols + 16 * i) 4) stop) with
+    match mapGet where (nameAt b (strings + littleAt b (symbols + 16 * i) 4) stop) with
       | Some at -> targets p where (i + 1) (arrayPush out at)
       | None -> targets p where (i + 1) (arrayPush out 0))
 
 -- The file has the places last first; the i-th from the start of the code.
 placeAt : Part -> Nat -> Nat
 placeAt p i = match p with
-  | Part name b from size places count symbols names strings stop address -> if i == count then size else number b (places + 8 * (count - 1 - i)) 4
+  | Part name b from size places count symbols names strings stop address -> if i == count then size else littleAt b (places + 8 * (count - 1 - i)) 4
 
 filled : Part -> Map Text Nat -> Nat -> Result Text Bytes
 filled p where jumps = match p with
@@ -215,11 +213,11 @@ one p to jumps i = match p with
   | Part name b from size places count symbols names strings stop address -> (
     let at = placeAt p i in
     let next = placeAt p (i + 1) in
-    let how = number b (places + 8 * (count - 1 - i) + 4) 4 in
+    let how = littleAt b (places + 8 * (count - 1 - i) + 4) 4 in
     if next < at + 4 then Err ("places to fill out of order at " ++ showNat at) else (
       match arrayAt to (rest how 16777216) with
         | None -> Err ("a place to fill names no symbol, at " ++ showNat at)
-        | Some target -> match word (over how 16777216) (number b (from + at) 4) (address + at) target jumps with
+        | Some target -> match word (over how 16777216) (littleAt b (from + at) 4) (address + at) target jumps with
           | Err e -> Err (e ++ ", at " ++ showNat at)
           | Ok w -> Ok (bytesConcat (four w) (cut b (from + at + 4) (from + next)))))
 
@@ -317,7 +315,7 @@ stamp : Bytes -> Bytes
 stamp b = glued (Cons (four (remaining b 0 65599 7)) (Cons (four (remaining b 0 69069 11)) (Cons (four (remaining b 0 92821 13)) (Cons (four (remaining b 0 99991 17)) Nil))))
 
 remaining : Bytes -> Nat -> Nat -> Nat -> Nat
-remaining b at times sum = if at < bytesLength b then remaining b (at + 4) times (rest (sum * times + number b at 4) 4294967291) else sum
+remaining b at times sum = if at < bytesLength b then remaining b (at + 4) times (rest (sum * times + littleAt b at 4) 4294967291) else sum
 
 -- ---------------------------------------------------------------- the file
 

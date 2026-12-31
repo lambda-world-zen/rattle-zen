@@ -7,10 +7,10 @@
 --   cancel closes the connection; the receiver sees the cut
 -- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words.
 export (Node(..), Known(..), Caller(..), reaching, handedOut)
+import std.bytes (slice)
 import std.list (List(..))
 import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
 import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), spread, why)
-import remote.bytes (slice)
 import remote.auth (Peers(..))
 import remote.link (Link(..))
 import remote.dial (dialled)

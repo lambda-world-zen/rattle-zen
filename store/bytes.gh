@@ -1,16 +1,14 @@
 -- Bytes of files that are not text, read in parts through the Files grant: a part of a pack, never a whole one.
 export (readRange, readAll, sizeOf, hexOf, unhex)
-import store.buffer (byteOf, noBytes, half)
+import std.bytes (noBytes, byteOf, digitOf, hexDigit)
+import store.buffer (half)
 import syntax.chars (code)
-
-digit : Nat -> Nat
-digit c = if c < 58 then c - 48 else c - 87
 
 -- `count` bytes written as two digits each.
 unhexed : Bytes -> Nat -> Nat -> Bytes
 unhexed b at count = (
   if count == 0 then noBytes
-  else if count == 1 then byteOf (digit (code b at) * 16 + digit (code b (at + 1)))
+  else if count == 1 then byteOf (digitOf (code b at) * 16 + digitOf (code b (at + 1)))
   else let some = half count in bytesConcat (unhexed b at some) (unhexed b (at + some * 2) (count - some)))
 
 unhex : Text -> Bytes
@@ -34,11 +32,6 @@ hexByte b i = match bytesAt b i with
     | Ok high -> match u8ToNat high with
       | Err e -> ""
       | Ok h -> hexDigit h ++ hexDigit (code b i - h * 16)
-
-hexDigit : Nat -> Text
-hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
-  | Some d -> d
-  | None -> ""
 
 -- What the grant answered: None for a file that cannot be read.
 heard : Result HostError a -> Result Text (Option a)

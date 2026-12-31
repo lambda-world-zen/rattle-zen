@@ -1,32 +1,9 @@
 -- Bytes as the peer rules need them: one byte at a time, slices, big-endian numbers, hexadecimal, and
 -- the HMAC-SHA256 every proof and frame is sealed with (RFC 2104 over gaucho/std/digest).
-export (byteAt, one, noBytes, cat, slice, be8, be4, beNat, sameBytes, hexOf, hmac)
+export (be8, be4, beNat, sameBytes, hexOf, hmac)
+import std.fold (Semigroup, append)
+import std.bytes (byteAt, byteOf, noBytes)
 import std.digest (sha256Bytes)
-
--- The byte at i, 0 past the end.
-byteAt : Bytes -> Nat -> Nat
-byteAt b i = match bytesAt b i with
-  | None -> 0
-  | Some u -> match u8ToNat u with
-    | Ok n -> n
-    | Err e -> 0
-
-one : Nat -> Bytes
-one n = match u8FromNat n with
-  | Ok u -> bytesOne u
-  | Err e -> textBytes ""
-
-noBytes : Bytes
-noBytes = textBytes ""
-
-cat : Bytes -> Bytes -> Bytes
-cat a b = bytesConcat a b
-
--- The bytes from one place to another; nothing when the range is not inside.
-slice : Bytes -> Nat -> Nat -> Bytes
-slice b from to = match bytesSlice b from to with
-  | None -> noBytes
-  | Some s -> s
 
 word64 : Nat -> U64
 word64 n = match u64FromNat n with
@@ -41,7 +18,7 @@ byteOfWord w shift = match u64ShiftRight w shift with
     | Err e -> 0
 
 bigEndian : U64 -> Nat -> Bytes -> Bytes
-bigEndian w k out = if k == 0 then out else bigEndian w (k - 1) (cat out (one (byteOfWord w (8 * (k - 1)))))
+bigEndian w k out = if k == 0 then out else bigEndian w (k - 1) (append out (byteOf (byteOfWord w (8 * (k - 1)))))
 
 -- A number as eight and as four bytes, most significant first.
 be8 : Nat -> Bytes
@@ -106,8 +83,8 @@ hexOf : Bytes -> Text
 hexOf b = joined (hexFrom b 0 Empty) ""
 
 padded : Bytes -> Nat -> Nat -> Bytes -> Bytes
-padded key pad i out = if i == 64 then out else padded key pad (i + 1) (cat out (one (xorByte (byteAt key i) pad)))
+padded key pad i out = if i == 64 then out else padded key pad (i + 1) (append out (byteOf (xorByte (byteAt key i) pad)))
 
 -- HMAC-SHA256 of a message under a 32-byte key, the key filled out to the 64-byte block with zeros.
 hmac : Bytes -> Bytes -> Bytes
-hmac key message = sha256Bytes (cat (padded key 92 0 noBytes) (sha256Bytes (cat (padded key 54 0 noBytes) message)))
+hmac key message = sha256Bytes (append (padded key 92 0 noBytes) (sha256Bytes (append (padded key 54 0 noBytes) message)))

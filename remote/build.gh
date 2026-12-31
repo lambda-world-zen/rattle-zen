@@ -7,8 +7,10 @@
 -- the root claims, and the call's signature the one its type gives, before anything is built or run. What is kept is
 -- kept by the root's fingerprint, and the builder keeps it apart for each compiler.
 export (Facts(..), Job(..), Answer(..), perform, exactly, decimal, signatureOf, agrees)
+import std.fold (Semigroup, append)
+import std.bytes (byteAt, byteOf, noBytes, slice)
 import syntax.tree (List(..))
-import remote.bytes (byteAt, noBytes, one, cat, slice, sameBytes, hexOf)
+import remote.bytes (sameBytes, hexOf)
 import remote.source (rechecked)
 import remote.protocol (Ty(..), Value(..), digest, small)
 import remote.wrap (runner)
@@ -96,7 +98,7 @@ joined fields = match fields with
 exactly : Input -> Bytes -> Nat ->{Input} Option Bytes
 exactly i have want = if bytesLength have == want then Some have else (match readInput i (want - bytesLength have) 600000 with
   | Err e -> None
-  | Ok b -> if bytesLength b == 0 then None else exactly i (cat have b) want)
+  | Ok b -> if bytesLength b == 0 then None else exactly i (append have b) want)
 
 decimal : Bytes -> Nat -> Nat -> Nat -> Nat
 decimal b i end n = if i == end then n else decimal b (i + 1) end (n * 10 + (byteAt b i - 48))
@@ -166,7 +168,7 @@ ending b = let n = bytesLength b in if n == 0 then Not 3 "the program ended with
 -- The inputs as remote.wrap's main reads them.
 inputBytes : Value -> Bytes
 inputBytes v = match v with
-  | VPair a b -> cat (inputBytes a) (inputBytes b)
+  | VPair a b -> append (inputBytes a) (inputBytes b)
   | VNat n -> (match u64ToNat n with
     | Ok k -> counted (textBytes (showNat k))
     | Err e -> counted noBytes)
@@ -174,10 +176,10 @@ inputBytes v = match v with
   | _ -> noBytes
 
 counted : Bytes -> Bytes
-counted b = cat (four (bytesLength b)) b
+counted b = append (four (bytesLength b)) b
 
 four : Nat -> Bytes
-four n = let a = over n 16777216 0 in let r = n - a * 16777216 in let b = over r 65536 0 in let s = r - b * 65536 in let c = over s 256 0 in cat (one a) (cat (one b) (cat (one c) (one (s - c * 256))))
+four n = let a = over n 16777216 0 in let r = n - a * 16777216 in let b = over r 65536 0 in let s = r - b * 65536 in let c = over s 256 0 in append (byteOf a) (append (byteOf b) (append (byteOf c) (byteOf (s - c * 256))))
 
 -- How many times d goes into n; the lengths here are far under 256 times any d used.
 over : Nat -> Nat -> Nat -> Nat

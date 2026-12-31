@@ -21,8 +21,8 @@ cp copy/gaucho/std/{prelude,concurrent,host,integers,text}.gh library/   # the o
 bash copy/seed/build.sh "$release" copy/gaucho/compiler/main.gh "$work/one" > build.log 2>&1 || { grep -v ^note: build.log | tail -20; exit 1; }
 cp -R copy/gaucho cheat; mkdir cheating; mv cheat cheating/gaucho; ln -s "$work/copy/tools" cheating/tools; ln -s "$work/copy/lang" cheating/lang; ln -s "$work/copy/seed" cheating/seed
 swap() { FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "cheating/gaucho/remote/$1"; grep -qF -- "$3" "cheating/gaucho/remote/$1" || { echo "FAIL the cheating copy was not changed: $1"; exit 1; }; }
-swap link.gh 'import remote.bytes (noBytes' 'import remote.bytes (byteAt, noBytes'
-swap link.gh '(seal outKey out f)' '(seal outKey out (if byteAt f 11 == 4 then cat (slice f 0 (bytesLength f - 1)) (textBytes "#") else f))'
+swap link.gh 'import std.bytes (slice' 'import std.bytes (byteAt, slice'
+swap link.gh '(seal outKey out f)' '(seal outKey out (if byteAt f 11 == 4 then append (slice f 0 (bytesLength f - 1)) (textBytes "#") else f))'
 swap calls.gh 'Need id (arrayOf hs arrayEmpty)' 'Need id (arrayOf (placed (digest (textBytes "foreign")) hs) arrayEmpty)'
 build() { perl -e 'alarm 600; exec @ARGV' bash "$1/gaucho/remote/build.sh" "$work/one" "$work/library" "$2"; }
 mkdir hasty; cp -R copy/gaucho hasty/gaucho; ln -s "$work/copy/tools" hasty/tools; ln -s "$work/copy/lang" hasty/lang

@@ -3,6 +3,7 @@
 -- published at its place, and hole fills offered as completions and code actions. The library comes from the
 -- compiler's lent folder; the program is started as the lsp job with --input.
 export (serve)
+import std.bytes (byteOf)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece)
@@ -62,11 +63,6 @@ crlf : Text
 crlf = match textFromBytes (bytesConcat (byteOf 13) (byteOf 10)) with
   | Ok t -> t
   | Err e -> ""
-
-byteOf : Nat -> Bytes
-byteOf n = match u8FromNat n with
-  | Ok v -> bytesOne v
-  | Err e -> textBytes ""
 
 one : Text -> List Text
 one t = Cons t Nil

@@ -2,11 +2,12 @@
 -- the name map is restored at scope exit. Link global uses by node number
 -- afterwards, when the caller's concrete dictionaries are known.
 export (Part(..), bodyParts)
+import std.bytes (byteOf)
 import syntax.tree (List(..), Def(..), Pat(..), PatForm(..), Form(..), Arm(..))
 import types.signed (Checked(..))
 import types.typed (Typed(..))
 import types.primitives (libraryPrimitive)
-import store.data (eight, byteOf, length)
+import store.data (eight, length)
 
 data Part = Literal Bytes | Use Nat Text
 data Output = Output Nat (Array Part)
