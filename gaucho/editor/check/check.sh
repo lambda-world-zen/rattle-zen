@@ -4,7 +4,8 @@
 # scripted editor session over its standard input, with no Python: open chain.gh with a hole, ask completion and code
 # actions there, fill it, make a type mistake, put the hole back with letters beyond ASCII beside it, shut down. The
 # server takes one message at a time, so a request is never overtaken: an edit or a cancel sent after it changes nothing,
-# and a fill names the version it was made for, which the editor compares. One line per step, exit 0 only when all hold.
+# and a fill names the version it was made for, which the editor compares. Then modules.sh: programs
+# of several files (needs lang/fork/examples). One line per step, exit 0 only when all hold.
 set -euo pipefail; export LC_ALL=C LANG=C
 here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/gaucho-lsp-check.XXXXXX"); trap 'rm -rf "$work"' EXIT
 if [[ -n ${3:-} ]]; then lsp=$3; else lsp=$work/lsp
@@ -51,4 +52,7 @@ step "no hole under the cursor, nothing offered" "$([[ $(answer 5) == '{"jsonrpc
 back="\"diagnostics\":[{\"range\":{\"start\":{\"line\":$((line + 1)),\"character\":$((col - 1))},"
 step "the hole back below a line with é and 😀, reported there" "$(has "$(mark 4)" "$back")"
 step "shutdown answered, exit ends it" "$([[ $(answer 3) == '{"jsonrpc":"2.0","id":3,"result":null}' && $rc == 0 ]] && echo 0 || echo 1)"
+# Programs of several files, in a session of their own.
+examples=$here/../../../lang/fork/examples
+if [[ -d $examples ]]; then bash "$here/modules.sh" "$examples" "$lsp" / "$work/none" --input || bad=1; else echo "WRONG no lang/fork/examples beside gaucho: programs of several files not tried"; bad=1; fi
 exit $bad
