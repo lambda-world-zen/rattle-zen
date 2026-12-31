@@ -58,9 +58,16 @@ data State = State Tail Live Labels
 data Value = From Nat | Small Nat
 
 neat : Machine -> Machine
-neat code = if plain code False then tidied code else (
+neat code = if refused code then code else if plain code False then tidied code else (
   let named = turnedBack (labelled (1 + highestMark code 0) code Empty) Empty in
   if plain named False then tidied named else code)
+
+-- Whether the code holds a refusal: such code is left as it is, so that the refusal is told and not walked past.
+refused : Machine -> Bool
+refused code = match code with
+  | Invalid _ -> True
+  | Empty -> False
+  | _ -> refused (earlier code)
 
 tidied : Machine -> Machine
 tidied code = match gone code places with

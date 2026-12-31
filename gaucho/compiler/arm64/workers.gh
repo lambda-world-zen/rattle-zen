@@ -330,19 +330,29 @@ gatePoke code =
 
 -- A ticket: 0 its answer, 1 its watchers, 2 the gate of its suspension, 3 the winner's cell, 4 its side, 5 asked to
 -- stop, 6 a lock, 7 what it waits for, 8 where it was started, 9 its number. Its answer is written once, so it is
--- read without the lock; so are the last two, written before anybody else has it.
+-- read without the lock; so are the last two, written before anybody else has it. One on side 0 races with nobody: it
+-- does not keep the cell it is given, which belongs to the run, and a ticket may outlive that.
 ticketNew : Machine -> Machine
 ticketNew code =
   let place = move 23 0 (invoke "_gh_keep" (move 0 21 code))
   let fresh = st 22 21 72 (st 23 21 64 (nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 80 place)))))
-  let empty = st 9 21 56 (st 9 21 16 (st 9 21 8 (st 9 21 0 fresh)))
-  let won = st 20 21 32 (st 0 21 24 (invoke "_gh_keep" (move 0 19 empty)))
+  let empty = st 20 21 32 (st 9 21 56 (st 9 21 24 (st 9 21 16 (st 9 21 8 (st 9 21 0 fresh)))))
+  let won = Mark 9 (st 0 21 24 (invoke "_gh_keep" (move 0 19 (IfZero (X 20) 9 empty))))
   invoke "_gh_mask" (literal (X 1) 399 (move 0 21 (st 9 21 48 (st 9 21 40 (zero 9 won)))))
 
 ticketSettle : Machine -> Machine
 ticketSettle code =
-  let won = invoke "_atomCas" (ld 2 19 32 (zero 1 (move 0 21 (seen 21 (ld 21 19 24 code)))))
-  invoke "_atomStore" (move 0 19 (move 1 0 (invoke "_gh_keep" (move 0 20 won))))
+  let won = invoke "_atomCas" (ld 2 19 32 (zero 1 (move 0 21 (seen 21 (ld 21 19 24 (IfZero (X 2) 9 (ld 2 19 32 code)))))))
+  invoke "_atomStore" (move 0 19 (move 1 0 (invoke "_gh_keep" (move 0 20 (Mark 9 won)))))
+
+-- x20 its answer, x21 what stands for watchers that have been told. A plain load is enough to ask whether a ticket is
+-- to stop: who parks it has had its lock since, and so sees what was written before the lock was given.
+ticketEnded : Machine -> Machine
+ticketEnded code =
+  let raced = IfZero (X 2) 9 (ld 2 19 32 (grab 19 48 1 (seen 19 code)))
+  let won = Mark 9 (invoke "_atomCas" (ld 2 19 32 (zero 1 (move 0 23 (seen 23 (ld 23 19 24 raced))))))
+  let settled = invoke "_atomStore" (move 0 19 (move 1 0 (invoke "_gh_keep" (move 0 20 won))))
+  move 0 23 (give 19 48 (st 0 19 8 (invoke "_gh_keep" (move 0 21 (ld 23 19 8 settled)))))
 
 ticketPark : Machine -> Machine
 ticketPark code =
@@ -403,6 +413,7 @@ counted name code = match name with
   | "_raw_slotNew" -> holder code
   | "_raw_slotGet" -> slotGet code
   | "_raw_slotSwap" -> slotSwap code
+  | "_raw_slotTurn" -> move 0 21 (st 20 19 0 (ld 21 19 0 (invoke "_gh_keep" (move 0 20 code))))
   | "_raw_slotSet" -> zero 0 (invoke "_gh_drop" (invoke "_raw_slotSwap" (move 1 20 (move 0 19 code))))
   | "_raw_threadStart" -> threadStart code
   | "_raw_threadWait" -> threadWait code
@@ -445,18 +456,19 @@ counted name code = match name with
   | "_raw_ticketDoing" -> move 0 21 (give 19 48 (invoke "_gh_keep" (move 0 21 (ld 21 19 56 (grab 19 48 1 (seen 19 code))))))
   | "_raw_ticketPlace" -> invoke "_gh_keep" (ld 0 19 64 (seen 19 code))
   | "_raw_ticketNumber" -> ld 0 19 72 (seen 19 code)
-  | "_raw_ticketStopped" -> invoke "_atomLoad" (addi 0 19 40 code)
+  | "_raw_ticketStopped" -> ld 0 19 40 code
+  | "_raw_ticketEnded" -> ticketEnded code
   | _ -> Invalid "unknown counted operation"
 
 countedNames : List Text
 countedNames =
-  let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" (Cons "_raw_ticketWaits" (Cons "_raw_ticketRuns" (Cons "_raw_ticketDoing" (Cons "_raw_ticketPlace" (Cons "_raw_ticketNumber" Nil))))))))))))))
+  let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketEnded" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" (Cons "_raw_ticketWaits" (Cons "_raw_ticketRuns" (Cons "_raw_ticketDoing" (Cons "_raw_ticketPlace" (Cons "_raw_ticketNumber" Nil)))))))))))))))
   let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
   let signals = Cons "_raw_tellAction" (Cons "_raw_listens" (Cons "_raw_heard" gates))
   let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" (Cons "_raw_plain" (Cons "_raw_onNet" signals)))))))))))))))
   let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
   let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
-  let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotSet" threads)))
+  let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotTurn" (Cons "_raw_slotSet" threads))))
   let locks = Cons "_raw_lockNew" (Cons "_raw_lockTry" (Cons "_raw_lockTake" (Cons "_raw_lockGive" slots)))
   let atoms = Cons "_raw_atomNew" (Cons "_raw_atomLoad" (Cons "_raw_atomStore" (Cons "_raw_atomCas" (Cons "_raw_atomAdd" (Cons "_raw_atomSub" locks)))))
   Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" atoms))

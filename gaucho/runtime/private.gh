@@ -40,6 +40,10 @@ raw_slotSet x y = unbound ()
 raw_slotSwap : Slot a -> a ->{Trusted} a
 raw_slotSwap x y = unbound ()
 
+-- The same for a slot that is only touched by who has the lock beside it: it takes no lock of its own.
+raw_slotTurn : Slot a -> a ->{Trusted} a
+raw_slotTurn s x = unbound ()
+
 raw_lockNew : Unit ->{Trusted} Lock
 raw_lockNew x = unbound ()
 
@@ -93,14 +97,14 @@ queues n qs = if n == 0 then qs else queues (n - 1) (arrayPush qs (Queue (raw_lo
 submit : Pool -> Nat -> (Unit ->{Trusted} Unit) ->{Trusted} Unit
 submit (Pool qs stopped) i body = match arrayAt qs (if i < arrayLength qs then i else 0) with
   | None -> ()
-  | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotSet s (Push body (raw_slotSwap s Empty)) in let free = raw_lockGive l in raw_parkerWake p
+  | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (Push body (raw_slotTurn s Empty)) in let free = raw_lockGive l in raw_parkerWake p
 
 -- Behind all that wait in the second queue, which is a line and is looked at after the first.
 submitLast : Pool -> (Unit ->{Trusted} Unit) ->{Trusted} Unit
 submitLast pool body = match pool with
   | Pool qs stopped -> match arrayAt qs 1 with
     | None -> submit pool 0 body
-    | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotSet s (behind body (raw_slotSwap s Empty)) in let free = raw_lockGive l in raw_parkerWake p
+    | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (behind body (raw_slotTurn s Empty)) in let free = raw_lockGive l in raw_parkerWake p
 
 behind : (Unit ->{Trusted} Unit) -> Ready -> Ready
 behind body before = match before with
@@ -114,13 +118,13 @@ turnedReady todo out = match todo with
   | _ -> out
 
 pop : Lock -> Slot Ready ->{Trusted} Work
-pop l s = if raw_lockTry l == False then Idle else match raw_slotSwap s Empty with
+pop l s = if raw_lockTry l == False then Idle else match raw_slotTurn s Empty with
   | Empty -> let free = raw_lockGive l in Idle
-  | Push body rest -> let saved = raw_slotSet s rest in let free = raw_lockGive l in Job body
+  | Push body rest -> let saved = raw_slotTurn s rest in let free = raw_lockGive l in Job body
   | Rows front back -> match front with
-    | Push body rest -> let saved = raw_slotSet s (Rows rest back) in let free = raw_lockGive l in Job body
+    | Push body rest -> let saved = raw_slotTurn s (Rows rest back) in let free = raw_lockGive l in Job body
     | _ -> match turnedReady back Empty with
-      | Push body rest -> let saved = raw_slotSet s (Rows rest Empty) in let free = raw_lockGive l in Job body
+      | Push body rest -> let saved = raw_slotTurn s (Rows rest Empty) in let free = raw_lockGive l in Job body
       | _ -> let free = raw_lockGive l in Idle
 
 scan : Array Queue -> Nat -> Nat ->{Trusted} Work
@@ -349,11 +353,15 @@ raw_ticketTake t = unbound ()
 raw_ticketGive : Ticket ->{Trusted} Unit
 raw_ticketGive t = unbound ()
 
-raw_ticketAnswer : Ticket ->{Trusted} Option (Option Action)
+raw_ticketAnswer : Ticket ->{Trusted} Answer
 raw_ticketAnswer t = unbound ()
 
-raw_ticketSettle : Ticket -> Option (Option Action) ->{Trusted} Unit
+raw_ticketSettle : Ticket -> Answer ->{Trusted} Unit
 raw_ticketSettle t x = unbound ()
+
+-- Its answer, given once, in one step under its lock: Fired stands where the watchers were, and they are the answer.
+raw_ticketEnded : Ticket -> Answer -> Hooks ->{Trusted} Hooks
+raw_ticketEnded t x fired = unbound ()
 
 raw_ticketWatchers : Ticket ->{Trusted} Hooks
 raw_ticketWatchers t = unbound ()
@@ -410,9 +418,14 @@ data Waiting = Quiet | Pending Nat Gate Waiting
 data Timers = NoTimers | Timer Nat Gate Later
 data Later = NoLater | Later Timers Later
 data Children = NoChildren | Child Ticket Children
+-- The number of the last fiber started, the number at which the ended ones are left out next, and those there are, the
+-- last started first. Before the first there is no family, and none while somebody who has the lock changes it.
+data Family = NoFamily | Family Nat Nat Children
+-- How a fiber ended. Unended is the one without fields and first: the machine code of a new ticket knows it so.
+data Answer = Unended | Gone | Given Action
 -- The last is who does what a fiber asks of the machine, if this run was lent it. It is put there once the engine is
 -- pinned: a pinned closure cannot be opened, its count lies beside its mask.
-data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock Lends
+data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Family) Lock Lends
 -- Who reads files, who does the network, and the connections made, with how many may be listed before the closed go.
 -- Then the number of the next queue, and which way the next choice looks first.
 data Lends = Lends (Slot (Option Fn)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom
@@ -524,22 +537,49 @@ earliest timers = match timers with
 -- Its number is one more than the last one's; main is 1.
 launchChild : Engine -> Action -> Text ->{Trusted} Ticket
 launchChild engine body place = match engine with
-  | Engine pool lock waiting bell children console reader -> (
+  | Engine pool lock waiting bell children console lends -> (
     let held = raw_lockTake lock in
-    let before = raw_slotSwap children NoChildren in
-    let child = raw_ticketNew (raw_atomNew 0) 1 place (match before with
-      | NoChildren -> 2
-      | Child last rest -> raw_ticketNumber last + 1) in
-    let saved = raw_slotSet children (Child child before) in
+    let child = enrolled children (noRace lends) place in
     let free = raw_lockGive lock in
     let sent = resume engine child body Done 0 in child)
+
+-- A ticket on side 0 races with nobody and does not keep the cell, so any cell that is there will do.
+noRace : Lends -> Atom
+noRace (Lends files network guard sockets numbers turn) = turn
+
+-- Whoever starts fibers for days holds only the ones that still run, and as many ended ones, or a thousand.
+enrolled : Slot Family -> Atom -> Text ->{Trusted} Ticket
+enrolled children cell place = match raw_slotTurn children NoFamily with
+  | NoFamily -> let child = raw_ticketNew cell 0 place 2 in let saved = raw_slotTurn children (Family 2 1024 (Child child NoChildren)) in child
+  | Family last due all -> (
+    let child = raw_ticketNew cell 0 place (last + 1) in
+    let saved = raw_slotTurn children (if last < due then Family (last + 1) due (Child child all) else thinned (last + 1) child (oldest (drainChildren all NoChildren) NoChildren)) in child)
+
+thinned : Nat -> Ticket -> Children -> Family
+thinned last child running = Family last (last + 1024 + howMany running 0) (Child child running)
+
+howMany : Children -> Nat -> Nat
+howMany todo n = match todo with
+  | NoChildren -> n
+  | Child t rest -> howMany rest (n + 1)
+
+childrenOf : Family -> Children
+childrenOf family = match family with
+  | NoFamily -> NoChildren
+  | Family last due all -> all
+
+-- The ended ones are left out now. What is left is told.
+stillRunning : Slot Family ->{Trusted} Children
+stillRunning children = match raw_slotTurn children NoFamily with
+  | NoFamily -> NoChildren
+  | Family last due all -> let running = drainChildren all NoChildren in let saved = raw_slotTurn children (Family last due running) in running
 
 drainChildren : Children -> Children ->{Trusted} Children
 drainChildren todo keep = match todo with
   | NoChildren -> keep
   | Child h rest -> match answerOf h with
-    | Some x -> drainChildren rest keep
-    | None -> drainChildren rest (Child h keep)
+    | Unended -> drainChildren rest (Child h keep)
+    | _ -> drainChildren rest keep
 
 -- Stop children outside the engine lock: a stop pokes suspended work.
 stopAll : Children ->{Trusted} Unit
@@ -549,14 +589,13 @@ stopAll todo = match todo with
 
 finishedRun : Engine -> Ticket ->{Trusted} Option (Option Action)
 finishedRun (Engine pool lock waiting bell children console reader) root = match answerOf root with
-  | None -> None
-  | Some x -> (
+  | Unended -> None
+  | x -> (
     let held = raw_lockTake lock in
-    let pending = drainChildren (raw_slotGet children) NoChildren in
-    let saved = raw_slotSet children pending in
+    let pending = stillRunning children in
     let free = raw_lockGive lock in
     let stopped = stopAll pending in
-    match pending with | NoChildren -> Some x | Child h rest -> let rung = watchBell h bell in None)
+    match pending with | NoChildren -> Some (endOf x) | Child h rest -> let rung = watchBell h bell in None)
 
 -- The driver sleeps until the earliest timer or until it is rung: by the root's answer, a child it waits for at
 -- shutdown, or a new timer.
@@ -568,8 +607,8 @@ stuck resting fresh timers root = if resting then (match fresh with
   | Quiet -> match timers with
     | Timer due p later -> False
     | NoTimers -> match answerOf root with
-      | Some x -> False
-      | None -> True) else False
+      | Unended -> True
+      | _ -> False) else False
 
 -- Fairness. A worker keeps the job it runs, so jobs that compute for long hold back all behind them once every worker has
 -- one. The driver looks when more jobs are under way than there are threads: when none was finished since its last look,
@@ -649,11 +688,11 @@ table : Engine -> Ticket ->{Trusted} Text
 table (Engine pool lock waiting bell children console reader) root =
   let now = raw_clockNs ()
   let held = raw_lockTake lock
-  let all = raw_slotGet children
+  let all = childrenOf (raw_slotGet children)
   let free = raw_lockGive lock
   let groups = grouped now (oldest all NoChildren) (match answerOf root with
-    | None -> joined now root NoGroups
-    | Some x -> NoGroups)
+    | Unended -> joined now root NoGroups
+    | _ -> NoGroups)
   "fibers: " ++ showNat (members groups 0) ++ "\n" ++ lines groups ""
 
 oldest : Children -> Children -> Children
@@ -665,8 +704,8 @@ grouped : Nat -> Children -> Groups ->{Trusted} Groups
 grouped now todo groups = match todo with
   | NoChildren -> groups
   | Child t rest -> grouped now rest (match answerOf t with
-    | None -> joined now t groups
-    | Some x -> groups)
+    | Unended -> joined now t groups
+    | _ -> groups)
 
 joined : Nat -> Ticket -> Groups ->{Trusted} Groups
 joined now t groups = match doing now 3 t with
@@ -727,9 +766,9 @@ plain1 words = Doing words words 0
 
 branch : Nat -> Nat -> Ticket ->{Trusted} Text
 branch now deep t = match answerOf t with
-  | Some x -> "has ended"
-  | None -> match doing now (deep - 1) t with
-    | Doing kind words left -> words
+  | Unended -> (match doing now (deep - 1) t with
+    | Doing kind words left -> words)
+  | _ -> "has ended"
 
 sides : Cases -> Text -> Text
 sides cases out = match cases with
@@ -765,28 +804,28 @@ drive engine root asks timers watch = match engine with
 requestStop : Ticket ->{Trusted} Unit
 requestStop t = raw_ticketStop t
 
-answerOf : Ticket ->{Trusted} Option (Option Action)
+answerOf : Ticket ->{Trusted} Answer
 answerOf t = raw_ticketAnswer t
+
+endOf : Answer -> Option Action
+endOf answer = match answer with
+  | Given x -> Some x
+  | _ -> None
 
 cancelled : Ticket -> Nat ->{Trusted} Bool
 cancelled t mask = if mask == 0 then raw_ticketStopped t else False
 
-complete : Engine -> Ticket -> Option Action ->{Trusted} Unit
-complete engine t x =
-  let held = raw_ticketTake t
-  let saved = raw_ticketSettle t (Some x)
-  let hooks = raw_ticketWatched t Fired
-  let free = raw_ticketGive t
-  runHooks hooks
+complete : Engine -> Ticket -> Answer ->{Trusted} Unit
+complete engine t x = runHooks (raw_ticketEnded t x Fired)
 
 -- Only the first answer counts, and wakes all that wait for it.
 fill : Ticket -> Action ->{Trusted} Bool
 fill t answer =
   let held = raw_ticketTake t
   let first = (match raw_ticketAnswer t with
-    | None -> True
-    | Some x -> False)
-  let saved = if first then raw_ticketSettle t (Some (Some answer)) else ()
+    | Unended -> True
+    | _ -> False)
+  let saved = if first then raw_ticketSettle t (Given answer) else ()
   let hooks = if first then raw_ticketWatched t Fired else NoHooks
   let free = raw_ticketGive t
   let ran = runHooks hooks
@@ -834,21 +873,21 @@ pairReady engine h frames mask mode win a b =
   let left = if aborting then requestStop a else if racing then (if picked == 2 then requestStop a else ()) else ()
   let right = if aborting then requestStop b else if racing then (if picked == 1 then requestStop b else ()) else ()
   match answerOf a with
-    | None -> False
-    | Some x -> match answerOf b with
-      | None -> False
-      | Some y -> (
+    | Unended -> False
+    | x -> match answerOf b with
+      | Unended -> False
+      | y -> (
         let winner = raw_atomLoad win in
         let next = (match mode with
           | Combine f kind -> (match x with
-            | None -> Forever
-            | Some m -> match y with
-              | None -> Forever
-              | Some n -> raw_pairAction kind f m n)
-          | Deadline -> raw_settled (if winner == 1 then x else None)
+            | Given m -> (match y with
+              | Given n -> raw_pairAction kind f m n
+              | _ -> Forever)
+            | _ -> Forever)
+          | Deadline -> raw_settled (if winner == 1 then endOf x else None)
           | Winner -> match (if winner == 1 then x else y) with
-            | Some z -> z
-            | None -> Forever) in
+            | Given z -> z
+            | _ -> Forever) in
         let sent = resume engine h next frames mask in
         True)
 
@@ -865,10 +904,10 @@ awaitAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Bool ->{Trusted} Un
 awaitAction engine h frames mask child stopping =
   let requested = if stopping then requestStop child else ()
   match answerOf child with
-    | Some x -> advance engine h (if stopping then Return 0 else raw_settled x) frames mask 1024
-    | None -> suspendWith engine h (if stopping then 1 else mask) (OnTicket child) (\u -> match answerOf child with
-          | Some x -> let sent = resume engine h (if stopping then Return 0 else raw_settled x) frames mask in True
-          | None -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
+    | Unended -> suspendWith engine h (if stopping then 1 else mask) (OnTicket child) (\u -> match answerOf child with
+          | Unended -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False
+          | x -> let sent = resume engine h (if stopping then Return 0 else raw_settled (endOf x)) frames mask in True)
+    | x -> advance engine h (if stopping then Return 0 else raw_settled (endOf x)) frames mask 1024
 
 -- Finalisers are masked, including while suspended. Restore the prior
 -- result or continue unwinding after the innermost finaliser finishes.
@@ -894,7 +933,7 @@ writeLine (Engine pool lock waiting bell children console reader) text =
 
 unwindAction : Engine -> Ticket -> Frames ->{Trusted} Unit
 unwindAction engine h frames = match frames with
-  | Done -> complete engine h None
+  | Done -> complete engine h Gone
   | Next f rest -> unwindAction engine h rest
   | Filling t rest -> unwindAction engine h rest
   | Sharing rest -> unwindAction engine h rest
@@ -908,7 +947,7 @@ advance engine h action frames mask fuel =
     | Ensure body fin -> advance engine h body (Cleanup fin frames) mask (fuel - 1)
     | _ -> if cancelled h mask then unwindAction engine h frames else match action with
       | Return x -> match frames with
-        | Done -> complete engine h (Some action)
+        | Done -> complete engine h (Given action)
         | Next f rest -> advance engine h (raw_applyAction f action) rest mask (fuel - 1)
         | Cleanup fin rest -> advance engine h fin (Restore action rest) (mask + 1) (fuel - 1)
         | Restore saved rest -> advance engine h saved rest (mask - 1) (fuel - 1)
@@ -923,7 +962,8 @@ advance engine h action frames mask fuel =
       | First a b -> pairActions engine h frames mask Winner a b
       | Within ms body -> pairActions engine h frames mask Deadline body (Delay ms)
       | Delay ms -> delayAction engine h frames mask ms
-      | Promise -> advance engine h (raw_childAction (raw_ticketNew (raw_atomNew 0) 1 "" (raw_ticketNumber h))) frames mask (fuel - 1)
+      | Promise -> (match engine with
+        | Engine pool lock waiting bell children console lends -> advance engine h (raw_childAction (raw_ticketNew (noRace lends) 0 "" (raw_ticketNumber h))) frames mask (fuel - 1))
       | Fill t answer -> advance engine h answer (Filling t frames) mask (fuel - 1)
       | Share first -> advance engine h first (Sharing frames) mask (fuel - 1)
       | Change cell f -> advance engine h (change cell f) frames mask (fuel - 1)
@@ -1449,7 +1489,7 @@ lendTo (Engine pool lock waiting bell children console (Lends files network guar
 
 runLent : Option Fn -> Option Wire -> Action ->{Trusted} Option Nat
 runLent reader net action =
-  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
+  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoFamily) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
   let pinned = raw_pin engine
   let ready = lendTo engine reader net
   let asks = Asks (raw_atomNew 0) (raw_atomNew 268435456) (raw_atomNew 0)
