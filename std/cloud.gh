@@ -6,7 +6,7 @@
 -- clock; onFibers runs it on one machine with every piece on a fiber of its own, and waits for an answer only so
 -- long. A handler that reaches real nodes walks the same value (Cloud's constructors are exported for it): a node is
 -- a name the two owners agreed on, never one that was looked for.
-export (Value(..), Piece(..), Failure(..), Handed, Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
+export (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
 import std.fold (Foldable, foldl, foldr, length, any)
 import std.list (List(..), item, traverse)
 

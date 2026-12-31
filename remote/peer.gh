@@ -16,6 +16,7 @@ import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf, beNat)
 import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey, seal)
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
 import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
+import remote.dial (keyFor, sendNew, dialled)
 import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program)
 import remote.build (Answer(..), perform, exactly, decimal)
 import syntax.tree (List(..))
@@ -57,17 +58,6 @@ pairs raw at k = if k == 0 then NoPeers else Peer (slice raw at (at + 32)) (slic
 
 setup : Bytes -> Setup
 setup raw = let k = byteAt raw 33 in Setup (byteAt raw 0) (slice raw 1 33) (pairs raw 34 k) (slice raw (34 + 64 * k) (bytesLength raw))
-
-keyFor : Peers -> Bytes -> Bytes
-keyFor ps id = match ps with
-  | NoPeers -> noBytes
-  | Peer i k rest -> if sameBytes i id then k else keyFor rest id
-
--- What has not gone out yet of everything this side has written.
-sendNew : Connection -> Bytes -> Nat ->{Net} Bool
-sendNew c written sent = if bytesLength written == sent then True else (match netSend c (slice written sent (bytesLength written)) 5000 with
-  | Err e -> False
-  | Ok _ -> True)
 
 -- The receiver's side of one connection: the handshake, then the caller's messages until it closes.
 greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Served
@@ -120,17 +110,6 @@ helped i step = match step with
 -- The caller's side: the handshake, then a hello or a call.
 altered : Bytes -> Bytes
 altered b = cat (slice b 0 14) (cat (one (if byteAt b 14 == 255 then 0 else byteAt b 14 + 1)) (slice b 15 (bytesLength b)))
-
-dialled : Connection -> Setup -> Bytes -> Bytes -> Nat ->{Net} Text
-dialled c s receiver have sent = match s with
-  | Setup role me peers rest -> let na = slice rest 0 32 in match call me peers receiver na have with
-    | Called written -> if sendNew c written sent then talked role (slice rest 32 (bytesLength rest)) (linked c (keyFor peers receiver) me receiver na (slice have 1 33) (slice have 66 (bytesLength have))) else "connection: could not send"
-    | Failed written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-        | None -> "refused: " ++ reason
-        | Some b -> dialled c s receiver b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
-
-linked : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Link
-linked c key me receiver na nb early = Link c (sessionKey key me receiver na nb "c") 0 (sessionKey key me receiver na nb "r") 0 early
 
 talked : Nat -> Bytes -> Link ->{Net} Text
 talked role given l = (
@@ -232,7 +211,9 @@ dial n s = match s with
     | NoPeers -> "no receiver paired"
     | Peer receiver key rest -> match netConnect n 5000 with
       | Err e -> "connect: " ++ why e
-      | Ok c -> let line = dialled c s receiver noBytes 0 in let gone = netClose c in line
+      | Ok c -> let line = (match dialled c me peers receiver (slice nonces 0 32) noBytes 0 with
+        | Err why -> why
+        | Ok l -> talked role (slice nonces 32 (bytesLength nonces)) l) in let gone = netClose c in line
 
 role : Input -> Bool -> Net -> Setup ->{Net, Input, Console} Text
 role i outer n s = match s with

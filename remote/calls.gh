@@ -7,7 +7,7 @@
 -- at each such job (Wanting) and goes on with its answer (resume), so that whoever holds that grant runs it and this
 -- file holds only the connection. A receiver lent none answers "not built" (failure 2). A build kept from before is
 -- run with nothing asked for.
-export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program)
+export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program, Out(..), Answered(..), sent, outcome, Plain(..), plain, plainly)
 import syntax.tree (List(..))
 import remote.bytes (byteAt, sameBytes, cat, slice, hexOf)
 import remote.source (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint)
@@ -251,38 +251,74 @@ typed t = match t with
 signatureOf : Ty -> Ty -> Bytes
 signatureOf input output = digest (textBytes ("gaucho-remote-signature v1\n" ++ typed input ++ " -> " ++ typed output ++ "\n"))
 
+-- A number or a text, for a caller that does not speak the protocol's values: std.cloud has a Value of its own.
+data Plain = PlainNumber Nat | PlainText Text | NotPlain
+
+plain : Value -> Plain
+plain v = match v with
+  | VNat n -> (match u64ToNat n with
+    | Ok k -> PlainNumber k
+    | Err e -> NotPlain)
+  | VText t -> PlainText t
+  | _ -> NotPlain
+
+-- A program of one plain input; numbered says whether it answers a number or a text.
+plainly : Text -> Text -> List Text -> Bool -> Plain -> Option Program
+plainly entry identity texts numbered input = let output = (if numbered then TNat else TText) in match input with
+  | PlainNumber n -> Some (program entry identity texts TNat output (VNat (small n)))
+  | PlainText t -> Some (program entry identity texts TText output (VText t))
+  | NotPlain -> None
+
+-- A call that is out: the link it went over, its program and the id the receiver gave it.
+data Out = Out Link Program Bytes
+
+-- What came back: how many objects the receiver had to be sent, and the call's outcome.
+data Answered = Answered Nat Outcome
+
+-- The whole call, said in one line.
 ask : Link -> Program ->{Net} Text
-ask l p = match tell l Reserve with
-  | Unsent why -> why
+ask l p = match sent l p with
+  | Err why -> why
+  | Ok out -> match outcome out 0 with
+    | Err why -> why
+    | Ok (Answered n o) -> "sent " ++ showNat n ++ " objects; " ++ ended o
+
+-- The first half: an id is asked for and the call goes out. Nothing is waited for after that, so a caller with
+-- several receivers sends to each before it reads from any.
+sent : Link -> Program ->{Net} Result Text Out
+sent l p = match tell l Reserve with
+  | Unsent why -> Err why
   | Sent after -> match hear after with
-    | Ended why -> why
+    | Ended why -> Err why
     | Heard m next -> match m with
       | Reserved (Some id) -> asked next p id
-      | Reserved None -> "the receiver is full"
-      | _ -> "a frame a caller does not expect"
+      | Reserved None -> Err "the receiver is full"
+      | _ -> Err "a frame a caller does not expect"
 
-asked : Link -> Program -> Bytes ->{Net} Text
+asked : Link -> Program -> Bytes ->{Net} Result Text Out
 asked l p id = match p with
   | Program objects (Signature root signature input output) value -> match tell l (CallOf (Call id root signature (small 30000) arrayEmpty input value)) with
-    | Unsent why -> why
-    | Sent next -> waiting next p id 0
+    | Unsent why -> Err why
+    | Sent next -> Ok (Out next p id)
 
-waiting : Link -> Program -> Bytes -> Nat ->{Net} Text
-waiting l p id sent = match hearFor l 200000 with
-  | Ended why -> "no answer: " ++ why
-  | Heard m next -> match p with
-    | Program objects signature value -> match m with
-      | NeedOf need -> (match needCheck need id (hashes objects 0 arrayEmpty) with
-        | Err r -> "refused the receiver's request: " ++ said r
-        | Ok u -> match need with
-          | Need same wanted -> match tell next (ObjectsOf (Objects id (chosen objects wanted 0 arrayEmpty))) with
-            | Unsent why -> why
-            | Sent after -> waiting after p id (sent + arrayLength wanted))
-      | ReplyOf reply -> (match replyCheck reply id signature with
-        | Err r -> "refused the receiver's reply: " ++ said r
-        | Ok u -> match reply with
-          | Reply same outcome -> "sent " ++ showNat sent ++ " objects; " ++ ended outcome)
-      | _ -> "a frame a caller does not expect"
+-- The second half: the receiver is given what it lacks of this call's program, then its answer is read.
+outcome : Out -> Nat ->{Net} Result Text Answered
+outcome out given = match out with
+  | Out l p id -> match hearFor l 200000 with
+    | Ended why -> Err ("no answer: " ++ why)
+    | Heard m next -> match p with
+      | Program objects signature value -> match m with
+        | NeedOf need -> (match needCheck need id (hashes objects 0 arrayEmpty) with
+          | Err r -> Err ("refused the receiver's request: " ++ said r)
+          | Ok u -> match need with
+            | Need same wanted -> match tell next (ObjectsOf (Objects id (chosen objects wanted 0 arrayEmpty))) with
+              | Unsent why -> Err why
+              | Sent after -> outcome (Out after p id) (given + arrayLength wanted))
+        | ReplyOf reply -> (match replyCheck reply id signature with
+          | Err r -> Err ("refused the receiver's reply: " ++ said r)
+          | Ok u -> match reply with
+            | Reply same o -> Ok (Answered given o))
+        | _ -> Err "a frame a caller does not expect"
 
 hashes : Array Object -> Nat -> Array Bytes -> Array Bytes
 hashes os i out = match arrayAt os i with
