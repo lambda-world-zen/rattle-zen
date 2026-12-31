@@ -76,6 +76,7 @@ primitive name c = match operation name with
   -- The second when the first is true, else the third (arm64/select.gh).
   | "select" -> Ins (Csel (X 0) (X 1) (X 2) (Cond 1)) (Ins (Immediate Subs XZR (X 0) 0 0) c)
   | "select < Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 3)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
+  | "wrapped" -> Ins (Csel (X 0) (X 0) (X 9) (Cond 3)) (Ins (Shifted Subs (X 9) (X 0) (X 1) Lsl 0) c)
   | "select == Nat" -> Ins (Csel (X 0) (X 2) (X 3) (Cond 0)) (Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) c)
   | "== Nat" | "== Bool" -> compareWords 0 c
   -- The library's own steps (arm64/library.gh), as arm64/std.gh has them for a call. A sum or product goes round past 64

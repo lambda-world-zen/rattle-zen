@@ -98,8 +98,17 @@ compared s step rest = match rest with
   | Do t (Native op (Cons a (Cons b Nil))) (Do u (Native "select" which) after) -> (
     let least = Native op (Cons a (Cons b Nil)) in
     if (if operation op == "-" then (if inCode s (Do 0 least (Give Nothing)) then True else inCode t (Do 0 step (Give Nothing))) else True) then Do s step rest
-    else Do t least (compared s step (Do u (Native "select" which) after)))
+    else ringed t a b least (compared s step (Do u (Native "select" which) after)))
   | _ -> Do s step rest
+
+-- The next place in a ring, i while it is below the end and else i less the length, is one step: the difference that is
+-- taken answers the question too. t: the slot of the difference, which nothing else may read.
+ringed : Nat -> Atom -> Atom -> Step -> Code -> Code
+ringed t a b least code = match code with
+  | Do u (Native "select < Nat" (Cons x (Cons y (Cons p (Cons q Nil))))) after -> (
+    if (if alike x a then (if alike y b then (if alike p a then (if alike q (Slot t) then (if inCode t after then False else True) else False) else False) else False) else False)
+    then Do u (Native "wrapped" (Cons a (Cons b Nil))) after else Do t least code)
+  | _ -> Do t least code
 
 -- The question without its jump, when both sides end alike and differ in one value only.
 meet : Option Nat -> Bool -> (List Atom -> Code) -> Nat -> Atom -> Code -> Code -> Option Code
