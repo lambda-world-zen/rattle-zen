@@ -1,7 +1,7 @@
 -- One authenticated session as a run of Remote messages (remote.protocol) over a real connection. Every message
 -- is one frame, sealed with this side's key and number and opened with the other's (remote.auth): a frame altered,
 -- replayed, too long or not of the protocol ends the session, and nothing in it is used.
-export (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
+export (Link(..), Heard(..), Sent(..), hear, hearFor, tell, more, eof)
 import remote.bytes (noBytes, cat, slice)
 import remote.auth (Opened(..), seal, open)
 import remote.protocol (Limits, Message, Framed(..), standard, encode, readFrame, said)
@@ -20,22 +20,29 @@ closed : Text
 closed = "connection: the other side closed"
 
 more : Connection -> Bytes ->{Net} Option Bytes
-more c have = match netReceive c 65536 5000 with
+more c have = moreFor c have 5000
+
+moreFor : Connection -> Bytes -> Nat ->{Net} Option Bytes
+moreFor c have ms = match netReceive c 65536 ms with
   | Err e -> None
   | Ok b -> if bytesLength b == 0 then None else Some (cat have b)
 
 -- The next message, reading on while what came is too short to judge. 1048580: the longest frame and its length.
 hear : Link ->{Net} Heard
-hear l = match l with
-  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited l else (match open inKey got 1048580 have with
-    | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f
-    | Shut reason -> if reason == eof then waited l else Ended reason)
+hear l = hearFor l 5000
 
-waited : Link ->{Net} Heard
-waited l = match l with
-  | Link c outKey out inKey got have -> match more c have with
+-- The same, each piece awaited so many milliseconds: a caller waits while its program is built and run.
+hearFor : Link -> Nat ->{Net} Heard
+hearFor l ms = match l with
+  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited l ms else (match open inKey got 1048580 have with
+    | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f
+    | Shut reason -> if reason == eof then waited l ms else Ended reason)
+
+waited : Link -> Nat ->{Net} Heard
+waited l ms = match l with
+  | Link c outKey out inKey got have -> match moreFor c have ms with
     | None -> Ended closed
-    | Some b -> hear (Link c outKey out inKey got b)
+    | Some b -> hearFor (Link c outKey out inKey got b) ms
 
 taken : Link -> Bytes -> Heard
 taken l f = match readFrame standard f 0 with

@@ -3,15 +3,17 @@
 -- what it lacks, first the root, then the sources the root lists; the caller supplies those objects and nothing
 -- outside this call's program. The receiver keeps an object only when its bytes give its name and it was asked for.
 --
--- Not here yet: checking the sources with this receiver's own compiler (the entry's identity against the one its
--- root claims, remote.source rechecked), its signature, building and running. A call whose program has arrived
--- whole is therefore answered "not built" (failure 2), never with a result.
-export (Program, Store, Session(..), empty, serve, ask, program)
+-- Checking, building and running are remote.build's, through the one program a receiver may be lent. A session stops
+-- at each such job (Wanting) and goes on with its answer (resume), so that whoever holds that grant runs it and this
+-- file holds only the connection. A receiver lent none answers "not built" (failure 2). A build kept from before is
+-- run with nothing asked for.
+export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program)
 import syntax.tree (List(..))
-import remote.bytes (sameBytes, cat, slice, hexOf)
+import remote.bytes (byteAt, sameBytes, cat, slice, hexOf)
 import remote.source (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint)
 import remote.protocol (Ty(..), Value(..), Signature(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), needCheck, objectsCheck, replyCheck, small, digest, said)
-import remote.link (Link(..), Heard(..), Sent(..), hear, tell)
+import remote.link (Link(..), Heard(..), Sent(..), hear, hearFor, tell)
+import remote.build (Facts(..), Job(..), Answer(..), agrees)
 
 -- ---------- the receiver ----------
 
@@ -24,8 +26,16 @@ data Session = Session Text Store
 -- The objects asked for came and are kept, or why the call ends; Broken ends the session too.
 data Fetched = Fetched Store Link Nat | Broken Store Text
 
--- What a call made of its program.
-data Ready = Whole Text Nat | Unfit Text
+-- What a call made of its program: the entry, the identity claimed, the sources joined, how many.
+data Ready = Whole Text Text Text Nat | Unfit Text
+
+-- One call: the link, the store, the session's nonce, ids given, what the session did, and the call.
+data Turn = Turn Link Store Bytes Nat Text Call
+
+-- Where a session waits: for what is kept of the root; for the check and build, these objects fetched; for the run.
+data Pause = Looking Turn | Making Turn Nat | Running Turn Facts Nat Text
+
+data Step = Over Session | Wanting Job Pause
 
 empty : Store
 empty = Store mapEmpty 0
@@ -87,58 +97,113 @@ supplied s l need m = match m with
 idOf : Bytes -> Nat -> Bytes
 idOf nonce k = slice (digest (cat (textBytes ("gaucho-remote-call " ++ showNat k ++ " ")) nonce)) 0 16
 
-serve : Link -> Store -> Bytes ->{Net} Session
+serve : Link -> Store -> Bytes ->{Net} Step
 serve l s nonce = served l (roomy s) nonce 0 False ""
 
 -- k ids given so far; whether the last one is still to be used; what the session did.
-served : Link -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Session
+served : Link -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Step
 served l s nonce k open did = match hear l with
-  | Ended why -> Session (did ++ (if why == "connection: the other side closed" then "closed" else why)) s
+  | Ended why -> Over (Session (did ++ (if why == "connection: the other side closed" then "closed" else why)) s)
   | Heard m next -> match m with
     | Hello most -> onward (tell next (Hello 1048576)) s nonce k open (did ++ "hello; ")
     | Reserve -> onward (tell next (Reserved (Some (idOf nonce (k + 1))))) s nonce (k + 1) True did
     | CallOf call -> (match call with
       | Call id root signature ms grants t input -> (
-        if (if open then sameBytes id (idOf nonce k) else False) then called next s nonce k did id root
-        else Session (did ++ "a call id this session did not give") s))
-    | _ -> Session (did ++ "a frame a receiver does not expect") s
+        if (if open then sameBytes id (idOf nonce k) else False) then Wanting (Look root) (Looking (Turn next s nonce k did call))
+        else Over (Session (did ++ "a call id this session did not give") s)))
+    | _ -> Over (Session (did ++ "a frame a receiver does not expect") s)
 
-onward : Sent -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Session
+onward : Sent -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Step
 onward sent s nonce k open did = match sent with
-  | Unsent why -> Session (did ++ why) s
+  | Unsent why -> Over (Session (did ++ why) s)
   | Sent l -> served l s nonce k open did
 
-called : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Bytes ->{Net} Session
-called l s nonce k did id root = match fetch s l id (lacking s (Cons root Nil) Nil) with
-  | Broken kept why -> Session (did ++ "call ended: " ++ why) kept
-  | Fetched kept next n -> match rootOf kept root with
-    | Err why -> answered next kept nonce k did id root n (Unfit why)
-    | Ok (Root entry identity sources) -> match fetch kept next id (lacking kept sources Nil) with
-      | Broken all why -> Session (did ++ "call ended: " ++ why) all
-      | Fetched all last more -> answered last all nonce k did id root (n + more) (whole all entry sources 0)
+resume : Pause -> Answer ->{Net} Step
+resume p a = match p with
+  | Looking turn -> (match a with
+    | Known facts -> run turn facts 0 "kept"
+    | NotLent -> fetched turn False
+    | NotKept -> fetched turn True
+    | Not code why -> answer turn (Failed code why) why
+    | Said t -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
+  | Making turn n -> (match a with
+    | Known facts -> run turn facts n "checked and built"
+    | Not code why -> answer turn (Failed code why) (why ++ ", " ++ showNat n ++ " objects fetched")
+    | _ -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
+  | Running turn facts n how -> (match facts with
+    | Facts entry params output -> let line = entry ++ " of root " ++ short (rootIn turn) ++ ": " ++ showNat n ++ " objects fetched, " ++ how in match a with
+      | Said t -> (match result output t with
+        | Some done -> answer turn done (line ++ ", answered")
+        | None -> answer turn (Failed 3 "the program's answer is not of its type") (line ++ ", no answer"))
+      | Not code why -> answer turn (Failed code why) (line ++ ", " ++ why)
+      | _ -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
+
+rootIn : Turn -> Bytes
+rootIn turn = match turn with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> root
+
+answer : Turn -> Outcome -> Text ->{Net} Step
+answer turn outcome line = match turn with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> onward (tell l (ReplyOf (Reply id outcome))) s nonce k False (did ++ line ++ "; ")
+
+-- The call's type must be the entry's own, which the build's facts say; at most a minute.
+run : Turn -> Facts -> Nat -> Text ->{Net} Step
+run turn facts n how = match turn with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> (
+    if agrees facts signature t then Wanting (Run root facts input (allowed ms)) (Running turn facts n how)
+    else answer turn (Failed 1 "refused: the call's signature or input is not the entry's") "call refused: its signature or input is not the entry's")
+
+allowed : U64 -> Nat
+allowed ms = match u64ToNat ms with
+  | Err e -> 60000
+  | Ok n -> if 60000 < n then 60000 else n
+
+result : Text -> Text -> Option Outcome
+result output t = if output == "Text" then Some (Done TText (VText t)) else match number (textBytes t) 0 0 with
+  | None -> None
+  | Some n -> Some (Done TNat (VNat (small n)))
+
+number : Bytes -> Nat -> Nat -> Option Nat
+number b i n = (
+  if i == bytesLength b then (if i == 0 then None else Some n)
+  else let c = byteAt b i in if c < 48 then None else if 57 < c then None else number b (i + 1) (n * 10 + (c - 48)))
+
+-- What the store lacks of the program, then the check, the build and the run, if this receiver has a builder.
+fetched : Turn -> Bool ->{Net} Step
+fetched turn builds = match turn with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s (Cons root Nil) Nil) with
+    | Broken kept why -> Over (Session (did ++ "call ended: " ++ why) kept)
+    | Fetched kept next n -> match rootOf kept root with
+      | Err why -> unfit (Turn next kept nonce k did call) why
+      | Ok (Root entry identity sources) -> match fetch kept next id (lacking kept sources Nil) with
+        | Broken all why -> Over (Session (did ++ "call ended: " ++ why) all)
+        | Fetched all last more -> arrived (Turn last all nonce k did call) (n + more) builds (whole all entry identity sources "" 0)
+
+unfit : Turn -> Text ->{Net} Step
+unfit turn why = answer turn (Failed 1 ("refused: " ++ why)) ("refused: " ++ why)
+
+arrived : Turn -> Nat -> Bool -> Ready ->{Net} Step
+arrived turn n builds ready = match ready with
+  | Unfit why -> unfit turn why
+  | Whole entry identity text sources -> match turn with
+    | Turn l s nonce k did (Call id root signature ms grants t input) -> (
+      if builds then Wanting (Make root entry identity text signature) (Making turn n)
+      else let line = entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat n ++ " objects fetched" in answer turn (Failed 2 ("not built: " ++ line ++ "; this receiver has no builder")) line)
 
 rootOf : Store -> Bytes -> Result Text Root
 rootOf s h = match held s h with
   | None -> Err "the root object did not arrive"
   | Some b -> parseRoot b 256
 
--- Every source is there and is a source.
-whole : Store -> Text -> List Bytes -> Nat -> Ready
-whole s entry sources n = match sources with
-  | Nil -> Whole entry n
+-- Every source is there and is a source: their texts, each ended by a newline of its own.
+whole : Store -> Text -> Text -> List Bytes -> Text -> Nat -> Ready
+whole s entry identity sources text n = match sources with
+  | Nil -> Whole entry identity text n
   | Cons h rest -> match held s h with
     | None -> Unfit "a source object did not arrive"
     | Some b -> match sourceText b with
       | Err why -> Unfit why
-      | Ok t -> whole s entry rest (n + 1)
-
-answered : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Bytes -> Nat -> Ready ->{Net} Session
-answered l s nonce k did id root fetched ready = match ready with
-  | Unfit why -> onward (tell l (ReplyOf (Reply id (Failed 1 ("refused: " ++ why))))) s nonce k False (did ++ "refused: " ++ why ++ "; ")
-  | Whole entry sources -> arrived l s nonce k did id (entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat fetched ++ " objects fetched")
-
-arrived : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Text ->{Net} Session
-arrived l s nonce k did id line = onward (tell l (ReplyOf (Reply id (Failed 2 ("not built: " ++ line ++ "; this receiver does not build yet"))))) s nonce k False (did ++ line ++ "; ")
+      | Ok t -> whole s entry identity rest (text ++ t ++ "\n") (n + 1)
 
 short : Bytes -> Text
 short h = match textSlice (hexOf h) 0 16 with
@@ -203,7 +268,7 @@ asked l p id = match p with
     | Sent next -> waiting next p id 0
 
 waiting : Link -> Program -> Bytes -> Nat ->{Net} Text
-waiting l p id sent = match hear l with
+waiting l p id sent = match hearFor l 200000 with
   | Ended why -> "no answer: " ++ why
   | Heard m next -> match p with
     | Program objects signature value -> match m with

@@ -1,0 +1,138 @@
+-- From a program that arrived whole to an answer, through the one program a receiver may be lent (builder.sh, by the
+-- launcher). The builder decides nothing. Here: the entry's identity by this receiver's own compiler must be the one
+-- the root claims, and the call's signature the one its type gives, before anything is built or run. What is kept is
+-- kept by the root's fingerprint, and the builder keeps it apart for each compiler.
+export (Facts(..), Job(..), Answer(..), perform, signatureOf, agrees)
+import syntax.tree (List(..))
+import remote.bytes (byteAt, noBytes, one, cat, slice, sameBytes, hexOf)
+import remote.source (rechecked)
+import remote.protocol (Ty(..), Value(..), digest, small)
+import remote.wrap (runner)
+
+-- What is known of an entry once checked: its name, its parameters' types and its result's.
+data Facts = Facts Text (List Text) Text
+
+-- Is this root's build kept; check and build it (root, entry, identity claimed, sources joined, signature); run it.
+data Job = Look Bytes | Make Bytes Text Text Text Bytes | Run Bytes Facts Value Nat
+
+-- NotLent: this receiver has no builder. Said: the program printed this. Not: why there is no answer, 1 refused, 2 not built, 3 it ran and failed.
+data Answer = NotLent | NotKept | Known Facts | Said Text | Not Nat Text
+
+signatureOf : List Text -> Text -> Bytes
+signatureOf params output = digest (textBytes ("gaucho-remote-signature v1\n" ++ inputType params ++ " -> " ++ output ++ "\n"))
+
+inputType : List Text -> Text
+inputType params = match params with
+  | Cons a (Cons b Nil) -> "(" ++ a ++ ", " ++ b ++ ")"
+  | Cons a Nil -> a
+  | _ -> "?"
+
+-- The call names the entry's own type, and its input is of it.
+agrees : Facts -> Bytes -> Ty -> Bool
+agrees f signature t = match f with
+  | Facts entry params output -> if sameBytes signature (signatureOf params output) then fitsAll params t else False
+
+fitsAll : List Text -> Ty -> Bool
+fitsAll params t = match params with
+  | Cons a Nil -> fits a t
+  | Cons a (Cons b Nil) -> (match t with
+    | TPair s u -> if fits a s then fits b u else False
+    | _ -> False)
+  | _ -> False
+
+fits : Text -> Ty -> Bool
+fits name t = match t with
+  | TNat -> name == "Nat"
+  | TText -> name == "Text"
+  | _ -> False
+
+perform : Process -> Job ->{Process} Answer
+perform p job = match job with
+  | Look root -> looked (runProgram p (Argument "kept" (Argument (hexOf root) NoArguments)) 10000 4096)
+  | Make root entry claimed text signature -> (match verdict entry claimed signature (runProgram p (Argument "verify" (Argument entry (Argument text NoArguments))) 60000 65536) with
+    | Known (Facts name params output) -> built (Facts name params output) (runProgram p (Argument "build" (Argument (hexOf root) (Argument (factText entry params output) (Argument (text ++ runner entry params output) NoArguments)))) 120000 65536)
+    | other -> other)
+  | Run root facts value ms -> ranTo (runProgram p (Argument "run" (Argument (hexOf root) (Argument (hexOf (inputBytes value)) NoArguments))) ms 900000)
+
+looked : Result HostError Finished -> Answer
+looked r = match r with
+  | Err NotGranted -> NotLent
+  | Err e -> Not 2 "this receiver's builder did not answer"
+  | Ok (Finished code out err) -> if code == 0 then factsOf out else if code == 3 then NotKept else Not 2 "this receiver's builder failed"
+
+factText : Text -> List Text -> Text -> Text
+factText entry params output = entry ++ "\n" ++ spaced params ++ "\n" ++ output ++ "\n"
+
+spaced : List Text -> Text
+spaced ts = match ts with
+  | Nil -> ""
+  | Cons t Nil -> t
+  | Cons t rest -> t ++ " " ++ spaced rest
+
+-- The parts of a text at each byte like this one; the last part too if it is not empty.
+parts : Bytes -> Nat -> Nat -> Nat -> List Text
+parts b sep start i = (
+  if i == bytesLength b then (if start == i then Nil else Cons (plain (slice b start i)) Nil)
+  else if byteAt b i == sep then Cons (plain (slice b start i)) (parts b sep (i + 1) (i + 1))
+  else parts b sep start (i + 1))
+
+plain : Bytes -> Text
+plain b = match textFromBytes b with
+  | Ok t -> t
+  | Err e -> ""
+
+linesOf : Text -> List Text
+linesOf t = parts (textBytes t) 10 0 0
+
+factsOf : Text -> Answer
+factsOf t = match linesOf t with
+  | Cons entry (Cons params (Cons output Nil)) -> Known (Facts entry (parts (textBytes params) 32 0 0) output)
+  | _ -> Not 2 "what this receiver kept of the program is unreadable"
+
+verdict : Text -> Text -> Bytes -> Result HostError Finished -> Answer
+verdict entry claimed signature r = match r with
+  | Err TooLarge -> Not 1 "refused: more source than this receiver takes"
+  | Err e -> Not 2 "this receiver could not check the program"
+  | Ok (Finished code out err) -> if code == 0 then (match linesOf out with
+    | Cons "verified" (Cons identity (Cons params (Cons output Nil))) -> (match rechecked entry identity claimed with
+      | Err why -> Not 1 ("refused: " ++ why)
+      | Ok u -> let types = parts (textBytes params) 32 0 0 in if sameBytes signature (signatureOf types output) then Known (Facts entry types output) else Not 1 ("refused: the call's signature is not " ++ entry ++ "'s"))
+    | Cons "refused" (Cons why rest) -> Not 1 ("refused: " ++ why)
+    | _ -> Not 2 "this receiver could not check the program") else Not 2 "this receiver could not check the program"
+
+built : Facts -> Result HostError Finished -> Answer
+built facts r = match r with
+  | Ok (Finished 0 out err) -> Known facts
+  | Err PastDeadline -> Not 2 "building took too long"
+  | _ -> Not 2 "this receiver could not build the program"
+
+ranTo : Result HostError Finished -> Answer
+ranTo r = match r with
+  | Err PastDeadline -> Not 3 "the program ran past its deadline"
+  | Err TooMuchOutput -> Not 3 "the program's answer is too long"
+  | Err e -> Not 3 "the program ended without an answer"
+  | Ok (Finished code out err) -> if code == 0 then ending (textBytes out) else Not 3 "the program ended without an answer"
+
+-- All it printed but the newline that ends it.
+ending : Bytes -> Answer
+ending b = let n = bytesLength b in if n == 0 then Not 3 "the program ended without an answer" else if byteAt b (n - 1) == 10 then Said (plain (slice b 0 (n - 1))) else Not 3 "the program ended without an answer"
+
+-- The inputs as remote.wrap's main reads them.
+inputBytes : Value -> Bytes
+inputBytes v = match v with
+  | VPair a b -> cat (inputBytes a) (inputBytes b)
+  | VNat n -> (match u64ToNat n with
+    | Ok k -> counted (textBytes (showNat k))
+    | Err e -> counted noBytes)
+  | VText t -> counted (textBytes t)
+  | _ -> noBytes
+
+counted : Bytes -> Bytes
+counted b = cat (four (bytesLength b)) b
+
+four : Nat -> Bytes
+four n = let a = over n 16777216 0 in let r = n - a * 16777216 in let b = over r 65536 0 in let s = r - b * 65536 in let c = over s 256 0 in cat (one a) (cat (one b) (cat (one c) (one (s - c * 256))))
+
+-- How many times d goes into n; the lengths here are far under 256 times any d used.
+over : Nat -> Nat -> Nat -> Nat
+over n d q = if n < d then q else over (n - d) d (q + 1)

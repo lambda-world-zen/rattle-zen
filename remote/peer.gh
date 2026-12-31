@@ -8,12 +8,14 @@
 --   entry, its identity, the output type (n or t), one byte counting inputs (1 or 2), each input (n and eight
 --   bytes, or t and text), then one byte counting sources and each source's text.
 -- The handshake and the sealing are remote.auth's, the messages remote.protocol's, and the call remote.calls':
--- the receiver fetches the program's objects it lacks and keeps them; it does not build or run them yet.
+-- the receiver fetches the program's objects it lacks and keeps them. Started by the launcher with builder.sh it
+-- checks, builds, runs and answers too (see receiver.sh); started alone it says that it has no builder.
 import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf, beNat)
 import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey, seal)
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
 import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
-import remote.calls (Program, Store, Session(..), empty, serve, ask, program)
+import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program)
+import remote.build (Answer(..), perform)
 import syntax.tree (List(..))
 
 data Setup = Setup Nat Bytes Peers Bytes
@@ -69,23 +71,57 @@ sendNew c written sent = if bytesLength written == sent then True else (match ne
   | Ok _ -> True)
 
 -- The receiver's side of one connection: the handshake, then the caller's messages until it closes.
-greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Session
+greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Served
 greeted c me peers nb have sent store = match receive me peers have nb with
-  | Received written caller -> if sendNew c written sent then proved c me (keyFor peers caller) caller (slice have 71 103) nb (slice have 135 (bytesLength have)) store else Session "connection: could not answer" store
+  | Received written caller -> if sendNew c written sent then Served ("session with " ++ short caller ++ ": ") (serve (linkOf c me (keyFor peers caller) caller (slice have 71 103) nb (slice have 135 (bytesLength have))) store nb) else ending "connection: could not answer" store
   | Refused written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-      | None -> Session ("refused: " ++ reason) store
-      | Some b -> greeted c me peers nb b (bytesLength written) store) else Session ("refused: " ++ reason) store) else Session ("refused: " ++ reason) store
+      | None -> ending ("refused: " ++ reason) store
+      | Some b -> greeted c me peers nb b (bytesLength written) store) else ending ("refused: " ++ reason) store) else ending ("refused: " ++ reason) store
 
-proved : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Store ->{Net} Session
-proved c me key caller na nb early store = match serve (Link c (sessionKey key caller me na nb "r") 0 (sessionKey key caller me na nb "c") 0 early) store nb with
-  | Session line after -> Session ("session with " ++ short caller ++ ": " ++ line) after
+linkOf : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Link
+linkOf c me key caller na nb early = Link c (sessionKey key caller me na nb "r") 0 (sessionKey key caller me na nb "c") 0 early
 
+-- One connection: who it is with, and how far its session is.
+data Served = Served Text Step
+
+ending : Text -> Store -> Served
+ending line store = Served "" (Over (Session line store))
+
+accepted : Net -> Setup -> Nat -> Store ->{Net} Accepted
+accepted n s k store = match s with
+  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then Closing ("served " ++ showNat k ++ " connections") else (match netAccept n 30000 with
+    | Err e -> Closing ("accept: " ++ why e)
+    | Ok c -> Open c (greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store))
+
+data Accepted = Closing Text | Open Connection Served
+
+-- A receiver with no builder, and one with it: the same but for who does the jobs a session stops at.
 listening : Net -> Setup -> Nat -> Store ->{Net} Text
-listening n s k store = match s with
-  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then "served " ++ showNat k ++ " connections" else (match netAccept n 30000 with
-    | Err e -> "accept: " ++ why e
-    | Ok c -> match greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store with
-      | Session line after -> let gone = netClose c in line ++ "\n" ++ listening n s (k + 1) after)
+listening n s k store = match accepted n s k store with
+  | Closing line -> line
+  | Open c (Served who step) -> match alone step with
+    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ listening n s (k + 1) after
+
+alone : Step ->{Net} Session
+alone step = match step with
+  | Over session -> session
+  | Wanting job pause -> alone (resume pause NotLent)
+
+building : Process -> Net -> Setup -> Nat -> Store ->{Net, Process} Text
+building p n s k store = match accepted n s k store with
+  | Closing line -> line
+  | Open c (Served who step) -> match helped p step with
+    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ building p n s (k + 1) after
+
+helped : Process -> Step ->{Net, Process} Session
+helped p step = match step with
+  | Over session -> session
+  | Wanting job pause -> helped p (resume pause (perform p job))
+
+receiving : Net -> Setup ->{Net, Grant} Text
+receiving n s = match withProcess (\p -> building p n s 0 empty) with
+  | Ok t -> t
+  | Err e -> listening n s 0 empty
 
 -- The caller's side: the handshake, then a hello or a call.
 altered : Bytes -> Bytes
@@ -204,9 +240,9 @@ dial n s = match s with
       | Err e -> "connect: " ++ why e
       | Ok c -> let line = dialled c s receiver noBytes 0 in let gone = netClose c in line
 
-role : Net -> Setup ->{Net} Text
+role : Net -> Setup ->{Net, Grant} Text
 role n s = match s with
-  | Setup r me peers nonces -> if r == 114 then listening n s 0 empty else dial n s
+  | Setup r me peers nonces -> if r == 114 then receiving n s else dial n s
 
 main : Unit ->{Grant, Console} Unit
 main = match withInput whole with
