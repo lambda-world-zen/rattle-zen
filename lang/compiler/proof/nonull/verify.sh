@@ -26,7 +26,7 @@ for it in "${libraries[@]}"; do
 done
 r() {
   local step=$1; shift
-  timeout 120 "$kit/rattle" "$step" --crate-name nonull_core --threads 1 --logic-hashes "$base/hashes" "${logic[@]}" \
+  timeout -k 5 120 "$kit/rattle" "$step" --crate-name nonull_core --threads 2 --logic-hashes "$base/hashes" "${logic[@]}" \
     --checked-logic "$base/logic" --contracts "$base/core.contracts" "$@"
 }
 named() { (cd "$3" && find "$2" -name '*.antt' | sort) | while read -r f; do echo "$1"; echo "${f#"$2"/}=$3/$f"; done; }
@@ -52,6 +52,7 @@ check_module() {
   cp -R "$here"/{src,specs,proofs} "$crate/"
   cp "$work/module" "$crate/proofs/Program.antt"
   printf '\npub mod Program\n' >>"$crate/proofs/Lib.antt"
+  echo "proving $name" >&2
   if prove "$crate" "$crate/out" 3<&- >"$crate/log" 2>&1 && [[ -s $crate/out.theorem ]]; then
     [[ $name != missing-field ]] || { echo "accepted missing field" >&2; exit 1; }
     echo "pass  $name: program-ok and main-never-null"
@@ -59,6 +60,7 @@ check_module() {
        grep -qF 'has0 = ' "$crate/log" && grep -qF 'expected type `⊥`' "$crate/log"; then
     echo "pass  refused by the prover: missing-field: has0"
   else
+    echo "failed to prove $name" >&2
     head -20 "$crate/log" >&2
     exit 1
   fi
@@ -71,6 +73,10 @@ for file in lang/examples/hello.rz "$std"/examples/*.rz lang/compiler/core/examp
   name=${name%.rz}
   "$work/export" "$std/prelude.rz" "$std/concurrent.rz" "$file" >"$work/core"
   receive "$name" "$work/core"
+  cat "$work/module" >>"$work/terms"
+  printf 'export\t%s\t%s\t' "${file#"$repo"/}" "$(sha256sum <"$work/core" | cut -d' ' -f1)"
+  base64 -w0 <"$work/core"
+  echo
   check_module "$name"
 done
 receive missing-field "$here/programs/refused/missing-field.json"
@@ -92,4 +98,13 @@ done
 [[ -s $work/seen ]]
 footer=$kind
 [[ $footer == complete && $(wc -c <&3) == 0 ]]
+bash "$here/scope.sh" "$work"
+control=lang/examples/concurrent.rz
+rc=0
+"$work/export" "$std/prelude.rz" "$std/concurrent.rz" "$control" >"$work/out" 2>"$work/error" || rc=$?
+[[ $rc == 1 && ! -s $work/out && $(cat "$work/error") == 'Error: "Io outside sequential proof"' ]] ||
+  { echo 'Io control did not fail as expected' >&2; exit 1; }
+echo "pass  Io outside sequential proof"
+cat "$work/observed"
+sed 's/^/operation /' "$work/ops"
 echo "all as expected"
