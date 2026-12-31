@@ -1,0 +1,45 @@
+-- Only for the compiler-owned scheduler source. The application path always
+-- uses executable directly, even if a program declares these same names.
+export (scheduler)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import arm64.steps (Routines(..), Routine(..))
+import arm64.closure (routineName)
+import arm64.program (executable)
+import arm64.workers (workerRoutines)
+import arm64.frame (Encoded)
+import macho.pack (Named(..))
+
+-- Specialisation appends @ followed by the copy number to a generic name.
+base : Text -> Nat -> Text
+base name i =
+  let b = textBytes name
+  if i < bytesLength b then (if code b i == 64 then piece b 0 i else base name (i + 1)) else name
+
+lookupWorker : Text -> List Named -> Option Encoded
+lookupWorker name workers = match workers with
+  | Nil -> None
+  | Cons (Named key body) rest -> if key == name then Some body else lookupWorker name rest
+
+bindings : Map Nat Routine -> Array Nat -> Nat -> List Named -> Map Text Encoded -> Map Text Encoded
+bindings table keys i workers out = match arrayAt keys i with
+  | None -> out
+  | Some k -> match mapGet table k with
+    | None -> out
+    | Some (Routine name _ _) -> match lookupWorker ("_" ++ base name 0) workers with
+      | None -> bindings table keys (i + 1) workers out
+      | Some body -> bindings table keys (i + 1) workers (mapPut out (routineName k) body)
+
+replaceBodies : Map Text Encoded -> List Named -> List Named -> List Named
+replaceBodies table xs out = match xs with
+  | Nil -> out
+  | Cons (Named key original) rest -> match mapGet table key with
+    | None -> replaceBodies table rest (Cons (Named key original) out)
+    | Some body -> replaceBodies table rest (Cons (Named key body) out)
+
+scheduler : Routines -> Result Text (List Named)
+scheduler (Routines n table) = match workerRoutines with
+  | Err why -> Err why
+  | Ok workers -> match executable (Routines n table) with
+    | Err why -> Err why
+    | Ok app -> Ok (replaceBodies (bindings table (mapKeys table) 0 workers mapEmpty) app workers)
