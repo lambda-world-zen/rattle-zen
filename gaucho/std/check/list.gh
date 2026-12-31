@@ -1,0 +1,66 @@
+-- The laws of fold.gh and list.gh, on values: every line must end in `holds`. Not a proof.
+import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, Sum(..), isSome)
+import std.list (List(..), filter, reversed, toList, item, sorted, split, lines, firstAt, takeWhile)
+
+upTo : Nat -> List Nat
+upTo n = down n Nil
+
+down : Nat -> List Nat -> List Nat
+down n out = if n == 0 then out else down (n - 1) (Cons n out)
+
+shown : List Nat -> Text
+shown xs = "[" ++ between " " (map (\n -> showNat n) xs) ++ "]"
+
+texts : List Text -> Text
+texts xs = "<" ++ between "|" xs ++ ">"
+
+lists : List (List Nat)
+lists = Cons Nil (Cons (upTo 1) (Cons (upTo 2) (Cons (upTo 7) (Cons (reversed (upTo 8)) Nil))))
+
+law : Text -> Bool -> Text
+law name good = name ++ (if good then ": holds\n" else ": BROKEN\n")
+
+-- For every three of some things.
+threes : (a -> a -> a -> Bool) -> List a -> Bool
+threes p xs = all (\a -> all (\b -> all (\c -> p a b c) xs) xs) xs
+
+same : List Nat -> List Nat -> Bool
+same xs ys = shown xs == shown ys
+
+got : Option Nat -> Text
+got o = match o with
+  | None -> "none"
+  | Some n -> showNat n
+
+big : Nat -> Bool
+big n = 3 < n
+
+words : List Text
+words = Cons "" (Cons "a" (Cons "ñ🦜" (Cons "bc" Nil)))
+
+main : Unit ->{Console} Unit
+main = print (concat (Cons (law "append groups as it likes, lists" (threes (\a b c -> same (append (append a b) c) (append a (append b c))) lists))
+  (Cons (law "append groups as it likes, texts" (threes (\a b c -> append (append a b) c == append a (append b c)) words))
+  (Cons (law "empty changes nothing, lists" (all (\a -> if same (append (empty ()) a) a then same (append a (empty ())) a else False) lists))
+  (Cons (law "empty changes nothing, texts" (all (\a -> if append (empty ()) a == a then append a (empty ()) == a else False) words))
+  (Cons (law "length is a fold" (all (\a -> length a == foldl (\n x -> n + 1) 0 a) lists))
+  (Cons (law "length of both is the sum" (all (\a -> all (\b -> length (append a b) == length a + length b) lists) lists))
+  (Cons (law "find is the first that fits" (all (\a -> got (find big a) == got (item 0 (filter big a))) lists))
+  (Cons (law "foldr with Cons gives the list back" (all (\a -> same (foldr (\x r -> Cons x r) Nil a) a) lists))
+  (Cons (law "foldl and foldr meet when append does" (all (\a -> foldl (\t n -> t ++ showNat n) "" a == foldr (\n t -> showNat n ++ t) "" a) lists))
+  (Cons (law "map keeps the identity" (all (\a -> same (map (\x -> x) a) a) lists))
+  (Cons (law "map keeps composition" (all (\a -> same (map (\x -> x * 2 + 1) a) (map (\y -> y + 1) (map (\x -> x * 2) a))) lists))
+  (Cons (law "reversed twice is the same" (all (\a -> same (reversed (reversed a)) a) lists))
+  (Cons (law "foldMap is concat of map" (all (\a -> foldMap (\n -> showNat n) a == concat (map (\n -> showNat n) a)) lists))
+  (Cons (law "an option folds too" (if length (Some 5) == 1 then (if any big (Some 5) then (if any big None then False else same (toList (Some 5)) (Cons 5 Nil)) else False) else False))
+  (Cons (law "a sum" (match foldMap (\n -> Sum n) (upTo 100) with
+    | Sum n -> n == 5050))
+  (Cons (law "sorted" (shown (sorted (\a b -> a < b) (append (reversed (upTo 5)) (upTo 4))) == "[1 1 2 2 3 3 4 4 5]"))
+  (Cons (law "sorted keeps equals in order" (texts (sorted (\a b -> textByteLength a < textByteLength b) (split " " "bb a cc d ee f")) == "<a|d|f|bb|cc|ee>"))
+  (Cons (law "split" (texts (split "\n" "a\n\nb\n") == "<a||b|>"))
+  (Cons (law "split, a longer mark and none" (texts (append (split " -> " "x -> y") (append (split "z" "") (split "" "ab")))  == "<x|y||ab>"))
+  (Cons (law "split and between undo each other" (all (\t -> between ", " (split ", " t) == t) (Cons "a, b,, c" (Cons ", " (Cons "" Nil)))))
+  (Cons (law "lines" (texts (concat (Cons (lines "a\n\nb\n") (Cons (lines "c\nd") (Cons (lines "") (Cons (lines "\n") Nil))))) == "<a||b|c|d|>"))
+  (Cons (law "firstAt" (concat (map (\o -> got o ++ " ") (Cons (firstAt "b" "abcb" 0) (Cons (firstAt "b" "abcb" 2) (Cons (firstAt "x" "abc" 0) (Cons (firstAt "" "abc" 1) Nil))))) == "1 3 none 1 "))
+  (Cons (law "takeWhile is what stands before the first that does not fit" (shown (takeWhile (\n -> n < 4) (append (upTo 6) (upTo 2))) == "[1 2 3]"))
+  (Cons (law "a list of 200000 is counted and turned" (length (reversed (upTo 200000)) == 200000)) Nil)))))))))))))))))))))))))
