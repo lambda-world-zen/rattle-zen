@@ -5,9 +5,10 @@
 -- parameters, the superclasses' slots, and each method's written signature, its variables numbered by first
 -- occurrence after the class's own parameters.
 export (tables)
+import std.bytes (byteOf)
 import syntax.tree (List(..), Ty(..), TyForm(..), Constraint(..), Scheme(..), Method(..), Param(..), Decl(..))
 import syntax.chars (code, piece)
-import store.data (Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames)
 
 data Vars = Vars Writing (Map Text Nat)
 

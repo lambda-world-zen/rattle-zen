@@ -2,7 +2,8 @@
 -- is one frame, sealed with this side's key and number and opened with the other's (remote.auth): a frame altered,
 -- replayed, too long or not of the protocol ends the session, and nothing in it is used.
 export (Link(..), Heard(..), Sent(..), hear, hearFor, tell, more, eof)
-import remote.bytes (noBytes, cat, slice)
+import std.bytes (slice)
+import std.fold (Semigroup, append)
 import remote.auth (Opened(..), seal, open)
 import remote.protocol (Limits, Message, Framed(..), standard, encode, readFrame, said)
 
@@ -25,7 +26,7 @@ more c have = moreFor c have 5000
 moreFor : Connection -> Bytes -> Nat ->{Net} Option Bytes
 moreFor c have ms = match netReceive c 65536 ms with
   | Err e -> None
-  | Ok b -> if bytesLength b == 0 then None else Some (cat have b)
+  | Ok b -> if bytesLength b == 0 then None else Some (append have b)
 
 -- The next message, reading on while what came is too short to judge. 1048580: the longest frame and its length.
 hear : Link ->{Net} Heard

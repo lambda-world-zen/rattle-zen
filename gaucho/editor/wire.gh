@@ -4,8 +4,9 @@
 -- A header block or a body over its bound is refused before it is gathered. After a refusal the stream cannot be
 -- followed again, so the reader stays refused.
 export (WireRefusal(..), Limits(..), Reader(..), Next(..), usual, newReader, fed, nextMessage, finished, frame, wireWords)
+import std.bytes (noBytes, byteOf)
 import syntax.chars (code, piece, isDigit)
-import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, ranged, noBytes, byteOf)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, ranged)
 import store.text (Halves(..), halves, dropped, trim)
 
 data WireRefusal = HeaderTooLarge | BareNewline | MalformedHeader | MissingLength | InvalidLength | ConflictingLength | RepeatedLength | BodyTooLarge | BadContentType | NotUtf8 | Truncated

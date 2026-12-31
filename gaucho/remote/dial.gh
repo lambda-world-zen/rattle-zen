@@ -2,7 +2,8 @@
 -- itself to the receiver it names with the key the two agreed on; what comes back is the sealed link, or the reason
 -- in words. remote.peer dials one receiver with it, a handler of std.cloud one for each node.
 export (keyFor, sendNew, dialled)
-import remote.bytes (noBytes, slice, sameBytes)
+import std.bytes (noBytes, slice)
+import remote.bytes (sameBytes)
 import remote.auth (Peers(..), Called(..), call, sessionKey)
 import remote.link (Link(..), more, eof)
 

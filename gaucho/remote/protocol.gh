@@ -9,7 +9,9 @@
 -- Kinds: 0 Hello, 1 Call, 2 Reply, 3 Need (definitions the receiver lacks, by hash), 4 Objects (the answer to one
 -- Need), 5 Reserve, 6 Reserved, 7 Cancel. An id is 16 bytes and a hash is 32: the writer trusts its caller for
 -- that, as the types of the seed's own module do.
-export (Refusal(..), said, hex, Limits(..), standard, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes, code, slice, noBytes)
+export (Refusal(..), said, hex, Limits(..), standard, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes)
+import std.fold (Semigroup, append)
+import std.bytes (noBytes, byteAt, byteOf, slice)
 import std.digest (sha256Bytes)
 
 -- Why a frame was refused. The stream must be closed after any refusal.
@@ -108,30 +110,6 @@ digest b = sha256Bytes b
 
 -- ---------- bytes and numbers ----------
 
-noBytes : Bytes
-noBytes = textBytes ""
-
-plus : Bytes -> Bytes -> Bytes
-plus a b = bytesConcat a b
-
--- The byte at i, 0 past the end.
-code : Bytes -> Nat -> Nat
-code b i = match bytesAt b i with
-  | None -> 0
-  | Some u -> match u8ToNat u with
-    | Ok n -> n
-    | Err e -> 0
-
-byteOf : Nat -> Bytes
-byteOf n = match u8FromNat n with
-  | Ok u -> bytesOne u
-  | Err e -> noBytes
-
-slice : Bytes -> Nat -> Nat -> Bytes
-slice b from to = match bytesSlice b from to with
-  | Some s -> s
-  | None -> noBytes
-
 sameBytes : Bytes -> Bytes -> Bool
 sameBytes a b = match bytesCompare a b with
   | Less -> False
@@ -146,10 +124,10 @@ small n = match u64FromNat n with
 
 -- The number written from one byte up to another, the largest first. It is below 2^32 wherever this is asked.
 number : Bytes -> Nat -> Nat -> Nat -> Nat
-number b i end n = if i < end then number b (i + 1) end (n * 256 + code b i) else n
+number b i end n = if i < end then number b (i + 1) end (n * 256 + byteAt b i) else n
 
 wide : Bytes -> Nat -> Nat -> U64 -> U64
-wide b i end n = if i < end then wide b (i + 1) end (u64BitOr (raised n) (small (code b i))) else n
+wide b i end n = if i < end then wide b (i + 1) end (u64BitOr (raised n) (small (byteAt b i))) else n
 
 raised : U64 -> U64
 raised u = match u64ShiftLeft u 8 with
@@ -162,7 +140,7 @@ eight u = eightFrom u 56 noBytes
 
 eightFrom : U64 -> Nat -> Bytes -> Bytes
 eightFrom u shift out =
-  let next = plus out (lowByte u shift)
+  let next = append out (lowByte u shift)
   (if shift == 0 then next else eightFrom u (shift - 8) next)
 
 lowByte : U64 -> Nat -> Bytes
@@ -193,7 +171,7 @@ hex b = hexed b 0 (bytesLength b)
 hexed : Bytes -> Nat -> Nat -> Text
 hexed b at count = (
   if count == 0 then ""
-  else if count == 1 then hexByte (code b at) 0
+  else if count == 1 then hexByte (byteAt b at) 0
   else let some = halved count in hexed b at some ++ hexed b (at + some) (count - some))
 
 -- Half of n, rounded down.
@@ -212,9 +190,9 @@ tyBytes t = match t with
   | TBool -> byteOf 1
   | TNat -> byteOf 2
   | TText -> byteOf 3
-  | TPair a b -> plus (byteOf 4) (plus (tyBytes a) (tyBytes b))
-  | TOption a -> plus (byteOf 5) (tyBytes a)
-  | TList a -> plus (byteOf 6) (tyBytes a)
+  | TPair a b -> append (byteOf 4) (append (tyBytes a) (tyBytes b))
+  | TOption a -> append (byteOf 5) (tyBytes a)
+  | TList a -> append (byteOf 6) (tyBytes a)
 
 sameTy : Ty -> Ty -> Bool
 sameTy a b = sameBytes (tyBytes a) (tyBytes b)
@@ -231,7 +209,7 @@ countBytes : Nat -> Result Refusal Bytes
 countBytes n = if n < 65536 then Ok (two n) else Err (Limit "count")
 
 textOut : Text -> Result Refusal Bytes
-textOut s = bind (lengthBytes (textByteLength s)) (\n -> Ok (plus n (textBytes s)))
+textOut s = bind (lengthBytes (textByteLength s)) (\n -> Ok (append n (textBytes s)))
 
 valueBytes : Ty -> Value -> Result Refusal Bytes
 valueBytes t v = match t with
@@ -248,11 +226,11 @@ valueBytes t v = match t with
     | VText s -> textOut s
     | _ -> wrong)
   | TPair a b -> (match v with
-    | VPair x y -> bind (valueBytes a x) (\first -> bind (valueBytes b y) (\second -> Ok (plus first second)))
+    | VPair x y -> bind (valueBytes a x) (\first -> bind (valueBytes b y) (\second -> Ok (append first second)))
     | _ -> wrong)
   | TOption a -> (match v with
     | VOption None -> Ok (byteOf 0)
-    | VOption (Some x) -> bind (valueBytes a x) (\inner -> Ok (plus (byteOf 1) inner))
+    | VOption (Some x) -> bind (valueBytes a x) (\inner -> Ok (append (byteOf 1) inner))
     | _ -> wrong)
   | TList a -> (match v with
     | VEnd -> Ok (four 0)
@@ -270,54 +248,54 @@ listBytes t xs out = match xs with
   | VEnd -> Ok out
   | VItem x more -> (match valueBytes t x with
     | Err e -> Err e
-    | Ok b -> listBytes t more (plus out b))
+    | Ok b -> listBytes t more (append out b))
   | _ -> wrong
 
 header : Nat -> Bytes
-header kind = plus (textBytes "GHRP") (plus (byteOf 2) (plus (byteOf 1) (plus (byteOf 1) (byteOf kind))))
+header kind = append (textBytes "GHRP") (append (byteOf 2) (append (byteOf 1) (append (byteOf 1) (byteOf kind))))
 
 grantsBytes : Array Grant -> Nat -> Bytes -> Bytes
 grantsBytes gs i out = match arrayAt gs i with
   | None -> out
-  | Some (Grant kind object most ms) -> grantsBytes gs (i + 1) (plus out (plus (byteOf kind) (plus object (plus (four most) (eight ms)))))
+  | Some (Grant kind object most ms) -> grantsBytes gs (i + 1) (append out (append (byteOf kind) (append object (append (four most) (eight ms)))))
 
 hashesBytes : Array Bytes -> Nat -> Bytes -> Bytes
 hashesBytes hs i out = match arrayAt hs i with
   | None -> out
-  | Some h -> hashesBytes hs (i + 1) (plus out h)
+  | Some h -> hashesBytes hs (i + 1) (append out h)
 
 objectsBytes : Array Object -> Nat -> Bytes -> Result Refusal Bytes
 objectsBytes os i out = match arrayAt os i with
   | None -> Ok out
   | Some (Object h b) -> match lengthBytes (bytesLength b) with
     | Err e -> Err e
-    | Ok n -> objectsBytes os (i + 1) (plus out (plus h (plus n b)))
+    | Ok n -> objectsBytes os (i + 1) (append out (append h (append n b)))
 
 -- The body of a frame: the header and the payload.
 body : Limits -> Message -> Result Refusal Bytes
 body limits m = match m with
-  | Hello most -> Ok (plus (header 0) (four most))
+  | Hello most -> Ok (append (header 0) (four most))
   | CallOf (Call id root signature ms grants t input) -> (
     if grantsOf limits < arrayLength grants then Err (Limit "grants")
-    else bind (valueBytes t input) (\v -> Ok (plus (header 1) (plus id (plus root (plus signature (plus (eight ms) (plus (byteOf (arrayLength grants)) (plus (grantsBytes grants 0 noBytes) (plus (tyBytes t) v))))))))))
+    else bind (valueBytes t input) (\v -> Ok (append (header 1) (append id (append root (append signature (append (eight ms) (append (byteOf (arrayLength grants)) (append (grantsBytes grants 0 noBytes) (append (tyBytes t) v))))))))))
   | ReplyOf (Reply id outcome) -> (match outcome with
-    | Done t v -> bind (valueBytes t v) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 0) (plus (tyBytes t) b)))))
-    | Failed failure words -> bind (textOut words) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 1) (plus (two failure) b)))))
-    | Cancelled -> Ok (plus (header 2) (plus id (byteOf 2)))
-    | Unknown -> Ok (plus (header 2) (plus id (byteOf 3))))
-  | NeedOf (Need id hashes) -> bind (countBytes (arrayLength hashes)) (\n -> Ok (plus (header 3) (plus id (plus n (hashesBytes hashes 0 noBytes)))))
-  | ObjectsOf (Objects id objects) -> bind (countBytes (arrayLength objects)) (\n -> bind (objectsBytes objects 0 noBytes) (\b -> Ok (plus (header 4) (plus id (plus n b)))))
+    | Done t v -> bind (valueBytes t v) (\b -> Ok (append (header 2) (append id (append (byteOf 0) (append (tyBytes t) b)))))
+    | Failed failure words -> bind (textOut words) (\b -> Ok (append (header 2) (append id (append (byteOf 1) (append (two failure) b)))))
+    | Cancelled -> Ok (append (header 2) (append id (byteOf 2)))
+    | Unknown -> Ok (append (header 2) (append id (byteOf 3))))
+  | NeedOf (Need id hashes) -> bind (countBytes (arrayLength hashes)) (\n -> Ok (append (header 3) (append id (append n (hashesBytes hashes 0 noBytes)))))
+  | ObjectsOf (Objects id objects) -> bind (countBytes (arrayLength objects)) (\n -> bind (objectsBytes objects 0 noBytes) (\b -> Ok (append (header 4) (append id (append n b)))))
   | Reserve -> Ok (header 5)
-  | Reserved None -> Ok (plus (header 6) (byteOf 0))
-  | Reserved (Some id) -> Ok (plus (header 6) (plus (byteOf 1) id))
-  | Cancel id -> Ok (plus (header 7) id)
+  | Reserved None -> Ok (append (header 6) (byteOf 0))
+  | Reserved (Some id) -> Ok (append (header 6) (append (byteOf 1) id))
+  | Cancel id -> Ok (append (header 7) id)
 
 -- The whole frame, its length first. Refuses what a receiver with these limits would refuse, so a sender never
 -- puts a doomed frame on the wire: reading our own frame applies every receiver bound once.
 encode : Limits -> Message -> Result Refusal Bytes
 encode limits m = bind (body limits m) (\b -> bind (decode limits b) (\read -> (
   if frameOf limits < bytesLength b then Err (Length (bytesLength b))
-  else Ok (plus (four (bytesLength b)) b))))
+  else Ok (append (four (bytesLength b)) b))))
 
 -- ---------- reading ----------
 
@@ -343,7 +321,7 @@ take i n = match i with
   | In b at items -> if bytesLength b < at + n then Err Truncated else Ok (Got (slice b at (at + n)) (In b (at + n) items))
 
 oneByte : In -> Result Refusal (Got Nat)
-oneByte i = bind (take i 1) (\g -> Ok (Got (code (val g) 0) (rest g)))
+oneByte i = bind (take i 1) (\g -> Ok (Got (byteAt (val g) 0) (rest g)))
 
 twoBytes : In -> Result Refusal (Got Nat)
 twoBytes i = bind (take i 2) (\g -> Ok (Got (number (val g) 0 2 0) (rest g)))

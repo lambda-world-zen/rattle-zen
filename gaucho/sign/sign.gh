@@ -3,19 +3,21 @@
 -- the SHA-256 of every 4096 bytes, so a changed program is stopped. A pure function, nothing is started.
 --   signed : Text -> Bytes -> Result Text Bytes      the program's name, and the program as ld leaves it unsigned
 export (signed)
+import std.bytes (slice, byteOf, littleAt, hexDigit)
+import std.fold (Semigroup, append)
 import syntax.chars (code)
 import std.digest (sha256Bytes)
 
 signed : Text -> Bytes -> Result Text Bytes
 signed name b =
-  let end = 32 + little b 20 4
+  let end = 32 + littleAt b 20 4
   (if textByteLength name == 0 then Err "a program needs a name to be signed"
   else if bytesLength b < 32 then Err "not a Mach-O program"
-  else if little b 0 4 == 4277009103 then (
-    if little b 4 4 == 16777228 then (
-      if little b 12 4 == 2 then (
+  else if littleAt b 0 4 == 4277009103 then (
+    if littleAt b 4 4 == 16777228 then (
+      if littleAt b 12 4 == 2 then (
         if bytesLength b < end then Err "its load commands are cut short"
-        else match commands b 32 (little b 16 4) end (Seen None None None None) with
+        else match commands b 32 (littleAt b 16 4) end (Seen None None None None) with
           | Err e -> Err e
           | Ok seen -> placed name b end seen)
       else Err "a Mach-O file that is not a program")
@@ -28,8 +30,8 @@ data Seen = Seen (Option Nat) (Option Nat) (Option Nat) (Option Bytes)
 
 commands : Bytes -> Nat -> Nat -> Nat -> Seen -> Result Text Seen
 commands b at left end seen = if left == 0 then Ok seen else (
-  let cmd = little b at 4 in
-  let size = little b (at + 4) 4 in
+  let cmd = littleAt b at 4 in
+  let size = littleAt b (at + 4) 4 in
   if size < 8 then Err "a load command is broken"
   else if end < at + size then Err "a load command is broken"
   else if cmd == 29 then Err "it is signed already"
@@ -40,7 +42,7 @@ noted b at cmd size seen = match seen with
   | Seen text link first number -> (
     if cmd == 27 then Seen text link first (bytesSlice b (at + 8) (at + 24))
     else if cmd == 25 then (
-      let from = sections b (at + 72) (little b (at + 64) 4) (at + size) first in
+      let from = sections b (at + 72) (littleAt b (at + 64) 4) (at + size) first in
       if named b (at + 8) "__TEXT" then Seen (Some at) link from number
       else if named b (at + 8) "__LINKEDIT" then Seen text (Some at) from number
       else Seen text link from number)
@@ -48,7 +50,7 @@ noted b at cmd size seen = match seen with
 
 -- The lowest place in the file any section begins at; sections with nothing in the file say 0.
 sections : Bytes -> Nat -> Nat -> Nat -> Option Nat -> Option Nat
-sections b at left end first = if left == 0 then first else if end < at + 80 then first else sections b (at + 80) (left - 1) end (lower first (little b (at + 48) 4))
+sections b at left end first = if left == 0 then first else if end < at + 80 then first else sections b (at + 80) (left - 1) end (lower first (littleAt b (at + 48) 4))
 
 lower : Option Nat -> Nat -> Option Nat
 lower first n = if n == 0 then first else match first with
@@ -67,7 +69,7 @@ placed name b end seen = match seen with
   | Seen (Some text) (Some link) (Some first) (Some number) -> (
     if first < end + 16 then Err "no room in its header for a signature"
     else if filled b end (end + 16) then Err "something is written where the signature's command goes"
-    else if little b (link + 40) 8 + little b (link + 48) 8 == bytesLength b then Ok (whole (identity name number) b end text link first)
+    else if littleAt b (link + 40) 8 + littleAt b (link + 48) 8 == bytesLength b then Ok (whole (identity name number) b end text link first)
     else Err "something follows its last segment")
   | Seen _ _ _ None -> Err "it has no number (LC_UUID)"
   | _ -> Err "it lacks a segment every program has"
@@ -80,12 +82,7 @@ identity : Text -> Bytes -> Bytes
 identity name number = textBytes (name ++ "-55554944" ++ hex number 0 "")
 
 hex : Bytes -> Nat -> Text -> Text
-hex b i out = if i == bytesLength b then out else let c = code b i in let high = divided c 16 in hex b (i + 1) (out ++ digit high ++ digit (c - 16 * high))
-
-digit : Nat -> Text
-digit d = match textSlice "0123456789abcdef" d (d + 1) with
-  | Some t -> t
-  | None -> ""
+hex b i out = if i == bytesLength b then out else let c = code b i in let high = divided c 16 in hex b (i + 1) (out ++ hexDigit high ++ hexDigit (c - 16 * high))
 
 -- The signed program: its header with one command more and __LINKEDIT grown, the rest as it was, then the signature.
 -- Like codesign it leaves 18000 bytes of room, so that both give the same file.
@@ -93,15 +90,15 @@ whole : Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Bytes
 whole name b end text link first =
   let limit = upTo (bytesLength b) 16
   let size = upTo (signatureLength (bytesLength name) limit + 18000) 16
-  let grown = limit + size - little b (link + 40) 8
-  let h1 = put (part b 0 first) 16 (low (little b 16 4 + 1) 4)
-  let h2 = put h1 20 (low (little b 20 4 + 16) 4)
+  let grown = limit + size - littleAt b (link + 40) 8
+  let h1 = put (slice b 0 first) 16 (low (littleAt b 16 4 + 1) 4)
+  let h2 = put h1 20 (low (littleAt b 20 4 + 16) 4)
   let h3 = put h2 (link + 32) (low (upTo grown 16384) 8)
   let h4 = put h3 (link + 48) (low grown 8)
-  let head = put h4 end (join (low 29 4) (join (low 16 4) (join (low limit 4) (low size 4))))
-  let body = join (join head (part b first (bytesLength b))) (zeros (limit - bytesLength b))
-  let signature = superBlob name body limit (little b (text + 40) 8) (little b (text + 48) 8)
-  join body (join signature (zeros (size - bytesLength signature)))
+  let head = put h4 end (append (low 29 4) (append (low 16 4) (append (low limit 4) (low size 4))))
+  let body = append (append head (slice b first (bytesLength b))) (zeros (limit - bytesLength b))
+  let signature = superBlob name body limit (littleAt b (text + 40) 8) (littleAt b (text + 48) 8)
+  append body (append signature (zeros (size - bytesLength signature)))
 
 pages : Nat -> Nat
 pages limit = divided (limit + 4095) 4096
@@ -116,57 +113,40 @@ signatureLength name limit = 36 + directoryLength name limit + 12 + 8
 superBlob : Bytes -> Bytes -> Nat -> Nat -> Nat -> Bytes
 superBlob name body limit base text =
   let n = directoryLength (bytesLength name) limit
-  let index = join (join (high 0 4) (high 36 4)) (join (join (high 2 4) (high (36 + n) 4)) (join (high 65536 4) (high (48 + n) 4)))
-  let start = join (join (high 4208856256 4) (high (56 + n) 4)) (high 3 4)
-  join (join start index) (join (directory name body limit base text n) (join requirements (join (high 4208855809 4) (high 8 4))))
+  let index = append (append (high 0 4) (high 36 4)) (append (append (high 2 4) (high (36 + n) 4)) (append (high 65536 4) (high (48 + n) 4)))
+  let start = append (append (high 4208856256 4) (high (56 + n) 4)) (high 3 4)
+  append (append start index) (append (directory name body limit base text n) (append requirements (append (high 4208855809 4) (high 8 4))))
 
 requirements : Bytes
-requirements = join (join (high 4208856065 4) (high 12 4)) (high 0 4)
+requirements = append (append (high 4208856065 4) (high 12 4)) (high 0 4)
 
 -- The code directory, version 2.4: flags 2 is ad hoc, the hashes are SHA-256 (32 bytes, kind 2) of pages of 2^12
 -- bytes, found after the two special ones (the requirements, no Info.plist), and the last three numbers are the
 -- __TEXT segment and that this is a main program.
 directory : Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Bytes
 directory name body limit base text n =
-  let places = join (join (high (153 + bytesLength name) 4) (high 88 4)) (join (high 2 4) (high (pages limit) 4))
-  let begin = join (join (high 4208856066 4) (high n 4)) (join (high 132096 4) (high 2 4))
-  let kinds = join (high limit 4) (join (high 537001996 4) (zeros 24))
-  let segment = join (join (high base 8) (high text 8)) (high 1 8)
-  let special = join (sha256Bytes requirements) (zeros 32)
-  hashes body 0 limit (join (join (join begin places) (join kinds segment)) (join (join name (zeros 1)) special))
+  let places = append (append (high (153 + bytesLength name) 4) (high 88 4)) (append (high 2 4) (high (pages limit) 4))
+  let begin = append (append (high 4208856066 4) (high n 4)) (append (high 132096 4) (high 2 4))
+  let kinds = append (high limit 4) (append (high 537001996 4) (zeros 24))
+  let segment = append (append (high base 8) (high text 8)) (high 1 8)
+  let special = append (sha256Bytes requirements) (zeros 32)
+  hashes body 0 limit (append (append (append begin places) (append kinds segment)) (append (append name (zeros 1)) special))
 
 hashes : Bytes -> Nat -> Nat -> Bytes -> Bytes
-hashes body at limit out = if at < limit then hashes body (at + 4096) limit (join out (sha256Bytes (part body at (if limit < at + 4096 then limit else at + 4096)))) else out
-
--- Bytes and numbers.
-join : Bytes -> Bytes -> Bytes
-join a b = bytesConcat a b
-
-part : Bytes -> Nat -> Nat -> Bytes
-part b from to = match bytesSlice b from to with
-  | Some p -> p
-  | None -> textBytes ""
+hashes body at limit out = if at < limit then hashes body (at + 4096) limit (append out (sha256Bytes (slice body at (if limit < at + 4096 then limit else at + 4096)))) else out
 
 put : Bytes -> Nat -> Bytes -> Bytes
-put b at p = join (join (part b 0 at) p) (part b (at + bytesLength p) (bytesLength b))
+put b at p = append (append (slice b 0 at) p) (slice b (at + bytesLength p) (bytesLength b))
 
 zeros : Nat -> Bytes
-zeros n = if n == 0 then textBytes "" else if n == 1 then one 0 else let half = divided n 2 in let z = zeros half in if half + half == n then join z z else join (join z z) (one 0)
+zeros n = if n == 0 then textBytes "" else if n == 1 then byteOf 0 else let half = divided n 2 in let z = zeros half in if half + half == n then append z z else append (append z z) (byteOf 0)
 
-one : Nat -> Bytes
-one n = match u8FromNat n with
-  | Ok u -> bytesOne u
-  | Err e -> textBytes ""
-
--- `count` bytes from `at`, lowest first; and a number written in `count` bytes, lowest or highest first.
-little : Bytes -> Nat -> Nat -> Nat
-little b at count = if count == 0 then 0 else code b at + 256 * little b (at + 1) (count - 1)
-
+-- A number written in `count` bytes, lowest or highest first.
 low : Nat -> Nat -> Bytes
-low n count = if count == 0 then textBytes "" else let over = divided n 256 in join (one (n - 256 * over)) (low over (count - 1))
+low n count = if count == 0 then textBytes "" else let over = divided n 256 in append (byteOf (n - 256 * over)) (low over (count - 1))
 
 high : Nat -> Nat -> Bytes
-high n count = if count == 0 then textBytes "" else let over = divided n 256 in join (high over (count - 1)) (one (n - 256 * over))
+high n count = if count == 0 then textBytes "" else let over = divided n 256 in append (high over (count - 1)) (byteOf (n - 256 * over))
 
 upTo : Nat -> Nat -> Nat
 upTo n step = step * divided (n + step - 1) step

@@ -3,15 +3,17 @@
 -- the head is exactly two numbers and the bytes are the object its name says; anything else is no rule.
 -- The rule itself goes to the grant table (gaucho/std/grants), which narrows each call's grants to it.
 export (Rule(..), ruleFile, readRule, words)
+import std.fold (Semigroup, append)
+import std.bytes (byteAt, slice)
 import std.digest (sha256Bytes)
 import std.grants (Refused(..))
-import remote.bytes (byteAt, noBytes, cat, slice, sameBytes)
+import remote.bytes (sameBytes)
 
 data Rule = NoRule | Rule Nat Nat Bytes
 
 -- What allow writes for these bytes.
 ruleFile : Nat -> Nat -> Bytes -> Bytes
-ruleFile maxBytes ms bytes = cat (textBytes (showNat maxBytes ++ " " ++ showNat ms ++ "\n")) bytes
+ruleFile maxBytes ms bytes = append (textBytes (showNat maxBytes ++ " " ++ showNat ms ++ "\n")) bytes
 
 lineEnd : Bytes -> Nat -> Option Nat
 lineEnd b i = if i < bytesLength b then (if byteAt b i == 10 then Some i else lineEnd b (i + 1)) else None

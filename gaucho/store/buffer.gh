@@ -1,19 +1,12 @@
 -- Bytes made a few at a time. The newest stand in short pieces, so adding some never copies all the others.
-export (Buffer(..), emptyBuffer, grown, held, ranged, whole, byteOf, noBytes, half)
+export (Buffer(..), emptyBuffer, grown, held, ranged, whole, half)
+import std.bytes (noBytes)
 
 -- The oldest bytes, those after them, and the newest.
 data Buffer = Buffer Bytes Bytes Bytes
 
-noBytes : Bytes
-noBytes = textBytes ""
-
 emptyBuffer : Buffer
 emptyBuffer = Buffer noBytes noBytes noBytes
-
-byteOf : Nat -> Bytes
-byteOf n = match u8FromNat n with
-  | Ok u -> bytesOne u
-  | Err e -> noBytes
 
 grown : Buffer -> Bytes -> Buffer
 grown buffer more = match buffer with

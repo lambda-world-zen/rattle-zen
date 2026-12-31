@@ -2,15 +2,12 @@
 -- architecture, the libraries it links, and the names it defines and the names it needs.
 --   facts : Bytes -> Result Text Facts
 export (Facts(..), facts, listed)
+import std.bytes (littleAt)
 import std.fold (Foldable, foldMap)
 import std.list (List(..))
 import syntax.chars (code)
 
 data Facts = Facts Text (List Text) (List Text) (List Text)
-
--- `count` bytes from `at`, lowest first.
-little : Bytes -> Nat -> Nat -> Nat
-little b at count = if count == 0 then 0 else code b at + 256 * little b (at + 1) (count - 1)
 
 -- A byte with only the bits of mask kept.
 masked : Nat -> Nat -> Nat
@@ -39,10 +36,10 @@ arch cpu = if cpu == 16777228 then "arm64" else if cpu == 16777223 then "x86_64"
 -- The libraries named by the load commands (LC_LOAD_DYLIB 12, weak 24 + 0x80000000, reexport 31 + 0x80000000).
 libraries : Bytes -> Nat -> Nat -> List Text -> List Text
 libraries b at left found = if left == 0 then found else (
-  let cmd = little b at 4 in
-  let size = little b (at + 4) 4 in
+  let cmd = littleAt b at 4 in
+  let size = littleAt b (at + 4) 4 in
   if size == 0 then found
-  else if linking cmd then libraries b (at + size) (left - 1) (Cons (nameAt b (at + little b (at + 8) 4) (at + size)) found)
+  else if linking cmd then libraries b (at + size) (left - 1) (Cons (nameAt b (at + littleAt b (at + 8) 4) (at + size)) found)
   else libraries b (at + size) (left - 1) found)
 
 linking : Nat -> Bool
@@ -53,9 +50,9 @@ data Table = Table Nat Nat Nat Nat | NoTable
 
 table : Bytes -> Nat -> Nat -> Table
 table b at left = if left == 0 then NoTable else (
-  let size = little b (at + 4) 4 in
+  let size = littleAt b (at + 4) 4 in
   if size == 0 then NoTable
-  else if little b at 4 == 2 then Table (little b (at + 8) 4) (little b (at + 12) 4) (little b (at + 16) 4) (little b (at + 20) 4)
+  else if littleAt b at 4 == 2 then Table (littleAt b (at + 8) 4) (littleAt b (at + 12) 4) (littleAt b (at + 16) 4) (littleAt b (at + 20) 4)
   else table b (at + size) (left - 1))
 
 -- Each symbol is 16 bytes: name offset, type, section, description, value. Debugging entries (type & 0xe0) are left
@@ -64,15 +61,15 @@ symbols : Bytes -> Nat -> Nat -> Nat -> Nat -> List Text -> List Text -> Facts -
 symbols b at left strings stop defined needed done = if left == 0 then (match done with
   | Facts a libs d n -> Facts a libs defined needed) else (
   let kind = code b (at + 4) in
-  let name = nameAt b (strings + little b at 4) stop in
+  let name = nameAt b (strings + littleAt b at 4) stop in
   if 0 < masked kind 224 then symbols b (at + 16) (left - 1) strings stop defined needed done
   else if masked kind 14 == 0 then symbols b (at + 16) (left - 1) strings stop defined (Cons name needed) done
   else symbols b (at + 16) (left - 1) strings stop (Cons name defined) needed done)
 
 facts : Bytes -> Result Text Facts
-facts b = if bytesLength b < 32 then Err "too short for Mach-O" else if little b 0 4 == 4277009103 then (
-  let count = little b 16 4 in
-  let start = Facts (arch (little b 4 4)) (libraries b 32 count Nil) Nil Nil in
+facts b = if bytesLength b < 32 then Err "too short for Mach-O" else if littleAt b 0 4 == 4277009103 then (
+  let count = littleAt b 16 4 in
+  let start = Facts (arch (littleAt b 4 4)) (libraries b 32 count Nil) Nil Nil in
   match table b 32 count with
     | NoTable -> Ok start
     | Table at n strings size -> if bytesLength b < at + 16 * n then Err "the symbol table runs past the file"

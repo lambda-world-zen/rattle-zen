@@ -1,7 +1,8 @@
 -- Compressed data as Git keeps it: zlib streams (RFC 1950) of deflate blocks (RFC 1951), after zlib's puff.c.
 -- A place in the data is a byte and a bit within it, counted from the lowest.
 export (Got(..), unzlib, bit, early)
-import store.buffer (Buffer(..), emptyBuffer, grown, held, ranged, whole, byteOf, noBytes)
+import std.bytes (noBytes, byteOf)
+import store.buffer (Buffer(..), emptyBuffer, grown, held, ranged, whole)
 import syntax.chars (code)
 
 -- A number read, and the byte and the bit after it.

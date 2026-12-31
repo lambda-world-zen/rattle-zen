@@ -8,8 +8,10 @@
 -- file holds only the connection. A receiver lent none answers "not built" (failure 2). A build kept from before is
 -- run with nothing asked for.
 export (Program, Store, Session(..), Step(..), Pause, empty, serve, resume, ask, program, Out(..), Answered(..), sent, outcome, Plain(..), plain, plainly, Ending(..), ending)
+import std.fold (Semigroup, append)
+import std.bytes (byteAt, slice)
 import syntax.tree (List(..))
-import remote.bytes (byteAt, sameBytes, cat, slice, hexOf)
+import remote.bytes (sameBytes, hexOf)
 import remote.source (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint)
 import remote.protocol (Ty(..), Value(..), Signature(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), needCheck, objectsCheck, replyCheck, small, digest, said)
 import remote.link (Link(..), Heard(..), Sent(..), hear, hearFor, tell)
@@ -95,7 +97,7 @@ supplied s l need m = match m with
 
 -- The id this session gives for its k-th call: the receiver's nonce is fresh, so no other session gives it.
 idOf : Bytes -> Nat -> Bytes
-idOf nonce k = slice (digest (cat (textBytes ("gaucho-remote-call " ++ showNat k ++ " ")) nonce)) 0 16
+idOf nonce k = slice (digest (append (textBytes ("gaucho-remote-call " ++ showNat k ++ " ")) nonce)) 0 16
 
 serve : Link -> Store -> Bytes ->{Net} Step
 serve l s nonce = served l (roomy s) nonce 0 False ""

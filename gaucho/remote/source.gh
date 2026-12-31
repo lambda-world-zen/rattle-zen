@@ -5,9 +5,11 @@
 -- an object only when its bytes give its name, and builds only once its own compiler gives the entry the
 -- identity the root claims.
 export (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint, rechecked)
+import std.fold (Semigroup, append)
+import std.bytes (byteAt, byteOf, noBytes, slice)
 import std.digest (sha256Bytes)
 import syntax.tree (List(..))
-import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf)
+import remote.bytes (sameBytes, hexOf)
 
 data Root = Root Text Text (List Bytes)
 
@@ -21,7 +23,7 @@ rootHead = textBytes "gaucho-remote-root v1\n"
 
 -- A source file as it travels.
 sourceObject : Text -> Bytes
-sourceObject t = cat sourceHead (textBytes t)
+sourceObject t = append sourceHead (textBytes t)
 
 -- The name an object travels under.
 fingerprint : Bytes -> Bytes
@@ -42,7 +44,7 @@ decoded body = match textFromBytes body with
   | Err e -> Err "source object is not UTF-8"
 
 rootObject : Text -> Text -> List Bytes -> Bytes
-rootObject entry identity sources = cat rootHead (textBytes ("entry " ++ entry ++ "\nidentity " ++ identity ++ "\n" ++ sourceLines sources))
+rootObject entry identity sources = append rootHead (textBytes ("entry " ++ entry ++ "\nidentity " ++ identity ++ "\n" ++ sourceLines sources))
 
 sourceLines : List Bytes -> Text
 sourceLines ss = match ss with
@@ -101,7 +103,7 @@ pairValue a b = if a == 43 then digitValue b else match digitValue a with
 unhexFrom : Bytes -> Nat -> Bytes -> Option Bytes
 unhexFrom s i out = if i == 32 then Some out else match pairValue (byteAt s (2 * i)) (byteAt s (2 * i + 1)) with
   | None -> None
-  | Some v -> unhexFrom s (i + 1) (cat out (one v))
+  | Some v -> unhexFrom s (i + 1) (append out (byteOf v))
 
 -- auth.rs unhex: trimmed, 64 characters, two at a time. Here bytes stand for characters, so any byte from
 -- 128 makes it fail, as a character cut in half does in Rust.

@@ -5,6 +5,7 @@
 -- fields the same way (JField key value rest), since a type inside its own list does not build with the frozen seed.
 -- Numbers are kept as their text; natOf and i64Of read them when a whole number is wanted.
 export (Json(..), Got(..), readJson, parseText, field, textOf, natOf, i64Of, isNull, items, written, quoted)
+import std.bytes (byteOf)
 import syntax.chars (code, piece, isDigit)
 
 data Json = JNull | JTrue | JFalse | JNum Text | JStr Text | JArr Json | JObj Json | JEnd | JItem Json Json | JField Text Json Json
@@ -129,11 +130,6 @@ shr x k = match u64FromNat x with
 low6 : Nat -> Nat
 low6 x = x - shr x 6 * 64
 
-byte : Nat -> Bytes
-byte x = match u8FromNat x with
-  | Ok u -> bytesOne u
-  | Err e -> textBytes ""
-
 -- The text of one character given its code point.
 utf8 : Nat -> Text
 utf8 cp = match textFromBytes (utf8Bytes cp) with
@@ -142,10 +138,10 @@ utf8 cp = match textFromBytes (utf8Bytes cp) with
 
 utf8Bytes : Nat -> Bytes
 utf8Bytes cp = (
-  if cp < 128 then byte cp
-  else if cp < 2048 then bytesConcat (byte (192 + shr cp 6)) (byte (128 + low6 cp))
-  else if cp < 65536 then bytesConcat (byte (224 + shr cp 12)) (bytesConcat (byte (128 + low6 (shr cp 6))) (byte (128 + low6 cp)))
-  else bytesConcat (byte (240 + shr cp 18)) (bytesConcat (byte (128 + low6 (shr cp 12))) (bytesConcat (byte (128 + low6 (shr cp 6))) (byte (128 + low6 cp)))))
+  if cp < 128 then byteOf cp
+  else if cp < 2048 then bytesConcat (byteOf (192 + shr cp 6)) (byteOf (128 + low6 cp))
+  else if cp < 65536 then bytesConcat (byteOf (224 + shr cp 12)) (bytesConcat (byteOf (128 + low6 (shr cp 6))) (byteOf (128 + low6 cp)))
+  else bytesConcat (byteOf (240 + shr cp 18)) (bytesConcat (byteOf (128 + low6 (shr cp 12))) (bytesConcat (byteOf (128 + low6 (shr cp 6))) (byteOf (128 + low6 cp)))))
 
 array : Bytes -> Nat -> Nat -> Nat -> Result Text Got
 array b n i depth = if code b i == 93 then Ok (Got (JArr JEnd) (i + 1)) else match elements b n i depth with

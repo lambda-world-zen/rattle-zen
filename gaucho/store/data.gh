@@ -3,7 +3,8 @@
 -- constructors does. The object's SHA-256 is the type's identity.
 --
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
-export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, byteOf, length, abilityNames, inOrder)
+export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder)
+import std.bytes (byteOf)
 import std.digest (sha256, sha256Bytes)
 import store.text (joinedWith, lines)
 import syntax.chars (code, piece, inName)
@@ -51,11 +52,6 @@ ctorNames : List Ctor -> List Text
 ctorNames ctors = match ctors with
   | Nil -> Nil
   | Cons (Ctor name types at) rest -> Cons name (ctorNames rest)
-
-byteOf : Nat -> Bytes
-byteOf n = match u8FromNat n with
-  | Ok u -> bytesOne u
-  | Err e -> textBytes ""
 
 -- A number in eight bytes, the largest first.
 eight : Nat -> Bytes
