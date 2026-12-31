@@ -1,0 +1,40 @@
+-- The laws of bytes.gh, each tried on 200 made-up values. The whole output is saved in bytes.sh.
+import std.fold (Semigroup, Monoid, append, empty, length, foldMap)
+import std.list (List(..))
+import std.bytes (byteAt, byteOf, noBytes, slice, littleAt, bigAt, hexDigit, digitOf)
+import std.tries (Gen, choice, listOf, law)
+
+data Two a = Two a a
+
+numbers : Gen (List Nat)
+numbers = listOf (choice 255)
+
+made : List Nat -> Bytes
+made ns = foldMap byteOf ns
+
+pair : Gen (Two (List Nat))
+pair = liftA2 (\a b -> Two a b) numbers numbers
+
+shown : Bytes -> Text
+shown b = hexed b 0 ""
+
+hexed : Bytes -> Nat -> Text -> Text
+hexed b i out = if i < bytesLength b then hexed b (i + 1) (out ++ showNat (byteAt b i) ++ " ") else out
+
+same : Bytes -> Bytes -> Bool
+same a b = shown a == shown b
+
+both : Two (List Nat) -> Text
+both p = match p with
+  | Two a b -> shown (made a) ++ "and " ++ shown (made b)
+
+main : Unit ->{Console} Unit
+main =
+  print (law 1 200 "as many bytes as numbers" numbers (\ns -> shown (made ns)) (\ns -> bytesLength (made ns) == length ns))
+  print (law 2 200 "both joined, cut where they met" pair both (\(Two a b) -> let x = made a in let y = made b in let z = append x y in if same (slice z 0 (bytesLength x)) x then same (slice z (bytesLength x) (bytesLength z)) y else False))
+  print (law 3 200 "none is empty" numbers (\ns -> shown (made ns)) (\ns -> same (append noBytes (made ns)) (append (made ns) (empty ()))))
+  print (law 4 200 "lowest first" numbers (\ns -> shown (made ns)) (\ns -> let few = slice (append (made ns) (made (Cons 1 (Cons 2 (Cons 3 Nil))))) 0 3 in littleAt few 0 3 == byteAt few 0 + 256 * byteAt few 1 + 65536 * byteAt few 2))
+  print (law 5 200 "highest first" numbers (\ns -> shown (made ns)) (\ns -> let few = slice (append (made ns) (made (Cons 1 (Cons 2 (Cons 3 Nil))))) 0 3 in bigAt few 0 3 == byteAt few 2 + 256 * byteAt few 1 + 65536 * byteAt few 0))
+  print (law 6 200 "a digit and back" (choice 15) showNat (\n -> digitOf (byteAt (textBytes (hexDigit n)) 0) == n))
+  print (showNat (byteAt noBytes 0) ++ " " ++ showNat (bytesLength (byteOf 256)) ++ " " ++ showNat (bytesLength (slice (byteOf 7) 1 3)) ++ " <" ++ hexDigit 16 ++ ">")
+  print (law 7 200 "wrong: no byte is past 200" numbers (\ns -> shown (made ns)) (\ns -> if bytesLength (made ns) == 0 then True else byteAt (made ns) 0 < 201))

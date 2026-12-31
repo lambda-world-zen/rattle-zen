@@ -1,0 +1,51 @@
+-- Bytes, one at a time and in ranges. Joined with append like any list or text; none is empty.
+export (byteAt, byteOf, noBytes, slice, littleAt, bigAt, hexDigit, digitOf)
+import std.fold (Semigroup, Monoid, append, empty)
+
+instance Semigroup Bytes
+  append a b = bytesConcat a b
+
+instance Monoid Bytes
+  empty u = noBytes
+
+noBytes : Bytes
+noBytes = textBytes ""
+
+-- The byte at i, 0 past the end.
+byteAt : Bytes -> Nat -> Nat
+byteAt b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+-- One byte; none when the number is past 255.
+byteOf : Nat -> Bytes
+byteOf n = match u8FromNat n with
+  | Ok u -> bytesOne u
+  | Err e -> noBytes
+
+-- The bytes from one place up to another; none when the range is not inside.
+slice : Bytes -> Nat -> Nat -> Bytes
+slice b from to = match bytesSlice b from to with
+  | Some s -> s
+  | None -> noBytes
+
+-- The number in so many bytes, the lowest first, and the highest first.
+littleAt : Bytes -> Nat -> Nat -> Nat
+littleAt b at count = if count == 0 then 0 else byteAt b at + 256 * littleAt b (at + 1) (count - 1)
+
+bigAt : Bytes -> Nat -> Nat -> Nat
+bigAt b at count = bigFrom b at count 0
+
+bigFrom : Bytes -> Nat -> Nat -> Nat -> Nat
+bigFrom b at count n = if count == 0 then n else bigFrom b (at + 1) (count - 1) (n * 256 + byteAt b at)
+
+-- A number under 16 as its digit in hexadecimal, and the number of such a digit's byte.
+hexDigit : Nat -> Text
+hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
+  | Some t -> t
+  | None -> ""
+
+digitOf : Nat -> Nat
+digitOf c = if c < 58 then c - 48 else c - 87

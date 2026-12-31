@@ -1,12 +1,14 @@
 -- A whole file: signatures, data types, classes, instances and definitions, one after another.
 export (parseFile, declarations)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
-import syntax.tree (List(..), reversed, Pat(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
-import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, lower, upper, newlines)
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
 import syntax.types (atype, atypes, atType, scheme, kind)
-import syntax.patterns (pattern, apatterns)
+import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (expr, letNode)
+import std.list (onto)
 
 -- What a file declares, in order, or its first mistake.
 parseFile : Nat -> Text -> Result Refusal (List Decl)
@@ -20,6 +22,9 @@ declarations ts = declared (newlines ts) Nil
 declared : Tokens -> List Decl -> Result Refusal (List Decl)
 declared ts done = (
   if atEnd ts then Ok (reversed done)
+  else if ranged ts then (match ruled (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
   else match declaration ts with
     | Err r -> Err r
     | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
@@ -46,6 +51,59 @@ dataType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
   bind (constructors c Nil) (\(Parsed all d) ->
   bind (newline d) (\(Parsed _ rest) -> Ok (Parsed (DData s params all at) rest))))))
 
+-- data Month = Month (1 to 12): a whole number with a lowest and a highest value.
+ranged : Tokens -> Bool
+ranged ts = match ts with
+  | Next (Placed _ (Keyword "data")) (Next (Placed _ (Name _)) (Next (Placed _ (Symbol "=")) (Next (Placed _ (Name _)) more))) -> opensRange more
+  | _ -> False
+
+opensRange : Tokens -> Bool
+opensRange ts = match ts with
+  | Next (Placed _ (Symbol "(")) (Next (Placed _ (Number _)) _) -> True
+  | _ -> False
+
+number : Tokens -> Result Refusal (Parsed Nat)
+number ts = match ts with
+  | Next (Placed at (Number s)) rest -> natural at s rest
+  | _ -> expected "a number" ts
+
+ruled : Tokens -> Result Refusal (Parsed (List Decl))
+ruled ts = bind (upper ts) (\(Parsed (Word at s) a) ->
+  bind (take "=" a) (\(Parsed _ b) ->
+  bind (upper b) (\(Parsed (Word place c) d) ->
+  bind (number (beyond d)) (\(Parsed low e) ->
+  bind (lower e) (\(Parsed (Word middle to) f) ->
+  bind (number f) (\(Parsed high g) ->
+  bind (take ")" g) (\(Parsed _ h) ->
+    if (if to == "to" then False else True) then refused middle ("expected to, found " ++ to)
+    else if high < low then refused place (c ++ " goes from " ++ showNat low ++ " to " ++ showNat high ++ ", and no number does")
+    else if atNewline h then Ok (Parsed (made at s c low high) (beyond h))
+    else refused (here h) "a type with a rule has one constructor and one number")))))))
+
+-- The rule, then what is made from it: the type, and monthOf : Nat -> Result Text Month.
+made : At -> Text -> Text -> Nat -> Nat -> List Decl
+made at s c low high =
+  let nat = Ty at (TCon "Nat")
+  let text = Ty at (TCon "Text")
+  let answer = Ty at (TApp (Ty at (TApp (Ty at (TCon "Result")) text)) (Ty at (TCon s)))
+  let n = Expr at (EVar "n")
+  let bad = applied at "Err" (Expr at (EText (s ++ " goes from " ++ showNat low ++ " to " ++ showNat high)))
+  let above = Expr at (EIf (Expr at (EOp "<" (Expr at (ENat high)) n)) bad (applied at "Ok" (applied at c n)))
+  let body = if low == 0 then above else Expr at (EIf (Expr at (EOp "<" n (Expr at (ENat low)))) bad above)
+  let name = small s ++ "Of"
+  let checked = Cons (DSig name (Scheme Nil (Ty at (TFun nat answer None))) at) (Cons (DDef (Def name (Cons (Pat at (PVar "n")) Nil) body at)) Nil)
+  Cons (DRule s c low high at) (Cons (DData s Nil (Cons (Ctor c (Cons nat Nil) at) Nil) at) checked)
+
+applied : At -> Text -> Expr -> Expr
+applied at c x = Expr at (EApp (Expr at (ECon c)) (Cons x Nil))
+
+-- A type's name with a small first letter.
+small : Text -> Text
+small s =
+  let b = textBytes s
+  let i = code b 0 - 65
+  piece (textBytes "abcdefghijklmnopqrstuvwxyz") i (i + 1) ++ piece b 1 (bytesLength b)
+
 variables : Tokens -> List Text -> Result Refusal (Parsed (List Text))
 variables ts done = (
   if atName ts then (match lower ts with
@@ -59,7 +117,7 @@ constructors ts done = match constructor ts with
   | Ok (Parsed c rest) -> if sees "|" rest then constructors (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
 
 constructor : Tokens -> Result Refusal (Parsed Ctor)
-constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> bind (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
+constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else bind (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
 
 classType : At -> Tokens -> Result Refusal (Parsed Decl)
 classType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->

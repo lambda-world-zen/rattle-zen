@@ -19,6 +19,7 @@ import core.versions (Versions(..), concrete)
 import core.verify (verifyUnit)
 import core.again (verifyFused)
 import core.written (topNames, shown)
+import core.ruled (Unwrapped(..), rulesOf, lawful, unwrapped)
 
 -- How many definitions are the program's own, what the checker settled, what main reaches as written (the proofs
 -- read this), the same with a copy of each generic function per set of types, and that fused or why it is not.
@@ -107,11 +108,11 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
       | Err r -> Err (mistake files r)
-      | Ok unit -> match verifyUnit "type checking" unit with
+      | Ok typed -> match (match lawful ds with | Some r -> Err r | None -> verifyUnit "type checking" typed) with
         | Err r -> Err (mistake files r)
-        | Ok _ -> match link unit with
+        | Ok _ -> match link typed with
           | Err why -> Err (Unlinked (shown files why))
-          | Ok fs -> match concrete (factsOf unit) fs with
+          | Ok linked -> match unwrapped (rulesOf ds) typed linked with | Unwrapped unit fs -> match concrete (factsOf unit) fs with
             | Err why -> Err (Unlinked (shown files why))
             | Ok (Versions facts copies) -> let fused = optimise facts copies in match verified unit fused with
               | Err r -> Err (mistake files r)

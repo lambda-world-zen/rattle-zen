@@ -1,0 +1,176 @@
+-- Types with a rule: data Month = Month (1 to 12). To the checker such a type is a constructor around a Nat. Here its
+-- numbers are checked where they are written, and once every check has passed the constructor is taken away: from
+-- there on a Month is the number itself, so it costs nothing when the program runs.
+export (Unwrapped(..), rulesOf, lawful, unwrapped)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..))
+import syntax.rename (lookupName)
+import types.unify (TypeTerm(..), Solution(..))
+import types.schemes (Poly(..))
+import types.signed (Bodies(..), Checked(..))
+import types.bodies (Program(..))
+import types.check (CheckedUnit(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
+import core.linked (Function(..))
+import std.list (List(..))
+
+-- The type, its lowest number, its highest, and the function that takes a number known only at run time.
+data Rule = Rule Text Nat Nat Text
+
+-- The rules by constructor, and the types that have one.
+data Rules = Rules (Map Text Rule) (Set Text)
+
+data Unwrapped = Unwrapped CheckedUnit (List Function)
+
+rulesOf : List Decl -> Rules
+rulesOf ds = ruling ds mapEmpty setEmpty
+
+ruling : List Decl -> Map Text Rule -> Set Text -> Rules
+ruling ds rules types = match ds with
+  | Nil -> Rules rules types
+  | Cons (DRule s c low high _) (Cons _ (Cons (DSig maker _ _) rest)) -> ruling rest (mapPut rules c (Rule s low high maker)) (setPut types s)
+  | Cons _ rest -> ruling rest rules types
+
+-- ---------------------------------------------------------------- the numbers as written
+
+-- The first number outside its rule, or a constructor given a number that is not written there.
+lawful : List Decl -> Option Refusal
+lawful ds = match rulesOf ds with
+  | Rules rules types -> if setLength types == 0 then None else declared rules ds
+
+declared : Map Text Rule -> List Decl -> Option Refusal
+declared rules ds = match ds with
+  | Nil -> None
+  -- What the parser made from the rule itself is right as it stands.
+  | Cons (DRule _ _ _ _ _) (Cons _ (Cons _ (Cons _ rest))) -> declared rules rest
+  | Cons (DDef d) rest -> orElse (defined rules d) (\u -> declared rules rest)
+  | Cons (DInstance _ _ defs _) rest -> orElse (first (\d -> defined rules d) defs) (\u -> declared rules rest)
+  | Cons _ rest -> declared rules rest
+
+orElse : Option a -> (Unit -> Option a) -> Option a
+orElse found next = match found with
+  | None -> next ()
+  | Some x -> Some x
+
+first : (a -> Option b) -> List a -> Option b
+first f xs = match xs with
+  | Nil -> None
+  | Cons x rest -> orElse (f x) (\u -> first f rest)
+
+defined : Map Text Rule -> Def -> Option Refusal
+defined rules (Def _ ps body _) = orElse (first (\p -> pattern rules p) ps) (\u -> expression rules body)
+
+within : At -> Rule -> Nat -> Option Refusal
+within at (Rule s low high _) n = if (if n < low then True else high < n) then Some (Refusal at (s ++ " goes from " ++ showNat low ++ " to " ++ showNat high ++ ", and this is " ++ showNat n)) else None
+
+pattern : Map Text Rule -> Pat -> Option Refusal
+pattern rules (Pat at form) = match form with
+  | PCon c (Cons (Pat place (PNat n)) Nil) -> (match mapGet rules c with
+    | None -> None
+    | Some rule -> within place rule n)
+  | PCon _ ps -> first (\p -> pattern rules p) ps
+  | PAs _ p -> pattern rules p
+  | POr ps -> first (\p -> pattern rules p) ps
+  | _ -> None
+
+expression : Map Text Rule -> Expr -> Option Refusal
+expression rules (Expr at form) =
+  let each = \x -> expression rules x
+  match form with
+    | ECon c -> (match mapGet rules c with
+      | None -> None
+      | Some (Rule _ low _ maker) -> Some (Refusal at (c ++ " takes a number written beside it, such as " ++ c ++ " " ++ showNat low ++ "; one known only when the program runs goes through " ++ maker ++ ", which answers with a Result")))
+    | EApp (Expr place (ECon c)) (Cons (Expr spot (ENat n)) Nil) -> (match mapGet rules c with
+      | None -> None
+      | Some rule -> within spot rule n)
+    | EApp f xs -> orElse (each f) (\u -> first each xs)
+    | EOp _ a b -> orElse (each a) (\u -> each b)
+    | ELam _ b -> each b
+    | EPLam ps b -> orElse (first (\p -> pattern rules p) ps) (\u -> each b)
+    | ELet _ a b -> orElse (each a) (\u -> each b)
+    | EPLet p a b -> orElse (pattern rules p) (\u -> orElse (each a) (\v -> each b))
+    | EIf c a b -> orElse (each c) (\u -> orElse (each a) (\v -> each b))
+    | EMatch x arms -> orElse (each x) (\u -> first (\a -> arm rules a) arms)
+    | ESeq a b -> orElse (each a) (\u -> each b)
+    | _ -> None
+
+arm : Map Text Rule -> Arm Expr -> Option Refusal
+arm rules (Arm p guard body) = orElse (pattern rules p) (\u -> orElse (match guard with
+  | None -> None
+  | Some g -> expression rules g) (\v -> expression rules body))
+
+-- ---------------------------------------------------------------- the constructor taken away
+
+unwrapped : Rules -> CheckedUnit -> List Function -> Unwrapped
+unwrapped (Rules rules types) (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs =
+  (if setLength types == 0 then Unwrapped (CheckedUnit table dicts polys (Program globals (Bodies (Solution n sub) checked))) fs
+  else (
+    let known = Solution n (solved types (mapKeys sub) 0 sub) in
+    let bodies = Bodies known (map (\c -> signature types c) checked) in
+    Unwrapped (CheckedUnit table dicts polys (Program globals bodies)) (map (\f -> function (Rules rules types) f) fs)))
+
+plain : Set Text -> TypeTerm -> TypeTerm
+plain types t = match t with
+  | Con n -> if setHas types n then Con "Nat" else t
+  | Apply f a -> Apply (plain types f) (plain types a)
+  | _ -> t
+
+solved : Set Text -> Array Nat -> Nat -> Map Nat TypeTerm -> Map Nat TypeTerm
+solved types keys i sub = match arrayAt keys i with
+  | None -> sub
+  | Some k -> solved types keys (i + 1) (match mapGet sub k with
+    | None -> sub
+    | Some t -> mapPut sub k (plain types t))
+
+signature : Set Text -> Checked -> Checked
+signature types (Checked name d (Poly vars given t console) tree pending) = Checked name d (Poly vars given (plain types t) console) tree pending
+
+function : Rules -> Function -> Function
+function rules (Function name ids (Body ps slots root) calls) = Function name ids (Body ps slots (core rules mapEmpty root)) calls
+
+-- same: by slot, the slot it is another name for. Taking apart a Month held in a slot makes no second one.
+core : Rules -> Map Nat Nat -> Core -> Core
+core (Rules rules types) same (Core i at t node) =
+  let each = \x -> core (Rules rules types) same x
+  let kept = \n -> Core i at (plain types t) n
+  match node with
+    | NLocal s -> kept (NLocal (lookupName same s))
+    | NApp (Core j place u (NCon c)) (Cons x Nil) -> (match mapGet rules c with
+      | Some _ -> each x
+      | None -> kept (NApp (Core j place (plain types u) (NCon c)) (Cons (each x) Nil)))
+    | NApp f xs -> kept (NApp (each f) (map each xs))
+    | NLam s captures b -> kept (NLam s (once (map (\c -> lookupName same c) captures) setEmpty) (each b))
+    | NLet s a b -> kept (NLet s (each a) (each b))
+    | NSeq a b -> kept (NSeq (each a) (each b))
+    | NIf c a b -> kept (NIf (each c) (each a) (each b))
+    | NOp op a b -> kept (NOp op (each a) (each b))
+    | NMatch x bs -> (match taken rules x bs with
+      | Some (Named slot from body) -> core (Rules rules types) (mapPut same slot (lookupName same from)) body
+      | None -> kept (NMatch (each x) (map (\(Branch shape b) -> Branch (bare rules shape) (each b)) bs)))
+    | other -> kept other
+
+data Named = Named Nat Nat Core
+
+-- A match that only takes the number out of a slot.
+taken : Map Text Rule -> Core -> List (Branch Core) -> Option Named
+taken rules (Core _ _ _ node) bs = match node with
+  | NLocal from -> (match bs with
+    | Cons (Branch (Fields c (Cons (Some slot) Nil)) body) Nil -> (match mapGet rules c with
+      | Some _ -> Some (Named slot from body)
+      | None -> None)
+    | _ -> None)
+  | _ -> None
+
+-- A lambda holds each slot once, also when it used one under two names.
+once : List Nat -> Set Nat -> List Nat
+once xs seen = match xs with
+  | Nil -> Nil
+  | Cons x rest -> if setHas seen x then once rest seen else Cons x (once rest (setPut seen x))
+
+-- Taking a Month apart gives the number it is.
+bare : Map Text Rule -> Shape -> Shape
+bare rules shape = match shape with
+  | Fields c (Cons slot Nil) -> (match mapGet rules c with
+    | Some _ -> Whole slot
+    | None -> shape)
+  | _ -> shape

@@ -6,7 +6,8 @@ import syntax.items (capital)
 ctorKey : Text -> Text
 ctorKey n = if capital n then "#" ++ n else n
 
-lookupName : Map Text Text -> Text -> Text
+-- What a name, or a slot, stands for; itself when nothing is said of it.
+lookupName : Map k k -> k -> k
 lookupName ns n = match mapGet ns n with
   | None -> n
   | Some target -> target
@@ -26,6 +27,7 @@ declaration ns d = match d with
   | DClass n ps supers ms a -> DClass (lookupName ns n) ps (classes ns supers Nil) (methods ns ms Nil) a
   | DInstance n ts ds a -> DInstance (lookupName ns n) (types ns ts Nil) (definitions ns ds Nil) a
   | DDef f -> DDef (definition ns f)
+  | DRule n c low high a -> DRule (lookupName ns n) (constructor ns c) low high a
 
 definition : Map Text Text -> Def -> Def
 definition ns d = match d with
