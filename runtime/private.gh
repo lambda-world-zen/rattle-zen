@@ -289,6 +289,21 @@ raw_unpin x = unbound ()
 raw_ticketNew : Atom -> Nat -> Text -> Nat ->{Trusted} Ticket
 raw_ticketNew win side place number = unbound ()
 
+-- The fibers of the run that have not ended stand in a ring, each with the one started before it and the one after. It
+-- begins and ends at a ticket that is no fiber, whose lock is the ring's and whose number the next fiber gets. An ended
+-- one leaves it, so shutdown and the table find who still runs, and nobody looks through the ended ones.
+raw_ringNew : Ticket ->{Trusted} Unit
+raw_ringNew ring = unbound ()
+
+raw_ringEnter : Ticket -> Ticket ->{Trusted} Unit
+raw_ringEnter ring t = unbound ()
+
+raw_ringLeave : Ticket -> Ticket ->{Trusted} Unit
+raw_ringLeave ring t = unbound ()
+
+raw_ringBefore : Ticket ->{Trusted} Ticket
+raw_ringBefore t = unbound ()
+
 -- What the fiber waits for from now on; that it goes on; and both, looked at from another thread.
 raw_ticketWaits : Ticket -> Wake ->{Trusted} Unit
 raw_ticketWaits t wake = unbound ()
@@ -379,15 +394,12 @@ data Waiting = Quiet | Pending Nat Gate Waiting
 data Timers = NoTimers | Timer Nat Gate Later
 data Later = NoLater | Later Timers Later
 data Children = NoChildren | Child Ticket Children
--- The number of the last fiber started, the number at which the ended ones are left out next, and those there are, the
--- last started first. Before the first there is no family, and none while somebody who has the lock changes it.
-data Family = NoFamily | Family Nat Nat Children
 -- How a fiber ended. The machine code knows the first two by their place: a new ticket is Unended, and Given stands as
 -- Some does in an Option, with Gone read as None.
 data Answer = Unended | Given Action | Gone
 -- The last is who does what a fiber asks of the machine, if this run was lent it. It is put there once the engine is
 -- pinned: a pinned closure cannot be opened, its count lies beside its mask.
-data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Family) Lock Lends
+data Engine = Engine Pool Lock (Slot Waiting) Parker Ticket Lock Lends
 -- Who reads files, who does the network, and the connections made, with how many may be listed before the closed go.
 -- Then the number of the next queue, and which way the next choice looks first.
 data Lends = Lends (Slot (Option Fn)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom
@@ -500,48 +512,30 @@ earliest timers = match timers with
 launchChild : Engine -> Action -> Text ->{Trusted} Ticket
 launchChild engine body place = match engine with
   | Engine pool lock waiting bell children console lends -> (
-    let held = raw_lockTake lock in
-    let child = enrolled children (noRace lends) place in
-    let free = raw_lockGive lock in
+    let child = raw_ticketNew (noRace lends) 0 place 0 in
+    let known = raw_ringEnter children child in
     let sent = submit pool child body Done 0 in child)
 
 -- A ticket on side 0 races with nobody and does not keep the cell, so any cell that is there will do.
 noRace : Lends -> Atom
 noRace (Lends files network guard sockets numbers turn) = turn
 
--- Whoever starts fibers for days holds only the ones that still run, and as many ended ones, or a thousand.
-enrolled : Slot Family -> Atom -> Text ->{Trusted} Ticket
-enrolled children cell place = match raw_slotTurn children NoFamily with
-  | NoFamily -> let child = raw_ticketNew cell 0 place 2 in let saved = raw_slotTurn children (Family 2 1024 (Child child NoChildren)) in child
-  | Family last due all -> (
-    let child = raw_ticketNew cell 0 place (last + 1) in
-    let saved = raw_slotTurn children (if last < due then Family (last + 1) due (Child child all) else thinned (last + 1) child (oldest (drainChildren all NoChildren) NoChildren)) in child)
+ringOf : Ticket ->{Trusted} Ticket
+ringOf ring = let made = raw_ringNew ring in ring
 
-thinned : Nat -> Ticket -> Children -> Family
-thinned last child running = Family last (last + 1024 + howMany running 0) (Child child running)
+-- Those that have not ended, the first started first.
+stillRunning : Ticket ->{Trusted} Children
+stillRunning ring =
+  let held = raw_ticketTake ring
+  let all = unended (raw_ticketNumber ring) (raw_ringBefore ring) NoChildren
+  let free = raw_ticketGive ring
+  all
 
-howMany : Children -> Nat -> Nat
-howMany todo n = match todo with
-  | NoChildren -> n
-  | Child t rest -> howMany rest (n + 1)
-
-childrenOf : Family -> Children
-childrenOf family = match family with
-  | NoFamily -> NoChildren
-  | Family last due all -> all
-
--- The ended ones are left out now. What is left is told.
-stillRunning : Slot Family ->{Trusted} Children
-stillRunning children = match raw_slotTurn children NoFamily with
-  | NoFamily -> NoChildren
-  | Family last due all -> let running = drainChildren all NoChildren in let saved = raw_slotTurn children (Family last due running) in running
-
-drainChildren : Children -> Children ->{Trusted} Children
-drainChildren todo keep = match todo with
-  | NoChildren -> keep
-  | Child h rest -> match answerOf h with
-    | Unended -> drainChildren rest (Child h keep)
-    | _ -> drainChildren rest keep
+-- An ended one may still be on its way out of the ring.
+unended : Nat -> Ticket -> Children ->{Trusted} Children
+unended last t out = if raw_ticketNumber t == last then out else unended last (raw_ringBefore t) (match answerOf t with
+  | Unended -> Child t out
+  | _ -> out)
 
 -- Stop children outside the engine lock: a stop pokes suspended work.
 stopAll : Engine -> Children ->{Trusted} Unit
@@ -553,9 +547,7 @@ finishedRun : Engine -> Ticket ->{Trusted} Option (Option Action)
 finishedRun engine root = match answerOf root with
   | Unended -> None
   | x -> match engine with | Engine pool lock waiting bell children console reader -> (
-    let held = raw_lockTake lock in
     let pending = stillRunning children in
-    let free = raw_lockGive lock in
     let stopped = stopAll engine pending in
     match pending with | NoChildren -> Some (endOf x) | Child h rest -> let rung = watchBell h bell in None)
 
@@ -649,25 +641,15 @@ data Groups = NoGroups | AndGroup Group Groups
 table : Engine -> Ticket ->{Trusted} Text
 table (Engine pool lock waiting bell children console reader) root =
   let now = raw_clockNs ()
-  let held = raw_lockTake lock
-  let all = childrenOf (raw_slotGet children)
-  let free = raw_lockGive lock
-  let groups = grouped now (oldest all NoChildren) (match answerOf root with
+  let groups = grouped now (stillRunning children) (match answerOf root with
     | Unended -> joined now root NoGroups
     | _ -> NoGroups)
   "fibers: " ++ showNat (members groups 0) ++ "\n" ++ lines groups ""
 
-oldest : Children -> Children -> Children
-oldest todo out = match todo with
-  | NoChildren -> out
-  | Child t rest -> oldest rest (Child t out)
-
 grouped : Nat -> Children -> Groups ->{Trusted} Groups
 grouped now todo groups = match todo with
   | NoChildren -> groups
-  | Child t rest -> grouped now rest (match answerOf t with
-    | Unended -> joined now t groups
-    | _ -> groups)
+  | Child t rest -> grouped now rest (joined now t groups)
 
 joined : Nat -> Ticket -> Groups ->{Trusted} Groups
 joined now t groups = match doing now 3 t with
@@ -791,7 +773,10 @@ cancelled : Ticket -> Nat ->{Trusted} Bool
 cancelled t mask = if mask == 0 then raw_ticketStopped t else False
 
 complete : Engine -> Ticket -> Answer ->{Trusted} Unit
-complete engine t x = runHooks (raw_ticketEnded t x Fired)
+complete (Engine pool lock waiting bell children console lends) t x =
+  let hooks = raw_ticketEnded t x Fired
+  let gone = raw_ringLeave children t
+  runHooks hooks
 
 -- Only the first answer counts, and wakes all that wait for it.
 fill : Ticket -> Action ->{Trusted} Bool
@@ -1488,7 +1473,7 @@ lendTo (Engine pool lock waiting bell children console (Lends files network guar
 
 runLent : Option Fn -> Option Wire -> Action ->{Trusted} Option Nat
 runLent reader net action =
-  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoFamily) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
+  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (ringOf (raw_ticketNew (raw_atomNew 0) 0 "" 2)) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
   let pinned = raw_pin engine
   let ready = lendTo engine reader net
   let asks = Asks (raw_atomNew 0) (raw_atomNew 268435456) (raw_atomNew 0)

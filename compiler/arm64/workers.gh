@@ -331,14 +331,43 @@ gatePoke code =
 -- A ticket: 0 its answer, 1 its watchers, 2 the gate of its suspension, 3 the winner's cell, 4 its side, 5 asked to
 -- stop, 6 a lock, 7 what it waits for, 8 where it was started, 9 its number. Its answer is written once, so it is
 -- read without the lock; so are the last two, written before anybody else has it. One on side 0 races with nobody: it
--- does not keep the cell it is given, which belongs to the run, and a ticket may outlive that.
+-- does not keep the cell it is given, which belongs to the run, and a ticket may outlive that. 10 and 11 the next and the
+-- one before in the ring of the running, 0 in the first outside it; the ring holds a ticket once, and these are not counted.
 ticketNew : Machine -> Machine
 ticketNew code =
   let place = move 23 0 (invoke "_gh_keep" (move 0 21 code))
-  let fresh = st 22 21 72 (st 23 21 64 (nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 80 place)))))
+  let fresh = st 22 21 72 (st 23 21 64 (nothingIn 9 (move 21 0 (invoke "_gh_new" (literal (X 0) 96 place)))))
   let empty = st 20 21 32 (st 9 21 56 (st 9 21 24 (st 9 21 16 (st 9 21 8 (st 9 21 0 fresh)))))
   let won = Mark 9 (st 0 21 24 (invoke "_gh_keep" (move 0 19 (IfZero (X 20) 9 empty))))
-  invoke "_gh_mask" (literal (X 1) 399 (move 0 21 (st 9 21 48 (st 9 21 40 (zero 9 won)))))
+  invoke "_gh_mask" (literal (X 1) 399 (move 0 21 (st 9 21 80 (st 9 21 48 (st 9 21 40 (zero 9 won))))))
+
+-- The ticket in x19 becomes a ring with nobody in it.
+ringNew : Machine -> Machine
+ringNew code = zero 0 (st 19 19 88 (st 19 19 80 code))
+
+-- x20, which nobody else has yet, enters the ring x19 behind the last one and gets the ring's number, which goes up.
+ringEnter : Machine -> Machine
+ringEnter code =
+  let locked = grab 19 48 1 (invoke "_gh_keep" (move 0 20 code))
+  let number = st 9 19 72 (addi 9 9 1 (st 9 20 72 (ld 9 19 72 locked)))
+  let before = st 19 20 80 (st 10 20 88 (ld 10 19 88 number))
+  zero 0 (give 19 48 (st 20 19 88 (st 20 10 80 before)))
+
+-- x20 leaves the ring x19. One that never entered it, main or a branch of a race, has a 0 there and nothing happens.
+ringLeave : Machine -> Machine
+ringLeave code =
+  let locked = grab 19 48 1 (IfZero (X 9) 9 (ld 9 20 80 code))
+  let joined = st 10 9 88 (st 9 10 80 (ld 10 20 88 (ld 9 20 80 locked)))
+  let out = give 19 48 (st 11 20 80 (zero 11 joined))
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 20 out)))
+
+ringed : Text -> Machine -> Machine
+ringed name code = match name with
+  | "_raw_ringNew" -> ringNew code
+  | "_raw_ringEnter" -> ringEnter code
+  | "_raw_ringLeave" -> ringLeave code
+  | "_raw_ringBefore" -> invoke "_gh_keep" (ld 0 19 88 code)
+  | _ -> Invalid "unknown counted operation"
 
 ticketSettle : Machine -> Machine
 ticketSettle code =
@@ -467,7 +496,7 @@ counted name code = match name with
   | "_raw_ticketNumber" -> ld 0 19 72 (seen 19 code)
   | "_raw_ticketStopped" -> ld 0 19 40 code
   | "_raw_ticketEnded" -> ticketEnded code
-  | _ -> Invalid "unknown counted operation"
+  | _ -> ringed name code
 
 countedNames : List Text
 countedNames =
@@ -480,7 +509,8 @@ countedNames =
   let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotTurn" (Cons "_raw_slotSet" threads))))
   let locks = Cons "_raw_lockNew" (Cons "_raw_lockTry" (Cons "_raw_lockTake" (Cons "_raw_lockGive" slots)))
   let atoms = Cons "_raw_atomNew" (Cons "_raw_atomLoad" (Cons "_raw_atomStore" (Cons "_raw_atomCas" (Cons "_raw_atomAdd" (Cons "_raw_atomSub" locks)))))
-  Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" atoms))
+  let rings = Cons "_raw_ringNew" (Cons "_raw_ringEnter" (Cons "_raw_ringLeave" (Cons "_raw_ringBefore" atoms)))
+  Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" rings))
 
 countedBuild : Frame -> List Text -> List Named -> Result Text (List Named)
 countedBuild f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (leave f (counted name (enter f 4))))) out names
