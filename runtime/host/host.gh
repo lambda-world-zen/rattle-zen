@@ -259,6 +259,14 @@ host_readPart lent place path from count = match openLast (walk lent place path 
   | Err e -> Err e
   | Ok fd -> let got = portion fd from count in let shut = rawClose fd in got
 
+-- What a fiber asks for, laid out as the scheduler's Part, and the answer, laid out as its Return.
+data Part = Part Place Text Nat Nat
+data Given = Given (Result HostError Bytes)
+
+host_readAsked : Lent -> Part -> Given
+host_readAsked lent part = match part with
+  | Part place path from count -> Given (host_readPart lent place path from count)
+
 host_fileSize : Lent -> Place -> Text -> Result HostError Nat
 host_fileSize lent place path = match openLast (walk lent place path False) (noLink + 4) with
   | Err e -> Err e
@@ -366,7 +374,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) 0)))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) 0))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

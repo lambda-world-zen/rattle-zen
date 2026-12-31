@@ -251,6 +251,12 @@ applyAction code =
   let value = taken 20 21 1 code
   invoke "_appApply" (move 1 21 (invoke "_gh_keep" (move 0 19 value)))
 
+-- The function on what is asked, and its answer, an action.
+askAction : Machine -> Machine
+askAction code =
+  let action = move 21 0 (invoke "_gh_keep" (move 0 20 code))
+  invoke "_appApply" (move 1 21 (invoke "_gh_keep" (move 0 19 action)))
+
 -- boxed, the function, the two answers.
 pairAction : Machine -> Machine
 pairAction code =
@@ -364,6 +370,8 @@ counted name code = match name with
   | "_raw_settled" -> settled code
   | "_raw_childAction" -> childAction code
   | "_raw_cellAction" -> childAction code
+  | "_raw_refused" -> childAction code
+  | "_raw_askAction" -> askAction code
   | "_raw_pin" -> zero 0 (invoke "_raw_pinWalk" (literal (X 1) 1 (move 0 19 code)))
   | "_raw_unpin" -> zero 0 (invoke "_raw_pinWalk" (zero 1 (move 0 19 code)))
   | "_raw_gateNew" -> holder code
@@ -384,7 +392,7 @@ countedNames : List Text
 countedNames =
   let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" Nil)))))))))
   let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
-  let actions = Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" gates))))))
+  let actions = Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" gates))))))))
   let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
   let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
   let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotSet" threads)))
