@@ -3,7 +3,7 @@
 # script only reads the command line, in bash's own words. The others make a work folder and start driver.gh, a Gaucho
 # program too, and the program built. No Python, no Rust.
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
-#   gaucho run FILE.gh [--files SOURCE OUTPUT] [--program /PATH]... [--input] [--listen PORT] [--connect A.B.C.D:PORT]
+#   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name. The kit is this file's folder, made by install.sh.
 set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -11,16 +11,16 @@ parted() { if [[ $1 == */* ]]; then dir=${1%/*}; base=${1##*/}; dir=${dir:-/}; e
 parted "${BASH_SOURCE[0]}"; kit=$(cd "$dir" && pwd -P)
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
-  echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--program /PATH]... [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
+  echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 [[ $# -ge 2 ]] || usage
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
-parted "$file"; folder=$(cd "$dir" && pwd -P); name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); programs=(); lent=()
+parted "$file"; folder=$(cd "$dir" && pwd -P); name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
   run:--files) files=("$(cd "${2:?}" && pwd -P)" "$(cd "${3:?}" && pwd -P)"); shift 3 ;;
-  run:--program) [[ ${2:?} == /* ]] || { echo "gaucho: a lent program is named by its whole path" >&2; exit 64; }; programs+=(--program "$2"); shift 2 ;;
+  run:--program) echo 'gaucho: --program is gone: a Gaucho program starts no other program' >&2; exit 64 ;;
   run:--input) lent+=(--input); shift ;;
   run:--listen|run:--connect) lent+=("$1" "${2:?}"); shift 2 ;;
   *) usage ;; esac; done
@@ -33,7 +33,7 @@ if [[ $verb == build ]]; then
   exit 0
 fi
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
-mkdir "$work/in" "$work/out" "$work/pieces" "$work/empty" "$work/written"; cp -R "$kit/library" "$work/in/library"; cp "$kit"/pieces/*.o "$work/pieces/"
+mkdir "$work/in" "$work/out" "$work/pieces" "$work/written"; cp -R "$kit/library" "$work/in/library"; cp "$kit"/pieces/*.o "$work/pieces/"
 drive() {
   printf '%s %s\n' "$1" "$2" > "$work/request"
   "$kit/driver" "$folder" "$work" && [[ -f $work/done ]]
@@ -74,9 +74,6 @@ fi
 if ! drive "$asked" "$name" > "$work/said"; then cat "$work/said" >&2; exit 1; fi
 if [[ $asked == build ]]; then chmod 755 "$work/program"; fi
 cat "$work/said"
-case $verb in
-run)
-  if [[ ${#programs[@]} -gt 0 ]]; then
-    "$kit/launch" "${programs[@]}" "${files[1]:-$work/empty}" "$work/program" ${files[@]+"${files[@]}"} ${lent[@]+"${lent[@]}"}
-  else env -i "$work/program" ${files[@]+"${files[@]}"} ${lent[@]+"${lent[@]}"}; fi ;;
-esac
+if [[ $verb == run ]]; then
+  env -i "$work/program" ${files[@]+"${files[@]}"} ${lent[@]+"${lent[@]}"}
+fi

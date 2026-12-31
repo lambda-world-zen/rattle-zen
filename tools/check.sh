@@ -16,7 +16,7 @@ printf 'import lib.twice (twice)\nmain : Unit ->{Console} Unit\nmain = print (sh
 printf 'export (twice)\ntwice : Nat -> Nat\ntwice n = n + n\n' > lib/twice.gh
 printf 'main : Unit ->{Console} Unit\nmain = print (1 + "a")\n' > wrong.gh; printf 'import lib.none (x)\nmain : Unit ->{Console} Unit\nmain = print x\n' > lacks.gh
 printf 'main : Unit ->{Grant, Console} Unit\nmain = match withFiles (\\f -> match readFile f Source "a" 100 with\n  | Ok t -> writeFile f "b" (t ++ t)\n  | Err e -> Err e) with\n  | Ok (Ok u) -> print "copied"\n  | _ -> print "not lent"\n' > files.gh
-printf 'say : Result HostError Finished -> Text\nsay r = match r with\n  | Ok (Finished n o e) -> showNat n ++ " " ++ o\n  | Err e -> "refused\\n"\n\nmain : Unit ->{Grant, Console} Unit\nmain = match withProcess (\\p -> say (runProgramAt p 0 (Argument "a b" NoArguments) 5000 100) ++ say (runProgramAt p 1 NoArguments 5000 100) ++ say (runProgramAt p 2 NoArguments 5000 100)) with\n  | Ok t -> print t\n  | Err e -> print "not lent"\n' > runs.gh
+printf 'main : Unit ->{Grant, Console} Unit\nmain = match withProcess (\\p -> runProgramAt p 0 NoArguments 5000 100) with\n  | Ok _ -> print "lent"\n  | Err e -> print "not lent"\n' > runs.gh
 printf 'x' > "$work/in/a"
 gives "run" "hello, ñandú [0]" "$g" run hello.gh
 gives "run with an import" "42 [0]" "$g" run uses.gh
@@ -27,8 +27,17 @@ got=$("$g" check wrong.gh 2>&1) && code=0 || code=$?; expect "a mistake is named
 got=$("$g" run lacks.gh 2>&1) && code=0 || code=$?; expect "a missing import is named" "1 no module lib.none" "$code $(grep -o 'no module lib.none' <<< "$got" | head -1)"
 gives "files not lent" "not lent [0]" "$g" run files.gh
 gives "files lent" "copied [0]" "$g" run files.gh --files "$work/in" "$work/out"; expect "the file written" xx "$(cat "$work/out/b")"
-gives "programs not lent" "not lent [0]" "$g" run runs.gh
-gives "two programs lent" $'0 a b\n1 refused [0]' "$g" run runs.gh --program /bin/echo --program /usr/bin/false
+gives "program flag refused" "gaucho: --program is gone: a Gaucho program starts no other program [64]" "$g" run hello.gh --program /bin/echo
+[[ ! -e $work/kit/launch ]] || { echo "WRONG kit contains a launcher"; bad=1; }
+# Until the native checker drops the grant, even a program it accepts gets no process.
+if grep -q '"withProcess" -> Some' "$root/gaucho/compiler/types/grants.gh"; then
+  gives "program grant denied at run time" "not lent [0]" "$g" run runs.gh
+else
+  for verb in check run build; do
+    got=$("$g" "$verb" runs.gh 2>&1) && code=0 || code=$?
+    expect "$verb refuses the program grant" "1 starts no other program" "$code $(grep -o 'starts no other program' <<< "$got" | head -1)"
+  done
+fi
 gives "no such file" "gaucho: none.gh is not a .gh file here [66]" "$g" run none.gh
 got=$("$g" build hello.gh -o "$work/x.app" 2>&1) && code=0 || code=$?; expect "a name macOS would stop" 64 "$code"
 # The reference programs, and lists that must fail for the reason given.
