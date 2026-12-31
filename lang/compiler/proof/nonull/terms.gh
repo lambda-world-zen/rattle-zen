@@ -1,0 +1,234 @@
+-- Translate the linked body in the scope of its specialised definition.
+export (bodyOf)
+import editor.json (Json(..), written, natOf)
+import concrete (Bindings(..), substitute)
+import linked (Globals(..), position)
+import locals (Scope(..), Reference(..), resolve, bindFields)
+import model (Table(..), Printed(..), modelType, declaration, dataIndex)
+import variants (variants, branchTypes)
+import values (Term(..), Numbering(..), literal)
+import derive (Arguments(..), abstraction, application, binding, conditional, operation, construct)
+
+data Context = Context Globals Bindings Scope
+
+bodyOf : Globals -> Bindings -> Nat -> Json -> Json -> Json -> Numbering -> Result Text Term
+bodyOf defs bindings i ty params body state = match params with
+  | JEnd -> parameters (Context defs bindings Closed) ty (if i == 0 then JItem JNull JEnd else JEnd) body state
+  | _ -> parameters (Context defs bindings Closed) ty params body state
+
+parameters : Context -> Json -> Json -> Json -> Numbering -> Result Text Term
+parameters ctx ty params body state = match params with
+  | JEnd -> match term ctx body state with
+    | Err e -> Err e
+    | Ok (Term actual x h next) -> if written actual == written ty then Ok (Term actual x h next) else Err "wrong result type"
+  | JItem slot rest -> match ty with
+    | JArr (JItem (JStr "fn") (JItem arg (JItem result JEnd))) -> match parameters (extend ctx slot arg) result rest body state with
+      | Err e -> Err e
+      | Ok b -> abstraction arg b
+    | _ -> Err "more parameters than arguments"
+  | _ -> Err "invalid parameter list"
+
+extend : Context -> Json -> Json -> Context
+extend ctx slot ty = match ctx with
+  | Context defs bindings scope -> Context defs bindings (Binder slot ty scope)
+
+term : Context -> Json -> Numbering -> Result Text Term
+term ctx node state = match node with
+  | JArr (JItem _ (JItem hint (JItem (JStr op) xs))) -> match op with
+    | "let" -> match xs with
+      | JItem slot rest -> letBody ctx slot rest state
+      | _ -> Err "missing let slot"
+    | "seq" -> letBody ctx JNull xs state
+    | _ -> match ctx with
+      | Context _ bindings _ -> match substitute hint bindings with
+        | Err e -> Err e
+        | Ok ty -> typed ctx ty op xs state
+  | _ -> Err "malformed term"
+
+letBody : Context -> Json -> Json -> Numbering -> Result Text Term
+letBody ctx slot xs state = match xs with
+  | JItem a (JItem b JEnd) -> match term ctx a state with
+    | Err e -> Err e
+    | Ok (Term ty x h next) -> match term (extend ctx slot ty) b next with
+      | Err e -> Err e
+      | Ok body -> binding (Term ty x h next) body
+  | _ -> Err "invalid let"
+
+typed : Context -> Json -> Text -> Json -> Numbering -> Result Text Term
+typed ctx ty op xs state = match xs with
+  | JEnd -> if op == "unit" then Ok (Term (JStr "Unit") "unit" "refl" state) else Err "missing operand"
+  | JItem x JEnd -> match op with
+    | "nat" -> literal x state
+    | "text" -> literal x state
+    | "bool" -> literal x state
+    | "con" -> make ctx ty x JEnd state
+    | "local" -> match ctx with
+      | Context _ _ scope -> match resolve x scope with
+        | Err e -> Err e
+        | Ok (Found n actual) -> Ok (Term actual ("(var " ++ showNat n ++ ")") "refl" state)
+    | "global" -> match ctx with
+      | Context defs _ _ -> match natOf x with
+        | None -> Err "invalid global"
+        | Some i -> match position defs i ty with
+          | None -> Err "unlinked global"
+          | Some n -> Ok (Term ty ("(glob " ++ showNat n ++ ")") "refl" state)
+    | _ -> Err ("invalid unary operation " ++ op)
+  | JItem x (JItem y JEnd) -> match op with
+    | "lam" -> parameters ctx ty (JItem x JEnd) y state
+    | "app" -> match y with
+      | JArr args -> call ctx ty x args state
+      | _ -> Err "invalid arguments"
+    | _ -> Err ("invalid binary operation " ++ op)
+  | JItem x (JItem y (JItem z JEnd)) -> match op with
+    | "op" -> match x with
+      | JStr name -> invoke ctx True name (JItem y (JItem z JEnd)) state
+      | _ -> Err "missing operator"
+    | "if" -> match term ctx x state with
+      | Err e -> Err e
+      | Ok s -> testSides ctx False s y z
+    | "match" -> caseBody ctx ty x y z state
+    | _ -> Err ("invalid operation " ++ op)
+  | _ -> Err "invalid operand count"
+
+testSides : Context -> Bool -> Term -> Json -> Json -> Result Text Term
+testSides ctx bound subject a b = match subject with
+  | Term _ _ _ state -> match term ctx a state with
+    | Err e -> Err e
+    | Ok (Term ty x h next) -> match term ctx b next with
+      | Err e -> Err e
+      | Ok other -> conditional bound subject (Term ty x h next) other
+
+call : Context -> Json -> Json -> Json -> Numbering -> Result Text Term
+call ctx ty head args state = match head with
+  | JArr (JItem _ (JItem _ (JItem (JStr "con") (JItem tag JEnd)))) -> make ctx ty tag args state
+  | JArr (JItem _ (JItem _ (JItem (JStr "intrinsic") (JItem (JStr name) JEnd)))) -> invoke ctx False name args state
+  | _ -> match term ctx head state with
+    | Err e -> Err e
+    | Ok f -> applied ctx f args
+
+applied : Context -> Term -> Json -> Result Text Term
+applied ctx f args = match args with
+  | JEnd -> Ok f
+  | JItem x rest -> match f with
+    | Term _ _ _ state -> match term ctx x state with
+      | Err e -> Err e
+      | Ok arg -> match application f arg with
+        | Err e -> Err e
+        | Ok next -> applied ctx next rest
+  | _ -> Err "invalid application"
+
+-- HasAll builds from the end. Number text literals in that order too.
+arguments : Context -> Json -> Numbering -> Result Text Arguments
+arguments ctx xs state = match xs with
+  | JEnd -> Ok (Arguments JNull "tnil" "tt" state)
+  | JItem x rest -> match arguments ctx rest state with
+    | Err e -> Err e
+    | Ok (Arguments _ tail hs next) -> match term ctx x next with
+      | Err e -> Err e
+      | Ok (Term ty value h finalState) -> Ok (Arguments ty ("(tcons " ++ value ++ " " ++ tail ++ ")") ("(" ++ h ++ ", " ++ hs ++ ")") finalState)
+  | _ -> Err "invalid field list"
+
+invoke : Context -> Bool -> Text -> Json -> Numbering -> Result Text Term
+invoke ctx isOp name xs state = match arguments ctx xs state with
+  | Err e -> Err e
+  | Ok args -> operation isOp name args
+
+make : Context -> Json -> Json -> Json -> Numbering -> Result Text Term
+make ctx ty tag xs state = match tag with
+  | JStr name -> match state with
+    | Numbering table texts -> match modelType ty table with
+      | Err e -> Err e
+      | Ok (Printed _ next) -> match arguments ctx xs (Numbering next texts) with
+        | Err e -> Err e
+        | Ok args -> construct ty name args
+  | _ -> Err "invalid constructor name"
+
+data Branch = Absent | Branch Json Json
+data Arms = Arms Text Text Numbering
+
+findBranch : Json -> Json -> Branch
+findBranch tag rows = match rows with
+  | JItem (JArr (JItem key (JItem (JArr slots) (JItem body JEnd)))) rest ->
+    if written tag == written key then Branch slots body else findBranch tag rest
+  | _ -> Absent
+
+validate : Json -> Json -> Json -> Result Text Unit
+validate cs rows ty = match rows with
+  | JEnd -> Ok ()
+  | JItem (JArr (JItem tag (JItem (JArr slots) (JItem _ JEnd)))) rest -> match findBranch tag rest with
+    | Branch _ _ -> Err "duplicate branch"
+    | Absent -> match branchTypes cs tag ty with
+      | Err e -> Err e
+      | Ok fields -> match bindFields slots fields Closed with
+        | Err e -> Err e
+        | Ok _ -> validate cs rest ty
+  | _ -> Err "invalid branch"
+
+caseBody : Context -> Json -> Json -> Json -> Json -> Numbering -> Result Text Term
+caseBody ctx result x branches pass state = match pass with
+  | JNull -> match branches with
+    | JArr rows -> match term ctx x state with
+      | Err e -> Err e
+      | Ok (Term ty s hs (Numbering table texts)) -> match table with
+        | Table ds _ -> match variants ds ty with
+          | Err e -> Err e
+          | Ok cs -> match validate cs rows ty with
+            | Err e -> Err e
+            | Ok _ -> match ty with
+              | JStr "Bool" -> booleanBranches ctx (Term ty s hs (Numbering table texts)) rows
+              | _ -> dataBranches ctx result (Term ty s hs (Numbering table texts)) rows cs
+    | _ -> Err "invalid match"
+  | _ -> Err "unmodelled passthrough"
+
+orDefault : Branch -> Json -> Json
+orDefault branch fallback = match branch with
+  | Absent -> fallback
+  | Branch _ x -> x
+
+booleanBranches : Context -> Term -> Json -> Result Text Term
+booleanBranches ctx subject rows = (
+  let yes = findBranch (JStr "True") rows in
+  let no = findBranch (JStr "False") rows in
+  match findBranch JNull rows with
+    | Absent -> testSides ctx False subject (orDefault yes JNull) (orDefault no JNull)
+    | Branch (JItem slot JEnd) fallback -> testSides (extend ctx slot (JStr "Bool")) True subject (orDefault yes fallback) (orDefault no fallback)
+    | _ -> Err "invalid default")
+
+dataBranches : Context -> Json -> Term -> Json -> Json -> Result Text Term
+dataBranches ctx result subject rows cs = match subject with
+  | Term ty s hs (Numbering table texts) -> match modelType ty table with
+    | Err e -> Err e
+    | Ok (Printed _ next) -> match dataIndex ty next with
+      | None -> Err "missing data type"
+      | Some i -> match declaration cs next with
+        | Err e -> Err e
+        | Ok (Printed decl t) -> match modelType result t with
+          | Err e -> Err e
+          | Ok (Printed _ ready) -> match defaultArm ctx ty (findBranch JNull rows) (Numbering ready texts) with
+            | Err e -> Err e
+            | Ok base -> match armsOf ctx rows cs base with
+              | Err e -> Err e
+              | Ok (Arms arms ok finalState) -> Ok (Term result ("(tcase " ++ s ++ " " ++ arms ++ ")") ("(" ++ showNat i ++ ", " ++ hs ++ ", " ++ decl ++ ", refl, " ++ ok ++ ")") finalState)
+
+defaultArm : Context -> Json -> Branch -> Numbering -> Result Text Arms
+defaultArm ctx ty branch state = match branch with
+  | Absent -> Ok (Arms "anil" "tt" state)
+  | Branch (JItem slot JEnd) body -> match term (extend ctx slot ty) body state with
+    | Err e -> Err e
+    | Ok (Term _ x h next) -> Ok (Arms ("(adflt " ++ x ++ ")") h next)
+  | _ -> Err "invalid default binder"
+
+armsOf : Context -> Json -> Json -> Arms -> Result Text Arms
+armsOf ctx rows cs base = match cs with
+  | JEnd -> Ok base
+  | JItem (JArr (JItem tag (JItem (JArr fields) JEnd))) rest -> match armsOf ctx rows rest base with
+    | Err e -> Err e
+    | Ok (Arms tail hs state) -> match findBranch tag rows with
+      | Absent -> Ok (Arms ("(skip " ++ tail ++ ")") ("(refl, " ++ hs ++ ")") state)
+      | Branch slots body -> match ctx with
+        | Context defs bindings scope -> match bindFields slots fields scope with
+          | Err e -> Err e
+          | Ok nested -> match term (Context defs bindings nested) body state with
+            | Err e -> Err e
+            | Ok (Term _ x hx next) -> Ok (Arms ("(arm " ++ x ++ " " ++ tail ++ ")") ("(" ++ hx ++ ", " ++ hs ++ ")") next)
+  | _ -> Err "invalid variants"
