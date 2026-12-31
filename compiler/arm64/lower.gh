@@ -2,6 +2,7 @@ export (lower, lowerFor, lowerAs)
 import syntax.tree (List(..))
 import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
+import arm64.lives (housed)
 import arm64.slots (Homes(..), homesFor, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
 import arm64.words (Reg(..))
@@ -13,23 +14,19 @@ import arm64.closure (past, entryName, routineName, allocate, field, applyOne)
 data Built = Built Nat Machine
 
 load : Homes -> Atom -> Reg -> Machine -> Machine
-load (Homes f _ table) a r c = match a with
-  | Slot s -> match mapGet table s with
-    | Some i -> readSlot f i r c
-    | None -> Invalid "unknown local"
+load (Homes f _) a r c = match a with
+  | Slot s -> readSlot f s r c
   | Number n -> literal r n c
   | Truth b -> literal r (if b then 1 else 0) c
   | Nothing -> literal r 0 c
   | Words t -> past r (address r (literalName t) c)
 
 save : Homes -> Nat -> Reg -> Machine -> Machine
-save (Homes f _ table) s r c = match mapGet table s with
-  | Some i -> writeSlot f i r c
-  | None -> Invalid "unknown destination"
+save (Homes f _) s r c = writeSlot f s r c
 
 args : Homes -> List Atom -> Nat -> Machine -> Machine
-args (Homes f n t) xs i c =
-  let h = Homes f n t
+args (Homes f n) xs i c =
+  let h = Homes f n
   match xs with
     | Nil -> c
     | Cons a rest -> args h rest (i + 1) (if i < 8 then load h a (X i) c else argument f i (X 9) (load h a (X 9) c))
@@ -43,10 +40,8 @@ again h xs i c = match xs with
   | Cons a rest -> if stays a h i then again h rest (i + 1) c else again h rest (i + 1) (if readLater h rest i then staged h a i c else placed h a i c)
 
 stays : Atom -> Homes -> Nat -> Bool
-stays a (Homes f n table) i = match a with
-  | Slot s -> (match mapGet table s with
-    | Some k -> k == i
-    | None -> False)
+stays a h i = match a with
+  | Slot s -> s == i
   | _ -> False
 
 readLater : Homes -> List Atom -> Nat -> Bool
@@ -55,15 +50,15 @@ readLater h rest i = match rest with
   | Cons a more -> if stays a h i then True else readLater h more i
 
 staged : Homes -> Atom -> Nat -> Machine -> Machine
-staged (Homes f n t) a i c = if i < 8 then load (Homes f n t) a (X i) c else argument f i (X 9) (load (Homes f n t) a (X 9) c)
+staged (Homes f n) a i c = if i < 8 then load (Homes f n) a (X i) c else argument f i (X 9) (load (Homes f n) a (X 9) c)
 
 placed : Homes -> Atom -> Nat -> Machine -> Machine
-placed (Homes f n t) a i c = if i < 9 then load (Homes f n t) a (X (19 + i)) c else writeSlot f i (X 9) (load (Homes f n t) a (X 9) c)
+placed (Homes f n) a i c = if i < 9 then load (Homes f n) a (X (19 + i)) c else writeSlot f i (X 9) (load (Homes f n) a (X 9) c)
 
 -- Those that waited, put in their places.
 settled : Homes -> List Atom -> Nat -> Machine -> Machine
-settled (Homes f n t) xs i c =
-  let h = Homes f n t
+settled (Homes f n) xs i c =
+  let h = Homes f n
   match xs with
     | Nil -> c
     | Cons a rest -> settled h rest (i + 1) (if stays a h i then c else if readLater h rest i then (if i < 8 then writeSlot f i (X i) c else writeSlot f i (X 9) (fetch (X 9) SP (i - 8) c)) else c)
@@ -74,8 +69,8 @@ fill h xs i c = match xs with
   | Cons a rest -> fill h rest (i + 1) (field i (X 9) (load h a (X 9) c))
 
 applyArgs : Homes -> Bool -> List Atom -> Machine -> Machine
-applyArgs (Homes f n t) tail xs c =
-  let h = Homes f n t
+applyArgs (Homes f n) tail xs c =
+  let h = Homes f n
   match xs with
     | Nil -> if tail then leave f c else c
     | Cons a Nil -> applyOne tail f (load h a (X 1) c)
@@ -102,13 +97,13 @@ perform h step c = match step with
   | Enter a xs -> applyArgs h False xs (load h a (X 0) c)
 
 result : Homes -> Option Nat -> Machine -> Machine
-result (Homes f _ _) dest c = match dest with
+result (Homes f _) dest c = match dest with
   | None -> leave f c
   | Some k -> Go k c
 
 compile : Homes -> Option Nat -> Option Nat -> Code -> Built -> Built
-compile (Homes f n t) own dest body (Built k c) =
-  let h = Homes f n t
+compile (Homes f n) own dest body (Built k c) =
+  let h = Homes f n
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
     | Do s step rest -> compile h own dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
@@ -133,10 +128,11 @@ lowerFor width routine = lowerAs width None routine
 
 -- own: the routine's number, by which it knows a call of itself. Label 0 stands after the first steps.
 lowerAs : Nat -> Option Nat -> Routine -> Result Text Encoded
-lowerAs width own (Routine name params body) = match homesFor width (Routine name params body) with
-  | Err why -> Err why
-  | Ok (Homes f n t) -> match compile (Homes f (if n < width then width else n) t) own None body (Built 1 (Mark 0 (enter f n))) with
-    | Built _ c -> finish c
+lowerAs width own routine = match housed routine with
+  | Routine name params body -> match homesFor width (Routine name params body) with
+    | Err why -> Err why
+    | Ok (Homes f n) -> match compile (Homes f (if n < width then width else n)) own None body (Built 1 (Mark 0 (enter f n))) with
+      | Built _ c -> finish c
 
 -- X10 stays live across the failed tests only. No call precedes extraction.
 extract : Homes -> List (Option Nat) -> Nat -> Machine -> Machine
