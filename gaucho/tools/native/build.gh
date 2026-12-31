@@ -1,7 +1,7 @@
 -- gaucho build as one program: it carries the library and the runtime's pieces (kit.gh, written by kit.sh), checks and
 -- compiles in memory, joins, signs, and writes the finished program whole. It starts nothing and leaves nothing.
 -- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there; else it says why not.
-import kit (library, standard, grants, scheduling)
+import kit (library, shared, standard, grants, scheduling)
 import link.join (Loose(..), join)
 import link.link (Piece(..), chosen, twice, audit, joined)
 import macho.objects.macho (Written(..), write)
@@ -9,7 +9,9 @@ import macho.pack (pack)
 import macho.read (Facts(..), facts)
 import sign.sign (signed)
 import store.bytes (unhex)
+import std.fold (Semigroup, Foldable, append, length, find)
 import syntax.load (Load(..), load, supply)
+import carried (carried)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
@@ -23,26 +25,19 @@ data Request = Request Text Text
 most : Nat
 most = 200000000
 
-onward : Result Text a -> (a -> Result Text b) -> Result Text b
-onward r next = match r with
-  | Err e -> Err e
-  | Ok x -> next x
+-- A module of the shared library as this program carries it.
+module : Text -> Option Text
+module name = match find (\file -> match file with
+  | SourceFile path text lib -> path == name) shared with
+  | None -> None
+  | Some (SourceFile path text lib) -> Some text
 
-before : List a -> List a -> List a
-before xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (before rest ys)
-
-count : List a -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> count rest (n + 1)
-
--- Imports are read from the source folder only.
-gathered : Files -> Load ->{Files} Load
-gathered files step = match step with
-  | Need path pending -> gathered files (supply pending (match readFile files Source path most with
+-- Imports are read from the source folder; a module of std that is not there is the one carried.
+gathered : Files -> Text -> Load ->{Files} Load
+gathered files program step = match step with
+  | Need path pending -> gathered files program (supply pending (match readFile files Source path most with
     | Ok t -> Some t
+    | Err Missing -> bind (carried program path) module
     | Err e -> None))
   | other -> other
 
@@ -50,18 +45,18 @@ sources : Files -> Text ->{Files} Result Text (List SourceFile)
 sources files path = match readFile files Source path most with
   | Err IsLink -> Err ("error: " ++ path ++ " is a link: name the file it leads to")
   | Err e -> Err ("error: cannot read " ++ path)
-  | Ok text -> match gathered files (load path text 0) with
+  | Ok text -> match gathered files path (load path text 0) with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
     | Stopped (Refusal (At file line col) message) own -> (
       let pre = libraryOf library text own in
-      Err (report (before pre own) (Refusal (At (file + count pre 0) line col) message)))
-    | Loaded own -> Ok (before (libraryOf library text own) own)
+      Err (report (append pre own) (Refusal (At (file + length pre) line col) message)))
+    | Loaded own -> Ok (append (libraryOf library text own) own)
 
 object : List SourceFile -> Result Text Bytes
 object all = match compile all with
   | Err (Mistake r) -> Err (report all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
-  | Ok (Ready definitions unit linkedCore functions fused) -> onward (flattenProgram unit functions fused) (\flat -> onward (executable flat) (\routines -> onward (pack routines) (\obj -> match write obj with
+  | Ok (Ready definitions unit linkedCore functions fused) -> bind (flattenProgram unit functions fused) (\flat -> bind (executable flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
     | Done hex -> Ok (unhex hex))))
 
@@ -76,7 +71,7 @@ pieceOf name = bytesOf (if name == "std" then standard else if name == "host" th
 pieces : List Text -> Result Text (List Piece)
 pieces names = match names with
   | Nil -> Ok Nil
-  | Cons n rest -> onward (facts (pieceOf n)) (\f -> onward (pieces rest) (\more -> Ok (Cons (Piece n f) more)))
+  | Cons n rest -> bind (facts (pieceOf n)) (\f -> bind (pieces rest) (\more -> Ok (Cons (Piece n f) more)))
 
 loose : List Text -> List Loose
 loose names = match names with
@@ -85,18 +80,18 @@ loose names = match names with
 
 -- The program's object joined with the pieces it asks for, signed, and looked at once more as macOS will find it.
 finished : Bytes -> Result Text Bytes
-finished b = onward (facts b) (\program -> onward (pieces (Cons "std" (Cons "host" (Cons "scheduler" Nil)))) (\all -> (
+finished b = bind (facts b) (\program -> bind (pieces (Cons "std" (Cons "host" (Cons "scheduler" Nil)))) (\all -> (
   let names = chosen program all in
   match twice program all names with
     | Cons n rest -> Err ("defined twice: " ++ joined (Cons n rest))
-    | Nil -> onward (join (Cons (Loose "program.o" b) (loose names)) 983296) (\whole -> onward (signed "program" whole) (\image -> onward (facts image) (\seen -> match audit program seen all names with
+    | Nil -> bind (join (Cons (Loose "program.o" b) (loose names)) 983296) (\whole -> bind (signed "program" whole) (\image -> bind (facts image) (\seen -> match audit program seen all names with
       | Nil -> Ok image
       | Cons n rest -> Err ("the program must not be used: " ++ joined (Cons n rest))))))))
 
 built : Files -> Request ->{Files} Text
 built files (Request path out) = match sources files path with
   | Err e -> trimmed e
-  | Ok all -> match onward (object all) finished with
+  | Ok all -> match bind (object all) finished with
     | Err e -> trimmed e
     | Ok image -> match writeProgram files out image with
       | Err e -> "error: cannot write " ++ out ++ " in the output folder"
