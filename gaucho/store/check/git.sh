@@ -1,24 +1,33 @@
 #!/bin/bash
-# Git objects read in Gaucho through the Files grant alone, beside the seed's own reader, on an ARM64 Mac with Rust:
+# Git objects read in Gaucho through the Files grant alone, beside the seed's own reader, on an ARM64 Mac, no Rust:
 #   bash gaucho/store/check/git.sh SEED_RELEASE_DIRECTORY
 # The seed has no byte reads, so the compiler in gaucho/, built by it, builds the reader, in a disposable copy with the
 # driver of tools/gaucho-arm64-whole. First parts.gh reads parts of files; two grants made wrong must be noticed.
-# git.py makes the repositories and compares every answer. Four readers made wrong must be noticed.
+# The repositories and the answers are saved. Four readers made wrong must be noticed.
 set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: git.sh SEED_RELEASE_DIRECTORY' >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../../.." && pwd -P); here=$root/gaucho/store/check; seed=$1; export LC_ALL=C
-account=$(eval echo "~$(id -un)"); export PATH="$account/.cargo/bin:$PATH" RUSTUP_HOME=${RUSTUP_HOME:-$account/.rustup} CARGO_HOME=${CARGO_HOME:-$account/.cargo}
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/git.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
-from=$seed/release/lang/fork/gaucho/src
-mkdir "$work/crate" "$work/copy"; cp "$from"/{syntax,capture,matrix,bindings,linked,check,resolve}.rs "$work/crate/"; cp -R "$from/identity" "$from/store" "$from/packages" "$work/crate/"
-cp "$from/packages/cli.rs" "$work/crate/main.rs"
+mkdir "$work/copy"
 (cd "$root" && tar cf - gaucho tools/gaucho-arm64-std tools/gaucho-arm64-whole) | tar xf - -C "$work/copy"
 touch "$work/copy/.disposable"; bash "$work/copy/tools/gaucho-arm64-whole/lay.sh" "$work/copy"
-rustc --edition 2021 -O -A warnings "$work/crate/main.rs" -o "$work/packages" & w1=$!
-rustc --edition 2021 -O -A warnings "$root/tools/gaucho-gitread/main.rs" -o "$work/reader" & w2=$!
-bash "$root/seed/build.sh" "$seed" "$work/copy/gaucho/compiler/main.gh" "$work/one" > "$work/log" 2>&1 & w3=$!
-wait $w1; wait $w2; wait $w3 || { grep -v ^note: "$work/log" | head -c 3000; exit 1; }
-python3 -I "$here/git.py" make "$work/packages" "$work/reader" "$work/in"
+bash "$root/seed/build.sh" "$seed" "$work/copy/gaucho/compiler/main.gh" "$work/one" > "$work/log" 2>&1 || { grep -v ^note: "$work/log" | head -c 3000; exit 1; }
+# The repositories, the rows to ask and what the seed's own reader answered, saved once (tools/gaucho-rust-answers/save.sh).
+mkdir "$work/saved"; xz -dc "$root/tools/gaucho-rust-answers/gitread.tar.xz" | tar -xpf - -C "$work/saved"; mv "$work/saved/in" "$work/in"
+rows=$(wc -l < "$work/in/plan" | tr -d ' '); [[ $rows -gt 0 && $(ls "$work/saved/want" | wc -l | tr -d ' ') == "$rows" ]] || { echo 'FAIL the saved answers do not fit the rows'; exit 1; }
+# Beside those answers, word for word. Where the seed's reader stopped, any refusal in words is right.
+compared() { # OUT [quiet]
+  local i=0 differ=0 ok=0 refused=0 want
+  while [[ $i -lt $rows ]]; do
+    want=$work/saved/want/$i
+    if [[ -f $1/$i ]] && { cmp -s "$want" "$1/$i" || { [[ $(head -c 8 "$want") == stopped ]] && [[ $(head -c 8 "$1/$i") == 'refused ' ]]; }; }; then
+      if [[ $(head -c 2 "$1/$i") == ok ]]; then ok=$((ok + 1)); else refused=$((refused + 1)); fi
+    else differ=$((differ + 1)); [[ -n ${2:-} || $differ -gt 12 ]] || { echo "DIFFERS row $i: $(sed -n "$((i + 1))p" "$work/in/plan" | cut -c1-200)"; head -c 200 "$want"; echo; [[ ! -f $1/$i ]] || head -c 200 "$1/$i"; echo; }; fi
+    i=$((i + 1))
+  done
+  [[ -n ${2:-} ]] || echo "$ok answers and $refused refusals the same"
+  if [[ -n ${2:-} ]]; then echo "$differ differ"; else echo "$rows rows, $differ differ"; [[ $differ == 0 ]]; fi
+}
 staged() { # NAME MAIN
   mkdir "$work/$1" "$work/$1/out" "$work/$1/src"; cp -R "$root/gaucho/compiler/syntax" "$root/gaucho/compiler/types" "$root/gaucho/std" "$root/gaucho/store" "$work/$1/src/"; cp "$here/$2" "$work/$1/src/main.gh"
   mkdir "$work/$1/src/library"; cp "$root/gaucho/std"/{prelude,concurrent,host,integers,text}.gh "$work/$1/src/library/"; echo 'object main.gh' > "$work/$1/src/job"
@@ -41,12 +50,12 @@ spoiled() { # NAME FILE FROM TO
   build "$1" || true
 }
 noticed() {
-  local n; n=$(python3 -I "$here/git.py" compare "$work/in" "$work/$1/out" quiet)
+  local n; n=$(compared "$work/$1/out" quiet)
   case $n in '0 differ') echo "FAIL $1 was not noticed";; *' differ') [[ -n $(ls "$work/$1/out") ]] && echo "wrong reader noticed: $1, $n" || echo "FAIL $1 did not run";; *) echo "FAIL $1 did not run";; esac
 }
 
 lent=$work/lent; mkdir "$lent" "$lent/in"; printf secret > "$work/outside"; : > "$lent/empty"; printf deep > "$lent/in/deep"; ln -s bytes "$lent/link"; ln -s in "$lent/round"
-python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes(i % 256 for i in range(1000))); f = open(sys.argv[2], "wb"); f.seek(5000000000); f.write(b"z")' "$lent/bytes" "$lent/far"
+perl -e 'open F, ">:raw", $ARGV[0]; print F map { chr($_ % 256) } 0 .. 999; close F; open G, ">:raw", $ARGV[1]; seek G, 5000000000, 0; print G "z"; close G' "$lent/bytes" "$lent/far"
 parts() { printf output > "$work/$1/out/written"; "$work/$1/program" "$lent" "$work/$1/out" > "$work/$1/said" 2>&1 || true; cmp -s "$here/parts.out" "$work/$1/said"; }
 wronggrant() { # NAME FROM TO: a native grant made wrong
   cp -R "$work/copy" "$work/$1.copy"; ln "$work/one" "$work/$1.one"; sed -i '' "s/$2/$3/" "$work/$1.copy/gaucho/runtime/host/host.gh"
@@ -68,7 +77,7 @@ wronggrant followed 'noLink + 4' '4' > "$work/s6" 2>&1 &
 wronggrant onepast '(smaller left 1073741824) (from + have)' '(smaller left 1073741824) (from + have + 1)' > "$work/s7" 2>&1 &
 wait
 for r in right unhashed unsummed shifted anytree; do for s in "$work"/share.*; do echo "$r ${s##*.}"; done; done | xargs -n 2 -P 3 bash -c 'share "$@"' share
-{ python3 -I "$here/git.py" compare "$work/in" "$work/right/out" || echo FAIL; cost right; } >> "$work/s1"
+{ compared "$work/right/out" || echo FAIL; cost right; } >> "$work/s1"
 i=2; for r in unhashed unsummed shifted anytree; do noticed $r >> "$work/s$i"; i=$((i + 1)); done
 cat "$work"/s[1-7]
 parts parts && ! grep -q FAIL "$work"/s[1-7] && [[ $(cat "$work"/s[2-7] | grep -c '^wrong .* noticed') = 6 ]] && echo 'all as expected'
