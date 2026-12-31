@@ -86,7 +86,7 @@ either op c = match op with
 -- Whether the flat steps must say which type the keys have: "mapPut Text".
 keyed : Text -> Bool
 keyed name = match name with
-  | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
+  | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
   | _ -> False
 
 kindOf : Text -> Option Nat
@@ -110,16 +110,29 @@ ordered ks name key c = if hashed name then scattered ks name key c else match k
 -- The hash table takes keys that are plain numbers only: they are scattered as they are, and no kind is handed on.
 hashed : Text -> Bool
 hashed name = match name with
-  | "hashGet" | "hashPut" | "hashCut" -> True
+  | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" -> True
   | _ -> False
 
 scattered : Text -> Text -> Text -> Machine -> Option Machine
 scattered ks name key c = match kindOf key with
   | None -> Some (unhashed name key)
-  | Some kind -> if kind == 0 then Some (plain (name ++ "_" ++ ks) c) else Some (unhashed name key)
+  | Some kind -> if kind == 0 then Some (plain (if name == "hsetCut" then "hashCut_uu" else name ++ "_" ++ ks) c) else Some (unhashed name key)
 
 unhashed : Text -> Text -> Machine
-unhashed name key = Invalid ("a Hash takes keys that are plain numbers, and " ++ key ++ " is none, in " ++ name ++ ": a Map takes any key with an order")
+unhashed name key = Invalid (if sets name then "a HashSet takes keys that are plain numbers, and " ++ key ++ " is none, in " ++ name ++ ": a Set takes any key with an order" else "a Hash takes keys that are plain numbers, and " ++ key ++ " is none, in " ++ name ++ ": a Map takes any key with an order")
+
+-- Whether the built-in is one of a HashSet.
+sets : Text -> Bool
+sets name = match textSlice name 0 4 with
+  | Some "hset" -> True
+  | _ -> False
+
+-- The routine of a hash table that a set of plain numbers shares.
+unset : Text -> Text
+unset op = match op with
+  | "hsetEmpty" -> "hashEmpty_uu"
+  | "hsetLength" -> "hashLength_uu"
+  | _ -> "hashKeys_uu"
 
 data Split = Split Text Text
 
@@ -146,6 +159,7 @@ held op ks c = match spaced op 0 with
     | "setEmpty" -> Some (plain ("mapEmpty_" ++ ks ++ "u") c)
     | "setLength" -> Some (plain ("mapLength_" ++ ks ++ "u") c)
     | "setKeys" -> Some (plain ("mapKeys_" ++ ks ++ "u") c)
+    | "hsetEmpty" | "hsetLength" | "hsetKeys" -> Some (if code (textBytes ks) 0 == 117 then plain (unset op) c else Invalid ("a HashSet takes keys that are plain numbers: a Set takes any key with an order, in " ++ op))
     | "hashEmpty" | "hashLength" | "hashKeys" -> Some (if code (textBytes ks) 0 == 117 then plain (op ++ "_" ++ ks) c else Invalid ("a Hash takes keys that are plain numbers: a Map takes any key with an order, in " ++ op))
     | _ -> Some (plain (op ++ "_" ++ ks) c)
 
@@ -168,6 +182,7 @@ plainCall name c = match name with
   | "textFromBytes" -> Some (plain "textFrom" c)
   | "textBytes" -> Some (plain "word" c)
   | "textLength" | "textSlice" | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "hashEmpty" | "hashLength" | "hashKeys" -> Some (plain name c)
+  | "hsetEmpty" | "hsetLength" | "hsetKeys" -> Some (plain (unset name) c)
   | "setEmpty" -> Some (plain "mapEmpty" c)
   | "setLength" -> Some (plain "mapLength" c)
   | "setKeys" -> Some (plain "mapKeys" c)
@@ -292,4 +307,5 @@ sortRoutine name = match name with
   | "rawVaried" -> only (Cons 4181721097 (Cons 2432712714 (Cons 4181721419 (Cons 3531603968 (Cons 3019899081 (Cons 4164977996 (Cons 3389718924 (Cons 2852913152 (Cons 3506439465 (Cons 402653179 (Cons 3596551104 Nil)))))))))))
   | "rawTally" -> only (Cons 4181721097 (Cons 2432712714 (Cons 2432712811 (Cons 3019899177 (Cons 4164977996 (Cons 2596349324 (Cons 2315387276 (Cons 4167858541 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653176 (Cons 3531603968 (Cons 3596551104 Nil))))))))))))))
   | "rawDeal" -> only (Cons 4181721096 (Cons 2852652009 (Cons 2432712714 (Cons 2432712811 (Cons 2432712847 (Cons 3019899209 (Cons 4164977998 (Cons 2596349388 (Cons 2315387276 (Cons 4167858541 (Cons 4163729902 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653175 (Cons 2852652000 (Cons 3596551104 Nil)))))))))))))))))
+  | "rawDrop" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409289217 (Cons 4181723151 (Cons 4181724176 (Cons 4181725201 (Cons 4166975977 (Cons 4043310399 (Cons 1409289025 (Cons 4166976009 (Cons 4043310399 (Cons 1409288929 (Cons 4166976041 (Cons 4043310399 (Cons 1409288833 (Cons 4181722602 (Cons 3019901450 (Cons 3506439498 (Cons 3532620453 (Cons 4071614789 (Cons 4073666341 (Cons 4076062437 (Cons 2600827947 (Cons 3546348907 (Cons 2315911531 (Cons 2332757484 (Cons 4181723533 (Cons 3019901101 (Cons 4043310527 (Cons 1409286304 (Cons 2332888590 (Cons 4181721550 (Cons 3942711775 (Cons 1409286272 (Cons 2432697707 (Cons 2315911531 (Cons 402653173 (Cons 4181721609 (Cons 3506439465 (Cons 4177527305 (Cons 4177527337 (Cons 4181722126 (Cons 3506439630 (Cons 4177527822 (Cons 3506440621 (Cons 3943236031 (Cons 1409286848 (Cons 2332626446 (Cons 4181723586 (Cons 2332888590 (Cons 4177529282 (Cons 2332626478 (Cons 4181723587 (Cons 2332888622 (Cons 4177529283 (Cons 2600827972 (Cons 3546348676 (Cons 2315911300 (Cons 2332298734 (Cons 4181723590 (Cons 3506440391 (Cons 3943235839 (Cons 1409286272 (Cons 2432697476 (Cons 2315911300 (Cons 402653177 (Cons 2432698791 (Cons 4177529287 (Cons 2852848612 (Cons 2432697476 (Cons 2315911300 (Cons 2332298734 (Cons 4181723590 (Cons 3019899558 (Cons 4043310303 (Cons 1409286656 (Cons 2332429831 (Cons 4181721319 (Cons 2600828135 (Cons 3546348775 (Cons 2315911399 (Cons 3406233736 (Cons 2315911432 (Cons 3406495881 (Cons 2315911465 (Cons 3943235871 (Cons 1426062819 (Cons 4177529222 (Cons 2852389867 (Cons 2853045228 (Cons 402653163 (Cons 3531604006 (Cons 4177529222 (Cons 335544323 (Cons 3531603974 (Cons 4177529222 (Cons 3531604000 (Cons 335544322 (Cons 3531603968 Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   | _ -> None

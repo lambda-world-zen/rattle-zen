@@ -859,6 +859,12 @@ rawTally b at last counts = rawTally b at last counts
 rawDeal : Buffer k -> Nat -> Nat -> Buffer Nat -> Buffer k -> Nat
 rawDeal b at last places to = rawDeal b at last places to
 
+-- Cuts w out of a table of plain values where it stands and answers 1, also when w is not in; 0, and nothing written,
+-- when somebody else holds the table or one of its buffers. The last key and its value take the place that came free,
+-- so the keys stay close together, and what stood behind w in the index moves up, so no mark is left for a cut key.
+rawDrop : Table Nat Nat -> Nat -> Nat
+rawDrop t w = rawDrop t w
+
 -- The first free place from i on.
 free : Buffer Nat -> Nat -> Nat
 free ix i = if rawRead ix i == 0 then i else free ix (onward ix i)
@@ -992,7 +998,14 @@ std_hashPut_uu : Table Nat Nat -> Nat -> Nat -> Table Nat Nat
 std_hashPut_uu a0 a1 a2 = if rawSet a0 a1 a2 == 1 then a0 else hashPutOf a0 a1 a2
 
 std_hashCut_uu : Table Nat Nat -> Nat -> Table Nat Nat
-std_hashCut_uu a0 a1 = hashCutOf a0 a1
+std_hashCut_uu a0 a1 = if rawDrop a0 a1 == 1 then a0 else hashCutOf a0 a1
+
+-- A set of plain numbers as a hash table: the table with 0 under every key. Empty, length, cut and keys are the table's own.
+std_hsetHas_u : Table Nat Nat -> Nat -> Bool
+std_hsetHas_u a0 a1 = if rawLook a0 a1 == 0 then False else True
+
+std_hsetPut_u : Table Nat Nat -> Nat -> Table Nat Nat
+std_hsetPut_u a0 a1 = if rawSet a0 a1 0 == 1 then a0 else hashPutOf a0 a1 0
 
 std_hashKeys_uu : Table Nat Nat -> Vec Nat
 std_hashKeys_uu a0 = hashKeysOf a0
@@ -1016,7 +1029,7 @@ std_hashKeys_ub : Table Nat Held -> Vec Nat
 std_hashKeys_ub a0 = hashKeysOf a0
 
 held6 : Nat -> Nat
-held6 n = kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n))))))))))))
+held6 n = kept (std_hsetHas_u std_hashEmpty_uu n) (kept (std_hsetPut_u std_hashEmpty_uu n) (kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n))))))))))))))
 
 main : Unit ->{Console} Unit
 main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0)

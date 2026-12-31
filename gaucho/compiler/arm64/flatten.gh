@@ -98,6 +98,7 @@ elements s t = match walk s t with
   | Apply f x -> (match walk s f with
     | Con "Array" -> letter (kindOf s x)
     | Con "Set" -> letter (kindOf s x)
+    | Con "HashSet" -> letter (kindOf s x)
     | Apply g k -> (match walk s g with
       | Con "Map" -> letter (kindOf s k) ++ letter (kindOf s x)
       | Con "Hash" -> letter (kindOf s k) ++ letter (kindOf s x)
@@ -114,7 +115,7 @@ letter kind = if kind == "b" then "b" else if kind == "B" then "b" else "u"
 collection : Text -> Bool
 collection name = match name with
   | "mapForReads" | "mapForWrites" | "mapForOrder" | "mapForFew" | "setForReads" | "setForWrites" | "setForOrder" | "setForFew" -> True
-  | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "hashEmpty" | "hashLength" | "hashKeys" | "setEmpty" | "setLength" | "setKeys" -> True
+  | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "hashEmpty" | "hashLength" | "hashKeys" | "hsetEmpty" | "hsetLength" | "hsetKeys" | "setEmpty" | "setLength" | "setKeys" -> True
   | _ -> keyed name
 
 -- The letter of a in ... -> Io (Result e a).
