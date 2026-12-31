@@ -85,7 +85,8 @@ raw_clockNs x = unbound ()
 data Ready = Empty | Turn Ticket Action Frames Nat Ready | Rows Ready Ready
 -- With how many turns were put on this queue, and how many its own worker has finished.
 data Queue = Queue Lock (Slot Ready) Parker Atom Atom
-data Pool = Pool (Array Queue) Atom
+-- With whether to stop, and how many workers are up: not asleep for want of work and not resting.
+data Pool = Pool (Array Queue) Atom Atom
 data Workers = Workers Pool (Array Thread)
 
 queues : Nat -> Array Queue ->{Trusted} Array Queue
@@ -93,13 +94,13 @@ queues n qs = if n == 0 then qs else queues (n - 1) (arrayPush qs (Queue (raw_lo
 
 -- On top of the pile, for a fiber that is new or was woken.
 submit : Pool -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
-submit (Pool qs stopped) h action frames mask = match arrayAt qs 0 with
+submit (Pool qs stopped awake) h action frames mask = match arrayAt qs 0 with
   | None -> ()
   | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (Turn h action frames mask (raw_slotTurn s Empty)) in let free = raw_lockGive l in raw_parkerWake p
 
 -- Behind all that wait in the second queue, which is a line and is looked at after the first.
 submitLast : Pool -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
-submitLast (Pool qs stopped) h action frames mask = match arrayAt qs 1 with
+submitLast (Pool qs stopped awake) h action frames mask = match arrayAt qs 1 with
   | None -> ()
   | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (match raw_slotTurn s Empty with
     | Rows front back -> Rows front (Turn h action frames mask back)
@@ -135,10 +136,25 @@ scan qs i left = if left == 0 then Empty else match arrayAt qs i with
 turnSteps : Nat
 turnSteps = 128
 
-worker : Engine -> Array Queue -> Atom -> Nat -> Parker -> Atom ->{Trusted} Unit
-worker engine qs stopped turn p done = if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
-  | Turn h action frames mask rest -> let ran = advance engine h action frames mask turnSteps in let more = raw_atomAdd done 1 in worker engine qs stopped (if turn == 0 then 1023 else turn - 1) p done
-  | _ -> let woke = raw_parkerWait p (raw_clockNs () + 1000000) in worker engine qs stopped turn p done
+worker : Engine -> Array Queue -> Atom -> Atom -> Nat -> Nat -> Nat -> Parker -> Parker -> Atom ->{Trusted} Unit
+worker engine qs stopped awake turn left since p bed done = if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
+  | Turn h action frames mask rest -> (
+    let ran = advance engine h action frames mask turnSteps in
+    let more = raw_atomAdd done 1 in
+    let after = if turn == 0 then 1023 else turn - 1 in
+    if left == 0 then worker engine qs stopped awake after 63 (rested awake bed since) p bed done else worker engine qs stopped awake after (left - 1) since p bed done)
+  | _ -> let down = raw_atomSub awake 1 in let woke = raw_parkerWait p (raw_clockNs () + 1000000) in let up = raw_atomAdd awake 1 in worker engine qs stopped awake turn left since p bed done
+
+-- A turn of a microsecond or two costs more to fetch from another worker than to run. When 64 of them took less than 128
+-- microseconds the worker leaves them to those that are up, if there is one, and rests for a millisecond.
+rested : Atom -> Parker -> Nat ->{Trusted} Nat
+rested awake bed since =
+  let now = raw_clockNs ()
+  let slept = if since + 128000 < now then () else if raw_atomSub awake 1 < 2 then alone (raw_atomAdd awake 1) else (let woke = raw_parkerWait bed (now + 1000000) in alone (raw_atomAdd awake 1))
+  raw_clockNs ()
+
+alone : Nat -> Unit
+alone n = ()
 
 finishedJobs : Array Queue -> Nat -> Nat ->{Trusted} Nat
 finishedJobs qs i sum = match arrayAt qs i with
@@ -154,19 +170,19 @@ givenJobs qs i sum = match arrayAt qs i with
 -- was given, so when the finished ones, read first, are as many as the given ones, read after, nothing was under way
 -- between the two readings.
 atRest : Pool ->{Trusted} Bool
-atRest (Pool qs stopped) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
+atRest (Pool qs stopped awake) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
 
 startThread : (Unit ->{Trusted} Unit) ->{Trusted} Thread
 startThread body = raw_threadStart body
 
 launch : Engine -> Pool -> Array Thread ->{Trusted} Workers
 launch engine pool ts = match pool with
-  | Pool qs stopped -> let i = arrayLength ts in match arrayAt qs i with
+  | Pool qs stopped awake -> let i = arrayLength ts in match arrayAt qs i with
     | None -> Workers pool ts
-    | Some (Queue l s p put done) -> let t = startThread (\u -> worker engine qs stopped i p done) in launch engine pool (arrayPush ts t)
+    | Some (Queue l s p put done) -> let t = startThread (\u -> let up = raw_atomAdd awake 1 in worker engine qs stopped awake i 63 (raw_clockNs ()) p (raw_parkerNew ()) done) in launch engine pool (arrayPush ts t)
 
 newPool : Nat ->{Trusted} Pool
-newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0)
+newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0) (raw_atomNew 0)
 
 waitThreads : Array Thread -> Nat ->{Trusted} Unit
 waitThreads ts i = match arrayAt ts i with
@@ -175,7 +191,7 @@ waitThreads ts i = match arrayAt ts i with
 
 -- The caller joins all fibers before closing the pool.
 stopWorkers : Workers ->{Trusted} Unit
-stopWorkers (Workers (Pool qs stopped) ts) = let stop = raw_atomStore stopped 1 in let rung = ringAll qs 0 in waitThreads ts 0
+stopWorkers (Workers (Pool qs stopped awake) ts) = let stop = raw_atomStore stopped 1 in let rung = ringAll qs 0 in waitThreads ts 0
 
 ringAll : Array Queue -> Nat ->{Trusted} Unit
 ringAll qs i = match arrayAt qs i with
@@ -565,13 +581,13 @@ mostSpares = 56
 
 spareWorker : Engine -> Pool -> Atom -> Atom ->{Trusted} Unit
 spareWorker engine pool done gone = match pool with
-  | Pool qs stopped -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
+  | Pool qs stopped awake -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
     | Turn h action frames mask rest -> let ran = advance engine h action frames mask turnSteps in let more = raw_atomAdd done 1 in spareWorker engine pool done gone
     | _ -> raw_atomStore gone 1
 
 startSpare : Engine -> Pool -> Spares ->{Trusted} Spares
 startSpare engine pool spares = match pool with
-  | Pool qs stopped -> match arrayAt qs 0 with
+  | Pool qs stopped awake -> match arrayAt qs 0 with
     | None -> spares
     | Some (Queue l s p put done) -> let gone = raw_atomNew 0 in let t = startThread (\u -> spareWorker engine pool done gone) in Spare t gone spares
 
@@ -594,7 +610,7 @@ waitSpares spares = match spares with
 -- What the driver saw: when it looks again, the jobs finished by then, the spares.
 looked : Engine -> Pool -> Watch ->{Trusted} Watch
 looked engine pool watch = match pool with
-  | Pool qs stopped -> match watch with
+  | Pool qs stopped awake -> match watch with
     | Watch next before spares -> if raw_clockNs () < next then watch else (
       let left = atWork spares NoSpares in
       let n = countSpares left 0 in
@@ -728,7 +744,7 @@ drive : Engine -> Ticket -> Asks -> Timers -> Watch ->{Trusted} Option Action
 drive engine root asks timers watch = match engine with
   | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
       | Some x -> let stop = (match pool with
-          | Pool qs stopped -> raw_atomStore stopped 1) in let done = (match watch with
+          | Pool qs stopped awake -> raw_atomStore stopped 1) in let done = (match watch with
           | Watch next before spares -> waitSpares spares) in x
       | None -> (
         let resting = atRest pool in
