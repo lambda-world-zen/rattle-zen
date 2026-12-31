@@ -97,6 +97,11 @@ rawSole b = rawSole b
 -- n places of the second from i to the start of the first, an empty one; answers with the first.
 rawCopy : Buffer a -> Buffer a -> Nat -> Nat -> Buffer a
 rawCopy to b i n = rawCopy to b i n
+-- 1 when the buffer in word `at` of the object, all its `taken` places in use, has `room` places now, where it stands or
+-- moved whole; 0 when somebody else holds either or the buffer is small, and nothing is changed. To be asked before the
+-- object is taken apart: a buffer in hand has a holder more.
+rawWiden : a -> Nat -> Nat -> Nat -> Nat
+rawWiden t at taken room = rawWiden t at taken room
 
 -- ---------------------------------------------------------------- numbers; most is the width's highest number
 
@@ -270,9 +275,13 @@ data Vec a = Vec Nat (Buffer a)
 vecEmpty : Nat -> Vec a
 vecEmpty room = Vec 0 (rawBuffer room)
 
--- With room for one more.
+-- With room for one more. A large buffer that is full and nobody else's grows where it stands.
 vecPush : Vec a -> a -> Vec a
-vecPush v x = match v with
+vecPush v x = let n = arrayLengthOf v in if (if n < 252 then 0 else rawWiden v 2 n (n + n + 4)) == 1 then (match v with
+  | Vec _ b -> Vec (n + 1) (rawStore b n x)) else pushed v x
+
+pushed : Vec a -> a -> Vec a
+pushed v x = match v with
   | Vec n b -> let own = (if rawTaken b == n then n < rawRoom b else False) in Vec (n + 1) (rawStore (if own then b else rawCopy (rawBuffer (n + n + 4)) b 0 n) n x)
 
 arrayEmptyOf : Vec a

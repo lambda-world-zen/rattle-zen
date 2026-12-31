@@ -298,6 +298,7 @@ rawRoutine name = match name with
   | "rawMatch" -> framed 0 (\f -> matching f)
   | "rawBuffer" -> framed 1 (\f -> buffer f)
   | "rawCopy" -> framed 4 (\f -> copied f)
+  | "rawWiden" -> framed 0 (\f -> invoke "_gh_widen" (enter f 0))
   | _ -> sortRoutine name
 
 -- The loops of a sort by digits, and the place of a key in a table of objects; a function of their own, since the frozen compiler takes only so many arms in one.

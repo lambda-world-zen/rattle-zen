@@ -104,13 +104,13 @@ applyDigits t = if 0 < textByteLength t then only digits t 0 else False
 
 -- The names a program's own object may define.
 ownName : Text -> Bool
-ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new stop stops begun deep deeps full fulls chunk large zeroed keep drop free mask boxes share clear open take part ainc adec fence rest lock unlock refill give shelve system table reclaim retake space block round once held hold hold_plain settle seen tell") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
+ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new stop stops begun deep deeps full fulls chunk large zeroed keep drop free mask boxes share clear open take part ainc adec fence rest lock unlock refill give shelve system table reclaim retake space block widen round once held hold hold_plain settle seen tell") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
 
 gtext : Text -> Bool
 gtext m = if starts m "of_" then only "0123456789abcdefABCDEF" (after m "of_") 0 else oneOf m (words "join join3 join4 join5 join6 join7 grow2 grow3 grow4 grow5 grow6 grow7 boundary splice owned room same say say_nat show has part look from sum least greatest total lowest highest")
 
 base : List Text
-base = words "abort calloc free malloc memcmp memcpy sigaction sigaltstack write"
+base = words "abort calloc free malloc memcmp memcpy realloc sigaction sigaltstack write"
 
 hostCalls : List Text
 hostCalls = words "_NSGetArgc _NSGetArgv __error close closedir fcntl fdopendir fstat getpid mkdirat openat poll pread read readdir renameat signal unlinkat socket bind listen accept connect setsockopt getsockopt kqueue kevent"
