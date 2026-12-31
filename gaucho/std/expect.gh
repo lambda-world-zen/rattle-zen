@@ -1,6 +1,7 @@
 -- Checks that say themselves what failed and where:
 --
---   main = report (Cons (expect (total == 7)) (Cons (expect (length names < 4)) Nil))
+--   main : Unit ->{Console} Bool
+--   main = report [expect (total == 7), expect (length names < 4)]
 --
 --   FAIL sums.gh:12: total == 7
 --     left  6
@@ -9,7 +10,8 @@
 --
 -- expect is given one thing, a Bool; the compiler adds the place, the words and the two sides (syntax/expect.gh). A check
 -- is a value: all are looked at, and one that fails stops none of the others. here is the file and line it stands on,
--- for a function that wants to say who called it: moved here from to.
+-- for a function that wants to say who called it: moved here from to. report answers whether all held; a main that ends
+-- with it ends the program with 0, or with 1 when a check failed.
 export (Check, Seen, expect, expectSame, expectLess, here, failures, report)
 import std.fold (Foldable, length, between)
 import std.list (List(..), filter)
@@ -53,8 +55,9 @@ failures checks = map (\c -> match c with
     | Failed _ -> True
     | Held -> False) checks)
 
-report : List Check ->{Console} Unit
+report : List Check ->{Console} Bool
 report checks =
   let bad = failures checks
   let all = showNat (length checks)
   print (if length bad == 0 then "all " ++ all ++ " as expected" else between "" bad ++ showNat (length bad) ++ " of " ++ all ++ " failed")
+  length bad == 0

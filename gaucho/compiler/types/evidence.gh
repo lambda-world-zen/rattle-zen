@@ -1,12 +1,16 @@
 export (Evidence(..), Wanted(..), Resolution(..), solveWanted)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
+import syntax.facts (factOf)
+import types.datatypes (DataTable(..))
+import types.named (without)
 import types.unify (TypeTerm(..), Solution(..), Fresh(..), newMeta, resolve)
-import types.diagnostics (unify, render)
+import types.diagnostics (unify, render, showType)
 import types.schemes (Predicate(..), substituteArgs)
 import types.classes (ClassTable(..), ClassInfo(..))
 import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.instantiate (Bindings(..), freshen)
+import std.fold (Foldable, between, foldl)
 
 data Evidence = Instance Nat | Given Nat (List Nat)
 data Wanted = Wanted Nat Predicate (Option Evidence)
@@ -79,7 +83,9 @@ matchArgs state xs ys at context proof = match xs with
 
 project : Solution -> List Route -> Text -> TypeTerm -> List TypeTerm -> At -> Result Refusal Choice
 project state routes name t args at = match routes with
-  | Nil -> let label = name ++ " " ++ render t True in Err (Refusal at ("no instance " ++ label ++ ": add " ++ label ++ " to the signature"))
+  | Nil -> match factOf name with
+    | Some n -> Err (Refusal at ("this may have no " ++ n ++ ": add " ++ n ++ " : " ++ between " " (map (\a -> showType state a) args) ++ " to the braces of its signature"))
+    | None -> let label = name ++ " " ++ render t True in Err (Refusal at ("no instance " ++ label ++ ": add " ++ label ++ " to the signature"))
   | Cons (Route c x ys arg path) rest -> if (if name == c then same (resolve state x) t else False) then matchArgs state ys args at "" (Given arg (reversed path)) else project state rest name t args at
 
 typeHead : TypeTerm -> TypeTerm
@@ -87,26 +93,42 @@ typeHead t = match t with
   | Apply f _ -> typeHead f
   | _ -> t
 
-choose : Solution -> List Route -> Map Text Dictionary -> Bool -> Predicate -> Result Refusal Choice
-choose state routes index final (Predicate name args at) = match args with
+
+
+
+-- Nothing gives the need: a fact is said as what the type has, a class by its name.
+nothing : DataTable -> Text -> Text -> TypeTerm -> At -> Result Refusal Choice
+nothing table name head t at = match factOf name with
+  | Some n -> Err (Refusal at (without table head n))
+  | None -> Err (Refusal at ("no instance " ++ name ++ " " ++ render t False))
+
+last : Solution -> List TypeTerm -> Text
+last state ts = foldl (\_ t -> showType state t) "" ts
+
+choose : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> Predicate -> Result Refusal Choice
+choose table state routes index final (Predicate name args at) = match args with
   | Nil -> Err (Refusal at "missing class argument")
   | Cons x rest -> let t = resolve state x in match typeHead t with
     | Rigid _ _ -> project state routes name t rest at
     | Meta _ -> if final then Err (Refusal at ("ambiguous: which " ++ name ++ " is meant here? Give the value a type, such as (x : Option Nat), or use it where the type is known")) else Ok (Choice state None)
     | Con h -> let key = dictionaryKey name h in match mapGet index key with
-      | None -> Err (Refusal at ("no instance " ++ name ++ " " ++ render t False))
+      | None -> nothing table name h t at
       | Some (Dictionary id _ _ patterns params _ _) -> match freshen state mapEmpty params with
-        | Bindings next bound -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id)
-    | Apply _ _ -> Err (Refusal at ("no instance " ++ name ++ " " ++ render t False))
+        | Bindings next bound -> (match factOf name with
+          | Some n -> (let own = substituteArgs bound patterns in match matchArgs next own args at "" (Instance id) with
+            | Err _ -> Err (Refusal at ("the " ++ n ++ " of " ++ render t False ++ " is " ++ last next own ++ ", and " ++ last next args ++ " is asked for"))
+            | found -> found)
+          | None -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id))
+    | Apply _ _ -> nothing table name (render t False) t at
 
-solveAll : Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> List Wanted -> Result Refusal Resolution
-solveAll state routes index final pending out = match pending with
+solveAll : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> List Wanted -> Result Refusal Resolution
+solveAll table state routes index final pending out = match pending with
   | Nil -> Ok (Resolution state (reversed out))
-  | Cons (Wanted node pred None) rest -> match choose state routes index final pred with
+  | Cons (Wanted node pred None) rest -> match choose table state routes index final pred with
     | Err e -> Err e
-    | Ok (Choice next found) -> solveAll next routes index final rest (Cons (Wanted node pred found) out)
-  | Cons done rest -> solveAll state routes index final rest (Cons done out)
+    | Ok (Choice next found) -> solveAll table next routes index final rest (Cons (Wanted node pred found) out)
+  | Cons done rest -> solveAll table state routes index final rest (Cons done out)
 
-solveWanted : Solution -> ClassTable -> Instances -> List Predicate -> List Wanted -> Bool -> Result Refusal Resolution
-solveWanted state (ClassTable _ _ _ infos _) (Instances _ _ index _) given pending final = match expand infos (Expansion state (roots given 0 Nil)) setEmpty Nil with
-  | Expansion next routes -> solveAll next routes index final pending Nil
+solveWanted : DataTable -> Solution -> ClassTable -> Instances -> List Predicate -> List Wanted -> Bool -> Result Refusal Resolution
+solveWanted table state (ClassTable _ _ _ infos _) (Instances _ _ index _) given pending final = match expand infos (Expansion state (roots given 0 Nil)) setEmpty Nil with
+  | Expansion next routes -> solveAll table next routes index final pending Nil

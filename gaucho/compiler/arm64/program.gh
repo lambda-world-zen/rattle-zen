@@ -15,6 +15,7 @@ import arm64.stops (Stop, Marked(..), marked, quiet, told)
 import std.fold (foldl, length)
 import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
+import arm64.answer (startOf)
 import arm64.keeping (keptRoutines)
 import arm64.many (manyRoutine)
 import macho.pack (Named(..))
@@ -97,7 +98,7 @@ withRuntime : List SourceFile -> Bool -> Routines -> Result Text (List Named)
 withRuntime files io (Routines n table) =
   let width = widest table (mapKeys table) 0 0
   let room = keptIn table
-  match (match runtimeFor io width room with
+  match (match runtimeFor io width room (startOf table) with
     | Err e -> Err e
     | Ok all -> if room == 0 then Ok all else keptRoutines io all) with
     | Err e -> Err e

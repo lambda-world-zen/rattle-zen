@@ -1,0 +1,26 @@
+-- main may answer a Bool, True when all went well: the program then ends with 0, or with 1 on False. Such a program starts
+-- at a routine of its own, which runs main and makes that number of its answer. A main that answers Unit ends with 0.
+export (answering, startOf)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Routines(..))
+
+-- No function of a person is called so.
+title : Text
+title = "main's answer"
+
+answering : Routines -> Routines
+answering (Routines n table) = match mapGet table 0 with
+  | None -> Routines n table
+  | Some (Routine _ params _) -> Routines (n + 1) (mapPut table n (Routine title Nil
+    (Do 1 (Call 0 (map (\p -> Nothing) params)) (Do 2 (Native "-" (Cons (Number 1) (Cons (Slot 1) Nil))) (Give (Slot 2))))))
+
+-- The routine a program starts at: main, 0, unless its answer counts.
+startOf : Map Nat Routine -> Nat
+startOf table = sought table (mapKeys table) 0
+
+sought : Map Nat Routine -> Array Nat -> Nat -> Nat
+sought table keys i = match arrayAt keys i with
+  | None -> 0
+  | Some k -> match mapGet table k with
+    | Some (Routine name _ _) -> if name == title then k else sought table keys (i + 1)
+    | None -> sought table keys (i + 1)
