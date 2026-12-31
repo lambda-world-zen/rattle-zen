@@ -3,6 +3,7 @@
 -- go through it from the front. A loop takes from it so:
 --   match fifoFront q with None -> q | Some x -> loop (fifoRest q)
 export (Fifo, fifoEmpty, fifoPush, fifoFront, fifoRest, fifoAt)
+import std.bytes (word64)
 import std.fold (Foldable, foldl, foldr, length, find)
 
 -- The block, the place of the front and how many are held. Every free place holds one and the same item, the filler, so
@@ -45,7 +46,13 @@ filled block front room = match arrayAt block (if front == 0 then room - 1 else 
 fifoAt : Fifo a -> Nat -> Option a
 fifoAt (Fifo block front held) i =
   let room = arrayLength block
-  arrayAt block (if i < held then wrapped (front + i) room else room)
+  arrayAt block (if i < held then wrapped (further front i) room else room)
+
+-- So many places on. Both are at most the length of a block, so the sum is never too large and nothing asks whether it is.
+further : Nat -> Nat -> Nat
+further a b = match u64ToNat (u64WrappingAdd (word64 a) (word64 b)) with
+  | Ok n -> n
+  | Err _ -> a
 
 wrapped : Nat -> Nat -> Nat
 wrapped i room = if i < room then i else i - room
