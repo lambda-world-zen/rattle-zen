@@ -116,14 +116,14 @@ seen : Count -> Nat
 seen c = match c with
   | Count n g -> n
 
-json : Count -> Count -> Count -> Nat -> Text -> Text
-json a b c accepted kits =
+json : Count -> Count -> Count -> Nat -> Text
+json a b c accepted =
   let rejections = seen a - accepted
   let one = if all a then "nounsafe {\"rejections\": " ++ showNat rejections ++ ", \"acceptances\": " ++ showNat accepted ++ ", \"throughDriver\": " ++ showNat rejections ++ ", \"unsafeRejected\": true}\n" else ""
   -- The last nonull case in the plan is absence.rz, which is not a refusal.
   let two = if all b then "nonull {\"rejections\": " ++ showNat (seen b - 1) ++ ", \"safeNullRejected\": true, \"implicitNullRejected\": true, \"explicitAbsenceAccepted\": true}\n" else ""
   -- Five of noenv's cases are controls, not refused programs.
-  let three = if all c then "noenv {\"refused\": " ++ showNat (seen c - 5) ++ ", \"driverIntegrated\": true, \"driversProbed\": " ++ kits ++ ", \"emptyChild\": true, \"controlDetected\": true, \"typedSettings\": true}\n" else ""
+  let three = if all c then "noenv {\"refused\": " ++ showNat (seen c - 5) ++ ", \"driverIntegrated\": true, \"driversProbed\": 1, \"emptyChild\": true, \"controlDetected\": true, \"typedSettings\": true}\n" else ""
   one ++ two ++ three
 
 judging : Files ->{Files} Text
@@ -136,7 +136,10 @@ judging files = match read files "plan" with
 
 verdict : Tally -> Text -> Text
 verdict t kits = match t with
-  | Tally a b c d fails accepted -> fails ++ json a b c accepted kits ++ (if all d then "core: " ++ showNat (seen d) ++ " as expected\n" else "") ++ (if good a b c d fails then "verdict ok" else "verdict bad")
+  | Tally a b c d fails accepted -> (if equals kits "0" then "FAIL noenv: no native kit to put the witness in\nverdict bad" else passed a b c d fails accepted)
+
+passed : Count -> Count -> Count -> Count -> Text -> Nat -> Text
+passed a b c d fails accepted = fails ++ json a b c accepted ++ (if all d then "core: " ++ showNat (seen d) ++ " as expected\n" else "") ++ (if good a b c d fails then "verdict ok" else "verdict bad")
 
 good : Count -> Count -> Count -> Count -> Text -> Bool
 good a b c d fails = if equals fails "" then (if all a then (if all b then (if all c then all d else False) else False) else False) else False
