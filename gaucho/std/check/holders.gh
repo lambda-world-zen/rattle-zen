@@ -1,0 +1,153 @@
+-- Maps, sets and arrays beside the simplest right answer, a plain list, on made-up runs of puts and cuts. holders.sh
+-- builds this twice: over the library's modules, and over the ones built into the compiler, which have no unions; for
+-- those the lines that end in `library` are left out.
+import std.fold (Semigroup, Foldable, append, foldl, foldr, length, find, concat, all, any, between)
+import std.list (List(..), filter, reversed, item)
+import std.tries (Gen, choice, oneOf, listOf, textOf, law)
+import std.order (Ordered(..)) -- library
+import std.tree (Tree(..)) -- library
+import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus) -- library
+import std.set (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setUnion, setBoth, setMinus, arrayDistinct) -- library
+import std.array (Array(..), arrayEmpty, arrayLength, arrayAt, arrayPush, arraySet, arraySlice) -- library
+
+data Step = Put Nat Nat | Cut_ Nat
+data Row = Row Nat Nat
+data Two a = Two a a
+
+two : Gen a -> Gen (Two a)
+two g = liftA2 (\a b -> Two a b) g g
+
+-- Longer runs than a list alone: a list of lists, put together. Few keys, so that they meet again.
+many : Gen a -> Gen (List a)
+many g = map (\xs -> concat xs) (listOf (listOf g))
+
+steps : Gen (List Step)
+steps = many (bind (choice 3) (\cut -> bind (choice 12) (\k -> if cut == 1 then pure (Cut_ k) else map (\v -> Put k v) (choice 9))))
+
+keys : Gen (List Nat)
+keys = many (choice 12)
+
+-- ---------------------------------------------------------------- the simplest right answer
+
+put : Nat -> Nat -> List Row -> List Row
+put k v rows = match rows with
+  | Nil -> Cons (Row k v) Nil
+  | Cons (Row j w) rest -> if k < j then Cons (Row k v) rows else if j < k then Cons (Row j w) (put k v rest) else Cons (Row k v) rest
+
+keyIs : Nat -> Row -> Bool
+keyIs k r = match r with
+  | Row j v -> j == k
+
+has : List Row -> Nat -> Bool
+has rows k = any (\r -> keyIs k r) rows
+
+rowsOf : List Step -> List Row
+rowsOf ss = foldl (\rows s -> match s with
+  | Put k v -> put k v rows
+  | Cut_ k -> filter (\r -> if keyIs k r then False else True) rows) Nil ss
+
+-- ---------------------------------------------------------------- what is tried
+
+mapOf : List Step -> Map Nat Nat
+mapOf ss = foldl (\m s -> match s with
+  | Put k v -> mapPut m k v
+  | Cut_ k -> mapCut m k) mapEmpty ss
+
+arrayOf : List a -> Array a
+arrayOf xs = foldl (\a x -> arrayPush a x) arrayEmpty xs
+
+listed : Array a -> Nat -> List a
+listed xs i = match arrayAt xs i with
+  | None -> Nil
+  | Some x -> Cons x (listed xs (i + 1))
+
+setOf : List Nat -> Set Nat
+setOf ks = foldl (\s k -> setPut s k) setEmpty ks
+
+rowsIn : Map Nat Nat -> List Row
+rowsIn m = map (\k -> Row k (match mapGet m k with
+  | Some v -> v
+  | None -> 999)) (listed (mapKeys m) 0)
+
+-- ---------------------------------------------------------------- said
+
+rowText : Row -> Text
+rowText r = match r with
+  | Row k v -> showNat k ++ ":" ++ showNat v
+
+rowsText : List Row -> Text
+rowsText rows = between " " (map rowText rows)
+
+stepText : Step -> Text
+stepText s = match s with
+  | Put k v -> "+" ++ showNat k ++ ":" ++ showNat v
+  | Cut_ k -> "-" ++ showNat k
+
+stepsText : List Step -> Text
+stepsText ss = "[" ++ between " " (map stepText ss) ++ "]"
+
+numbers : List Nat -> Text
+numbers ns = "[" ++ between " " (map (\n -> showNat n) ns) ++ "]"
+
+both : (a -> Text) -> Two a -> Text
+both f p = match p with
+  | Two a b -> f a ++ " and " ++ f b
+
+sorted_ : List Nat -> List Nat
+sorted_ ks = map (\r -> match r with | Row k v -> k) (rowsOf (map (\k -> Put k 0) ks))
+
+heightIs : Tree a -> Option Nat -- library
+heightIs t = match t with -- library
+  | Leaf -> Some 0 -- library
+  | Node h n l x r -> bind (heightIs l) (\a -> bind (heightIs r) (\b -> if (if a < b then b - a else a - b) < 2 then (if h == 1 + (if a < b then b else a) then Some h else None) else None)) -- library
+
+even : Map k v -> Bool -- library
+even m = match m with -- library
+  | Map t -> (match heightIs t with | Some h -> True | None -> False) -- library
+
+runs : Text -> (List Step -> Bool) -> Text
+runs name good = law 1 400 name steps stepsText good
+
+pairs : Text -> (List Step -> List Step -> Bool) -> Text
+pairs name good = law 2 400 name (two steps) (both stepsText) (\p -> match p with | Two a b -> good a b)
+
+items : Text -> (List Nat -> List Nat -> Bool) -> Text
+items name good = law 3 400 name (two keys) (both numbers) (\p -> match p with | Two a b -> good a b)
+
+wanted : (Nat -> Bool) -> List Nat -> Text
+wanted p ks = numbers (filter p (sorted_ ks))
+
+main : Unit ->{Console} Unit
+main =
+  print (runs "a map after its puts and cuts" (\ss -> rowsText (rowsIn (mapOf ss)) == rowsText (rowsOf ss)))
+  print (runs "a map's length" (\ss -> mapLength (mapOf ss) == length (rowsOf ss)))
+  print (runs "a key that is not there is not found" (\ss -> all (\k -> (match mapGet (mapOf ss) k with | Some v -> True | None -> False) == has (rowsOf ss) k) (Cons 0 (Cons 3 (Cons 7 (Cons 12 (Cons 13 Nil)))))))
+  print (pairs "a map is not changed by what is made from it" (\a b -> let m = mapOf a in let later = foldl (\n s -> match s with | Put k v -> mapPut n k v | Cut_ k -> mapCut n k) m b in if mapLength later < 99 then rowsText (rowsIn m) == rowsText (rowsOf a) else False))
+  print (pairs "a union keeps the first map's values" (\a b -> rowsText (rowsIn (mapUnion (mapOf a) (mapOf b))) == rowsText (foldl (\rows r -> match r with | Row k v -> put k v rows) (rowsOf b) (rowsOf a)))) -- library
+  print (pairs "what is in both maps" (\a b -> rowsText (rowsIn (mapBoth (mapOf a) (mapOf b))) == rowsText (filter (\r -> match r with | Row k v -> has (rowsOf b) k) (rowsOf a)))) -- library
+  print (pairs "what is in the first map only" (\a b -> rowsText (rowsIn (mapMinus (mapOf a) (mapOf b))) == rowsText (filter (\r -> match r with | Row k v -> if has (rowsOf b) k then False else True) (rowsOf a)))) -- library
+  print (pairs "every map stays level" (\a b -> if even (mapOf a) then (if even (mapUnion (mapOf a) (mapOf b)) then (if even (mapBoth (mapOf a) (mapOf b)) then even (mapMinus (mapOf a) (mapOf b)) else False) else False) else False)) -- library
+  print (items "a set's keys, each once and in order" (\a b -> numbers (listed (setKeys (setOf a)) 0) == numbers (sorted_ a)))
+  print (items "a set's length and what it has" (\a b -> if setLength (setOf a) == length (sorted_ a) then all (\k -> setHas (setOf a) k == any (\j -> j == k) a) b else False))
+  print (items "a key cut from a set" (\a b -> numbers (listed (setKeys (foldl (\s k -> setCut s k) (setOf a) b)) 0) == wanted (\k -> if any (\j -> j == k) b then False else True) a))
+  print (items "the union of two sets" (\a b -> numbers (listed (setKeys (setUnion (setOf a) (setOf b))) 0) == numbers (sorted_ (append a b))))
+  print (items "what is in both sets" (\a b -> numbers (listed (setKeys (setBoth (setOf a) (setOf b))) 0) == wanted (\k -> any (\j -> j == k) b) a))
+  print (items "what is in the first set only" (\a b -> numbers (listed (setKeys (setMinus (setOf a) (setOf b))) 0) == wanted (\k -> if any (\j -> j == k) b then False else True) a))
+  print (items "an array gives back what was pushed" (\a b -> if numbers (listed (arrayOf a) 0) == numbers a then arrayLength (arrayOf a) == length a else False))
+  print (items "one place of an array changed" (\a b -> all (\i -> (match arraySet (arrayOf a) i 77 with
+    | None -> if i < length a then "refused" else "none"
+    | Some xs -> numbers (listed xs 0)) == (if i < length a then numbers (changed a i) else "none")) (Cons (length a) b)))
+  print (items "a part of an array" (\a b -> all (\from -> all (\to -> (match arraySlice (arrayOf a) from to with
+    | None -> "none"
+    | Some xs -> numbers (listed xs 0)) == (if to < from then "none" else if length a < to then "none" else numbers (part a from to))) (Cons (length a) b)) (Cons 0 b)))
+  print (items "each item where it first stands" (\a b -> numbers (listed (arrayDistinct (arrayOf a)) 0) == numbers (reversed (foldl (\seen k -> if any (\j -> j == k) seen then seen else Cons k seen) Nil a))))
+
+changed : List Nat -> Nat -> List Nat
+changed xs i = match xs with
+  | Nil -> Nil
+  | Cons x rest -> if i == 0 then Cons 77 rest else Cons x (changed rest (i - 1))
+
+part : List Nat -> Nat -> Nat -> List Nat
+part xs from to = match xs with
+  | Nil -> Nil
+  | Cons x rest -> if to == 0 then Nil else if from == 0 then Cons x (part rest 0 (to - 1)) else part rest (from - 1) (to - 1)
