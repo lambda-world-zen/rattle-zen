@@ -14,6 +14,7 @@ whole() { # ARGUMENTS: the gaucho command itself, from its first step to its las
   sandbox-exec -p "(version 1)(allow default)(deny process-exec (require-not (require-any (literal \"/bin/bash\") (literal \"$kit/gaucho\") (literal \"$kit/build\"))))" "$kit/gaucho" "$@" 2>&1; echo "[$?]"; }
 expect() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "WRONG $1: $3 (wanted $2)"; bad=1; fi; }
 mkdir -p "$work/p/lib" "$work/out"; cd "$work/p"
+mkdir "$work/source"; cp -R "$gaucho/compiler/." "$work/source"; cp -R "$gaucho/std" "$work/source/std" # the compiler, with the library it imports beside it
 printf 'main : Unit ->{Console} Unit\nmain = print "hello"\n' > hello.gh; printf 'main : Unit ->{Console} Unit\nmain = print (1 + "a")\n' > wrong.gh
 printf 'import lib.twice (twice)\nmain : Unit ->{Console} Unit\nmain = print (showNat (twice 21))\n' > uses.gh; printf 'export (twice)\ntwice : Nat -> Nat\ntwice n = n + n\n' > lib/twice.gh
 alone() { # SOURCE_FOLDER PATH NAME: run where macOS refuses every program but this one, and any fork of it
@@ -24,9 +25,9 @@ same() { # NAME FOLDER PATH
   expect "$1 may be run" 755 "$(stat -f %Lp "$work/out/$1")"; }
 same hello "$work/p" hello.gh; expect "hello runs" hello "$(env -i "$work/out/hello")"
 same uses "$work/p" uses.gh; expect "uses runs" 42 "$(env -i "$work/out/uses")"
-s=$SECONDS; same compiler "$gaucho/compiler" main.gh; echo "the compiler built twice in $((SECONDS - s)) s"
+s=$SECONDS; same compiler "$work/source" main.gh; echo "the compiler built twice in $((SECONDS - s)) s"
 mkdir "$work/w"; expect "the whole command starts only bash and that program: hello" "[0]" "$(whole build "$work/p/hello.gh" -o "$work/w/hello")"
-expect "and the compiler" "[0]" "$(whole build "$gaucho/compiler/main.gh" -o "$work/w/compiler")"
+expect "and the compiler" "[0]" "$(whole build "$work/source/main.gh" -o "$work/w/compiler")"
 cmp "$work/w/hello" "$work/out/hello" && cmp "$work/w/compiler" "$work/out/compiler" && echo "ok    both are the same bytes" || bad=1
 expect "without -o the program stands here" "[0] hello" "$(cd "$work/w"; rm hello; whole build ../p/hello.gh) $(cd "$work/w"; ls hello)"
 expect "a command that needs another program is stopped there" 1 "$(whole check "$work/p/hello.gh" | grep -c 'not permitted' | sed 's/^[1-9].*/1/')"
