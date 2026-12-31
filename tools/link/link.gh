@@ -139,7 +139,7 @@ ownName : Text -> Bool
 ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new chunk large zeroed keep drop free mask boxes share clear open take part") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
 
 gtext : Text -> Bool
-gtext m = if starts m "of_" then hexOnly (after m "of_") 0 else oneOf m (words "join same say say_nat show")
+gtext m = if starts m "of_" then hexOnly (after m "of_") 0 else oneOf m (words "join join3 join4 join5 join6 join7 same say say_nat show")
 
 base : Names
 base = words "abort calloc free malloc memcmp memcpy write"

@@ -8,6 +8,8 @@
 --   check FILE      is the program right
 --   emit FILE       its linked, fused core, printed
 --   build FILE      the signed program, in the file `program`
+--   test LIST       each line of the list a program, its saved output and, if it is to be lent files, their folder: built,
+--                   run and compared to the byte; `program` is then lent as place 3, and `written` is an empty folder
 --   library FILE    an object of the runtime, in program.o; scheduler FILE the same for the fibers'
 -- What is wrong is printed. The file `done` is written only when all went well: a program has no exit code yet.
 import syntax.token (Refusal)
@@ -61,12 +63,12 @@ gathered files step = match step with
   | Loaded own -> own
   | Stopped why own -> own
 
-copied : Files -> List SourceFile ->{Files} Bool
-copied files own = match own with
+copied : Files -> Text -> List SourceFile ->{Files} Bool
+copied files folder own = match own with
   | Nil -> True
-  | Cons (SourceFile path text lib) rest -> match writeFile files ("in/" ++ path) text with
+  | Cons (SourceFile path text lib) rest -> match writeFile files (folder ++ "/" ++ path) text with
     | Err e -> False
-    | Ok u -> copied files rest
+    | Ok u -> copied files folder rest
 
 append : List Text -> List Text -> List Text
 append xs ys = match xs with
@@ -107,13 +109,19 @@ ran p place name args = match runProgramAt p place (arguments args) 600000 16000
 data Verdict = Accepted Text | Rejected Text
 
 compiled : Files -> Process -> Text -> Text ->{Files, Process} Verdict
-compiled files p verb path = match writeFile files "in/job" (verb ++ " " ++ path ++ "\n") with
+compiled files p verb path = compiledIn files p "in" verb path
+
+-- The verdict of an earlier run is wiped first, so that a compiler that dies is never taken for one that accepts.
+compiledIn : Files -> Process -> Text -> Text -> Text ->{Files, Process} Verdict
+compiledIn files p folder verb path = match writeFile files "out/verdict" "none\n" with
   | Err e -> Rejected "cannot write in the work folder"
-  | Ok u -> match ran p 0 "the compiler" (Cons "in" (Cons "out" Nil)) with
-    | Err e -> Rejected e
-    | Ok said -> match kept files "out/verdict" with
-      | Some "ok\n" -> Accepted said
-      | _ -> Rejected said
+  | Ok v -> match writeFile files (folder ++ "/job") (verb ++ " " ++ path ++ "\n") with
+    | Err e -> Rejected "cannot write in the work folder"
+    | Ok u -> match ran p 0 "the compiler" (Cons folder (Cons "out" Nil)) with
+      | Err e -> Rejected e
+      | Ok said -> match kept files "out/verdict" with
+        | Some "ok\n" -> Accepted said
+        | _ -> Rejected said
 
 object : Files ->{Files} Result Text Bytes
 object files = match kept files "out/object.hex" with
@@ -185,7 +193,7 @@ wanted : Files -> Process -> Asked ->{Files, Process, Console} Unit
 wanted files p a = match a with
   | Asked verb path -> match readFile files Source path most with
     | Err e -> print ("cannot read " ++ path)
-    | Ok text -> if copied files (gathered files (load path text 0)) then does files p verb path else print "cannot write in the work folder"
+    | Ok text -> if verb == "test" then tested files p (lines text) 0 0 else if copied files "in" (gathered files (load path text 0)) then does files p verb path else print "cannot write in the work folder"
 
 does : Files -> Process -> Text -> Text ->{Files, Process, Console} Unit
 does files p verb path = (
@@ -216,6 +224,96 @@ piece files v = match v with
   | Accepted said -> match object files with
     | Err e -> print e
     | Ok b -> ended files (Ok ())
+
+-- ---------------------------------------------------------------- programs with a saved output
+
+tested : Files -> Process -> List Text -> Nat -> Nat ->{Files, Process, Console} Unit
+tested files p rows exact all = match rows with
+  | Nil -> (
+    let u = print (showNat exact ++ "/" ++ showNat all ++ " exact")
+    in if all == 0 then () else if exact == all then ended files (Ok ()) else ())
+  | Cons row rest -> match words row with
+    | Cons path more -> (match golden files p ("t" ++ showNat all) path more with
+      | Err e -> let u = print ("failed " ++ path ++ ": " ++ trimmed e) in tested files p rest exact (all + 1)
+      | Ok v -> let u = print ("exact " ++ path) in tested files p rest (exact + 1) (all + 1))
+    | Nil -> tested files p rest exact all
+
+golden : Files -> Process -> Text -> Text -> List Text ->{Files, Process} Result Text Unit
+golden files p folder path more = match more with
+  | Cons saved lentTo -> (match readFile files Source saved most with
+    | Err e -> Err ("cannot read " ++ saved)
+    | Ok want -> match built files p folder path with
+      | Err e -> Err e
+      | Ok u -> match lentTo with
+        | Nil -> same want (runProgramAt p 3 NoArguments 120000 16000000)
+        | Cons sources Nil -> (match lentFiles files folder sources with
+          | Err e -> Err e
+          | Ok v -> match same want (runProgramAt p 3 (arguments (Cons (folder ++ "/lent") (Cons "written" Nil))) 120000 16000000) with
+            | Err e -> Err e
+            | Ok w -> wrote files (lines want) 0)
+        | _ -> Err "a line is PROGRAM OUTPUT [FOLDER]")
+  | Nil -> Err "a line is PROGRAM OUTPUT [FOLDER]"
+
+same : Text -> Result HostError Finished -> Result Text Unit
+same want r = match r with
+  | Err e -> Err ("the program: " ++ why e)
+  | Ok (Finished code out err) -> if code == 0 then (if out == want then Ok () else Err "another output") else Err ("the program ended with " ++ showNat code)
+
+-- Each program is compiled in a folder of its own, with its own copy of the library: a file it lacks is never found
+-- because another program had it.
+built : Files -> Process -> Text -> Text ->{Files, Process} Result Text Unit
+built files p folder path = match readFile files Source path most with
+  | Err e -> Err ("cannot read " ++ path)
+  | Ok text -> if copied files folder (gathered files (load path text 0)) then (match shelved files folder (words "prelude concurrent host integers text") with
+    | Err e -> Err e
+    | Ok u -> match compiledIn files p folder "object" path with
+      | Rejected said -> Err said
+      | Accepted said -> linked files p) else Err "cannot write in the work folder"
+
+shelved : Files -> Text -> List Text ->{Files} Result Text Unit
+shelved files folder names = match names with
+  | Nil -> Ok ()
+  | Cons n rest -> match kept files ("in/library/" ++ n ++ ".gh") with
+    | None -> Err ("the library has no " ++ n)
+    | Some t -> match writeFile files (folder ++ "/library/" ++ n ++ ".gh") t with
+      | Err e -> Err "cannot write in the work folder"
+      | Ok u -> shelved files folder rest
+
+lentFiles : Files -> Text -> Text ->{Files} Result Text Unit
+lentFiles files folder sources = match listFolder files Source sources with
+  | Err e -> Err ("cannot read " ++ sources)
+  | Ok found -> lentEach files folder sources found
+
+lentEach : Files -> Text -> Text -> Entries ->{Files} Result Text Unit
+lentEach files folder sources found = match found with
+  | NoEntries -> Ok ()
+  | Entry name kind rest -> match kind with
+    | PlainFile -> (match readFile files Source (sources ++ "/" ++ name) most with
+      | Err e -> Err ("cannot read " ++ sources ++ "/" ++ name)
+      | Ok t -> match writeFile files (folder ++ "/lent/" ++ name) t with
+        | Err e -> Err "cannot write in the work folder"
+        | Ok u -> lentEach files folder sources rest)
+    | _ -> lentEach files folder sources rest
+
+-- A line NAME -> TEXT of the output says the program wrote TEXT in NAME.out: those files, and no other.
+wrote : Files -> List Text -> Nat ->{Files} Result Text Unit
+wrote files rows n = match rows with
+  | Nil -> (match listFolder files Output "written" with
+    | Err e -> Err "cannot read what it wrote"
+    | Ok found -> if n == 0 then Err "its output names no file" else if n == plain found 0 then Ok () else Err "it wrote other files too")
+  | Cons row rest -> match arrow row 0 with
+    | None -> wrote files rest n
+    | Some at -> match kept files ("written/" ++ cut row 0 at ++ ".out") with
+      | None -> Err ("it did not write " ++ cut row 0 at ++ ".out")
+      | Some t -> if t == cut row (at + 4) (textByteLength row) then wrote files rest (n + 1) else Err ("it wrote something else in " ++ cut row 0 at ++ ".out")
+
+arrow : Text -> Nat -> Option Nat
+arrow t at = if at + 4 < textByteLength t then (if cut t at (at + 4) == " -> " then Some at else arrow t (at + 1)) else None
+
+plain : Entries -> Nat -> Nat
+plain found n = match found with
+  | NoEntries -> n
+  | Entry name kind rest -> plain rest (n + 1)
 
 -- print ends its line itself.
 trimmed : Text -> Text
