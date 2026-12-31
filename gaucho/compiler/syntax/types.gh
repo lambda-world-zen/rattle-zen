@@ -84,10 +84,13 @@ size ts = match ts with
     if 4294967295 < n then refused at "a size in a type is at most 4294967295" else Ok (Parsed (Ty at (TCon (showNat n))) more))
   | _ -> refused (here ts) "expected a size"
 
--- { name : Text, address : Text | rest }, after the {: a value with these facts (syntax/facts.gh). Without | rest what
+-- { name : Text, address? : Text | rest }, after the {: a value with these facts (syntax/facts.gh). Without | rest what
 -- else it has gets a name nobody can write.
 record : At -> Tokens -> List Text -> List Ty -> Result Refusal (Parsed Ty)
-record at ts names types = bind (lower ts) (\(Parsed (Word spot n) a) ->
+record at ts names types = bind (lower ts) (\(Parsed (Word spot word) after) ->
+  let maybe = sees "?" after in
+  let n = if maybe then word ++ "?" else word in
+  let a = if maybe then beyond after else after in
   if among n names then refused spot ("two facts are called " ++ n) else bind (take ":" a) (\(Parsed _ b) -> bind (type b) (\(Parsed t rest) -> (
     let all = Cons n names in
     let known = Cons t types in

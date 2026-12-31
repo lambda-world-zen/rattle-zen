@@ -3,6 +3,7 @@
 export (reading, changing, making, without)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..))
 import syntax.token (At(..), Refusal(..))
+import syntax.facts (factName, mayLack)
 import types.unify (Solution(..), TypeTerm(..), headOf)
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.marks (fieldKey, seesKey)
@@ -53,12 +54,12 @@ lacking head n found = match filter (\v -> match v with | Shape _ fs -> has n fs
 
 -- Why no value of the type gives the fact a signature asks for (syntax/facts.gh).
 without : DataTable -> Text -> Text -> Text
-without (DataTable _ _ _ table owners) head n = match mapGet table head with
+without (DataTable _ _ _ table owners) head asked = let n = factName asked in match mapGet table head with
   | None -> head ++ " has no fields with names, and " ++ n ++ " is asked for"
   | Some (Family _ variants) -> (
     let found = map (\v -> match v with | Variant c _ -> shapeOf owners c) variants in
-    if all (\v -> match v with | Shape _ fs -> has n fs) found then (if length found == 1 then "the fields of " ++ head ++ " are kept to its own file, and " ++ n ++ " is asked for" else n ++ " is not of one type in every constructor of " ++ head)
-    else lacking head n found)
+    if (if mayLack asked then any (\v -> match v with | Shape _ fs -> has n fs) found else all (\v -> match v with | Shape _ fs -> has n fs) found) then (if length found == 1 then "the fields of " ++ head ++ " are kept to its own file, and " ++ n ++ " is asked for" else n ++ " is not of one type in every constructor of " ++ head)
+    else lacking head n found ++ (if mayLack asked then ": one of these is almost " ++ n ++ ". Call it " ++ n ++ " if it is meant, or give it another name" else ""))
 
 -- No name a person writes starts with a quote.
 place : Text -> Text

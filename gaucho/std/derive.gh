@@ -1,5 +1,6 @@
-export (Eq, Show, Ord, equal, show, lessThan)
+export (Eq, Show, Ord, equal, show, lessThan, isIn)
 import std.order (Ordered(..))
+import std.fold (Foldable, any)
 
 class Eq (a : Type)
   equal : a -> a -> Bool
@@ -29,3 +30,7 @@ instance Ord Text
   lessThan a b = match compare a b with
     | Less -> True
     | _ -> False
+
+-- Whether the value is among these.
+isIn : (Eq a, Foldable t) => a -> t a -> Bool
+isIn x xs = any (\y -> equal y x) xs

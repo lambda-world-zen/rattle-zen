@@ -1,5 +1,6 @@
 export (render, showType, rowLabels, unify)
 import syntax.token (At(..), Refusal(..))
+import std.list (List(..), firstAt, cut)
 import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve, sized, simplest)
 
 rowLabels : TypeTerm -> Set Text
@@ -25,11 +26,17 @@ isArrow t = match t with
   | Apply (Apply (Apply (Con "->") _) _) _ -> True
   | _ -> False
 
+-- A variable as the person wrote it, without what syntax/facts.gh noted behind it.
+spoken : Text -> Text
+spoken name = match firstAt " " name 0 with
+  | None -> name
+  | Some i -> cut name 0 i
+
 render : TypeTerm -> Bool -> Text
 render t top = match t with
   | Meta n -> "?" ++ showNat n
   | Con name -> name
-  | Rigid _ name -> name
+  | Rigid _ name -> spoken name
   | Apply (Apply (Apply (Con "->") row) a) b -> wrapType top (render a (if isArrow a then False else True) ++ " " ++ arrowText row ++ " " ++ render b True)
   | Apply (Apply (Con "+") a) b -> wrapType top (render a True ++ " + " ++ render b True)
   | Apply f a -> wrapType top (render f True ++ " " ++ render a False)

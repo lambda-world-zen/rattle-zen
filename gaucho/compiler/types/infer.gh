@@ -1,8 +1,8 @@
 export (Context(..), Scope(..), emptyScope, bindLocal, infer)
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..))
-import syntax.facts (factMethod, factSetter)
+import syntax.facts (factReader, factSetter, mayLack, factMethod)
 import syntax.token (At(..), Refusal(..))
-import std.fold (Foldable, any, foldl, foldr)
+import std.fold (Foldable, any, find, foldl, foldr)
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk, headOf)
 import types.diagnostics (unify, showType)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
@@ -91,14 +91,16 @@ infer ctx scope row work (Expr at form) = match form with
     | Err e -> Err e
     | Ok (Inferred next y) -> match walk (stateOf next) (typeOf y) with
       -- Any record with this fact: the need its signature names reads it (syntax/facts.gh).
-      | Rigid _ _ -> (match variable ctx work at (factMethod name) with
+      | Rigid _ v -> (match variable ctx work at (factReader v name) with
         | Err _ -> Err (Refusal at ("no signature here says that this has " ++ name ++ ": write { " ++ name ++ " : ... | rest } for its type"))
         | Ok (Inferred first head) -> arguments ctx scope row first at head (typeOf head) (Cons x Nil) Nil)
       | _ -> settled ctx scope row next at y (\table s t -> reading table s t at name)
   | EWith x gs -> match infer ctx scope row work x with
     | Err e -> Err e
     | Ok (Inferred next y) -> match walk (stateOf next) (typeOf y) with
-      | Rigid _ _ -> setting ctx scope row work at x gs
+      | Rigid _ v -> (match find (\g -> match g with | Given n _ _ -> factReader v n == factMethod (n ++ "?")) gs with
+        | Some (Given n spot _) -> Err (Refusal spot ("this may have no " ++ n ++ ", so it cannot be changed here: ask for " ++ n ++ " without the ?"))
+        | None -> setting ctx scope row work at x gs)
       | _ -> settled ctx scope row next at y (\table s t -> changing table s t at x gs)
   | EMake c gs -> match ctx with
     | Context table _ _ _ _ -> match making table at c gs with

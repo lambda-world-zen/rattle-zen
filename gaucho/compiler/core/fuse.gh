@@ -3,6 +3,7 @@
 -- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
 -- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
 export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
+import std.derive (isIn)
 import core.places (numbered)
 import std.bytes (textUntil)
 import syntax.token (At(..))
@@ -16,7 +17,7 @@ import types.check (CheckedUnit(..))
 import core.tree (results, Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
 import core.linked (Function(..))
 import std.list (onto)
-import std.fold (length, Semigroup, append, Foldable, any)
+import std.fold (length, Semigroup, append, Foldable)
 
 -- Heads by node: a pure that is now Ok, a raise that is now Err, and a call whose answer is already the Result.
 -- Then, by match, the constructor that passes through a bind or a recover unchanged.
@@ -307,7 +308,7 @@ function (Scene s _ _) g answer = match arrow s g with
 heldBy : Nat -> List Nat -> List Nat -> List Nat
 heldBy param more held = match more with
   | Nil -> held
-  | Cons s rest -> heldBy param rest (if s == param then held else if any (\x -> x == s) held then held else append held (Cons s Nil))
+  | Cons s rest -> heldBy param rest (if s == param then held else if isIn s held then held else append held (Cons s Nil))
 
 -- ---------------------------------------------------------------- one body
 

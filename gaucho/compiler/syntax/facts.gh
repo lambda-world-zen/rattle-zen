@@ -3,11 +3,12 @@
 -- any other with one need for each fact, a class of two types, the value's and the fact's, that reads it and sets it.
 -- Each type with such a field gets the instance, unless its module keeps the fields from every other file; nothing is made for a
 -- name no signature asks for. The names of the class and its methods hold a space, so nobody can write them.
-export (factType, factMethod, factSetter, factOf, withFacts)
+export (factType, factMethod, factSetter, factReader, factName, mayLack, factOf, withFacts)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
-import std.fold (Foldable, foldl, foldr, any, all, find, between, concat, Monoid)
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import std.fold (Foldable, isSome, length, foldl, foldr, any, all, find, between, concat, Monoid)
 import std.list (List(..), onto, split, filter)
+import std.herd (herdEmpty, herdPut, herdNear)
 
 -- What the parser makes of the braces, until this step: the names, then a type for each and the rest.
 factType : At -> List Text -> List Ty -> Ty -> Ty
@@ -21,6 +22,21 @@ factMethod name = "fact " ++ name
 
 factSetter : Text -> Text
 factSetter name = "set " ++ name
+
+-- A fact that may be missing, address? : Text, is a class of its own that answers an Option.
+mayLack : Text -> Bool
+mayLack name = match split "?" name with
+  | Cons _ (Cons _ _) -> True
+  | _ -> False
+
+factName : Text -> Text
+factName name = match split "?" name with
+  | Cons n _ -> n
+  | Nil -> name
+
+-- What reads x.name where the type of x is this variable: a variable carries the facts it may lack behind its name.
+factReader : Text -> Text -> Text
+factReader variable name = if any (\w -> w == name ++ "?") (split " " variable) then factMethod (name ++ "?") else factMethod name
 
 -- The fact a class is about, when it is one of this step.
 factOf : Text -> Option Text
@@ -92,7 +108,29 @@ first args = match args with
 
 schemed : Scheme -> Result Refusal Scheme
 schemed (Scheme cs t) = match asked t Nil with
-  | Asked x needs -> map (\own -> Scheme (onto (onto cs Nil) own) x) (once needs Nil)
+  | Asked x needs -> map (\own -> marked (lacks own) (Scheme (onto (onto cs Nil) own) x)) (once needs Nil)
+
+-- Each variable with the facts it may lack, behind its name.
+lacks : List Constraint -> Map Text Text
+lacks needs = foldl (\out c -> match c with
+  | Constraint k (Cons (Ty _ (TVar v)) _) _ -> (match factOf k with
+    | Some n -> if mayLack n then mapPut out v ((match mapGet out v with
+      | Some known -> known
+      | None -> v) ++ " " ++ n) else out
+    | None -> out)
+  | _ -> out) mapEmpty needs
+
+marked : Map Text Text -> Scheme -> Scheme
+marked names (Scheme cs t) = Scheme (map (\c -> match c with | Constraint k ts at -> Constraint k (map (\u -> renamed names u) ts) at) cs) (renamed names t)
+
+renamed : Map Text Text -> Ty -> Ty
+renamed names (Ty at form) = match form with
+  | TVar v -> Ty at (TVar (match mapGet names v with
+    | Some known -> known
+    | None -> v))
+  | TApp f a -> Ty at (TApp (renamed names f) (renamed names a))
+  | TFun a b does -> Ty at (TFun (renamed names a) (renamed names b) does)
+  | _ -> Ty at form
 
 -- Every signature with its needs written out, and the names that were asked for.
 data Written = Written (List Decl) (Set Text)
@@ -140,7 +178,7 @@ withFacts ds = match written ds Nil setEmpty with
   | Ok (Written all names) -> if setLength names == 0 then Ok ds else (
     let k = known ds in
     let keys = setKeys names in
-    Ok (onto (reversed (classes keys 0)) (foldr (\d rest -> Cons d (having names k d rest)) Nil all)))
+    Ok (onto (reversed (classes keys 0)) (foldr (\d rest -> Cons d (having names k d (lacking keys 0 k d rest))) Nil all)))
 
 classes : Array Text -> Nat -> List Decl
 classes names i = match arrayAt names i with
@@ -148,13 +186,47 @@ classes names i = match arrayAt names i with
   | Some n -> (
     let at = At 0 1 1 in
     let var = \v -> Ty at (TVar v) in
-    Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (var "t") None))) at) (Cons (Method (factSetter n) (Scheme Nil (Ty at (TFun (var "r") (Ty at (TFun (var "t") (var "r") None)) None))) at) Nil)) at) (classes names (i + 1)))
+    if mayLack n then Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (Ty at (TApp (Ty at (TCon "Option")) (var "t"))) None))) at) Nil) at) (classes names (i + 1))
+    else Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (var "t") None))) at) (Cons (Method (factSetter n) (Scheme Nil (Ty at (TFun (var "r") (Ty at (TFun (var "t") (var "r") None)) None))) at) Nil)) at) (classes names (i + 1)))
 
 -- The instances of a type, for the names somebody asks for that every constructor has with the same type.
 having : Set Text -> Known -> Decl -> List Decl -> List Decl
 having names k d rest = match d with
   | DData n ps (Cons c more) at -> foldl (\out f -> match f with | Field name t -> if (if setHas names name then all (\other -> any (\g -> match g with | Field m u -> if m == name then spelt u == spelt t else False) (fieldsOf k at other)) more else False) then Cons (reads n ps name t at) out else out) rest (fieldsOf k at c)
   | _ -> rest
+
+-- And for the facts that may be missing: an Option for each constructor. A type that has the name with one letter
+-- changed, or keeps it to its own file, or has it with two types, gets none and is refused (types/named.gh says why).
+lacking : Array Text -> Nat -> Known -> Decl -> List Decl -> List Decl
+lacking keys i (Known fields sees end) d rest = match arrayAt keys i with
+  | None -> rest
+  | Some name -> lacking keys (i + 1) (Known fields sees end) d (match d with
+    | DData n ps cs at -> if (if mayLack name then any (\c -> match c with | Ctor c _ _ -> isSome (mapGet fields c)) cs else False) then onto (maybe (Known fields sees end) n ps cs at (factName name)) rest else rest
+    | _ -> rest)
+
+maybe : Known -> Text -> List Text -> List Ctor -> At -> Text -> Option Decl
+maybe (Known fields sees end) n ps cs at name =
+  let own = map (\c -> match c with | Ctor c ts _ -> beside (concat (mapGet fields c)) ts) cs
+  let found = filter (\f -> match f with | Field m _ -> m == name) (concat own)
+  let it = Expr at (EVar "'it")
+  let whole = foldl (\h p -> Ty at (TApp h (Ty at (TVar p)))) (Ty at (TCon n)) ps
+  let made = (\t value -> Some (DInstance (factClass (name ++ "?")) (Cons whole (Cons t Nil)) (Cons (Def (factMethod (name ++ "?")) (Cons (Pat at (PVar "'it")) Nil) (Expr at (EMatch it (map (\c -> match c with | Ctor c ts _ -> armOf at c (beside (concat (mapGet fields c)) ts) (length ts) name value) cs))) at) Nil) at))
+  match found with
+    | Nil -> if isSome (herdNear name (foldl (\h f -> match f with | Field m _ -> herdPut m True h) herdEmpty (concat own))) then None else made (Ty at (TVar "'t")) (\e -> e)
+    | Cons (Field _ t) more -> (
+      let visible = all (\c -> length (fieldsOf (Known fields sees end) at c) == length (match c with | Ctor c _ _ -> concat (mapGet fields c))) cs in
+      if (if visible then all (\f -> match f with | Field _ u -> spelt u == spelt t) more else False) then (match t with
+        | Ty _ (TApp (Ty _ (TCon "Option")) u) -> made u (\e -> e)
+        | _ -> made t (\e -> Expr at (EApp (Expr at (ECon "Some")) (Cons e Nil)))) else None)
+
+armOf : At -> Text -> List Field -> Nat -> Text -> (Expr -> Expr) -> Arm Expr
+armOf at c fields count name value =
+  let has = any (\f -> match f with | Field m _ -> m == name) fields
+  let pats = if has then map (\f -> match f with | Field m _ -> Pat at (if m == name then PVar "'fact" else PWild)) fields else blanks at count
+  Arm (Pat at (PCon c pats)) None (if has then value (Expr at (EVar "'fact")) else Expr at (ECon "None"))
+
+blanks : At -> Nat -> List Pat
+blanks at n = if n == 0 then Nil else Cons (Pat at PWild) (blanks at (n - 1))
 
 data Field = Field Text Ty
 

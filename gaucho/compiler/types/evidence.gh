@@ -1,7 +1,7 @@
 export (Evidence(..), Wanted(..), Resolution(..), solveWanted)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
-import syntax.facts (factOf)
+import syntax.facts (factOf, factName, mayLack)
 import types.datatypes (DataTable(..))
 import types.named (without)
 import types.unify (TypeTerm(..), Solution(..), Fresh(..), newMeta, resolve)
@@ -84,7 +84,7 @@ matchArgs state xs ys at context proof = match xs with
 project : Solution -> List Route -> Text -> TypeTerm -> List TypeTerm -> At -> Result Refusal Choice
 project state routes name t args at = match routes with
   | Nil -> match factOf name with
-    | Some n -> Err (Refusal at ("this may have no " ++ n ++ ": add " ++ n ++ " : " ++ between " " (map (\a -> showType state a) args) ++ " to the braces of its signature"))
+    | Some n -> Err (Refusal at ((if mayLack n then "whether this has " ++ factName n ++ " is not said" else "this may have no " ++ n) ++ ": add " ++ n ++ " : " ++ between " " (map (\a -> showType state a) args) ++ " to the braces of its signature"))
     | None -> let label = name ++ " " ++ render t True in Err (Refusal at ("no instance " ++ label ++ ": add " ++ label ++ " to the signature"))
   | Cons (Route c x ys arg path) rest -> if (if name == c then same (resolve state x) t else False) then matchArgs state ys args at "" (Given arg (reversed path)) else project state rest name t args at
 
@@ -116,7 +116,7 @@ choose table state routes index final (Predicate name args at) = match args with
       | Some (Dictionary id _ _ patterns params _ _) -> match freshen state mapEmpty params with
         | Bindings next bound -> (match factOf name with
           | Some n -> (let own = substituteArgs bound patterns in match matchArgs next own args at "" (Instance id) with
-            | Err _ -> Err (Refusal at ("the " ++ n ++ " of " ++ render t False ++ " is " ++ last next own ++ ", and " ++ last next args ++ " is asked for"))
+            | Err _ -> Err (Refusal at ("the " ++ factName n ++ " of " ++ render t False ++ " is " ++ last next own ++ ", and " ++ last next args ++ " is asked for"))
             | found -> found)
           | None -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id))
     | Apply _ _ -> nothing table name (render t False) t at
