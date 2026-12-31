@@ -111,5 +111,3 @@ file "$out"
 # rustc records the input name in panic locations. Keep it independent of the checkout.
 cd "$launcher_dir"
 PATH="$HOME/.cargo/bin:$PATH" rustc --edition=2021 main.rs -o "$work/gaucho"
-# Starts a program that was lent one other program to run (gaucho run --program).
-cc -std=c11 -D_DARWIN_C_SOURCE -O1 "$launcher_dir/../runtime/host/launch.c" -o "$work/launch"
