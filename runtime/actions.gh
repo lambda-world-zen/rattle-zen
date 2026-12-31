@@ -14,12 +14,13 @@ sayAction text = unbound ()
 data Frames = Done | Next Nat Frames | Cleanup Action Frames | Restore Action Frames
 data Ticket = Ticket Atom (Slot (Option (Option Nat))) Atom Nat
 data Waiting = Quiet | Pending (Nat ->{Trusted} Bool) Waiting
-data Engine = Engine Pool Lock (Slot Waiting) Parker
+data Children = NoChildren | Child Ticket Children
+data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock
 
 -- A ticket has one runnable continuation or one suspended continuation.
 -- The driver alone tests suspended work and removes it when resubmitted.
 suspend : Engine -> (Nat ->{Trusted} Bool) ->{Trusted} Unit
-suspend (Engine pool lock waiting bell) check =
+suspend (Engine pool lock waiting bell children console) check =
   let held = lockTake lock
   let saved = slotSet waiting (Pending check (slotGet waiting))
   let free = lockGive lock
@@ -30,10 +31,37 @@ collect todo keep now = match todo with
   | Quiet -> keep
   | Pending check rest -> if check now then collect rest keep now else collect rest (Pending check keep) now
 
+-- Race and both own their branches. A plain start belongs to the run.
+-- Register it before its parent can finish, so shutdown also finds children
+-- started from a finaliser while the pool is draining.
+launchChild : Engine -> Action ->{Trusted} Ticket
+launchChild engine body = match engine with
+  | Engine pool lock waiting bell children console -> (
+    let child = beginAction engine body (atomNew 0) 1 in
+    let held = lockTake lock in
+    let saved = slotSet children (Child child (slotGet children)) in
+    let free = lockGive lock in child)
+
+drainChildren : Children -> Children ->{Trusted} Children
+drainChildren todo keep = match todo with
+  | NoChildren -> keep
+  | Child h rest -> match answerOf h with
+    | Some x -> drainChildren rest keep
+    | None -> let sent = requestStop h in drainChildren rest (Child h keep)
+
+finishedRun : Engine -> Ticket ->{Trusted} Option (Option Nat)
+finishedRun (Engine pool lock waiting bell children console) root = match answerOf root with
+  | None -> None
+  | Some x -> (
+    let held = lockTake lock in
+    let pending = drainChildren (slotGet children) NoChildren in
+    let saved = slotSet children pending in
+    let free = lockGive lock in
+    match pending with | NoChildren -> Some x | Child h rest -> None)
+
 drive : Engine -> Ticket -> Waiting ->{Trusted} Option Nat
 drive engine root todo = match engine with
-  | Engine pool lock waiting bell -> match root with
-    | Ticket stop result win side -> match slotGet result with
+  | Engine pool lock waiting bell children console -> match finishedRun engine root with
       | Some x -> x
       | None -> (
         let held = lockTake lock in
@@ -54,14 +82,14 @@ cancelled : Ticket -> Nat ->{Trusted} Bool
 cancelled (Ticket stop result win side) mask = if mask == 0 then atomLoad stop == 1 else False
 
 complete : Engine -> Ticket -> Option Nat ->{Trusted} Unit
-complete (Engine pool lock waiting bell) (Ticket stop result win side) x =
+complete (Engine pool lock waiting bell children console) (Ticket stop result win side) x =
   let first = atomCas win 0 side
   let saved = slotSet result (Some x)
   parkerWake bell
 
 resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 resume engine h action frames mask = match engine with
-  | Engine pool lock waiting bell -> submit pool 0 (\u -> advance engine h action frames mask 1024)
+  | Engine pool lock waiting bell children console -> submit pool 0 (\u -> advance engine h action frames mask 1024)
 
 beginAction : Engine -> Action -> Atom -> Nat ->{Trusted} Ticket
 beginAction engine action win side =
@@ -119,10 +147,31 @@ awaitAction engine h frames mask child stopping =
 
 -- Finalisers are masked, including while suspended. Restore the prior
 -- result or continue unwinding after the innermost finaliser finishes.
+-- Keep consecutive cleanup messages together. Release the console before
+-- running any callback or suspending, even when a finaliser itself waits.
+sayCleanup : Frames ->{Trusted} Frames
+sayCleanup frames = match frames with
+  | Cleanup (Say text) rest -> let sent = sayAction text in sayCleanup rest
+  | _ -> frames
+
+flushCleanup : Engine -> Frames ->{Trusted} Frames
+flushCleanup (Engine pool lock waiting bell children console) frames =
+  let held = lockTake console
+  let rest = sayCleanup frames
+  let free = lockGive console
+  rest
+
+writeLine : Engine -> Text ->{Trusted} Unit
+writeLine (Engine pool lock waiting bell children console) text =
+  let held = lockTake console
+  let sent = sayAction text
+  lockGive console
+
 unwindAction : Engine -> Ticket -> Frames ->{Trusted} Unit
 unwindAction engine h frames = match frames with
   | Done -> complete engine h None
   | Next f rest -> unwindAction engine h rest
+  | Cleanup (Say text) rest -> unwindAction engine h (flushCleanup engine frames)
   | Cleanup fin rest -> advance engine h fin (Restore Forever rest) 1 1024
   | Restore saved rest -> unwindAction engine h rest
 
@@ -137,8 +186,8 @@ advance engine h action frames mask fuel =
         | Cleanup fin rest -> advance engine h fin (Restore action rest) (mask + 1) (fuel - 1)
         | Restore saved rest -> advance engine h saved rest (mask - 1) (fuel - 1)
       | BindAction body f -> advance engine h body (Next f frames) mask (fuel - 1)
-      | Say text -> let sent = sayAction text in advance engine h (Return 0) frames mask (fuel - 1)
-      | Launch body -> let child = beginAction engine body (atomNew 0) 1 in advance engine h (Return (ioWord child)) frames mask (fuel - 1)
+      | Say text -> let sent = writeLine engine text in advance engine h (Return 0) frames mask (fuel - 1)
+      | Launch body -> let child = launchChild engine body in advance engine h (Return (ioWord child)) frames mask (fuel - 1)
       | Await child -> awaitAction engine h frames mask (ioWord child) False
       | Stop child -> awaitAction engine h frames mask (ioWord child) True
       | Together f a b -> pairActions engine h frames mask (Combine f) a b
@@ -151,7 +200,7 @@ advance engine h action frames mask fuel =
 runAction : Action ->{Trusted} Option Nat
 runAction action =
   let ws = startWorkers 8
-  let engine = Engine (poolOf ws) (lockNew ()) (slotNew Quiet) (parkerNew ())
+  let engine = Engine (poolOf ws) (lockNew ()) (slotNew Quiet) (parkerNew ()) (slotNew NoChildren) (lockNew ())
   let root = beginAction engine action (atomNew 0) 1
   let answer = drive engine root Quiet
   let closed = stopWorkers ws
