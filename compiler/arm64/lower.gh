@@ -47,12 +47,20 @@ applyArgs (Homes f n t) tail xs c =
     | Cons a Nil -> applyOne tail f (load h a (X 1) c)
     | Cons a rest -> applyArgs h tail rest (applyOne False f (load h a (X 1) c))
 
+followed : List Atom -> Atom -> List Atom
+followed xs last = match xs with
+  | Nil -> Cons last Nil
+  | Cons x rest -> Cons x (followed rest last)
+
 perform : Homes -> Step -> Machine -> Machine
 perform h step c = match step with
   | Same a -> load h a (X 0) c
   | Call i xs -> invoke (routineName i) (args h xs 0 c)
   | Native name xs -> match ioShape name with
-    | Some (Descriptor tag fields) -> if countArgs xs == fields then perform h (Make tag name xs) c else Invalid ("wrong operand count for " ++ name)
+    | Some (Descriptor tag fields) -> if countArgs xs == fields then perform h (Make tag name (match name with
+      | "ioBoth/b" -> followed xs (Number 1)
+      | "ioBoth/u" -> followed xs (Number 0)
+      | _ -> xs)) c else Invalid ("wrong operand count for " ++ name)
     | Some RunIo -> if countArgs xs == 1 then invoke "_gh_io_run" (args h xs 0 c) else Invalid "ioRun expects one operand"
     | None -> primitive name (args h xs 0 c)
   | Close i xs -> fill h xs 1 (field 0 (X 9) (address (X 9) (entryName i (countArgs xs)) (allocate (1 + countArgs xs) c)))

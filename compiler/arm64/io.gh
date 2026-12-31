@@ -11,7 +11,8 @@ ioShape : Text -> Option IoShape
 ioShape name = match name with
   | "ioPure" -> Some (Descriptor 0 1)
   | "ioBind" -> Some (Descriptor 1 2)
-  | "ioBoth" -> Some (Descriptor 2 3)
+  | "ioBoth/b" -> Some (Descriptor 2 3)
+  | "ioBoth/u" -> Some (Descriptor 2 3)
   | "ioRace" -> Some (Descriptor 3 2)
   | "ioTimeout" -> Some (Descriptor 4 2)
   | "ioSleep" -> Some (Descriptor 5 1)
