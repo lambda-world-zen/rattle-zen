@@ -1,6 +1,7 @@
 -- Lines that run past the width, the second half of the one layout (syntax.written is the first).
 -- A line may end only where both parsers take it: after the = of a definition, and anywhere inside brackets. So:
---   every line that stands inside open brackets is joined to the one before, with what its author made of it gone;
+--   every line that stands inside open brackets is joined to the one before, when the whole can then be laid within
+--   the width; a bracket that cannot keeps its author's lines;
 --   a definition whose body is one line is joined to its head when the two fit;
 --   then a line past the width is broken: a definition after its =, and inside its longest bracket at the signs that
 --   stand in no inner bracket: before then and else, before each | of a match, after each in of a let, after the ->
@@ -148,7 +149,22 @@ flushed : List Text -> Bool -> List Text -> List Text
 flushed group frozen out = match group with
   | Nil -> out
   | Cons one Nil -> Cons one out
-  | Cons one more -> if frozen then onto (reversed group) out else Cons (glued (reversed group)) out
+  | Cons one more -> if frozen then onto (reversed group) out else rejoined (glued (reversed group)) group out
+
+-- The joined line stands only when it can then be laid within the width; else its author's lines stay as they were.
+rejoined : Text -> List Text -> List Text -> List Text
+rejoined one group out = if allFit (lays one (textBytes one) (signs (textBytes one) 0 Nil)) then Cons one out else onto (reversed group) out
+
+-- The lines this one line would be laid on.
+lays : Text -> Bytes -> List Sign -> List Text
+lays l b ss = match (if fits b then None else if even ss 0 then defAt b ss else None) with
+  | None -> broken l 40
+  | Some e -> if blank (piece b (e + 1) (bytesLength b)) then broken l 40 else onto (reversed (broken (piece b 0 (e + 1)) 40)) (broken ("  " ++ trim (piece b (e + 1) (bytesLength b))) 40)
+
+allFit : List Text -> Bool
+allFit ls = match ls with
+  | Nil -> True
+  | Cons l rest -> if fits (textBytes l) then allFit rest else False
 
 glued : List Text -> Text
 glued ls = match ls with
@@ -202,6 +218,7 @@ joins l body = (
   if blank body then False
   else if indent (textBytes body) 0 == 0 then False
   else if commented (signs (textBytes body) 0 Nil) then False
+  else if even (signs (textBytes body) 0 Nil) 0 == False then False
   else if heading l then even (signs (textBytes l) 0 Nil) 0
   else False)
 
