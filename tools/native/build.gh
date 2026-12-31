@@ -1,7 +1,6 @@
 -- gaucho build as one program: it carries the library and the runtime's pieces (kit.gh, written by kit.sh), checks and
 -- compiles in memory, joins, signs, and writes the finished program whole. It starts nothing and leaves nothing.
--- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with the source's path and the program's name, a line each, on
--- standard input. The first line it says is built when the program is there; else it says why not.
+-- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there; else it says why not.
 import kit (library, standard, grants, scheduling)
 import link.join (Loose(..), join)
 import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
@@ -49,6 +48,7 @@ gathered files step = match step with
 
 sources : Files -> Text ->{Files} Result Text (List SourceFile)
 sources files path = match readFile files Source path most with
+  | Err IsLink -> Err ("error: " ++ path ++ " is a link: name the file it leads to")
   | Err e -> Err ("error: cannot read " ++ path)
   | Ok text -> match gathered files (load path text 0) with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
@@ -114,28 +114,39 @@ heard i got = match readInput i 4096 5000 with
   | Err e -> got
   | Ok b -> if bytesLength b == 0 then got else heard i (bytesConcat got b)
 
+-- How many bytes the source's path has, on a line of its own; the path; the program's name; the end of the line the shell
+-- adds. No sign parts the two names, since a file's name may hold any, also the end of a line.
 requested : Bytes -> Option Request
-requested b = match textFromBytes b with
-  | Err e -> None
-  | Ok t -> match lineEnd t 0 with
-    | None -> None
-    | Some i -> match lineEnd t (i + 1) with
-      | None -> None
-      | Some j -> match textSlice t 0 i with
-        | None -> None
-        | Some path -> match textSlice t (i + 1) j with
-          | None -> None
-          | Some out -> Some (Request path out)
+requested b = match sized b 0 0 with
+  | None -> None
+  | Some (Sized at n) -> if at + n + 1 < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) else None
 
-lineEnd : Text -> Nat -> Option Nat
-lineEnd t i = if i < textByteLength t then (match textSlice t i (i + 1) with
-  | Some "\n" -> Some i
-  | _ -> lineEnd t (i + 1)) else None
+data Sized = Sized Nat Nat
+
+-- Where the names start, and the number read.
+sized : Bytes -> Nat -> Nat -> Option Sized
+sized b i n = match bytesAt b i with
+  | None -> None
+  | Some u -> match u8ToNat u with
+    | Err e -> None
+    | Ok 10 -> if i == 0 then None else Some (Sized (i + 1) n)
+    | Ok c -> if c < 48 then None else if 57 < c then None else if 9 < i then None else sized b (i + 1) (n * 10 + (c - 48))
+
+named : Option Bytes -> Option Bytes -> Option Request
+named path out = match path with
+  | None -> None
+  | Some p -> match out with
+    | None -> None
+    | Some o -> match textFromBytes p with
+      | Err e -> None
+      | Ok a -> match textFromBytes o with
+        | Err e -> None
+        | Ok z -> Some (Request a z)
 
 main : Unit ->{Grant, Console} Unit
 main = match withInput (\i -> requested (heard i (textBytes ""))) with
   | Err e -> print "error: start it with --input after the two folders"
-  | Ok None -> print "error: a request is the source's path and the program's name, a line each"
+  | Ok None -> print "error: that is no request: the length of the source's path, the path, the program's name"
   | Ok (Some r) -> match withFiles (\files -> built files r) with
     | Err e -> print "error: start it with the source folder and the output folder"
     | Ok said -> print said

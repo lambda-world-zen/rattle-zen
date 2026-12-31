@@ -17,7 +17,7 @@ mkdir -p "$work/p/lib" "$work/out"; cd "$work/p"
 printf 'main : Unit ->{Console} Unit\nmain = print "hello"\n' > hello.gh; printf 'main : Unit ->{Console} Unit\nmain = print (1 + "a")\n' > wrong.gh
 printf 'import lib.twice (twice)\nmain : Unit ->{Console} Unit\nmain = print (showNat (twice 21))\n' > uses.gh; printf 'export (twice)\ntwice : Nat -> Nat\ntwice n = n + n\n' > lib/twice.gh
 alone() { # SOURCE_FOLDER PATH NAME: run where macOS refuses every program but this one, and any fork of it
-  printf '%s\n%s\n' "$2" "$3" | sandbox-exec -p "(version 1)(allow default)(deny process-fork)(deny process-exec (require-not (literal \"$work/build\")))" "$work/build" "$1" "$work/out" --input; }
+  printf '%s\n%s%s\n' "$(printf %s "$2" | wc -c | tr -d ' ')" "$2" "$3" | sandbox-exec -p "(version 1)(allow default)(deny process-fork)(deny process-exec (require-not (literal \"$work/build\")))" "$work/build" "$1" "$work/out" --input; }
 same() { # NAME FOLDER PATH
   expect "$1 is built with no other program" built "$(alone "$2" "$3" "$1")"; driven "$2" "$3" "$work/$1.driver"
   if cmp -s "$work/out/$1" "$work/$1.driver"; then echo "ok    $1: the bytes the driver gives, $(stat -f %z "$work/out/$1")"; else echo "WRONG $1 differs from the driver's"; bad=1; fi
@@ -31,11 +31,17 @@ cmp "$work/w/hello" "$work/out/hello" && cmp "$work/w/compiler" "$work/out/compi
 expect "without -o the program stands here" "[0] hello" "$(cd "$work/w"; rm hello; whole build ../p/hello.gh) $(cd "$work/w"; ls hello)"
 expect "a command that needs another program is stopped there" 1 "$(whole check "$work/p/hello.gh" | grep -c 'not permitted' | sed 's/^[1-9].*/1/')"
 expect "a mistake ends with 1" "[1]" "$(whole build "$work/p/wrong.gh" -o "$work/w/wrong" | tail -1)"; expect "no such folder" "gaucho: there is no folder $work/none [66]" "$(whole build "$work/p/hello.gh" -o "$work/none/x" | tr '\n' ' ' | sed 's/ $//')"
+n=$'end\nof'; echo keep > "$work/w/end"; expect "a name with the end of a line in it" "[0] keep hello" "$(whole build "$work/p/hello.gh" -o "$work/w/$n") $(cat "$work/w/end") $(env -i "$work/w/$n")"
+cp hello.gh "$n.gh"; cp hello.gh end; expect "and a source so named" "[0] hello" "$(cd "$work/w"; whole build "$work/p/$n.gh") $(env -i "$work/w/$n")"; rm "$work/w/end" "$work/w/$n" "$n.gh" end
+mkdir "$work/w/f" "$work/w/f"$'\n'; expect "a folder so named" "[0]  hello" "$(whole build "$work/p/hello.gh" -o "$work/w/f"$'\n'/hello) $(ls "$work/w/f") $(ls "$work/w/f"$'\n')"; rm -r "$work/w/f" "$work/w/f"$'\n'
+expect "not over its own source" "gaucho: hello.gh is the source itself [64]" "$(whole build hello.gh -o hello.gh | tr '\n' ' ' | sed 's/ $//')"
+ln -s hello.gh link.gh; expect "a link to a source" "error: link.gh is a link: name the file it leads to [1]" "$(whole build link.gh -o "$work/w/link" | tr '\n' ' ' | sed 's/ $//')"; rm link.gh
 expect "nothing else in the folder" "compiler hello" "$(ls -A "$work/w" | tr '\n' ' ' | sed 's/ $//')"
 expect "a mistake is named" "--> wrong.gh:2:" "$(alone "$work/p" wrong.gh wrong | grep -o -- '--> wrong.gh:2:' | head -1)"
 expect "a missing file" "error: cannot read none.gh" "$(alone "$work/p" none.gh none)"
 expect "a name outside the folder" "error: cannot write ../x in the output folder" "$(alone "$work/p" hello.gh ../x)"
-expect "no folders" "error: start it with the source folder and the output folder" "$(printf 'a\nb\n' | "$work/build" --input)"
+expect "no folders" "error: start it with the source folder and the output folder" "$(printf '1\nab\n' | "$work/build" --input)"
+expect "no request" "error: that is no request: the length of the source's path, the path, the program's name" "$(printf 'a\nb\n' | "$work/build" "$work/p" "$work/out" --input)"
 expect "an old program is replaced whole" built "$(alone "$work/p" uses.gh hello)"; expect "and is the new one" 42 "$(env -i "$work/out/hello")"
 expect "nothing left behind" "compiler hello uses" "$(ls -A "$work/out" | tr '\n' ' ' | sed 's/ $//')"
 [[ $bad == 0 ]] && echo "all as expected in $SECONDS s"; exit $bad

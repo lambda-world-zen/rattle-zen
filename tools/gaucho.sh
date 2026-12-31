@@ -8,6 +8,7 @@
 set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 parted() { if [[ $1 == */* ]]; then dir=${1%/*}; base=${1##*/}; dir=${dir:-/}; else dir=.; base=$1; fi; } # PATH: its folder and its name
+real() { at=$(cd "$1" && pwd -P && echo .); at=${at%$'\n.'}; } # FOLDER: where it really is; the dot keeps a name that ends in a new line
 parted "${BASH_SOURCE[0]}"; kit=$(cd "$dir" && pwd -P)
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
@@ -16,7 +17,7 @@ usage() {
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
-parted "$file"; folder=$(cd "$dir" && pwd -P); name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
+parted "$file"; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
   run:--files) files=("$(cd "${2:?}" && pwd -P)" "$(cd "${3:?}" && pwd -P)"); shift 3 ;;
@@ -27,8 +28,9 @@ while [[ $# -gt 0 ]]; do case $verb:$1 in
 if [[ $verb == build ]]; then
   case $out in */|*.[aA][pP][pP]) echo "gaucho: choose a file name, and not one ending in .app: macOS stops such a program at launch" >&2; exit 64 ;; esac
   [[ ! -d $out ]] || { echo "gaucho: $out is a folder" >&2; exit 64; }
+  [[ ! $out -ef $file ]] || { echo "gaucho: $out is the source itself" >&2; exit 64; }
   parted "$out"; [[ -d $dir ]] || { echo "gaucho: there is no folder $dir" >&2; exit 66; }
-  said=$("$kit/build" "$folder" "$(cd "$dir" && pwd -P)" --input <<< "$name"$'\n'"$base")
+  real "$dir"; said=$("$kit/build" "$folder" "$at" --input <<< "${#name}"$'\n'"$name$base")
   [[ $said == built ]] || { printf '%s\n' "$said" >&2; exit 1; }
   exit 0
 fi
