@@ -22,6 +22,12 @@ textRoutine name = match name with
   | "join 5" -> Some "_gtext_join5"
   | "join 6" -> Some "_gtext_join6"
   | "join 7" -> Some "_gtext_join7"
+  | "grow 2" -> Some "_gtext_grow2"
+  | "grow 3" -> Some "_gtext_grow3"
+  | "grow 4" -> Some "_gtext_grow4"
+  | "grow 5" -> Some "_gtext_grow5"
+  | "grow 6" -> Some "_gtext_grow6"
+  | "grow 7" -> Some "_gtext_grow7"
   | "== Text" -> Some "_gtext_same"
   | "print Text" -> Some "_gtext_say"
   | "print Nat" -> Some "_gtext_say_nat"
@@ -124,6 +130,52 @@ copies i n c =
 
 joinsUpTo : Nat -> Result Text (List Named) -> Result Text (List Named)
 joinsUpTo n rest = if n < 3 then rest else joinsUpTo (n - 1) (named ("_gtext_join" ++ showNat n) (framed (n + 2) (\f -> joinAll n f)) rest)
+
+-- X19 a text to be added to, whose holder gives it up, X20 how long it is to be: answers with a text nobody else holds that
+-- has the same letters and room for the rest. It is X19 itself when it is held once and has the room. One that is held once
+-- and has none is growing: from 64 letters on it gets half as much again, and from 2048 on what _gh_round adds, so that its
+-- letters are not copied each time.
+room : Bool -> Frame -> Machine
+room io f =
+  let c1 = emit (Memory Load Full (X 9) (X 9) Plain (Plus 0)) (emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 2))
+  let c2 = emit (Immediate Sub (X 9) (X 9) 1 0) c1
+  let c3 = emit (Immediate Add (X 21) (X 20) 8 0) c2
+  let c4 = IfZero (X 9) 1 c3
+  let c5 = Go 2 c4
+  let c6 = Mark 1 c5
+  let c7 = invoke "_gh_space" (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) (if io then invoke "_gh_fence" c6 else c6))
+  let c8 = emit (Shifted Subs XZR (X 0) (X 21) Lsl 0) c7
+  let c9 = emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c8
+  let c10 = Go 3 (emit (BranchIf (Cond 3) (Plus 8)) c9)
+  let c11 = IfZero (X 9) 2 (emit (Shifted Add (X 9) XZR (X 20) Lsr 6) c10)
+  let c12 = IfZero (X 9) 4 (emit (Shifted Add (X 9) XZR (X 20) Lsr 11) c11)
+  let c13 = emit (Shifted Add (X 21) (X 21) (X 20) Lsr 1) (Mark 4 (Go 2 c12))
+  let c14 = Mark 2 c13
+  let c15 = invoke "_gh_new" (emit (Shifted Add (X 0) XZR (X 21) Lsl 0) c14)
+  let c16 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c15)
+  let c17 = emit (Shifted Add (X 21) XZR (X 0) Lsl 0) c16
+  let c18 = emit (Memory Load Full (X 2) (X 19) Plain (Plus 0)) c17
+  let c19 = emit (Immediate Add (X 1) (X 19) 8 0) (emit (Immediate Add (X 0) (X 21) 8 0) c18)
+  let c20 = invoke "_memcpy" c19
+  let c21 = invoke "_gh_drop" (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c20)
+  let c22 = emit (Shifted Add (X 0) XZR (X 21) Lsl 0) c21
+  leave f (Mark 3 c22)
+
+-- n texts joined, the first used up: X19 on the texts, then how long they are together, later where the next letters go,
+-- then how long the first is.
+growAll : Nat -> Frame -> Machine
+growAll n f =
+  let next = X (19 + n)
+  let had = X (20 + n)
+  let c1 = lengths 1 n (emit (Memory Load Full next (X 19) Plain (Plus 0)) (enter f n))
+  let c2 = emit (Memory Load Full had (X 19) Plain (Plus 0)) c1
+  let c3 = invoke "_gtext_room" (emit (Shifted Add (X 1) XZR next Lsl 0) (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c2))
+  let c4 = emit (Memory Store Full next (X 0) Plain (Plus 0)) (emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c3)
+  let c5 = emit (Shifted Add next next had Lsl 0) (emit (Immediate Add next (X 19) 8 0) c4)
+  leave f (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) (copies 1 n c5))
+
+growsUpTo : Nat -> Result Text (List Named) -> Result Text (List Named)
+growsUpTo n rest = if n < 2 then rest else growsUpTo (n - 1) (named ("_gtext_grow" ++ showNat n) (framed (n + 2) (\f -> growAll n f)) rest)
 
 -- X19 the number, X20 how many digits: counted first, then written from the last.
 shown : Frame -> Machine
@@ -240,7 +292,7 @@ textRoutines u = runtimeFor False 0
 runtimeFor : Bool -> Nat -> Result Text (List Named)
 runtimeFor io width =
   let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
-  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 r1)
+  let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 (growsUpTo 7 (named "_gtext_room" (framed 3 (\f -> room io f)) r1)))
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3
   let r5 = named "_gtext_say_nat" (framed 1 (\f -> saidNat f)) r4

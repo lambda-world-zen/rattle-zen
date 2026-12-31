@@ -1,0 +1,40 @@
+-- A text that grows where it stands. A join whose first piece is given back right after it is its last holder's: the other
+-- pieces can be written behind that piece when nobody else holds it and its memory has room (arm64/text.gh, room). Such a
+-- join becomes grow, which uses the first piece up, so that a text added to n times is not copied n times. Runs on counted
+-- code. A join that also has the first piece further on stays as it is: that piece is still read when it would be written.
+export (grown)
+import syntax.tree (List(..))
+import std.fold (length)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.direct (inCode)
+
+grown : Code -> Code
+grown c = match c with
+  | Do s (Native name (Cons (Slot x) others)) rest -> (match (if joins name then (if inCode x (Jump 0 others) then None else ungiven x rest) else None) with
+    | None -> Do s (Native name (Cons (Slot x) others)) (grown rest)
+    | Some after -> Do s (Native ("grow " ++ showNat (1 + length others)) (Cons (Slot x) others)) (grown after))
+  | Do s step rest -> Do s step (grown rest)
+  | Join s first rest -> Join s (grown first) (grown rest)
+  | Choose a yes no -> Choose a (grown yes) (grown no)
+  | Switch a arms other -> Switch a (grownArms arms) (match other with
+    | None -> None
+    | Some o -> Some (grown o))
+  | _ -> c
+
+grownArms : List (Case Code) -> List (Case Code)
+grownArms arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs body) rest -> Cons (Case tag name xs (grown body)) (grownArms rest)
+
+joins : Text -> Bool
+joins name = match name with
+  | "++" | "bytesConcat" | "textConcat" | "join 3" | "join 4" | "join 5" | "join 6" | "join 7" -> True
+  | _ -> False
+
+-- The code without the drop of x, if it is one of the drops the code begins with.
+ungiven : Nat -> Code -> Option Code
+ungiven x c = match c with
+  | Do 0 (Native "drop" (Cons (Slot y) Nil)) rest -> if y == x then Some rest else (match ungiven x rest with
+    | None -> None
+    | Some after -> Some (Do 0 (Native "drop" (Cons (Slot y) Nil)) after))
+  | _ -> None
