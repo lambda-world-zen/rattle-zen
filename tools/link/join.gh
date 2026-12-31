@@ -13,48 +13,18 @@ import std.bytes (littleAt, noBytes, byteOf)
 import std.fold (Foldable, foldl, foldr, length)
 import std.list (List(..))
 import syntax.chars (code)
+import link.blocks (start, over, put, four, eight, fours, zeros, padded, Block, bytes, quad, header, segment, section, filling, naming, sorting, loader, number, made, entry, libSystem)
 import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, half)
 
 data Loose = Loose Text Bytes
 
 -- ---------------------------------------------------------------- numbers and bytes
 
-over : Nat -> Nat -> Nat
-over n d = match u64FromNat n with
-  | Err e -> 0
-  | Ok a -> match u64FromNat d with
-    | Err e -> 0
-    | Ok b -> match u64Divide a b with
-      | Err e -> 0
-      | Ok q -> match u64ToNat q with
-        | Ok r -> r
-        | Err e -> 0
-
 rest : Nat -> Nat -> Nat
 rest n d = n - d * over n d
 
 up : Nat -> Nat -> Nat
 up n to = to * over (n + to - 1) to
-
--- A number in `count` bytes, lowest first.
-put : Nat -> Nat -> Bytes
-put n count = if count == 0 then noBytes else (let high = over n 256 in bytesConcat (byteOf (n - 256 * high)) (put high (count - 1)))
-
-four : Nat -> Bytes
-four n = put n 4
-
-eight : Nat -> Bytes
-eight n = put n 8
-
-fours : List Nat -> Bytes
-fours ns = foldr (\n more -> bytesConcat (four n) more) noBytes ns
-
-zeros : Nat -> Bytes
-zeros n = if n == 0 then noBytes else if n == 1 then byteOf 0 else (let h = half n in let some = zeros h in let twice = bytesConcat some some in if n == h + h then twice else bytesConcat twice (byteOf 0))
-
--- A text in exactly so many bytes, the rest zero.
-padded : Text -> Nat -> Bytes
-padded t size = bytesConcat (textBytes t) (zeros (size - textByteLength t))
 
 -- From the last to the first: the first piece is the longest, and it is copied once.
 glued : List Bytes -> Bytes
@@ -300,23 +270,13 @@ through i stop = if i < stop then bytesConcat (four i) (through (i + 1) stop) el
 
 -- The program's number (LC_UUID), which crash reports and the firewall tell programs apart by: four remainders of its
 -- code, so the same code has the same number wherever it was built.
-stamp : Bytes -> Bytes
-stamp b = glued (Cons (four (remaining b 0 65599 7)) (Cons (four (remaining b 0 69069 11)) (Cons (four (remaining b 0 92821 13)) (Cons (four (remaining b 0 99991 17)) Nil))))
+stamp : Bytes -> Block 16
+stamp b = quad (remaining b 0 65599 7) (remaining b 0 69069 11) (remaining b 0 92821 13) (remaining b 0 99991 17)
 
 remaining : Bytes -> Nat -> Nat -> Nat -> Nat
 remaining b at times sum = if at < bytesLength b then remaining b (at + 4) times (rest (sum * times + littleAt b at 4) 4294967291) else sum
 
 -- ---------------------------------------------------------------- the file
-
-start : Nat
-start = 4294967296
-
-segment : Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes
-segment name at size from long may sections flags body = glued (Cons (fours (Cons 25 (Cons (72 + 80 * sections) Nil))) (Cons (padded name 16) (Cons (eight at) (Cons (eight size) (Cons (eight from) (Cons (eight long)
-  (Cons (fours (Cons may (Cons may (Cons sections (Cons flags Nil))))) (Cons body Nil))))))))
-
-section : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
-section name inside from size align flags first each = glued (Cons (padded name 16) (Cons (padded inside 16) (Cons (eight (start + from)) (Cons (eight size) (Cons (fours (Cons from (Cons align (Cons 0 (Cons 0 (Cons flags (Cons first (Cons each (Cons 0 Nil))))))))) Nil)))))
 
 join : List Loose -> Nat -> Result Text Bytes
 join objects sdk =
@@ -348,16 +308,11 @@ written text jumps main calls n sdk names defined = match theirs calls names wit
       (Cons (segment "__TEXT" start table 0 table 5 2 0 (bytesConcat (section "__text" "__TEXT" 4096 (jumps - 4096) 4 2147484672 0 0) (section "__stubs" "__TEXT" jumps (12 * n) 2 2147484680 0 12)))
       (Cons (segment "__DATA_CONST" (start + table) 16384 table 16384 3 1 16 (section "__got" "__DATA_CONST" table (8 * n) 3 6 n 0))
       (Cons (segment "__LINKEDIT" (start + last) (up (end - last) 16384) last (end - last) 1 0 0 noBytes)
-      (Cons (fours (Cons 2147483700 (Cons 16 (Cons last (Cons (bytesLength fix) Nil)))))
-      (Cons (fours (Cons 2 (Cons 24 (Cons symbolsAt (Cons (defined + n) (Cons stringsAt (Cons (bytesLength strings) Nil)))))))
-      (Cons (fours (Cons 11 (Cons 80 (Cons 0 (Cons 0 (Cons 0 (Cons defined (Cons defined (Cons n Nil)))))))))
-      (Cons (zeros 24) (Cons (fours (Cons indirectAt (Cons (2 * n) Nil))) (Cons (zeros 16)
-      (Cons (fours (Cons 14 (Cons 32 (Cons 12 Nil)))) (Cons (padded "/usr/lib/dyld" 20)
-      (Cons (fours (Cons 27 (Cons 24 Nil))) (Cons (stamp text)
-      (Cons (fours (Cons 50 (Cons 24 (Cons 1 (Cons 851968 (Cons sdk (Cons 0 Nil)))))))
-      (Cons (fours (Cons 2147483688 (Cons 24 Nil))) (Cons (eight main) (Cons (eight 0)
-      (Cons (fours (Cons 12 (Cons 56 (Cons 24 (Cons 2 (Cons 65536 (Cons 65536 Nil))))))) (Cons (padded "/usr/lib/libSystem.B.dylib" 32) Nil)))))))))))))))))))) in
-    let head = bytesConcat (fours (Cons 4277009103 (Cons 16777228 (Cons 0 (Cons 2 (Cons 12 (Cons (bytesLength body) (Cons 2097285 (Cons 0 Nil))))))))) body in
+      (Cons (bytes (filling last (bytesLength fix)))
+      (Cons (bytes (naming symbolsAt (defined + n) stringsAt (bytesLength strings)))
+      (Cons (bytes (sorting defined n indirectAt))
+      (Cons (bytes loader) (Cons (bytes (number (stamp text))) (Cons (bytes (made sdk)) (Cons (bytes (entry main)) (Cons (bytes libSystem) Nil)))))))))))) in
+    let head = bytesConcat (bytes (header 12 (bytesLength body))) body in
     let code_ = bytesConcat text (stubs n (start + jumps) (start + table)) in
     let front = bytesConcat (bytesConcat head (zeros (4096 - bytesLength head))) code_ in
     let table_ = entries 0 n in
