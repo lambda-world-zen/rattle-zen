@@ -1,0 +1,51 @@
+-- One authenticated session as a run of Remote messages (remote.protocol) over a real connection. Every message
+-- is one frame, sealed with this side's key and number and opened with the other's (remote.auth): a frame altered,
+-- replayed, too long or not of the protocol ends the session, and nothing in it is used.
+export (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
+import remote.bytes (noBytes, cat, slice)
+import remote.auth (Opened(..), seal, open)
+import remote.protocol (Limits, Message, Framed(..), standard, encode, readFrame, said)
+
+-- The connection, the key and number of the next frame out, those of the next frame in, and bytes come but not read.
+data Link = Link Connection Bytes Nat Bytes Nat Bytes
+
+data Heard = Heard Message Link | Ended Text
+
+data Sent = Sent Link | Unsent Text
+
+eof : Text
+eof = "connection: failed to fill whole buffer"
+
+closed : Text
+closed = "connection: the other side closed"
+
+more : Connection -> Bytes ->{Net} Option Bytes
+more c have = match netReceive c 65536 5000 with
+  | Err e -> None
+  | Ok b -> if bytesLength b == 0 then None else Some (cat have b)
+
+-- The next message, reading on while what came is too short to judge. 1048580: the longest frame and its length.
+hear : Link ->{Net} Heard
+hear l = match l with
+  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited l else (match open inKey got 1048580 have with
+    | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f
+    | Shut reason -> if reason == eof then waited l else Ended reason)
+
+waited : Link ->{Net} Heard
+waited l = match l with
+  | Link c outKey out inKey got have -> match more c have with
+    | None -> Ended closed
+    | Some b -> hear (Link c outKey out inKey got b)
+
+taken : Link -> Bytes -> Heard
+taken l f = match readFrame standard f 0 with
+  | Err r -> Ended ("frame refused: " ++ said r)
+  | Ok (Framed m next) -> if next == bytesLength f then Heard m l else Ended "frame refused: bytes after the message"
+
+tell : Link -> Message ->{Net} Sent
+tell l m = match l with
+  | Link c outKey out inKey got have -> match encode standard m with
+    | Err r -> Unsent ("message not sent: " ++ said r)
+    | Ok f -> match netSend c (seal outKey out f) 5000 with
+      | Err e -> Unsent "connection: could not send"
+      | Ok u -> Sent (Link c outKey (out + 1) inKey got have)

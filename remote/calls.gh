@@ -1,0 +1,251 @@
+-- A Remote call between two proved peers, up to the point where the receiver holds the program. The caller asks for
+-- a call id, which only the receiver gives, and calls a program by its root's fingerprint. The receiver asks for
+-- what it lacks, first the root, then the sources the root lists; the caller supplies those objects and nothing
+-- outside this call's program. The receiver keeps an object only when its bytes give its name and it was asked for.
+--
+-- Not here yet: checking the sources with this receiver's own compiler (the entry's identity against the one its
+-- root claims, remote.source rechecked), its signature, building and running. A call whose program has arrived
+-- whole is therefore answered "not built" (failure 2), never with a result.
+export (Program, Store, Session(..), empty, serve, ask, program)
+import syntax.tree (List(..))
+import remote.bytes (sameBytes, cat, slice, hexOf)
+import remote.source (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint)
+import remote.protocol (Ty(..), Value(..), Signature(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), needCheck, objectsCheck, replyCheck, small, digest, said)
+import remote.link (Link(..), Heard(..), Sent(..), hear, tell)
+
+-- ---------- the receiver ----------
+
+-- Verified objects by fingerprint, and their bytes in all. Kept from one connection to the next.
+data Store = Store (Map Text Bytes) Nat
+
+-- What a session did, one line, and the store after it.
+data Session = Session Text Store
+
+-- The objects asked for came and are kept, or why the call ends; Broken ends the session too.
+data Fetched = Fetched Store Link Nat | Broken Store Text
+
+-- What a call made of its program.
+data Ready = Whole Text Nat | Unfit Text
+
+empty : Store
+empty = Store mapEmpty 0
+
+-- Over 8 MB the store starts again: a peer can't fill this process, only make it ask twice.
+roomy : Store -> Store
+roomy s = match s with
+  | Store objects size -> if 8388608 < size then empty else s
+
+held : Store -> Bytes -> Option Bytes
+held s h = match s with
+  | Store objects size -> mapGet objects (hexOf h)
+
+keep : Store -> Array Object -> Nat -> Store
+keep s os i = match arrayAt os i with
+  | None -> s
+  | Some (Object h b) -> match s with
+    | Store objects size -> keep (Store (mapPut objects (hexOf h) b) (size + bytesLength b)) os (i + 1)
+
+-- Fingerprints this store lacks, ascending, as a Need lists them.
+lacking : Store -> List Bytes -> List Bytes -> List Bytes
+lacking s hs out = match hs with
+  | Nil -> out
+  | Cons h rest -> match held s h with
+    | Some b -> lacking s rest out
+    | None -> lacking s rest (placed h out)
+
+placed : Bytes -> List Bytes -> List Bytes
+placed h hs = match hs with
+  | Nil -> Cons h Nil
+  | Cons x rest -> match bytesCompare h x with
+    | Less -> Cons h hs
+    | Equal -> hs
+    | Greater -> Cons x (placed h rest)
+
+arrayOf : List Bytes -> Array Bytes -> Array Bytes
+arrayOf hs out = match hs with
+  | Nil -> out
+  | Cons h rest -> arrayOf rest (arrayPush out h)
+
+fetch : Store -> Link -> Bytes -> List Bytes ->{Net} Fetched
+fetch s l id hs = match hs with
+  | Nil -> Fetched s l 0
+  | Cons h rest -> let need = Need id (arrayOf hs arrayEmpty) in match tell l (NeedOf need) with
+    | Unsent why -> Broken s why
+    | Sent after -> match hear after with
+      | Ended why -> Broken s why
+      | Heard m next -> supplied s next need m
+
+supplied : Store -> Link -> Need -> Message -> Fetched
+supplied s l need m = match m with
+  | ObjectsOf objects -> (match objectsCheck objects need with
+    | Err r -> Broken s ("objects refused: " ++ said r)
+    | Ok u -> match objects with
+      | Objects id os -> Fetched (keep s os 0) l (arrayLength os))
+  | _ -> Broken s "a frame a receiver does not expect"
+
+-- The id this session gives for its k-th call: the receiver's nonce is fresh, so no other session gives it.
+idOf : Bytes -> Nat -> Bytes
+idOf nonce k = slice (digest (cat (textBytes ("gaucho-remote-call " ++ showNat k ++ " ")) nonce)) 0 16
+
+serve : Link -> Store -> Bytes ->{Net} Session
+serve l s nonce = served l (roomy s) nonce 0 False ""
+
+-- k ids given so far; whether the last one is still to be used; what the session did.
+served : Link -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Session
+served l s nonce k open did = match hear l with
+  | Ended why -> Session (did ++ (if why == "connection: the other side closed" then "closed" else why)) s
+  | Heard m next -> match m with
+    | Hello most -> onward (tell next (Hello 1048576)) s nonce k open (did ++ "hello; ")
+    | Reserve -> onward (tell next (Reserved (Some (idOf nonce (k + 1))))) s nonce (k + 1) True did
+    | CallOf call -> (match call with
+      | Call id root signature ms grants t input -> (
+        if (if open then sameBytes id (idOf nonce k) else False) then called next s nonce k did id root
+        else Session (did ++ "a call id this session did not give") s))
+    | _ -> Session (did ++ "a frame a receiver does not expect") s
+
+onward : Sent -> Store -> Bytes -> Nat -> Bool -> Text ->{Net} Session
+onward sent s nonce k open did = match sent with
+  | Unsent why -> Session (did ++ why) s
+  | Sent l -> served l s nonce k open did
+
+called : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Bytes ->{Net} Session
+called l s nonce k did id root = match fetch s l id (lacking s (Cons root Nil) Nil) with
+  | Broken kept why -> Session (did ++ "call ended: " ++ why) kept
+  | Fetched kept next n -> match rootOf kept root with
+    | Err why -> answered next kept nonce k did id root n (Unfit why)
+    | Ok (Root entry identity sources) -> match fetch kept next id (lacking kept sources Nil) with
+      | Broken all why -> Session (did ++ "call ended: " ++ why) all
+      | Fetched all last more -> answered last all nonce k did id root (n + more) (whole all entry sources 0)
+
+rootOf : Store -> Bytes -> Result Text Root
+rootOf s h = match held s h with
+  | None -> Err "the root object did not arrive"
+  | Some b -> parseRoot b 256
+
+-- Every source is there and is a source.
+whole : Store -> Text -> List Bytes -> Nat -> Ready
+whole s entry sources n = match sources with
+  | Nil -> Whole entry n
+  | Cons h rest -> match held s h with
+    | None -> Unfit "a source object did not arrive"
+    | Some b -> match sourceText b with
+      | Err why -> Unfit why
+      | Ok t -> whole s entry rest (n + 1)
+
+answered : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Bytes -> Nat -> Ready ->{Net} Session
+answered l s nonce k did id root fetched ready = match ready with
+  | Unfit why -> onward (tell l (ReplyOf (Reply id (Failed 1 ("refused: " ++ why))))) s nonce k False (did ++ "refused: " ++ why ++ "; ")
+  | Whole entry sources -> arrived l s nonce k did id (entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat fetched ++ " objects fetched")
+
+arrived : Link -> Store -> Bytes -> Nat -> Text -> Bytes -> Text ->{Net} Session
+arrived l s nonce k did id line = onward (tell l (ReplyOf (Reply id (Failed 2 ("not built: " ++ line ++ "; this receiver does not build yet"))))) s nonce k False (did ++ line ++ "; ")
+
+short : Bytes -> Text
+short h = match textSlice (hexOf h) 0 16 with
+  | Some t -> t
+  | None -> ""
+
+-- ---------- the caller ----------
+
+-- What a caller publishes: the root's fingerprint, every object of the program, the signature, and this call's input.
+data Program = Program (Array Object) Signature Value
+
+object : Bytes -> Object
+object b = Object (fingerprint b) b
+
+-- The entry, the identity its publisher's compiler gave it, its sources in order, input and output types, the input.
+program : Text -> Text -> List Text -> Ty -> Ty -> Value -> Program
+program entry identity texts input output value =
+  let root = object (rootObject entry identity (names texts Nil))
+  match root with
+    | Object h b -> Program (sourcesOf texts (arrayPush arrayEmpty root)) (Signature h (signatureOf input output) input output) value
+
+-- A source given twice travels once, where it first stood.
+names : List Text -> List Bytes -> List Bytes
+names texts seen = match texts with
+  | Nil -> Nil
+  | Cons t rest -> let h = fingerprint (sourceObject t) in if amongst seen h then names rest seen else Cons h (names rest (Cons h seen))
+
+amongst : List Bytes -> Bytes -> Bool
+amongst hs h = match hs with
+  | Nil -> False
+  | Cons x rest -> if sameBytes x h then True else amongst rest h
+
+sourcesOf : List Text -> Array Object -> Array Object
+sourcesOf texts out = match texts with
+  | Nil -> out
+  | Cons t rest -> sourcesOf rest (arrayPush out (object (sourceObject t)))
+
+typed : Ty -> Text
+typed t = match t with
+  | TNat -> "Nat"
+  | TText -> "Text"
+  | TPair a b -> "(" ++ typed a ++ ", " ++ typed b ++ ")"
+  | _ -> "?"
+
+signatureOf : Ty -> Ty -> Bytes
+signatureOf input output = digest (textBytes ("gaucho-remote-signature v1\n" ++ typed input ++ " -> " ++ typed output ++ "\n"))
+
+ask : Link -> Program ->{Net} Text
+ask l p = match tell l Reserve with
+  | Unsent why -> why
+  | Sent after -> match hear after with
+    | Ended why -> why
+    | Heard m next -> match m with
+      | Reserved (Some id) -> asked next p id
+      | Reserved None -> "the receiver is full"
+      | _ -> "a frame a caller does not expect"
+
+asked : Link -> Program -> Bytes ->{Net} Text
+asked l p id = match p with
+  | Program objects (Signature root signature input output) value -> match tell l (CallOf (Call id root signature (small 30000) arrayEmpty input value)) with
+    | Unsent why -> why
+    | Sent next -> waiting next p id 0
+
+waiting : Link -> Program -> Bytes -> Nat ->{Net} Text
+waiting l p id sent = match hear l with
+  | Ended why -> "no answer: " ++ why
+  | Heard m next -> match p with
+    | Program objects signature value -> match m with
+      | NeedOf need -> (match needCheck need id (hashes objects 0 arrayEmpty) with
+        | Err r -> "refused the receiver's request: " ++ said r
+        | Ok u -> match need with
+          | Need same wanted -> match tell next (ObjectsOf (Objects id (chosen objects wanted 0 arrayEmpty))) with
+            | Unsent why -> why
+            | Sent after -> waiting after p id (sent + arrayLength wanted))
+      | ReplyOf reply -> (match replyCheck reply id signature with
+        | Err r -> "refused the receiver's reply: " ++ said r
+        | Ok u -> match reply with
+          | Reply same outcome -> "sent " ++ showNat sent ++ " objects; " ++ ended outcome)
+      | _ -> "a frame a caller does not expect"
+
+hashes : Array Object -> Nat -> Array Bytes -> Array Bytes
+hashes os i out = match arrayAt os i with
+  | None -> out
+  | Some (Object h b) -> hashes os (i + 1) (arrayPush out h)
+
+-- The objects asked for, in the order asked.
+chosen : Array Object -> Array Bytes -> Nat -> Array Object -> Array Object
+chosen os wanted i out = match arrayAt wanted i with
+  | None -> out
+  | Some h -> chosen os wanted (i + 1) (found os h 0 out)
+
+found : Array Object -> Bytes -> Nat -> Array Object -> Array Object
+found os h i out = match arrayAt os i with
+  | None -> out
+  | Some (Object x b) -> if sameBytes x h then arrayPush out (Object x b) else found os h (i + 1) out
+
+ended : Outcome -> Text
+ended o = match o with
+  | Done t v -> "answered " ++ value v
+  | Failed failure words -> words
+  | Cancelled -> "cancelled"
+  | Unknown -> "the receiver cannot say whether the call ran"
+
+value : Value -> Text
+value v = match v with
+  | VNat n -> (match u64ToNat n with
+    | Ok k -> showNat k
+    | Err e -> "a number too large to show")
+  | VText t -> t
+  | _ -> "a value"

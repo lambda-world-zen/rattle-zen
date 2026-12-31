@@ -1,18 +1,22 @@
 -- Gaucho Remote as one native program, both sides of a session over a real connection (withNet): started with
 -- --listen PORT it is the receiver, with --connect 127.0.0.1:PORT the caller. A native program has no source of
 -- randomness and its keys are handed over out of band anyway, so both come on standard input (--input):
---   a role byte (r receiver, c caller, x a caller that alters its first sealed frame on the way),
---   its own 32-byte id, a count, that many paired peers (32-byte id, 32-byte shared key; a caller calls the first),
---   then fresh 32-byte nonces: the caller uses one, the receiver one for each connection it serves.
--- The handshake and the sealing are remote.auth's: an unknown caller, another addressee or other versions are
--- refused there, and a frame altered, replayed or from another session is refused when it is opened.
-import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf)
-import remote.auth (Peers(..), Received(..), Called(..), Opened(..), receive, call, sessionKey, seal, open)
+--   a role byte (r receiver, c caller that says hello, p caller that calls a program, x a caller whose hello is
+--   altered on the way), its own 32-byte id, a count, that many paired peers (32-byte id, 32-byte shared key; a
+--   caller calls the first), then fresh 32-byte nonces: the caller uses one, the receiver one for each connection
+--   it serves. After its nonce a p caller gives its program, each field a length in four bytes and its bytes: the
+--   entry, its identity, the output type (n or t), one byte counting inputs (1 or 2), each input (n and eight
+--   bytes, or t and text), then one byte counting sources and each source's text.
+-- The handshake and the sealing are remote.auth's, the messages remote.protocol's, and the call remote.calls':
+-- the receiver fetches the program's objects it lacks and keeps them; it does not build or run them yet.
+import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf, beNat)
+import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey, seal)
+import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
+import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
+import remote.calls (Program, Store, Session(..), empty, serve, ask, program)
+import syntax.tree (List(..))
 
 data Setup = Setup Nat Bytes Peers Bytes
-
-eof : Text
-eof = "connection: failed to fill whole buffer"
 
 why : HostError -> Text
 why e = match e with
@@ -26,11 +30,6 @@ said : Result HostError Text -> Text
 said r = match r with
   | Err e -> "refused: " ++ why e
   | Ok t -> t
-
-shown : Bytes -> Text
-shown b = match textFromBytes b with
-  | Ok t -> t
-  | Err _ -> "(" ++ showNat (bytesLength b) ++ " bytes)"
 
 short : Bytes -> Text
 short id = match textSlice (hexOf id) 0 16 with
@@ -69,63 +68,133 @@ sendNew c written sent = if bytesLength written == sent then True else (match ne
   | Err e -> False
   | Ok _ -> True)
 
-more : Connection -> Bytes ->{Net} Option Bytes
-more c have = match netReceive c 4096 5000 with
-  | Err e -> None
-  | Ok b -> if bytesLength b == 0 then None else Some (cat have b)
-
--- The next sealed frame, reading on while what came is too short to judge.
-frame : Connection -> Bytes -> Nat -> Bytes ->{Net} Opened
-frame c key seq have = match open key seq 65536 have with
-  | Opened f -> Opened f
-  | Shut reason -> if reason == eof then (match more c have with
-    | None -> Shut "connection: the other side closed"
-    | Some b -> frame c key seq b) else (if bytesLength have == 0 then (match more c have with
-      | None -> Shut "connection: the other side closed"
-      | Some b -> frame c key seq b) else Shut reason)
-
--- The receiver's side of one connection: the handshake, then one sealed frame answered with another.
-greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat ->{Net} Text
-greeted c me peers nb have sent = match receive me peers have nb with
-  | Received written caller -> if sendNew c written sent then answered c me peers caller (slice have 71 103) nb else "connection: could not answer"
+-- The receiver's side of one connection: the handshake, then the caller's messages until it closes.
+greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Session
+greeted c me peers nb have sent store = match receive me peers have nb with
+  | Received written caller -> if sendNew c written sent then proved c me (keyFor peers caller) caller (slice have 71 103) nb (slice have 135 (bytesLength have)) store else Session "connection: could not answer" store
   | Refused written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-      | None -> "refused: " ++ reason
-      | Some b -> greeted c me peers nb b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
+      | None -> Session ("refused: " ++ reason) store
+      | Some b -> greeted c me peers nb b (bytesLength written) store) else Session ("refused: " ++ reason) store) else Session ("refused: " ++ reason) store
 
-answered : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Bytes ->{Net} Text
-answered c me peers caller na nb =
-  let key = keyFor peers caller
-  match frame c (sessionKey key caller me na nb "c") 0 noBytes with
-    | Shut reason -> "session with " ++ short caller ++ ": " ++ reason
-    | Opened f -> match netSend c (seal (sessionKey key caller me na nb "r") 0 (cat (textBytes "answered: ") f)) 5000 with
-      | Err e -> "session with " ++ short caller ++ ": could not answer"
-      | Ok _ -> "session with " ++ short caller ++ ": opened \"" ++ shown f ++ "\""
+proved : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Store ->{Net} Session
+proved c me key caller na nb early store = match serve (Link c (sessionKey key caller me na nb "r") 0 (sessionKey key caller me na nb "c") 0 early) store nb with
+  | Session line after -> Session ("session with " ++ short caller ++ ": " ++ line) after
 
-served : Net -> Setup -> Nat ->{Net} Text
-served n s k = match s with
+listening : Net -> Setup -> Nat -> Store ->{Net} Text
+listening n s k store = match s with
   | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then "served " ++ showNat k ++ " connections" else (match netAccept n 30000 with
     | Err e -> "accept: " ++ why e
-    | Ok c -> let line = greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 in let gone = netClose c in line ++ "\n" ++ served n s (k + 1))
+    | Ok c -> match greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store with
+      | Session line after -> let gone = netClose c in line ++ "\n" ++ listening n s (k + 1) after)
 
--- The caller's side: the handshake, one sealed frame, and the sealed answer.
+-- The caller's side: the handshake, then a hello or a call.
 altered : Bytes -> Bytes
 altered b = cat (slice b 0 14) (cat (one (if byteAt b 14 == 255 then 0 else byteAt b 14 + 1)) (slice b 15 (bytesLength b)))
 
-dialled : Connection -> Nat -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Text
-dialled c role me peers receiver na have sent = match call me peers receiver na have with
-  | Called written -> if sendNew c written sent then talked c role (keyFor peers receiver) me receiver na (slice have 1 33) else "connection: could not send"
-  | Failed written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-      | None -> "refused: " ++ reason
-      | Some b -> dialled c role me peers receiver na b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
+dialled : Connection -> Setup -> Bytes -> Bytes -> Nat ->{Net} Text
+dialled c s receiver have sent = match s with
+  | Setup role me peers rest -> let na = slice rest 0 32 in match call me peers receiver na have with
+    | Called written -> if sendNew c written sent then talked role (slice rest 32 (bytesLength rest)) (linked c (keyFor peers receiver) me receiver na (slice have 1 33) (slice have 66 (bytesLength have))) else "connection: could not send"
+    | Failed written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
+        | None -> "refused: " ++ reason
+        | Some b -> dialled c s receiver b (bytesLength written)) else "refused: " ++ reason) else "refused: " ++ reason
 
-talked : Connection -> Nat -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes ->{Net} Text
-talked c role key me receiver na nb =
-  let sealed = seal (sessionKey key me receiver na nb "c") 0 (textBytes "a sealed frame from the caller")
-  match netSend c (if role == 120 then altered sealed else sealed) 5000 with
-    | Err e -> "connection: could not send the frame"
-    | Ok _ -> match frame c (sessionKey key me receiver na nb "r") 0 noBytes with
-      | Shut reason -> "no answer: " ++ reason
-      | Opened f -> "sealed answer: " ++ shown f
+linked : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Link
+linked c key me receiver na nb early = Link c (sessionKey key me receiver na nb "c") 0 (sessionKey key me receiver na nb "r") 0 early
+
+talked : Nat -> Bytes -> Link ->{Net} Text
+talked role given l = (
+  if role == 112 then (match programOf given with
+    | None -> "the program on standard input is cut short or malformed"
+    | Some p -> ask l p)
+  else if role == 120 then spoiled l
+  else hello (tell l (Hello 1048576)))
+
+hello : Sent ->{Net} Text
+hello sent = match sent with
+  | Unsent why -> why
+  | Sent l -> match hear l with
+    | Ended why -> "no answer: " ++ why
+    | Heard m next -> match m with
+      | Hello most -> "the receiver takes frames up to " ++ showNat most ++ " bytes"
+      | _ -> "a frame a caller does not expect"
+
+spoiled : Link ->{Net} Text
+spoiled l = match l with
+  | Link c outKey out inKey got have -> match encode standard (Hello 1048576) with
+    | Err r -> "message not sent"
+    | Ok f -> match netSend c (altered (seal outKey out f)) 5000 with
+      | Err e -> "connection: could not send"
+      | Ok u -> hello (Sent (Link c outKey (out + 1) inKey got have))
+
+-- The program a p caller was given.
+data Field = Field Bytes Bytes
+
+field : Bytes -> Option Field
+field b = if bytesLength b < 4 then None else let end = 4 + beNat (slice b 0 4) 0 0 in if bytesLength b < end then None else Some (Field (slice b 4 end) (slice b end (bytesLength b)))
+
+data Fields = Fields (List Bytes) Bytes
+
+fields : Bytes -> Nat -> Option Fields
+fields b n = if n == 0 then Some (Fields Nil b) else match field b with
+  | None -> None
+  | Some (Field f rest) -> match fields rest (n - 1) with
+    | None -> None
+    | Some (Fields fs last) -> Some (Fields (Cons f fs) last)
+
+data Given = Given Ty Value
+
+-- One input: its type and value.
+input : Bytes -> Option Given
+input f = let body = slice f 1 (bytesLength f) in (
+  if byteAt f 0 == 110 then (if bytesLength f == 9 then Some (Given TNat (VNat (wide body 0 (small 0)))) else None)
+  else if byteAt f 0 == 116 then (match textFromBytes body with
+    | Err e -> None
+    | Ok t -> Some (Given TText (VText t)))
+  else None)
+
+wide : Bytes -> Nat -> U64 -> U64
+wide b i n = if i < 8 then (match u64ShiftLeft n 8 with
+  | Err e -> n
+  | Ok high -> wide b (i + 1) (u64BitOr high (small (byteAt b i)))) else n
+
+inputs : List Bytes -> Option Given
+inputs fs = match fs with
+  | Nil -> None
+  | Cons a rest -> match rest with
+    | Nil -> input a
+    | Cons b none -> match input a with
+      | None -> None
+      | Some (Given s x) -> match input b with
+        | None -> None
+        | Some (Given t y) -> Some (Given (TPair s t) (VPair x y))
+
+texts : List Bytes -> Option (List Text)
+texts fs = match fs with
+  | Nil -> Some Nil
+  | Cons f rest -> match textFromBytes f with
+    | Err e -> None
+    | Ok t -> match texts rest with
+      | None -> None
+      | Some ts -> Some (Cons t ts)
+
+programOf : Bytes -> Option Program
+programOf b = match fields b 3 with
+  | None -> None
+  | Some (Fields named rest) -> if bytesLength rest == 0 then None else match fields (slice rest 1 (bytesLength rest)) (byteAt rest 0) with
+    | None -> None
+    | Some (Fields given last) -> if bytesLength last == 0 then None else match fields (slice last 1 (bytesLength last)) (byteAt last 0) with
+      | None -> None
+      | Some (Fields sources over) -> if bytesLength over == 0 then published named (inputs given) (texts sources) else None
+
+published : List Bytes -> Option Given -> Option (List Text) -> Option Program
+published named given sources = match texts named with
+  | Some (Cons entry (Cons identity (Cons out Nil))) -> (match given with
+    | None -> None
+    | Some (Given t v) -> match sources with
+      | None -> None
+      | Some ts -> if out == "n" then Some (program entry identity ts t TNat v) else if out == "t" then Some (program entry identity ts t TText v) else None)
+  | _ -> None
 
 dial : Net -> Setup ->{Net} Text
 dial n s = match s with
@@ -133,11 +202,11 @@ dial n s = match s with
     | NoPeers -> "no receiver paired"
     | Peer receiver key rest -> match netConnect n 5000 with
       | Err e -> "connect: " ++ why e
-      | Ok c -> let line = dialled c role me peers receiver (slice nonces 0 32) noBytes 0 in let gone = netClose c in line
+      | Ok c -> let line = dialled c s receiver noBytes 0 in let gone = netClose c in line
 
 role : Net -> Setup ->{Net} Text
 role n s = match s with
-  | Setup r me peers nonces -> if r == 114 then served n s 0 else dial n s
+  | Setup r me peers nonces -> if r == 114 then listening n s 0 empty else dial n s
 
 main : Unit ->{Grant, Console} Unit
 main = match withInput whole with
