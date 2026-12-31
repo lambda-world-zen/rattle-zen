@@ -1,0 +1,145 @@
+-- Classify only resolved native steps. A call to a user definition with the
+-- same spelling has a routine number and never reaches this table.
+export (structures, storage, Need(..), Storage(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), titled)
+import syntax.tree (List(..))
+import std.fold (foldl, foldEntries)
+import std.shape (Both(..))
+
+data Need = Infer | Reads | Writes | OrderedWalk | Few
+data Use = Starts Text | Changes Text | ReadsKey Text | Counts Text | Walks | Other
+data Storage = Tree Text | Hashed Text
+
+-- Keep the key and value layout suffix. A boxed value still needs the
+-- reference-counted operations even when its key is a plain number.
+operation : Text -> Use
+operation name = match name with
+  | "mapEmpty/uu" -> Starts "hashEmpty/uu"
+  | "mapEmpty/ub" -> Starts "hashEmpty/ub"
+  | "mapGet Nat/uu" -> ReadsKey "hashGet Nat/uu"
+  | "mapGet Nat/ub" -> ReadsKey "hashGet Nat/ub"
+  | "mapPut Nat/uu" -> Changes "hashPut Nat/uu"
+  | "mapPut Nat/ub" -> Changes "hashPut Nat/ub"
+  | "mapCut Nat/uu" -> Changes "hashCut Nat/uu"
+  | "mapCut Nat/ub" -> Changes "hashCut Nat/ub"
+  | "mapLength/uu" -> Counts "hashLength/uu"
+  | "mapLength/ub" -> Counts "hashLength/ub"
+  | "mapKeys/uu" | "mapKeys/ub" -> Walks
+  | _ -> Other
+
+-- All uses of an old version and of the values derived from it must agree.
+-- A preference cannot make a value safe to pass to an unknown consumer.
+storage : Need -> Bool -> Bool -> Bool -> Bool -> Storage
+storage need escapes walks reads writes = if escapes then Tree "a use needs the original representation" else if walks then Tree "keys are walked in order" else match need with
+  | OrderedWalk -> Tree "ordered walks requested"
+  | Few -> Tree "few keys requested"
+  | Reads -> Hashed "frequent reads requested"
+  | Writes -> Hashed "frequent changes requested"
+  | Infer -> if reads then Hashed "numeric lookups without ordered walks" else if writes then Hashed "numeric changes without ordered walks" else Tree "no numeric access found"
+
+-- A root is a local mapEmpty. A change shares that root even when both
+-- versions stay live. A map passed outside the routine keeps its ABI.
+data Uses = Uses (Map Nat Nat) (Map Nat Storage)
+
+mark : Uses -> Nat -> Use -> Uses
+mark (Uses roots plans) slot use = match mapGet roots slot with
+  | None -> Uses roots plans
+  | Some root -> (
+    let next = match mapGet plans root with
+      | Some (Tree why) -> Tree why
+      | previous -> (match use with
+        | Other -> storage Infer True False False False
+        | Walks -> storage Infer False True False False
+        | ReadsKey _ -> storage Infer False False True False
+        | Changes _ -> storage Infer False False False True
+        | _ -> (match previous with
+          | Some p -> p
+          | None -> storage Infer False False False False)) in
+    Uses roots (mapPut plans root next))
+
+escape : Uses -> Atom -> Uses
+escape u a = match a with
+  | Slot s -> mark u s Other
+  | _ -> u
+
+alias : Uses -> Nat -> Nat -> Uses
+alias (Uses roots plans) s from = match mapGet roots from with
+  | None -> Uses roots plans
+  | Some root -> Uses (mapPut roots s root) plans
+
+observe : Nat -> Step -> Uses -> Uses
+observe s step u = match step with
+  | Same (Slot x) -> alias u s x
+  | Same _ -> u
+  | Native name args -> (match args with
+    | Nil -> (match operation name with
+      | Starts _ -> (match u with | Uses roots plans -> Uses (mapPut roots s s) plans)
+      | _ -> u)
+    | Cons (Slot x) rest -> (
+      let use = operation name in
+      let others = foldl escape u rest in
+      let seen = match use with | Counts _ -> others | _ -> mark others x use in
+      match use with
+        | Changes _ -> alias seen s x
+        | _ -> seen)
+    | _ -> foldl escape u args)
+  | Enter a args -> foldl escape (escape u a) args
+  | Call _ args -> foldl escape u args
+  | Close _ args -> foldl escape u args
+  | Make _ _ args -> foldl escape u args
+
+inspect : Code -> Uses -> Uses
+inspect c u = match c with
+  | Give a -> escape u a
+  | Jump _ args -> foldl escape u args
+  | Leap a args -> foldl escape (escape u a) args
+  | Do s step rest -> inspect rest (observe s step u)
+  | Join _ a b -> inspect b (inspect a u)
+  | Choose a yes no -> inspect no (inspect yes (escape u a))
+  | Switch a arms other -> (
+    let seen = foldl (\v (Case _ _ _ body) -> inspect body v) (escape u a) arms in
+    match other with | None -> seen | Some body -> inspect body seen)
+
+replace : Uses -> Nat -> Step -> Step
+replace (Uses roots plans) s step = match step with
+  | Native name args -> (
+    let x = match args with | Nil -> Some s | Cons (Slot i) _ -> Some i | _ -> None in
+    match bind (bind x (\i -> mapGet roots i)) (\r -> mapGet plans r) with
+      | Some (Hashed _) -> (match operation name with
+        | Starts op -> Native op args
+        | Changes op -> Native op args
+        | Counts op -> Native op args
+        | ReadsKey op -> Native op args
+        | _ -> step)
+      | _ -> step)
+  | _ -> step
+
+rewrite : Uses -> Code -> Code
+rewrite u c = match c with
+  | Do s step rest -> Do s (replace u s step) (rewrite u rest)
+  | Join s a b -> Join s (rewrite u a) (rewrite u b)
+  | Choose a yes no -> Choose a (rewrite u yes) (rewrite u no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (rewrite u body)) arms) (map (\b -> rewrite u b) other)
+  | _ -> c
+
+-- The decision and the rewritten operations share the same plans. A slot
+-- number distinguishes separate collections in one routine.
+describe : Text -> Nat -> Storage -> Text
+describe name root plan = titled name ++ " map " ++ showNat root ++ " uses " ++ (match plan with
+  | Tree why -> "an ordered tree because " ++ why
+  | Hashed why -> "a hash table because " ++ why)
+
+structures : Map Nat Routine -> Both (Map Nat Routine) (List Text)
+structures routines = chooseAll routines (mapKeys routines) 0 Nil
+
+chooseAll : Map Nat Routine -> Array Nat -> Nat -> List Text -> Both (Map Nat Routine) (List Text)
+chooseAll routines keys i lines = match arrayAt keys i with
+  | None -> Both routines lines
+  | Some k -> (match mapGet routines k with
+    | None -> chooseAll routines keys (i + 1) lines
+    | Some (Routine name ps body) -> (
+      let u = inspect body (Uses mapEmpty mapEmpty) in
+      match u with
+        | Uses _ plans -> if mapLength plans == 0 then chooseAll routines keys (i + 1) lines else (
+          let more = foldEntries (\out root plan -> Cons (describe name root plan) out) lines plans in
+          chooseAll (mapPut routines k (Routine name ps (rewrite u body))) keys (i + 1) more)))
