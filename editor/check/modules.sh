@@ -3,7 +3,7 @@
 # EXAMPLES is lang/fork/examples. An editor that waits for each answer before it goes on, over two pipes, with no Python.
 # One line per step, exit 0 only when every step holds.
 set -euo pipefail; export LC_ALL=C LANG=C
-examples=$(cd "$1" && pwd); shift
+examples=$(cd "$1" && pwd -P); shift # the server reads no file through a link
 work=$(mktemp -d "${TMPDIR:-/tmp}/gaucho-lsp-modules.XXXXXX"); server=; trap '[[ -z $server ]] || kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
 mkfifo "$work/to" "$work/from"
 env -i perl -e 'alarm 600; exec @ARGV' "$@" < "$work/to" > "$work/from" 2> "$work/err" & server=$!
