@@ -1,0 +1,256 @@
+-- A constant is worked out while compiling. A definition without arguments whose answer is a number, a text or a Bool is
+-- run here once, and its body becomes the answer; before, every use ran it again. The run is an ordinary walk of the
+-- linked core with a limit of steps, of depth and of text: past any of them, or at anything it does not know, the
+-- definition stays as it was written. One that would stop the program, a sum or product past the largest number, is
+-- refused at its place.
+export (constants)
+import syntax.token (At(..), Refusal(..))
+import types.unify (TypeTerm(..), Solution(..), walk)
+import types.check (CheckedUnit(..))
+import types.bodies (Program(..))
+import types.signed (Bodies(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
+import core.linked (Function(..))
+import std.fold (append)
+import std.list (List(..), reversed)
+
+-- What a run works with: a lambda keeps the slots and the calls of where it was made, a function or a primitive what it
+-- was given so far.
+data Value = Number Nat | Truth Bool | Words Text | Nothing_ | Made Text (List Value) | Shut Nat (Map Nat Value) (Map Nat Nat) Core | Known Nat (List Value) | Native Text (List Value)
+
+-- An answer and the steps left; or no answer; or the end of the program, where and why.
+data Ran = Ran Nat Value | Unknown | Stops At Text
+data RanAll = RanAll Nat (List Value) | Short Ran
+
+data Kept = Kept Bool (List Function)
+
+-- The steps for one constant, and how deep a run may nest.
+steps : Nat
+steps = 200000
+
+depth : Nat
+depth = 1000
+
+longest : Nat
+longest = 65536
+
+-- The functions with the constants worked out, None when there is none. main, the first, is not one.
+constants : CheckedUnit -> List Function -> Result Refusal (Option (List Function))
+constants (CheckedUnit _ _ _ (Program _ (Bodies s _))) fs = match fs with
+  | Nil -> Ok None
+  | Cons main rest -> match settled s (numbered fs 0 mapEmpty) rest with
+    | Err r -> Err r
+    | Ok (Kept any_ all_) -> Ok (if any_ then Some (Cons main all_) else None)
+
+numbered : List Function -> Nat -> Map Nat Function -> Map Nat Function
+numbered fs i out = match fs with
+  | Nil -> out
+  | Cons f rest -> numbered rest (i + 1) (mapPut out i f)
+
+settled : Solution -> Map Nat Function -> List Function -> Result Refusal Kept
+settled s numbers fs = match fs with
+  | Nil -> Ok (Kept False Nil)
+  | Cons f rest -> match one s numbers f with
+    | Err r -> Err r
+    | Ok new -> match settled s numbers rest with
+      | Err r -> Err r
+      | Ok (Kept any_ more) -> match new with
+        | None -> Ok (Kept any_ (Cons f more))
+        | Some g -> Ok (Kept True (Cons g more))
+
+one : Solution -> Map Nat Function -> Function -> Result Refusal (Option Function)
+one s numbers (Function name ids body calls) = match body with
+  | Body Nil slots (Core i at t node) -> if (if plain s t then written node else True) then Ok None else (match run numbers calls depth steps mapEmpty (Core i at t node) with
+    | Stops place why -> Err (Refusal place why)
+    | Unknown -> Ok None
+    | Ran _ v -> match literal v with
+      | None -> Ok None
+      | Some new -> Ok (Some (Function name ids (Body Nil slots (Core i at t new)) mapEmpty)))
+  | _ -> Ok None
+
+plain : Solution -> TypeTerm -> Bool
+plain s t = match walk s t with
+  | Con ("Nat" | "Text" | "Bool") -> True
+  | _ -> False
+
+written : Node Core -> Bool
+written node = match node with
+  | NNat _ | NText _ | NBool _ -> True
+  | _ -> False
+
+literal : Value -> Option (Node Core)
+literal v = match v with
+  | Number n -> Some (NNat n)
+  | Truth b -> Some (NBool b)
+  | Words t -> Some (NText t)
+  | _ -> None
+
+-- ---------------------------------------------------------------- a run
+
+-- What stands last is run last, so a loop of the program is a loop here and only nesting nests.
+run : Map Nat Function -> Map Nat Nat -> Nat -> Nat -> Map Nat Value -> Core -> Ran
+run numbers calls deep fuel slots (Core i at _ node) =
+  let inner = deep - 1
+  let left = fuel - 1
+  if (if fuel == 0 then True else deep == 0) then Unknown else match node with
+    | NNat n -> Ran left (Number n)
+    | NText t -> Ran left (Words t)
+    | NBool b -> Ran left (Truth b)
+    | NUnit -> Ran left Nothing_
+    | NCon "True" -> Ran left (Truth True)
+    | NCon "False" -> Ran left (Truth False)
+    | NCon c -> Ran left (Made c Nil)
+    | NLocal n -> (match mapGet slots n with
+      | None -> Unknown
+      | Some v -> Ran left v)
+    | NLam n _ b -> Ran left (Shut n slots calls b)
+    | NGlobal name -> (match mapGet calls i with
+      | None -> Ran left (Native name Nil)
+      | Some k -> enter numbers deep left k Nil)
+    | NApp f xs -> (match run numbers calls inner left slots f with
+      | Ran a g -> (match runAll numbers calls inner a slots xs Nil with
+        | RanAll b vs -> apply numbers deep b g vs
+        | Short r -> r)
+      | r -> r)
+    | NLet n a b -> (match run numbers calls inner left slots a with
+      | Ran more v -> run numbers calls deep more (mapPut slots n v) b
+      | r -> r)
+    | NSeq a b -> (match run numbers calls inner left slots a with
+      | Ran more _ -> run numbers calls deep more slots b
+      | r -> r)
+    | NIf c a b -> (match run numbers calls inner left slots c with
+      | Ran more (Truth yes) -> run numbers calls deep more slots (if yes then a else b)
+      | Ran _ _ -> Unknown
+      | r -> r)
+    | NOp op a b -> (match run numbers calls inner left slots a with
+      | Ran more x -> (match run numbers calls inner more slots b with
+        | Ran last y -> worked at op last x y
+        | r -> r)
+      | r -> r)
+    | NMatch x bs -> (match run numbers calls inner left slots x with
+      | Ran more v -> (match taken slots v bs with
+        | None -> Unknown
+        | Some (Arm held b) -> run numbers calls deep more held b)
+      | r -> r)
+
+runAll : Map Nat Function -> Map Nat Nat -> Nat -> Nat -> Map Nat Value -> List Core -> List Value -> RanAll
+runAll numbers calls deep fuel slots xs done = match xs with
+  | Nil -> RanAll fuel (reversed done)
+  | Cons x rest -> match run numbers calls deep fuel slots x with
+    | Ran left v -> runAll numbers calls deep left slots rest (Cons v done)
+    | r -> Short r
+
+apply : Map Nat Function -> Nat -> Nat -> Value -> List Value -> Ran
+apply numbers deep fuel f xs = match xs with
+  | Nil -> Ran fuel f
+  | Cons x rest -> match f with
+    | Shut n slots calls b -> (match rest with
+      | Nil -> run numbers calls deep fuel (mapPut slots n x) b
+      | Cons _ _ -> match run numbers calls (deep - 1) fuel (mapPut slots n x) b with
+        | Ran left g -> apply numbers deep left g rest
+        | r -> r)
+    | Known k got -> enter numbers deep fuel k (append got xs)
+    | Made c got -> Ran fuel (Made c (append got xs))
+    | Native name got -> primitive name fuel (append got xs)
+    | _ -> Unknown
+
+data Given = Given (Map Nat Value) (List Value) | Fewer
+
+given : List Nat -> List Value -> Map Nat Value -> Given
+given ps xs slots = match ps with
+  | Nil -> Given slots xs
+  | Cons p more -> match xs with
+    | Nil -> Fewer
+    | Cons x rest -> given more rest (mapPut slots p x)
+
+enter : Map Nat Function -> Nat -> Nat -> Nat -> List Value -> Ran
+enter numbers deep fuel k xs = match mapGet numbers k with
+  | None -> Unknown
+  | Some (Function _ _ (Body ps _ root) calls) -> match given ps xs mapEmpty with
+    | Fewer -> Ran fuel (Known k xs)
+    | Given slots Nil -> run numbers calls deep fuel slots root
+    | Given slots rest -> match run numbers calls (deep - 1) fuel slots root with
+      | Ran left g -> apply numbers deep left g rest
+      | r -> r
+
+primitive : Text -> Nat -> List Value -> Ran
+primitive name fuel xs = match xs with
+  | Cons (Number n) Nil -> if name == "showNat" then Ran fuel (Words (showNat n)) else Unknown
+  | Cons (Words t) Nil -> if name == "textByteLength" then Ran fuel (Number (textByteLength t)) else Unknown
+  | _ -> Unknown
+
+-- ---------------------------------------------------------------- operators
+
+largest : Nat
+largest = 18446744073709551615
+
+past : Text -> Text
+past what = "this " ++ what ++ " is larger than the largest number, " ++ showNat largest ++ ", and it is worked out while compiling"
+
+worked : At -> Text -> Nat -> Value -> Value -> Ran
+worked at op fuel x y = match x with
+  | Number a -> (match y with
+    | Number b -> (match op with
+      | "+" -> if largest - a < b then Stops at (past "sum") else Ran fuel (Number (a + b))
+      | "-" -> Ran fuel (Number (a - b))
+      | "*" -> (match product a b with
+        | None -> Stops at (past "product")
+        | Some n -> Ran fuel (Number n))
+      | "<" -> Ran fuel (Truth (a < b))
+      | "==" -> Ran fuel (Truth (a == b))
+      | _ -> Unknown)
+    | _ -> Unknown)
+  | Words a -> (match y with
+    | Words b -> (match op with
+      | "++" -> if longest < textByteLength a + textByteLength b then Unknown else Ran fuel (Words (a ++ b))
+      | "==" -> Ran fuel (Truth (a == b))
+      | _ -> Unknown)
+    | _ -> Unknown)
+  | Truth a -> (match y with
+    | Truth b -> if op == "==" then Ran fuel (Truth (if a then b else if b then False else True)) else Unknown
+    | _ -> Unknown)
+  | _ -> Unknown
+
+product : Nat -> Nat -> Option Nat
+product a b = match u64FromNat a with
+  | Err _ -> None
+  | Ok x -> match u64FromNat b with
+    | Err _ -> None
+    | Ok y -> match u64CheckedMul x y with
+      | Err _ -> None
+      | Ok z -> match u64ToNat z with
+        | Err _ -> None
+        | Ok n -> Some n
+
+-- ---------------------------------------------------------------- matches
+
+data Arm = Arm (Map Nat Value) Core
+
+-- The first case that fits.
+taken : Map Nat Value -> Value -> List (Branch Core) -> Option Arm
+taken slots v bs = match bs with
+  | Nil -> None
+  | Cons (Branch shape b) rest -> match shape with
+    | Whole s -> Some (Arm (held slots s v) b)
+    | Fields c names -> match parts c v with
+      | None -> taken slots v rest
+      | Some vs -> filled names vs slots b
+
+parts : Text -> Value -> Option (List Value)
+parts c v = match v with
+  | Made d vs -> if c == d then Some vs else None
+  | Truth b -> if c == (if b then "True" else "False") then Some Nil else None
+  | Nothing_ -> if c == "()" then Some Nil else None
+  | _ -> None
+
+held : Map Nat Value -> Option Nat -> Value -> Map Nat Value
+held slots s v = match s with
+  | None -> slots
+  | Some n -> mapPut slots n v
+
+filled : List (Option Nat) -> List Value -> Map Nat Value -> Core -> Option Arm
+filled names vs slots b = match names with
+  | Nil -> Some (Arm slots b)
+  | Cons s more -> match vs with
+    | Nil -> None
+    | Cons v rest -> filled more rest (held slots s v) b
