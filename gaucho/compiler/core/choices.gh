@@ -3,7 +3,7 @@
 -- get their real answers for a type of at most 64 constructors that carry nothing. The place of a constructor is where
 -- the type's own compare puts it, found by running that compare on every pair, here, while compiling. A compare that
 -- cannot be run so, or that is no order, leaves both functions as they are written, and the set stays a tree.
-export (choices)
+export (choices, choiceLines)
 import core.places (numbered)
 import syntax.token (At(..))
 import syntax.spans (SourceFile(..))
@@ -13,7 +13,7 @@ import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.check (CheckedUnit(..))
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
 import core.linked (Function(..))
-import std.fold (Foldable, length, all, isSome)
+import std.fold (Foldable, foldl, length, all, any, isSome, between)
 import std.list (List(..), filter, traverse)
 
 -- What a compare works with. Anything else is not run.
@@ -63,6 +63,47 @@ answered file table dictionaries numbers fs f = match askedOf file f with
         | Place -> numbersFor (\n -> n + 1) 0 head root p names
         | Back -> backs head root p names)) calls)
     | _ -> f)
+
+-- What `gaucho structures` says of keys that are named choices: one line a key type, with the order its own compare
+-- gave and what that order gives: a set of them as bits (the program asks bitOf of them), a table by them with a slot
+-- each (it asks placeOf). A compare that could not be run here is said too: the trees stay. Only std.order's own two
+-- functions count, found by the file that holds the instance for Nat; a key that carries something gets no line.
+choiceLines : CheckedUnit -> List Function -> List Text
+choiceLines (CheckedUnit (DataTable _ _ _ table _) (Instances _ _ _ dictionaries) _ _) fs = match home dictionaries with
+  | None -> Nil
+  | Some file -> (
+    let numbers = numbered fs 0 mapEmpty in
+    foldl (\out f -> match sentence file table dictionaries numbers fs f with | None -> out | Some line -> Cons line out) Nil fs)
+
+home : List Dictionary -> Option Nat
+home ds = match ds with
+  | Nil -> None
+  | Cons (Dictionary _ cls head _ _ _ (At file _ _)) rest -> if (if ends cls "Ordered" then head == "Nat" else False) then Some file else home rest
+
+-- Whether the program asks std.order's function of this ending for the keys of dictionary id.
+asks : Nat -> Nat -> Text -> List Function -> Bool
+asks file id ending fs = any (\f -> match f with | Function name (Cons i Nil) (Body _ _ (Core _ (At at _ _) _ _)) _ -> if at == file then (if i == id then ends name ending else False) else False | _ -> False) fs
+
+-- The line of a key type, said once: by its bitOf when the program has one, else by its placeOf.
+sentence : Nat -> Map Text Family -> List Dictionary -> Map Nat Function -> List Function -> Function -> Option Text
+sentence file table dictionaries numbers fs f = match f with
+  | Function name (Cons id Nil) (Body _ _ (Core _ (At at _ _) _ _)) _ -> (
+    let bits = ends name "bitOf" in
+    let speaks = if at == file then (if bits then True else if ends name "placeOf" then (if asks file id "bitOf" fs then False else True) else False) else False in
+    if speaks then (match named table dictionaries id with
+      | None -> None
+      | Some head -> Some (match placesFor table dictionaries numbers fs id with
+        | Some (Places _ names) -> "keys of type " ++ head ++ " are named choices in the order " ++ between ", " names ++ ": " ++ (if bits then (if asks file id "placeOf" fs then "a set of them is bits in one number and a table by them has one slot each" else "a set of them is bits in one number") else "a table by them has one slot each")
+        | None -> "keys of type " ++ head ++ " are named choices whose compare cannot be decided while compiling: sets of them and tables by them stay ordered trees")) else None)
+  | _ -> None
+
+-- The type a dictionary is for, when its constructors carry nothing.
+named : Map Text Family -> List Dictionary -> Nat -> Option Text
+named table dictionaries id = match filter (\d -> match d with | Dictionary n _ _ _ _ _ _ -> n == id) dictionaries with
+  | Cons (Dictionary _ _ head _ _ _ _) _ -> (match mapGet table head with
+    | Some (Family Nil variants) -> map (\_ -> head) (plain variants)
+    | _ -> None)
+  | Nil -> None
 
 -- A type and its constructors, the least first.
 data Places = Places Text (List Text)
