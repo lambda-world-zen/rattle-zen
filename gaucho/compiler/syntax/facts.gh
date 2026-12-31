@@ -1,11 +1,11 @@
 -- Data as the facts one has (deploy/plans/lang/open-records.md). { name : Text, address : Text | rest } in a signature
 -- takes any value that has these facts, whatever else it has. Nothing after this step knows of them: rest is a type like
--- any other with one need for each fact, a class of two types, the value's and the fact's, whose only method reads it.
+-- any other with one need for each fact, a class of two types, the value's and the fact's, that reads it and sets it.
 -- Each type with such a field gets the instance, unless its module keeps the fields from every other file; nothing is made for a
--- name no signature asks for. The names of the class and its method hold a space, so nobody can write them.
-export (factType, factMethod, factOf, withFacts)
+-- name no signature asks for. The names of the class and its methods hold a space, so nobody can write them.
+export (factType, factMethod, factSetter, factOf, withFacts)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import std.fold (Foldable, foldl, foldr, any, all, find, between, concat, Monoid)
 import std.list (List(..), onto, split, filter)
 
@@ -18,6 +18,9 @@ factClass name = "Fact " ++ name
 
 factMethod : Text -> Text
 factMethod name = "fact " ++ name
+
+factSetter : Text -> Text
+factSetter name = "set " ++ name
 
 -- The fact a class is about, when it is one of this step.
 factOf : Text -> Option Text
@@ -145,7 +148,7 @@ classes names i = match arrayAt names i with
   | Some n -> (
     let at = At 0 1 1 in
     let var = \v -> Ty at (TVar v) in
-    Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (var "t") None))) at) Nil) at) (classes names (i + 1)))
+    Cons (DClass (factClass n) (Cons (Param "r" KType) (Cons (Param "t" KType) Nil)) Nil (Cons (Method (factMethod n) (Scheme Nil (Ty at (TFun (var "r") (var "t") None))) at) (Cons (Method (factSetter n) (Scheme Nil (Ty at (TFun (var "r") (Ty at (TFun (var "t") (var "r") None)) None))) at) Nil)) at) (classes names (i + 1)))
 
 -- The instances of a type, for the names somebody asks for that every constructor has with the same type.
 having : Set Text -> Known -> Decl -> List Decl -> List Decl
@@ -171,5 +174,7 @@ beside names ts = match names with
 reads : Text -> List Text -> Text -> Ty -> At -> Decl
 reads n ps f t at =
   let whole = foldl (\h p -> Ty at (TApp h (Ty at (TVar p)))) (Ty at (TCon n)) ps
-  let body = Expr at (EField (Expr at (EVar "'it")) f)
-  DInstance (factClass f) (Cons whole (Cons t Nil)) (Cons (Def (factMethod f) (Cons (Pat at (PVar "'it")) Nil) body at) Nil) at
+  let it = Expr at (EVar "'it")
+  let read = Def (factMethod f) (Cons (Pat at (PVar "'it")) Nil) (Expr at (EField it f)) at
+  let set = Def (factSetter f) (Cons (Pat at (PVar "'it")) (Cons (Pat at (PVar "'to")) Nil)) (Expr at (EWith it (Cons (Given f at (Expr at (EVar "'to"))) Nil))) at
+  DInstance (factClass f) (Cons whole (Cons t Nil)) (Cons read (Cons set Nil)) at

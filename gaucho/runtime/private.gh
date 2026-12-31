@@ -210,7 +210,7 @@ joinFiber h = match pollFiber h with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell
 
 data Fn = FnCell
 
@@ -358,7 +358,13 @@ data Engine = Engine Pool Lock (Slot Waiting) Parker (Slot Children) Lock Lends
 -- Then the number of the next queue, and which way the next choice looks first.
 data Lends = Lends (Slot (Option Fn)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom
 -- Who does what a fiber asks of the network, and the network as it was lent.
-data Wire = Wire Fn Text
+-- Then who is told when a connection is ready.
+data Wire = Wire Fn Text Ears
+-- The system's queue of what is ready, a lock, and the fibers that wait, by the number of their connection. The mark is
+-- 1 once the fiber was told or went on by itself.
+data Ears = Ears Nat Lock (Array Bench)
+data Bench = Bench (Slot Awaited)
+data Awaited = NoneWait | Awaited Nat Gate Atom Awaited
 data Sockets = Sockets Nat Nat Cells
 data Cells = NoCells | More Cell Cells
 data Wake = OnStop | OnTimer Nat | OnTicket Ticket | OnPair Ticket Ticket
@@ -736,11 +742,12 @@ advance engine h action frames mask fuel =
       | Serve f body -> advance engine h body frames mask (fuel - 1)
       | ServeNet f net body -> advance engine h body frames mask (fuel - 1)
       | OnNet f boxed -> advance engine h (plainly engine f boxed) frames mask (fuel - 1)
-      | Accept -> reaching engine h action frames mask 100000
-      | Dial k -> reaching engine h action frames mask 100000
-      | Receive cell most -> reaching engine h action frames mask 100000
-      | Send cell bytes from -> reaching engine h action frames mask 100000
-      | Shut cell -> reaching engine h action frames mask 100000
+      | Accept -> reaching engine h action frames mask
+      | Dial k -> reaching engine h action frames mask
+      | Joining cell -> reaching engine h action frames mask
+      | Receive cell most -> reaching engine h action frames mask
+      | Send cell bytes from -> reaching engine h action frames mask
+      | Shut cell -> reaching engine h action frames mask
       | Open most -> advance engine h (newChannel engine most) frames mask (fuel - 1)
       | Take channel -> choosing engine h (spread action frames NoCases) frames mask
       | Give channel x -> choosing engine h (spread action frames NoCases) frames mask
@@ -992,34 +999,139 @@ wakened engine h all frames mask win result time = match raw_slotGet result with
 -- ---------------------------------------------------------------- the network
 -- A step on the network never waits in the system. When nothing is there yet the worker goes on with other fibers, and
 -- the step is tried again a little later, each time after twice as long, up to 20 ms.
-reaching : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
-reaching engine h action frames mask pause =
+reaching : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+reaching engine h action frames mask =
   if cancelled h mask then unwindAction engine h frames else match reached engine action with
-    | Forever -> (
-      let due = raw_clockNs () + pause in
-      let longer = if pause < 10000000 then pause + pause else 20000000 in
-      suspendWith engine h mask (OnTimer due) (\u -> if delayReady h mask False due then let sent = again engine h action frames mask longer in True else False))
+    | Forever -> untilReady engine h action frames mask
     | got -> advance engine h got frames mask 1024
 
-again : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
-again engine h action frames mask pause = match engine with
-  | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> reaching engine h action frames mask pause)
+-- The fiber is laid up by its connection's number, then the system is asked to say when that is ready. Should it never
+-- say so, the fiber looks again by itself after a second.
+untilReady : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+untilReady engine h action frames mask =
+  let mark = raw_atomNew 0
+  let due = raw_clockNs () + 1000000000
+  let gate = raw_gateNew (\u -> if raw_atomLoad mark == 0 then (if delayReady h mask False due then goesOn engine h action frames mask mark else False) else goesOn engine h action frames mask mark)
+  let stopped = if mask == 0 then raw_ticketPark h gate else ()
+  let wired = addTimer engine due gate
+  let asked = awaiting engine action gate mark
+  raw_gatePoke gate
+
+goesOn : Engine -> Ticket -> Action -> Frames -> Nat -> Atom ->{Trusted} Bool
+goesOn engine h action frames mask mark =
+  let told = raw_atomStore mark 1
+  let sent = again engine h action frames mask
+  True
+
+again : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+again engine h action frames mask = match engine with
+  | Engine pool lock waiting bell children console reader -> submit pool 0 (\u -> reaching engine h action frames mask)
+
+awaiting : Engine -> Action -> Gate -> Atom ->{Trusted} Unit
+awaiting (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action gate mark = match raw_slotGet net with
+  | None -> ()
+  | Some (Wire f wire ready) -> match action with
+    | Accept -> laidUp f ready 0 6 gate mark
+    | Receive cell most -> laidUp f ready (descriptorOf cell) 7 gate mark
+    | Send cell bytes from -> laidUp f ready (descriptorOf cell) 8 gate mark
+    | Joining cell -> laidUp f ready (descriptorOf cell) 8 gate mark
+    | _ -> ()
+
+-- 0, which the listener has, when it is closed.
+descriptorOf : Cell ->{Trusted} Nat
+descriptorOf (Cell lock slot) = match raw_slotGet slot with
+  | Return fd -> fd
+  | _ -> 0
+
+laidUp : Fn -> Ears -> Nat -> Nat -> Gate -> Atom ->{Trusted} Unit
+laidUp f (Ears queue lock places) fd what gate mark = match arrayAt places (placeOf fd) with
+  | None -> ()
+  | Some (Bench slot) -> (
+    let held = raw_lockTake lock in
+    let saved = raw_slotSet slot (Awaited fd gate mark (stillAwaited (raw_slotGet slot) NoneWait)) in
+    let free = raw_lockGive lock in
+    let asked = raw_wantAction f (Want what fd "" queue) in
+    ())
+
+placeOf : Nat -> Nat
+placeOf fd = if fd < 1024 then fd else placeOf (fd - 1024)
+
+stillAwaited : Awaited -> Awaited ->{Trusted} Awaited
+stillAwaited all out = match all with
+  | NoneWait -> out
+  | Awaited fd gate mark rest -> if raw_atomLoad mark == 0 then stillAwaited rest (Awaited fd gate mark out) else stillAwaited rest out
+
+-- Everybody who waits for that connection looks again.
+told : Ears -> Nat ->{Trusted} Unit
+told (Ears queue lock places) fd = match arrayAt places (placeOf fd) with
+  | None -> ()
+  | Some (Bench slot) -> (
+    let held = raw_lockTake lock in
+    let all = raw_slotSwap slot NoneWait in
+    let free = raw_lockGive lock in
+    tellEach lock slot fd all)
+
+tellEach : Lock -> Slot Awaited -> Nat -> Awaited ->{Trusted} Unit
+tellEach lock slot fd all = match all with
+  | NoneWait -> ()
+  | Awaited n gate mark rest -> (
+    let done = (if n == fd then (let marked = raw_atomStore mark 1 in raw_gatePoke gate) else (
+      let held = raw_lockTake lock in
+      let saved = raw_slotSet slot (Awaited n gate mark (raw_slotGet slot)) in
+      raw_lockGive lock)) in
+    tellEach lock slot fd rest)
+
+places : Nat -> Array Bench ->{Trusted} Array Bench
+places n out = if n == 0 then out else places (n - 1) (arrayPush out (Bench (raw_slotNew NoneWait)))
+
+wiring : Fn -> Text ->{Trusted} Wire
+wiring f net =
+  let queue = (match raw_wantAction f (Want 9 0 "" 0) with
+    | Delay n -> n
+    | _ -> 0)
+  Wire f net (Ears queue (raw_lockNew ()) (places 1024 arrayEmpty))
+
+-- A thread of its own sleeps in the system until some connection is ready. The largest number ends it.
+listens : Fn -> Ears ->{Trusted} Unit
+listens f (Ears queue lock places) = match raw_wantAction f (Want 10 queue "" 0) with
+  | Delay n -> if n == 4294967295 then () else (let done = told (Ears queue lock places) n in listens f (Ears queue lock places))
+  | Forever -> listens f (Ears queue lock places)
+  | _ -> ()
+
+listening : Option Wire ->{Trusted} Option Thread
+listening net = match net with
+  | None -> None
+  | Some (Wire f wire ready) -> Some (startThread (\u -> listens f ready))
+
+unheard : Option Wire -> Option Thread ->{Trusted} Unit
+unheard net thread = match net with
+  | None -> ()
+  | Some (Wire f wire (Ears queue lock places)) -> match thread with
+    | None -> ()
+    | Some t -> (
+      let ended = raw_wantAction f (Want 11 queue "" 0) in
+      let done = raw_threadWait t in
+      let shut = raw_wantAction f (Want 4 queue "" 0) in
+      ())
 
 -- A plain piece of network code holds this worker for as long as it runs; a spare one stands in when others wait.
 plainly : Engine -> Fn -> Nat ->{Trusted} Action
 plainly (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) f boxed = match raw_slotGet net with
   | None -> raw_refused (Refusal NotGranted)
-  | Some (Wire asks wire) -> raw_plain (raw_onNet boxed f wire)
+  | Some (Wire asks wire ready) -> raw_plain (raw_onNet boxed f wire)
 
 reached : Engine -> Action ->{Trusted} Action
 reached (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action = match raw_slotGet net with
   | None -> raw_refused (Refusal NotGranted)
-  | Some (Wire f wire) -> match action with
-    | Accept -> opened guard sockets (raw_wantAction f (Want 0 0 "" 0))
-    | Dial k -> opened guard sockets (raw_wantAction f (Want 1 0 "" k))
+  | Some (Wire f wire ready) -> match action with
+    | Accept -> opened (\cell -> raw_connected (Fine cell)) guard sockets (raw_wantAction f (Want 0 0 "" 0))
+    | Dial k -> opened (\cell -> Joining cell) guard sockets (raw_wantAction f (Want 1 0 "" k))
+    | Joining cell -> (match onSocket f cell 12 "" 0 with
+      | Delay n -> raw_connected (Fine cell)
+      | got -> got)
     | Receive cell most -> onSocket f cell 2 "" most
     | Send cell bytes from -> went (onSocket f cell 3 bytes from)
-    | Shut cell -> went (onSocket f cell 4 "" 0)
+    | Shut cell -> let fd = descriptorOf cell in let got = went (onSocket f cell 4 "" 0) in let rung = (if fd == 0 then () else told ready fd) in got
     | _ -> Forever
 
 -- The lock is held over the step, so that nobody closes the descriptor under it: once closed its number may be another's.
@@ -1029,7 +1141,10 @@ onSocket f (Cell lock slot) what bytes n =
   let got = (match raw_slotGet slot with
     | Return fd -> raw_wantAction f (Want what fd bytes n)
     | _ -> raw_wantAction f (Want 5 0 "" 0))
-  let saved = if what == 4 then raw_slotSet slot Forever else ()
+  let saved = if what == 4 then raw_slotSet slot Forever else if what == 12 then (match got with
+    | Delay n -> ()
+    | Forever -> ()
+    | _ -> raw_slotSet slot Forever) else ()
   let free = raw_lockGive lock
   got
 
@@ -1038,14 +1153,14 @@ went got = match got with
   | Delay n -> raw_went (Went n)
   | _ -> got
 
-opened : Lock -> Slot Sockets -> Action ->{Trusted} Action
-opened guard sockets got = match got with
+opened : (Cell ->{Trusted} Action) -> Lock -> Slot Sockets -> Action ->{Trusted} Action
+opened next guard sockets got = match got with
   | Delay fd -> (
     let cell = Cell (raw_lockNew ()) (raw_slotNew (Return fd)) in
     let held = raw_lockTake guard in
     let saved = raw_slotSet sockets (listed cell (raw_slotGet sockets)) in
     let free = raw_lockGive guard in
-    raw_connected (Fine cell))
+    next cell)
   | _ -> got
 
 listed : Cell -> Sockets ->{Trusted} Sockets
@@ -1069,7 +1184,7 @@ shutAll f cells = match cells with
 leave : Engine ->{Trusted} Unit
 leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) = match raw_slotGet net with
   | None -> ()
-  | Some (Wire f wire) -> match raw_slotGet sockets with
+  | Some (Wire f wire ready) -> match raw_slotGet sockets with
     | Sockets n most cells -> shutAll f cells
 
 delayReady : Ticket -> Nat -> Bool -> Nat ->{Trusted} Bool
@@ -1090,7 +1205,7 @@ launchIn (Engine pool lock waiting bell children console reader) = launch pool a
 runAction : Action ->{Trusted} Option Nat
 runAction action = match action with
   | Serve f body -> runLent (Some f) None body
-  | ServeNet f net body -> runLent None (Some (Wire f net)) body
+  | ServeNet f net body -> runLent None (Some (wiring f net)) body
   | _ -> runLent None None action
 
 lendTo : Engine -> Option Fn -> Option Wire ->{Trusted} Unit
@@ -1103,11 +1218,13 @@ runLent reader net action =
   let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (raw_slotNew NoChildren) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew (Sockets 0 64 NoCells)) (raw_atomNew 1) (raw_atomNew 0))
   let pinned = raw_pin engine
   let ready = lendTo engine reader net
+  let ears = listening net
   let ws = launchIn engine
   let root = beginAction engine action (raw_atomNew 0) 1
   let rung = watchRoot engine root
   let answer = drive engine root NoTimers (Watch 0 0 NoSpares)
   let closed = stopWorkers ws
+  let deaf = unheard net ears
   let left = leave engine
   let loose = raw_unpin engine
   raw_answered answer

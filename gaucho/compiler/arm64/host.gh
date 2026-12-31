@@ -77,6 +77,8 @@ hostRoutine name = match name with
   | "rawGetsockopt" -> called "_getsockopt" 5 (\c -> plus 4 4 8 (plus 3 3 8 c))
   | "rawFstat" -> called "_fstat" 2 (\c -> plus 1 1 8 c)
   | "rawPoll" -> called "_poll" 3 (\c -> plus 0 0 8 c)
+  | "rawKqueue" -> called "_kqueue" 0 (\c -> c)
+  | "rawKevent" -> called "_kevent" 5 (\c -> literal (X 5) 0 (plus 3 3 8 (plus 1 1 8 c)))
   | "rawGetpid" -> called "_getpid" 0 (\c -> c)
   | "rawSignal" -> called "_signal" 2 (\c -> c)
   | "rawReadInto" -> called "_read" 4 (\c -> move 2 3 (plus 1 1 8 (sum 1 1 2 c)))

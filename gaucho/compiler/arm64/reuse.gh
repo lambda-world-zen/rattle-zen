@@ -5,7 +5,7 @@
 -- which writes over that object, or makes one when it is given 0. Only where every way through the arm comes to such a
 -- Make, so that a reclaimed object is never left over, and only between two objects with the same boxed words, so that
 -- its flags stay right. Runs on counted code (arm64/counts.gh); lower.gh and memory.gh have the two steps.
-export (reused, refilled)
+export (reused, refilled, looked)
 import syntax.tree (List(..))
 import std.fold (length)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -84,6 +84,55 @@ marks : Code -> Bool
 marks c = match c with
   | Do 0 (Native "mask" _) _ -> True
   | _ -> False
+
+-- A value that is matched for an answer and used again afterwards was kept before the match and taken in each arm: two
+-- counts that cancel, since a value just kept has another holder and take frees nothing. Both go; each boxed field an
+-- arm uses gets its holder, as in a match on what a routine only borrows.
+looked : Code -> Code
+looked c = match c with
+  | Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) arms other) rest) -> (match (if s == t then seenArms s arms else None) with
+    | None -> Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) (lookedArms arms) (map looked other)) (looked rest))
+    | Some free -> match other with
+      | None -> Join v (Switch (Slot t) free None) (looked rest)
+      | Some o -> match undropped s o with
+        | None -> Do 0 (Native "keep" (Cons (Slot s) Nil)) (Join v (Switch (Slot t) (lookedArms arms) (Some (looked o))) (looked rest))
+        | Some more -> Join v (Switch (Slot t) free (Some (looked more))) (looked rest))
+  | Do s step rest -> Do s step (looked rest)
+  | Join s first rest -> Join s (looked first) (looked rest)
+  | Choose a yes no -> Choose a (looked yes) (looked no)
+  | Switch a arms other -> Switch a (lookedArms arms) (map looked other)
+  | _ -> c
+
+lookedArms : List (Case Code) -> List (Case Code)
+lookedArms arms = map (\arm -> match arm with | Case tag name xs body -> Case tag name xs (looked body)) arms
+
+-- The arms without their take, when each begins with one.
+seenArms : Nat -> List (Case Code) -> Option (List (Case Code))
+seenArms s arms = match arms with
+  | Nil -> Some Nil
+  | Cons (Case tag name xs (Do 0 (Native "take" (Cons (Slot t) (Cons (Number mask) Nil))) body)) rest -> if s == t then (match seenArms s rest with
+    | None -> None
+    | Some more -> if 54 < length xs then None else match holders xs 2 mask (looked body) with
+      | Left m held -> if m == 0 then Some (Cons (Case tag name xs held) more) else None) else None
+  | _ -> None
+
+-- The bits of a mask count words, and the first word is the constructor's number: the first field has bit 2.
+-- What is left of the mask below this field, and the code with a holder more for each field of the mask from here on.
+data Left = Left Nat Code
+
+holders : List (Option Nat) -> Nat -> Nat -> Code -> Left
+holders xs bit mask c = match xs with
+  | Nil -> Left mask c
+  | Cons x rest -> match holders rest (bit + bit) mask c with
+    | Left m more -> if m < bit then Left m more else Left (m - bit) (match x with
+      | None -> more
+      | Some f -> Do 0 (Native "keep" (Cons (Slot f) Nil)) more)
+
+-- The code without the drop of this slot among the drops it begins with.
+undropped : Nat -> Code -> Option Code
+undropped s c = match c with
+  | Do 0 (Native "drop" (Cons (Slot t) Nil)) rest -> if s == t then Some rest else map (\more -> Do 0 (Native "drop" (Cons (Slot t) Nil)) more) (undropped s rest)
+  | _ -> None
 
 -- Before anything is counted: whether an arm makes, on every way through it, another value of as many words as the one it
 -- took apart. A routine does better to own such a value, to write over it, than to look at it and make a new one.
