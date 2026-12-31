@@ -10,11 +10,11 @@ line t from at = match textSlice t from at with
 
 -- The names in `files`, one per line, each read and shown.
 each : Files -> Text -> Nat -> Nat ->{Files, Console} Unit
-each files list from at = if textByteLength list <= at then print "done" else (
+each files list from at = if at < textByteLength list then (
   if line list at (at + 1) == "\n" then (
     shown files (line list from at)
     each files list (at + 1) (at + 1))
-  else each files list from (at + 1))
+  else each files list from (at + 1)) else print "done"
 
 shown : Files -> Text ->{Files, Console} Unit
 shown files name = match readAll files name with

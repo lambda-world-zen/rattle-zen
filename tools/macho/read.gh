@@ -23,7 +23,7 @@ masked n mask = match u8FromNat n with
 
 -- The text from at up to its zero byte, or to the end of the table.
 nameEnd : Bytes -> Nat -> Nat -> Nat
-nameEnd b at stop = if stop <= at then at else if code b at == 0 then at else nameEnd b (at + 1) stop
+nameEnd b at stop = if at < stop then (if code b at == 0 then at else nameEnd b (at + 1) stop) else at
 
 nameAt : Bytes -> Nat -> Nat -> Text
 nameAt b at stop = match bytesSlice b at (nameEnd b at stop) with
