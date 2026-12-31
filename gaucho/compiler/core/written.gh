@@ -1,11 +1,10 @@
--- What a refusal says, in the words of the person's own files: names the checker made for imported files go back
+-- What a refusal says, in the words of the person's own files: names the checker made to keep files apart go back
 -- to the written ones, as module.name when two files declare it. As syntax.rs's top_names and modules::shown.
 export (topNames, shown)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece, inName, isDigit)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd, nextLine)
-import syntax.header (header, Header(..))
 import syntax.load (folder)
 import syntax.names (prefix, standIn)
 
@@ -54,13 +53,6 @@ constructors b i e found out = (
   else if code b i == (if found then 124 else 61) then constructors b (i + 1) e True (word b (blank b (i + 1) e) out)
   else constructors b (i + 1) e found out)
 
-headed : List SourceFile -> Bool
-headed files = match files with
-  | Nil -> False
-  | Cons (SourceFile _ source lib) rest -> if lib then headed rest else match header 0 source with
-    | Err _ -> True
-    | Ok (Header _ _ count _) -> if 0 < count then True else headed rest
-
 -- The program's folder is where its last file lies.
 rootOf : List SourceFile -> Text -> Text
 rootOf files root = match files with
@@ -92,7 +84,7 @@ number : Bytes -> Nat -> Nat -> Nat -> Nat
 number b i e n = if i == e then n else number b (i + 1) e (n * 10 + (code b i - 48))
 
 shown : List SourceFile -> Text -> Text
-shown files message = if headed files then restore files (prefix files) (textByteLength (rootOf files "")) (textBytes message) 0 0 "" else message
+shown files message = restore files (prefix files) (textByteLength (rootOf files "")) (textBytes message) 0 0 ""
 
 -- A made name is M or m, the prefix, the file's number, _ and the name.
 restore : List SourceFile -> Text -> Nat -> Bytes -> Nat -> Nat -> Text -> Text

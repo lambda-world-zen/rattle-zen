@@ -1,6 +1,6 @@
 -- Files arrive in dependency order from syntax.load, following any standard library files.
 export (parseFiles)
-import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Def(..))
+import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Def(..), Method(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
 import syntax.token (At(..), Token(..), Tokens(..), Placed(..), Refusal(..))
 import syntax.lexer (lexFile, inOrder)
 import syntax.declarations (declarations)
@@ -10,6 +10,7 @@ import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
 import syntax.rename (rename, ctorKey, lookupName)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
+import std.fold (Foldable, foldl)
 import std.list (onto, filter)
 
 data Module = Module Nat Text Bool Header (List Decl)
@@ -67,17 +68,55 @@ readAll files remaining index done = match index with
             | Err e -> Err e
             | Ok ds -> (
               let dir = if standIn path then root else folder path in
-              let reserved = if lib then reserveCtors ds (libraryWords ts taken) else taken in
+              let reserved = if lib then foldl reserve taken ds else taken in
               let next = Index dir (if lib then paths else remember paths path i) (i + 1) reserved in
               readAll files rest next (Cons (Module i path lib h ds) done)))
 
--- Keep library calls bound to their original names, including primitives used
--- without a signature. Tokens exclude quoted text and comments.
-libraryWords : Tokens -> Set Text -> Set Text
-libraryWords ts acc = match ts with
-  | Done -> acc
-  | Next (Placed _ (Name n)) rest -> libraryWords rest (setPut acc n)
-  | Next _ rest -> libraryWords rest acc
+-- What the library's files keep for themselves: the names they declare, and those they call without declaring them,
+-- the primitives. A name that only stands for an argument or a local there is free for anybody.
+reserve : Set Text -> Decl -> Set Text
+reserve taken d = match d with
+  | DRule _ _ _ _ _ -> taken
+  | DSig n _ _ -> setPut taken n
+  | DDef f -> calledIn taken f
+  | DData n _ cs _ -> foldl (\all c -> match c with | Ctor m _ _ -> setPut all (ctorKey m)) (setPut taken (typeKey n)) cs
+  | DClass _ _ _ ms _ -> foldl (\all m -> match m with | Method n _ _ -> setPut all n) taken ms
+  | DInstance _ _ ds _ -> foldl calledIn taken ds
+
+typeKey : Text -> Text
+typeKey n = "type " ++ n
+
+calledIn : Set Text -> Def -> Set Text
+calledIn taken f = match f with
+  | Def n ps e _ -> called (foldl binders setEmpty ps) (setPut taken n) e
+
+binders : Set Text -> Pat -> Set Text
+binders bound p = match p with
+  | Pat _ (PVar n) -> setPut bound n
+  | Pat _ (PAs n x) -> binders (setPut bound n) x
+  | Pat _ (PCon _ ps) -> foldl binders bound ps
+  | Pat _ (POr ps) -> foldl binders bound ps
+  | _ -> bound
+
+called : Set Text -> Set Text -> Expr -> Set Text
+called bound out e = match e with
+  | Expr _ (EVar n) -> if setHas bound n then out else setPut out n
+  | Expr _ (EApp f xs) -> foldl (\all x -> called bound all x) (called bound out f) xs
+  | Expr _ (EOp _ x y) -> called bound (called bound out x) y
+  | Expr _ (ELam n x) -> called (setPut bound n) out x
+  | Expr _ (EPLam ps x) -> called (foldl binders bound ps) out x
+  | Expr _ (ELet n x y) -> called (setPut bound n) (called bound out x) y
+  | Expr _ (EPLet p x y) -> called (binders bound p) (called bound out x) y
+  | Expr _ (EIf x y z) -> called bound (called bound (called bound out x) y) z
+  | Expr _ (EMatch x arms) -> foldl (\all arm -> calledArm bound all arm) (called bound out x) arms
+  | Expr _ (ESeq x y) -> called bound (called bound out x) y
+  | Expr _ (EStep p x y) -> called (binders bound p) (called bound out x) y
+  | _ -> out
+
+calledArm : Set Text -> Set Text -> Arm Expr -> Set Text
+calledArm bound out arm = match arm with
+  | Arm p None e -> called (binders bound p) out e
+  | Arm p (Some g) e -> let inside = binders bound p in called inside (called inside out g) e
 
 -- Check constructors before clause expansion looks up their field counts.
 checkCtors : List Ctor -> Set Text -> Result Refusal Unit
@@ -85,21 +124,10 @@ checkCtors cs taken = match cs with
   | Nil -> Ok ()
   | Cons (Ctor n _ at) rest -> if setHas taken (ctorKey n) then Err (Refusal at ("constructor " ++ n ++ " is defined twice")) else checkCtors rest taken
 
-libraryCtors : List Ctor -> Set Text -> Set Text
-libraryCtors cs names = match cs with
-  | Nil -> names
-  | Cons (Ctor n _ _) rest -> libraryCtors rest (setPut names (ctorKey n))
-
-reserveCtors : List Decl -> Set Text -> Set Text
-reserveCtors ds names = match ds with
-  | Nil -> names
-  | Cons (DData _ _ cs _) rest -> reserveCtors rest (libraryCtors cs names)
-  | Cons _ rest -> reserveCtors rest names
-
 separate : List Decl -> Set Text -> Text -> Nat -> Map Text Text -> Result Refusal (Map Text Text)
 separate ds taken pre i ns = match ds with
   | Nil -> Ok ns
-  | Cons (DData _ _ cs _) rest -> match checkCtors cs taken with
+  | Cons (DData n _ cs at) rest -> match (if setHas taken (typeKey n) then Err (Refusal at ("type " ++ n ++ " is defined twice")) else checkCtors cs taken) with
     | Err e -> Err e
     | Ok _ -> separate rest taken pre i ns
   | Cons (DDef (Def n _ _ _)) rest -> (
