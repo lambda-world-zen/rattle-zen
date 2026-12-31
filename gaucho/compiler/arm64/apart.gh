@@ -8,7 +8,7 @@ export (Apart(..), apart, numbers)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.direct (inCode)
-import arm64.inline (highest, highestOf)
+import arm64.inline (highest, highestOf, copied)
 import std.fold (Semigroup, append, foldl, length, any)
 import std.list (item)
 
@@ -76,7 +76,8 @@ eachParam (Apart ks rs) n name params body held left j = match left with
         | None -> eachParam (Apart ks rs) n name params body held rest (j + 1)
         | Some what -> match turned (Loop n g p j tag news) mapEmpty body with
           | None -> eachParam (Apart ks rs) n name params body held rest (j + 1)
-          | Some loop -> (
+          | Some copying -> (
+            let loop = uncopied news copying in
             let all = noted news what held in
             let slots = map (\s -> Slot s) news in
             let entry = Switch (Slot p) (Cons (Case tag called (map (\s -> Some s) news) (Jump g (inPlace j slots (map (\s -> Slot s) params)))) Nil) None in
@@ -202,16 +203,30 @@ turnedArms loop made arms = match arms with
   | Nil -> Some Nil
   | Cons (Case t name fields body) rest -> bind (turned loop (foldl (\out field -> foldl (\o x -> without x o) out field) made fields) body) (\one -> map (\more -> Cons (Case t name fields one) more) (turnedArms loop made rest))
 
--- The fields of a match given what the object was made of. One that is never read gets nothing: what its slot holds is not
--- known, as no use tells of it, so nobody would give back what it was handed.
+-- The code of an arm with each field read where it stands: no copy of it, so nothing that would be counted up and down.
 bound : List (Option Nat) -> List Atom -> Code -> Code
-bound fields news c = match fields with
-  | Nil -> c
-  | Cons field rest -> match news with
-    | Nil -> c
-    | Cons s more -> match field with
-      | None -> bound rest more c
-      | Some x -> (let after = bound rest more c in if inCode x after then Do x (Same s) after else after)
+bound fields these c = copied 0 (standing fields these mapEmpty) c
+
+standing : List (Option Nat) -> List Atom -> Map Nat Atom -> Map Nat Atom
+standing fields these out = match fields with
+  | Nil -> out
+  | Cons field rest -> match these with
+    | Nil -> out
+    | Cons a more -> standing rest more (match field with
+      | None -> out
+      | Some x -> mapPut out x a)
+
+-- The loop without copies of its fields. A small function copied in reads a copy of its argument, and a copy of a field
+-- would be counted up before it and down after it, each round. A field is written only by the jump back, so its own slot
+-- says the same.
+uncopied : List Nat -> Code -> Code
+uncopied news c = match c with
+  | Do s (Same (Slot x)) rest -> if any (\n -> n == x) news then uncopied news (copied 0 (mapPut mapEmpty s (Slot x)) rest) else Do s (Same (Slot x)) (uncopied news rest)
+  | Do s step rest -> Do s step (uncopied news rest)
+  | Join s first rest -> Join s (uncopied news first) (uncopied news rest)
+  | Choose a yes no -> Choose a (uncopied news yes) (uncopied news no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (uncopied news body)) arms) (map (uncopied news) other)
+  | _ -> c
 
 -- Whether slot s is among these, and whether a step reads it: asked of the code that does only that.
 among : Nat -> List Atom -> Bool
