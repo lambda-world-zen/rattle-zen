@@ -38,9 +38,7 @@ pass : Pieces -> Names -> Set Text -> Bool -> Pieces -> Names
 pass left got wanted moved all = match left with
   | NoPiece -> if moved then pass all got wanted False all else got
   | Some1 (Piece name facts) rest -> (
-    if picked got name then pass rest got wanted moved all
-    else if meets (defined facts) wanted then pass rest (Name name got) (put (needed facts) wanted) True all
-    else pass rest got wanted moved all)
+    if picked got name then pass rest got wanted moved all else if meets (defined facts) wanted then pass rest (Name name got) (put (needed facts) wanted) True all else pass rest got wanted moved all)
 
 -- The pieces the program is linked with, in the order they were chosen.
 chosen : Facts -> Pieces -> Names
@@ -97,9 +95,7 @@ words : Text -> Names
 words t = wordsFrom t 0 0 NoName
 
 wordsFrom : Text -> Nat -> Nat -> Names -> Names
-wordsFrom t from at out = if at < textByteLength t then (
-  if piece t at == " " then wordsFrom t (at + 1) (at + 1) (cutWord t from at out)
-  else wordsFrom t from (at + 1) out) else cutWord t from at out
+wordsFrom t from at out = if at < textByteLength t then (if piece t at == " " then wordsFrom t (at + 1) (at + 1) (cutWord t from at out) else wordsFrom t from (at + 1) out) else cutWord t from at out
 
 cutWord : Text -> Nat -> Nat -> Names -> Names
 cutWord t from at out = if from < at then (match textSlice t from at with
@@ -125,9 +121,10 @@ numbered : Text -> Bool
 numbered t = if 0 < textByteLength t then numberedFrom t 0 else False
 
 numberedFrom : Text -> Nat -> Bool
-numberedFrom t at = if at < textByteLength t then (
-  if isDigitText (piece t at) then numberedFrom t (at + 1)
-  else if 0 < at then (if starts (after t (cutAt t at)) "_apply" then applyDigits (after (after t (cutAt t at)) "_apply") else False) else False) else True
+numberedFrom t at = if at < textByteLength t then (if isDigitText (piece t at) then numberedFrom t (at + 1) else if 0 < at then applied (after t (cutAt t at)) else False) else True
+
+applied : Text -> Bool
+applied rest = if starts rest "_apply" then applyDigits (after rest "_apply") else False
 
 cutAt : Text -> Nat -> Text
 cutAt t at = match textSlice t 0 at with
@@ -139,11 +136,10 @@ applyDigits t = if 0 < textByteLength t then digitsOnly t 0 else False
 
 -- The names a program's own object may define.
 ownName : Text -> Bool
-ownName n = if n == "_main" then True
-  else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new chunk large zeroed keep drop free mask boxes share clear open take part")
-  else if starts n "_gtext_" then (if starts (after n "_gtext_") "of_" then hexOnly (after (after n "_gtext_") "of_") 0 else oneOf (after n "_gtext_") (words "join same say say_nat show"))
-  else if starts n "_gh" then numbered (after n "_gh")
-  else False
+ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new chunk large zeroed keep drop free mask boxes share clear open take part") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
+
+gtext : Text -> Bool
+gtext m = if starts m "of_" then hexOnly (after m "of_") 0 else oneOf m (words "join same say say_nat show")
 
 base : Names
 base = words "abort calloc free malloc memcmp memcpy write"
@@ -155,11 +151,10 @@ schedulerCalls : Names
 schedulerCalls = words "clock_gettime_nsec_np dispatch_semaphore_create dispatch_semaphore_signal dispatch_semaphore_wait dispatch_time pthread_create pthread_join sched_yield"
 
 importAllowed : Names -> Text -> Bool
-importAllowed linked n = if starts n "_" then (
-  let m = after n "_" in
-  if oneOf m base then True
-  else if oneOf m hostCalls then picked linked "host"
-  else if oneOf m schedulerCalls then picked linked "scheduler" else False) else False
+importAllowed linked n = if starts n "_" then allowedCall linked (after n "_") else False
+
+allowedCall : Names -> Text -> Bool
+allowedCall linked m = if oneOf m base then True else if oneOf m hostCalls then picked linked "host" else if oneOf m schedulerCalls then picked linked "scheduler" else False
 
 -- What is wrong with the linked program, one line each; nothing when all is allowed.
 audit : Facts -> Facts -> Pieces -> Names -> Names
