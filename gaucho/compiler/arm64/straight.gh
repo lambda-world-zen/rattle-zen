@@ -10,16 +10,14 @@ import syntax.tree (List(..))
 import arm64.frame (Machine(..))
 import arm64.stops (ending)
 import arm64.words (Instruction(..), Condition(..), Offset(..))
+import arm64.again (askedOnce, Cut(..), cut)
 import arm64.neat (plain, loops, highestMark, earlier, behind, turnedBack, opposite)
 
 -- What is laid so far, what stands behind it all, both last to first, and the next label.
 data Road = Road Machine Machine Nat
 
--- The steps before a label, last to first, and the code from the label on.
-data Cut = Cut Machine Machine
-
 straight : Machine -> Machine
-straight code = if plain code False then (let ahead = turnedBack code Empty in match laid (loops code) (turns ahead mapEmpty) ahead (Road Empty Empty (1 + highestMark code 0)) with
+straight code = if plain code False then (let ahead = askedOnce (turnedBack code Empty) in match laid (loops code) (turns ahead mapEmpty) ahead (Road Empty Empty (1 + highestMark code 0)) with
   | Road near far _ -> onto far near) else code
 
 -- For each label right before a jump or another label, the label it leads to. The start stays itself.
@@ -58,15 +56,6 @@ laid rounds found code (Road near far k) = match code with
     | None -> laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k))
   | Go j rest -> laid rounds found rest (Road (Go (led found 8 j) near) far k)
   | _ -> laid rounds found (earlier code) (Road (behind code near) far k)
-
--- The steps up to label k when it stands no more than so many steps on. They stay together, so that a label among them
--- is reached as before.
-cut : Nat -> Nat -> Machine -> Machine -> Option Cut
-cut k left code block = match code with
-  | Mark j rest -> if j == k then Some (Cut block code) else cut k left rest (Mark j block)
-  | Empty -> None
-  | Invalid _ -> None
-  | _ -> if left == 0 then None else cut k (left - 1) (earlier code) (behind code block)
 
 -- A block, last to first, laid behind other code.
 onto : Machine -> Machine -> Machine

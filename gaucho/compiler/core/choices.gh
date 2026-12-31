@@ -11,10 +11,11 @@ import types.unify (TypeTerm(..))
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.check (CheckedUnit(..))
-import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.linked (Function(..))
-import std.fold (Foldable, foldl, length, all, any, isSome, between)
-import std.list (List(..), filter, traverse)
+import core.fuse (children)
+import std.fold (Foldable, foldl, foldEntries, length, all, any, isSome, between)
+import std.list (List(..), filter, traverse, item, onto)
 
 -- What a compare works with. Anything else is not run.
 data Value = Number Nat | Truth Bool | Nothing_ | Made Text (List Value)
@@ -73,7 +74,59 @@ choiceLines (CheckedUnit (DataTable _ _ _ table _) (Instances _ _ _ dictionaries
   | None -> Nil
   | Some file -> (
     let numbers = numbered fs 0 mapEmpty in
-    foldl (\out f -> match sentence file table dictionaries numbers fs f with | None -> out | Some line -> Cons line out) Nil fs)
+    let kinds = foldl (\out f -> match sentence file table dictionaries numbers fs f with | None -> out | Some line -> Cons line out) Nil fs in
+    onto (foldl (\out f -> keptIn (Home file table dictionaries numbers) f out) Nil fs) kinds)
+
+-- The file of std.order, the types, the instances and the functions by number.
+data Home = Home Nat (Map Text Family) (List Dictionary) (Map Nat Function)
+
+-- What each set and map by named choices is kept as, one line a name in a function, the last first: read from the
+-- function of the library that it is handed to or comes from, as it is compiled for these keys. That one asks bitOf or
+-- placeOf, and there stands a number for each choice, or still the answer that keeps the tree. A function written for
+-- any key, as the library's are, gets no line.
+keptIn : Home -> Function -> List Text -> List Text
+keptIn at_ (Function name ids (Body _ slots root) calls) out = match ids with
+  | Nil -> looked at_ name slots calls (Cons root Nil) out
+  | Cons _ _ -> out
+
+looked : Home -> Text -> List Slot -> Map Nat Nat -> List Core -> List Text -> List Text
+looked at_ name slots calls todo out = match todo with
+  | Nil -> out
+  | Cons (Core _ _ _ node) rest -> (
+    let more = match node with
+      | NLet s (Core _ _ _ (NApp (Core j _ _ (NGlobal g)) _)) _ -> if changes g then noted (keptAs at_ calls j) name slots s out else out
+      | NApp (Core j _ _ (NGlobal _)) (Cons (Core _ _ _ (NLocal s)) _) -> noted (keptAs at_ calls j) name slots s out
+      | _ -> out in
+    looked at_ name slots calls (children node rest) more)
+
+-- The functions of the library that answer with the set or the map itself.
+changes : Text -> Bool
+changes g = any (\ending -> ends g ending) (Cons "setPut" (Cons "setCut" (Cons "mapPut" (Cons "mapCut" Nil))))
+
+noted : Option Text -> Text -> List Slot -> Nat -> List Text -> List Text
+noted what name slots s out = match what with
+  | None -> out
+  | Some kept -> match item s slots with
+    | None -> out
+    | Some (Slot local _ _ _) -> let line = name ++ ": " ++ local ++ " is " ++ kept in if any (\l -> l == line) out then out else Cons line out
+
+-- In words, when what is called here is a function of std.set or std.map for named choices.
+keptAs : Home -> Map Nat Nat -> Nat -> Option Text
+keptAs (Home file table dictionaries numbers) calls j = match callee numbers calls j with
+  | Some (Function g (Cons id Nil) _ asked) -> if (if ends g "setHas" then True else if ends g "mapGet" then True else changes g) then bind (named table dictionaries id) (\head ->
+      foldEntries (\found _ n -> match found with
+        | Some _ -> found
+        | None -> bind (mapGet numbers n) (\f -> formOf file head f)) None asked) else None
+  | _ -> None
+
+formOf : Nat -> Text -> Function -> Option Text
+formOf file head (Function name _ (Body _ _ (Core _ (At at _ _) _ node)) _) = (
+  if at == file then (
+    let numbered_ = match node with
+      | NMatch _ _ -> True
+      | _ -> False in
+    if ends name "bitOf" then Some ("a set of " ++ head ++ (if numbered_ then ", kept as bits in one number" else ", kept as an ordered tree"))
+    else if ends name "placeOf" then Some ("a map by " ++ head ++ (if numbered_ then ", kept as a table with one slot each" else ", kept as an ordered tree")) else None) else None)
 
 home : List Dictionary -> Option Nat
 home ds = match ds with
