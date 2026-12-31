@@ -5,7 +5,7 @@
 -- routine that does. One copy for each routine, place and function. Runs before anything is counted.
 export (known)
 import syntax.tree (List(..))
-import std.fold (append, length)
+import std.fold (append, length, foldl)
 import std.list (item)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.inline (Whole(..), entry, filled, highest, highestOf)
@@ -30,18 +30,8 @@ known : Map Nat Text -> Whole -> Whole
 known callers (Whole all made) = match filled callers (mapKeys made) 0 (Whole all made) with
   | Whole kinds whole -> (
     let keys = mapKeys whole in
-    let start = Hand (highestKey keys 0 0) (Whole kinds whole) mapEmpty Nil 256 in
-    copies (Whole kinds whole) (originals (Whole kinds whole) keys 0 start))
-
-highestKey : Array Nat -> Nat -> Nat -> Nat
-highestKey keys i n = match arrayAt keys i with
-  | None -> n
-  | Some k -> highestKey keys (i + 1) (if k < n then n else k + 1)
-
-originals : Whole -> Array Nat -> Nat -> Hand -> Hand
-originals whole keys i hand = match arrayAt keys i with
-  | None -> hand
-  | Some n -> originals whole keys (i + 1) (one whole (Task n mapEmpty) hand)
+    let start = Hand (foldl (\n k -> if k < n then n else k + 1) 0 keys) (Whole kinds whole) mapEmpty Nil 256 in
+    copies (Whole kinds whole) (foldl (\hand n -> one (Whole kinds whole) (Task n mapEmpty) hand) start keys))
 
 copies : Whole -> Hand -> Whole
 copies whole (Hand next made done tasks left) = match tasks with

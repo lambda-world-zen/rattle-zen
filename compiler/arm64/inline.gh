@@ -4,6 +4,7 @@
 -- calls are copied in is copied in the next time round. The arguments are slots or constants, worked out once before
 -- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
 export (Whole(..), inlined, filled, completed, entry, highest, highestOf)
+import std.fold (foldEntries, isSome)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 
@@ -209,7 +210,7 @@ chosen small dest step (Room next kinds full) = match step with
       | None -> None
       | Some args -> (
         let table = answered dest body own kinds args in
-        Some (Grown (copied next table body) (Room (next + top + 1) (taken own (mapKeys own) 0 table next kinds) (full + size)))))
+        Some (Grown (copied next table body) (Room (next + top + 1) (foldEntries (\out s k -> if isSome (mapGet table s) then out else mapPut out (next + s) k) kinds own) (full + size)))))
   | _ -> None
 
 -- What stands for each argument. None when the call hands another number of them, or a slot the caller does not know
@@ -249,15 +250,6 @@ sameKind x p own kinds = match x with
       | None -> k == "u"
       | Some o -> o == k)
   | _ -> True
-
-taken : Map Nat Text -> Array Nat -> Nat -> Map Nat Atom -> Nat -> Map Nat Text -> Map Nat Text
-taken own keys i table next kinds = match arrayAt keys i with
-  | None -> kinds
-  | Some s -> taken own keys (i + 1) table next (match mapGet table s with
-    | Some _ -> kinds
-    | None -> match mapGet own s with
-      | None -> kinds
-      | Some k -> mapPut kinds (next + s) k)
 
 straight : Code -> Bool
 straight c = match c with

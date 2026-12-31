@@ -7,6 +7,7 @@
 -- A constant with one use, in main or in another constant, is worked out once as it is and stays as it was: kept, it
 -- would only hold its memory longer.
 export (kept, keptIn)
+import std.fold (foldEntries)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Routines(..))
 import arm64.reached (named)
@@ -15,15 +16,7 @@ import arm64.reached (named)
 
 -- kinds: b or u for each definition without arguments, by its number; b when its value is an object.
 kept : Map Nat Text -> Routines -> Routines
-kept kinds (Routines n table) = if mapLength kinds == 0 then Routines n table else chosen kinds (callers table (mapKeys table) 0 mapEmpty) (mapKeys kinds) 0 0 (Routines n table)
-
--- Who calls each routine, a caller as often as it does.
-callers : Map Nat Routine -> Array Nat -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
-callers table keys i out = match arrayAt keys i with
-  | None -> out
-  | Some k -> callers table keys (i + 1) (match mapGet table k with
-    | None -> out
-    | Some (Routine _ _ body) -> calledBy k (named body Nil) out)
+kept kinds (Routines n table) = if mapLength kinds == 0 then Routines n table else chosen kinds (foldEntries (\out k (Routine _ _ body) -> calledBy k (named body Nil) out) mapEmpty table) (mapKeys kinds) 0 0 (Routines n table)
 
 calledBy : Nat -> List Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
 calledBy k fs out = match fs with
@@ -58,11 +51,9 @@ looked kind work place = (
 
 -- How many constants the program keeps.
 keptIn : Map Nat Routine -> Nat
-keptIn table = counted table (mapKeys table) 0 0
+keptIn table = foldEntries counted 0 table
 
-counted : Map Nat Routine -> Array Nat -> Nat -> Nat -> Nat
-counted table keys i n = match arrayAt keys i with
-  | None -> n
-  | Some k -> counted table keys (i + 1) (match mapGet table k with
-    | Some (Routine _ _ (Do _ (Native "kept once" _) _)) -> n + 1
-    | _ -> n)
+counted : Nat -> Nat -> Routine -> Nat
+counted n _ r = match r with
+  | Routine _ _ (Do _ (Native "kept once" _) _) -> n + 1
+  | _ -> n

@@ -5,7 +5,7 @@
 -- other reason ends with the system's words as before. Only a program that is told where it stops has this (arm64/stops.gh).
 export (deepened)
 import std.bytes (textUntil)
-import std.fold (length)
+import std.fold (length, foldEntries)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
@@ -42,7 +42,7 @@ said rs = match rs with
   | RMore r rest -> RMore r (said rest)
 
 found : Map Nat Routine -> List Named -> List Deep -> List Deep
-found table all out = each table (sizes all mapEmpty) (mapKeys table) 0 out
+found table all out = foldEntries (each (sizes all mapEmpty)) out table
 
 sizes : List Named -> Map Text Nat -> Map Text Nat
 sizes all out = match all with
@@ -54,14 +54,10 @@ bytesOf ws n = match ws with
   | WEnd -> n
   | Word _ rest -> bytesOf rest (n + 4)
 
-each : Map Nat Routine -> Map Text Nat -> Array Nat -> Nat -> List Deep -> List Deep
-each table sizeOf keys k out = match arrayAt keys k with
+each : Map Text Nat -> List Deep -> Nat -> Routine -> List Deep
+each sizeOf out i (Routine name _ body) = if again i body then (match mapGet sizeOf (routineName i) with
   | None -> out
-  | Some i -> each table sizeOf keys (k + 1) (match mapGet table i with
-    | None -> out
-    | Some (Routine name _ body) -> if again i body then (match mapGet sizeOf (routineName i) with
-      | None -> out
-      | Some size -> Cons (Deep i (written name) size) out) else out)
+  | Some size -> Cons (Deep i (written name) size) out) else out
 
 -- Whether routine i calls itself and goes on after it.
 again : Nat -> Code -> Bool
