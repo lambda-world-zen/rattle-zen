@@ -1,0 +1,77 @@
+-- What can be put together, and what can be gone through from one end to the other, whatever it is made of.
+--   Semigroup   append, which must not care how it is grouped: append (append a b) c == append a (append b c)
+--   Monoid      and empty, which changes nothing on either side
+--   Foldable    a container of anything: foldl from the first, foldr from the last. length and find are methods, not
+--               written over foldl, so that a container can answer at once or stop early; they must agree with
+--               length t == foldl (\n x -> n + 1) 0 t      and      find p t == the first x of foldr Cons Nil t with p x
+-- Everything else here is written once over those. Look here before writing a function that walks something.
+export (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, Sum(..), isSome)
+
+class Semigroup (a : Type)
+  append : a -> a -> a
+
+class Monoid (a : Type) extends Semigroup
+  empty : Unit -> a
+
+class Foldable (t : Type -> Type)
+  foldl : (b -> a -> b) -> b -> t a -> b
+  foldr : (a -> b -> b) -> b -> t a -> b
+  length : t a -> Nat
+  find : (a -> Bool) -> t a -> Option a
+
+-- Each made into something that can be put together, and all of it put together, first to last.
+foldMap : (Foldable t, Monoid m) => (a -> m) -> t a -> m
+foldMap f xs = foldl (\m x -> append m (f x)) (empty ()) xs
+
+concat : (Foldable t, Monoid m) => t m -> m
+concat xs = foldl (\m x -> append m x) (empty ()) xs
+
+any : Foldable t => (a -> Bool) -> t a -> Bool
+any p xs = isSome (find p xs)
+
+all : Foldable t => (a -> Bool) -> t a -> Bool
+all p xs = if any (\x -> if p x then False else True) xs then False else True
+
+-- All put together with one thing in the gaps: between ", " (Cons "a" (Cons "b" Nil)) is "a, b".
+between : (Foldable t, Monoid m) => m -> t m -> m
+between gap xs = match foldl (\m x -> match m with
+  | None -> Some x
+  | Some done -> Some (append (append done gap) x)) None xs with
+  | None -> empty ()
+  | Some m -> m
+
+isSome : Option a -> Bool
+isSome o = match o with
+  | None -> False
+  | Some x -> True
+
+instance Foldable Option
+  foldl f z o = match o with
+    | None -> z
+    | Some x -> f z x
+  foldr f z o = match o with
+    | None -> z
+    | Some x -> f x z
+  length o = match o with
+    | None -> 0
+    | Some x -> 1
+  find p o = match o with
+    | None -> None
+    | Some x -> if p x then Some x else None
+
+instance Semigroup Text
+  append a b = a ++ b
+
+instance Monoid Text
+  empty u = ""
+
+-- Numbers put together by adding them.
+data Sum = Sum Nat
+
+instance Semigroup Sum
+  append a b = match a with
+    | Sum m -> match b with
+      | Sum n -> Sum (m + n)
+
+instance Monoid Sum
+  empty u = Sum 0
