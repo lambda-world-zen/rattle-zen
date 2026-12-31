@@ -80,7 +80,9 @@ hostNames ds names = match hostName "Files" ds names with
       | Err e -> Err e
       | Ok most -> match hostName "Net" ds most with
         | Err e -> Err e
-        | Ok all -> hostName "Connection" ds all
+        | Ok all -> match hostName "Connection" ds all with
+          | Err e -> Err e
+          | Ok each -> hostName "Behind" ds each
 
 parameters : Set Text -> Text -> At -> List Text -> Params -> Result Refusal Params
 parameters marks name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with

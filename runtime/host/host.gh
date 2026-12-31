@@ -337,13 +337,30 @@ host_writeBytes lent path b = match walk lent Output path True with
 -- Behind what a plain file holds already, or a new file: what a program has written so stays when it is stopped. Never
 -- through a link. Unlike the others it is not whole or nothing: a stop in the middle may leave a part of b.
 host_writeBehind : Lent -> Text -> Bytes -> Result HostError Unit
-host_writeBehind lent path b = match openLast (walk lent Output path True) (noLink + 525) with
+host_writeBehind lent path b = match behind lent path with
   | Err e -> Err e
-  | Ok fd -> let done = (match plainFile fd with
-    | Err e -> Err e
-    | Ok size -> match sent fd b 0 with
-      | None -> Ok ()
-      | Some n -> Err (because n)) in let shut = rawClose fd in done
+  | Ok fd -> let done = host_writeOn (Opened fd) b in let shut = rawClose fd in done
+
+behind : Lent -> Text -> Result HostError Nat
+behind lent path = match openLast (walk lent Output path True) (noLink + 525) with
+  | Err e -> Err e
+  | Ok fd -> match plainFile fd with
+    | Err e -> let shut = rawClose fd in Err e
+    | Ok size -> Ok fd
+
+-- The same file kept open while f runs, so that each write is one call of the system.
+data Opened = Opened Nat
+
+host_withBehind : Lent -> Text -> (Opened -> Nat) -> Result HostError Nat
+host_withBehind lent path f = match behind lent path with
+  | Err e -> Err e
+  | Ok fd -> let done = rawLend f (Opened fd) in let shut = rawClose fd in Ok done
+
+host_writeOn : Opened -> Bytes -> Result HostError Unit
+host_writeOn b bytes = match b with
+  | Opened fd -> match sent fd bytes 0 with
+    | None -> Ok ()
+    | Some n -> Err (because n)
 
 -- And for a program: the file may be run by who may read it. Nothing here can start it.
 host_writeProgram : Lent -> Text -> Bytes -> Result HostError Unit
@@ -389,7 +406,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) 0)))))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) 0)))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

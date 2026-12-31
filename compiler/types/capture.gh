@@ -82,6 +82,7 @@ isCap n = match n with
   | "Files" -> True
   | "Input" -> True
   | "Net" -> True
+  | "Behind" -> True
   | _ -> False
 
 mentions : Ty -> Text -> Bool
@@ -185,6 +186,14 @@ grant ctx state at opener cap before args =
       | Done s _ -> callback ctx s opener cap cb
     | _ -> bad
 
+-- A file lent open: the folders and the name first, then what it is lent to.
+behind : Context -> State -> At -> List Expr -> Outcome
+behind ctx state at args = match args with
+  | Cons files (Cons name (Cons cb Nil)) -> (match arguments ctx state (Operation "Files" 2) (Cons files (Cons name Nil)) setEmpty with
+    | Failed e -> Failed e
+    | Done s _ -> callback ctx s "withBehind" "Behind" cb)
+  | _ -> Failed (Refusal at "withBehind takes the folders, a name and a callback")
+
 -- Signed calls check each argument before visiting the next one. A partial
 -- application keeps all supplied scopes and the next arrow's effects.
 data Action = Signed Ty | Operation Text Nat | Spawn | Discard
@@ -233,6 +242,8 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "withNetwork" -> grant ctx state at builtin "Network" "a host and " args
   | "withConfig" -> grant ctx state at builtin "Config" "a name and " args
   | "withFiles" -> grant ctx state at builtin "Files" "" args
+  | "withBehind" -> behind ctx state at args
+  | "writeOn" -> arguments ctx state (Operation "Files" 2) args setEmpty
   | "withInput" -> grant ctx state at builtin "Input" "" args
   | "withNet" -> grant ctx state at builtin "Net" "" args
   | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
@@ -321,7 +332,7 @@ declare own n = match n with
   | "readFile" -> setPut own n
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" -> setPut own n
   | "listFolder" -> setPut own n
-  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" -> setPut own n
+  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" -> setPut own n
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
   | _ -> own
 
