@@ -4,7 +4,8 @@
 -- line: the module as it is now, by the name others import it, then the files. A type that only calls its variables by
 -- other names is the same type. Functions and values are followed to where they are used. Of a data type or a class,
 -- the constructors or methods that changed are followed, also in patterns and where an instance writes the method.
-import std.fold (Foldable, Semigroup, Monoid, concat, foldl, foldr, length, any, between, find, isSome)
+import std.derive (isIn)
+import std.fold (Foldable, Semigroup, Monoid, concat, foldl, foldr, length, between, find, isSome)
 import std.list (List(..), filter, lines, cut, reversed)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Ty(..), TyForm(..), Constraint(..), Scheme(..), Ctor(..), Method(..), Def(..), Decl(..))
@@ -132,7 +133,7 @@ partOf n names parts = match names with
 newIn : Given -> Given -> List Text
 newIn a b = match a with
   | Made names _ _ _ -> (match b with
-    | Made others _ _ _ -> filter (\o -> any (\n -> n == o) names == False) others
+    | Made others _ _ _ -> filter (\o -> isIn o names == False) others
     | _ -> Nil)
   | _ -> Nil
 
@@ -141,7 +142,7 @@ changes old new = match old with
   | Sheet _ text _ ds -> match new with
     | Sheet _ now _ es -> let still = exported new in foldl (\out n -> match given n ds with
       | None -> out
-      | Some a -> became n a (if any (\m -> m == n) still then given n es else None) text now out) Nil (reversed (exported old))
+      | Some a -> became n a (if isIn n still then given n es else None) text now out) Nil (reversed (exported old))
 
 -- The name n, which was a and is b now, put in front of out when that is a change.
 became : Text -> Given -> Option Given -> Text -> Text -> List Change -> List Change
@@ -161,7 +162,7 @@ sought n a b = match a with
 lineOf : Text -> List Text -> Given -> Text
 lineOf text names g = trimmed (nth (lines text) (match g with
   | Value _ (At _ line _) -> line
-  | Made all _ ats (At _ line _) -> match bind (find (\n -> any (\m -> m == n) all) names) (\n -> partOf n all ats) with
+  | Made all _ ats (At _ line _) -> match bind (find (\n -> isIn n all) names) (\n -> partOf n all ats) with
     | Some (At _ own _) -> own
     | None -> line))
 
@@ -181,7 +182,7 @@ called moduleName (Change name names _ _ _) (Sheet _ _ (Header _ imports _ _) _)
 imported : Text -> List Text -> Item -> Set Text -> Set Text
 imported name names (Item _ n whole alias) found = (
   if (if whole then n == name else False) then foldl setPut found names
-  else if any (\m -> m == n) names then setPut found (match alias with
+  else if isIn n names then setPut found (match alias with
     | None -> n
     | Some other -> other) else found)
 

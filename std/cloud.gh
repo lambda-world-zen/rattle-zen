@@ -7,7 +7,8 @@
 -- long. A handler that reaches real nodes walks the same value (Cloud's constructors are exported for it): a node is
 -- a name the two owners agreed on, never one that was looked for.
 export (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
-import std.fold (Foldable, foldl, foldr, length, any)
+import std.derive (isIn)
+import std.fold (Foldable, foldl, foldr, length)
 import std.list (List(..), item, traverse)
 
 -- What goes to a node and comes back: a number or a text, as Remote checks them today.
@@ -92,7 +93,7 @@ walked down work slots stopped program = match program with
   | At node piece k -> walked down work (Cons (To node piece) slots) stopped (k (Handed (length slots)))
   | Cancel h k -> (match h with | Handed n -> walked down work slots (Cons n stopped) (k ()))
   | Await h k -> walked down work slots stopped (k (match h with
-    | Handed n -> if any (\c -> c == n) stopped then Err Stopped else match ticket h slots with
+    | Handed n -> if isIn n stopped then Err Stopped else match ticket h slots with
       | None -> Err NotHanded
       | Some to -> match to with
         | To node piece -> if down node then Err (Cut node) else work piece))
@@ -115,7 +116,7 @@ flown patience down work slots stopped program = match program with
       | None -> flown patience down work slots stopped (k ())
       | Some r -> match r with | Running node f -> ioBind (ioCancel f) (\u -> flown patience down work slots (Cons n stopped) (k ())))
   | Await h k -> match h with
-    | Handed n -> if any (\c -> c == n) stopped then flown patience down work slots stopped (k (Err Stopped)) else match ticket h slots with
+    | Handed n -> if isIn n stopped then flown patience down work slots stopped (k (Err Stopped)) else match ticket h slots with
       | None -> flown patience down work slots stopped (k (Err NotHanded))
       | Some r -> match r with
         | Running node f -> ioBind (ioTimeout patience (ioJoin f)) (\got -> match got with
