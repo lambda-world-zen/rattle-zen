@@ -1,6 +1,6 @@
 -- Linked, fused core to flat steps. The numbers of the linked functions stay; lambdas, and constructors and
 -- runtime operations given too few arguments, become routines after them.
-export (flatten)
+export (flatten, flattenProgram)
 import syntax.token (At(..))
 import syntax.tree (List(..), Def(..), reversed)
 import types.unify (TypeTerm(..), Solution(..), walk)
@@ -15,6 +15,7 @@ import core.versions (Versions(..), everywhere)
 import core.tails (arities)
 import arm64.std (keyed)
 import arm64.counts (counted, countAll)
+import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import std.list (onto)
 import std.fold (length)
@@ -501,12 +502,34 @@ fusedOnes p kept keys k w = match arrayAt keys k with
 skips : Facts -> Text -> Bool
 skips (Facts _ _ _ _ fused) name = if fused then name == "run" else False
 
--- The copies of the program's functions, and the same fused or why they are not.
+-- Machine routines and the library's own are known by how their names begin. A program may name a function so too:
+-- that one gets a name no source can write, and is counted as any other.
+unlike : Function -> Function
+unlike (Function name ids body found) = Function (if entry name then "." ++ name else name) ids body found
+
+unlikeAll : Map Nat Optimised -> Array Nat -> Nat -> Map Nat Optimised
+unlikeAll kept keys k = match arrayAt keys k with
+  | None -> kept
+  | Some i -> match mapGet kept i with
+    | None -> unlikeAll kept keys (k + 1)
+    | Some (Optimised (Function name ids body found) plan) -> unlikeAll (if entry name then mapPut kept i (Optimised (unlike (Function name ids body found)) plan) else kept) keys (k + 1)
+
+-- The copies of the functions, and the same fused or why they are not: of a program, and of the library or the
+-- scheduler, which are made of the routines their names say.
+flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+flattenProgram unit fs result = copies True unit fs result
+
 flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flatten unit fs result = match everywhere (factsOf unit) fs with
+flatten unit fs result = copies False unit fs result
+
+copies : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+copies own unit fs result = match everywhere (factsOf unit) fs with
   | Err e -> Err e
-  | Ok None -> flattened unit fs result
-  | Ok (Some (Versions facts closed)) -> flattened unit closed (optimise facts closed)
+  | Ok None -> apart own unit fs result
+  | Ok (Some (Versions facts closed)) -> apart own unit closed (optimise facts closed)
+
+apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+apart own unit fs result = if own then flattened unit (map unlike fs) (map (\kept -> unlikeAll kept (mapKeys kept) 0) result) else flattened unit fs result
 
 flattened : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
 flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
