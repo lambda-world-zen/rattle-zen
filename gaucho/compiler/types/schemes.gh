@@ -1,4 +1,6 @@
-export (InstanceHead(..), instanceHead, Predicate(..), Poly(..), Variables(..), Written(..), Converted(..), written, convert, abilityRow, substitute, substituteArgs)
+export (valueIndex, InstanceHead(..), instanceHead, Predicate(..), Poly(..), Variables(..), Written(..), Converted(..), written, convert, abilityRow, substitute, substituteArgs)
+import std.list (firstAt)
+import std.fold (Foldable, find)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Scheme(..), Constraint(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), kindOf, requireKind, defaultKind, showTy)
@@ -106,6 +108,9 @@ defaults state locals own = match own with
     | Some k -> defaults (defaultKind state k) locals rest
   | Cons _ rest -> defaults state locals rest
 
+valueIndex : List TypeTerm -> Option TypeTerm
+valueIndex vars = find (\t -> match t with | Rigid _ name -> (match firstAt " #Nat" name 0 with | None -> False | Some _ -> True) | _ -> False) vars
+
 written : Kinds -> Scope -> Map Text (List K) -> Nat -> Map Text TypeTerm -> At -> Scheme -> Result Refusal Written
 written state scope classes n fixed at (Scheme cs ty) = match checkGivens classes (Inferred state scope Star) cs with
   | Err e -> Err e
@@ -115,7 +120,11 @@ written state scope classes n fixed at (Scheme cs ty) = match checkGivens classe
       | Err e -> Err e
       | Ok solved -> match givens (Variables n fixed Nil) cs Nil with
         | Givens vars preds -> match convert vars ty with
-          | Converted (Variables end _ own) t -> Ok (Written (defaults solved locals (reversed own)) end (Poly (reversed own) preds t (console ty)))
+          | Converted (Variables end _ own) t -> (match (match valueIndex own with | Some (Rigid _ key) -> mapGet locals key | _ -> None) with
+            | None -> Ok (Written (defaults solved locals (reversed own)) end (Poly (reversed own) preds t (console ty)))
+            | Some index -> if 0 < mapLength fixed then Err (Refusal at "dependent arguments belong on a function outside a class") else match requireKind solved Size index at "the bound number" with
+              | Err e -> Err e
+              | Ok checked -> Ok (Written (defaults checked locals (reversed own)) end (Poly (reversed own) preds t (console ty))))
 
 substitute : Map Nat TypeTerm -> TypeTerm -> TypeTerm
 substitute bindings t = match t with

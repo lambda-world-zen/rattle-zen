@@ -9,7 +9,7 @@ import types.blame (blamed, blames)
 import types.cases (saysCases)
 import types.globals (Globals(..))
 import types.instances (Instances(..))
-import types.schemes (Poly(..), Predicate(..))
+import types.schemes (valueIndex, Poly(..), Predicate(..))
 import types.evidence (Resolution(..), solveWanted)
 import types.abilities (propagate)
 import types.storage (checkStorage)
@@ -55,8 +55,18 @@ complete (Context table (Globals classes _ _) _ _ _) dictionaries label given re
           | Err e -> Err e
           | Ok _ -> checkTests label final (reversed tests) (Inferred (Work final n (Pending Nil Nil Nil evidence Nil specs)) body)
 
+-- The signature and the implementation need not use the same parameter name.
+withIndex : List TypeTerm -> List Pat -> Result Refusal Bound -> Result Refusal Bound
+withIndex vars args result = match valueIndex vars with
+  | None -> result
+  | Some index -> match args with
+    | Cons (Pat _ (PVar name)) _ -> (match result with
+      | Err e -> Err e
+      | Ok (Bound (Scope mono copies names) t row) -> Ok (Bound (Scope (mapPut mono (" index " ++ name) index) copies names) t row))
+    | _ -> result
+
 checkDefinition : Context -> Instances -> Solution -> Text -> Def -> Poly -> Result Refusal Inferred
-checkDefinition ctx dictionaries s label (Def _ args body at) (Poly _ given t _) = match parametersFor label s t args at with
+checkDefinition ctx dictionaries s label (Def _ args body at) (Poly vars given t _) = match withIndex vars args (parametersFor label s t args at) with
   | Err e -> Err e
   | Ok (Bound scope result row) -> match (match (match ctx with | Context table _ _ _ _ -> if saysCases table then answering ctx scope row (begin s) body result (label ++ ": ") else infer ctx scope row (begin s) body) with
     | Err e -> Err e
