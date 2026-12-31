@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Temporary alias: the Python rz driver is gone; every program goes to the native Gaucho driver beside it.
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gaucho" "$@"

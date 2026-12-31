@@ -7,7 +7,7 @@
 #
 # Every program goes to native Gaucho: the forked Rattle compiler checks it (no null, no unsafe, no ambient
 # environment, kinds, classes, patterns, captures), lowers it and builds a native arm64 program. No Python.
-# FILE.rz is still accepted for now (the temporary alias); it is read as Gaucho.
+# A source still named FILE.rz is read as Gaucho, for the older checks and the score that pass one by that name.
 # GAUCHO_HOME (or the older RZ_HOME) chooses the kit folder.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
