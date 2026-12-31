@@ -74,10 +74,12 @@ judged files name verb kind = match read files (name ++ ".want") with
       | None -> "no file " ++ name ++ ".out"
       | Some out -> match read files (name ++ ".err") with
         | None -> "no file " ++ name ++ ".err"
-        | Some err -> if same kind "not-built" then (match read files (name ++ ".made") with
-            | None -> "no file " ++ name ++ ".made"
-            | Some made -> wrong name kind want (line code) out err (line made))
-          else wrong name kind want (line code) out err ""
+        | Some err -> if same kind "not-built" then unbuilt files name want (line code) out err else wrong name kind want (line code) out err ""
+
+unbuilt : Files -> Text -> Text -> Text -> Text -> Text ->{Files} Text
+unbuilt files name want code out err = match read files (name ++ ".made") with
+  | None -> "no file " ++ name ++ ".made"
+  | Some made -> wrong name "not-built" want code out err (line made)
 
 data Tally = Tally Count Count Count Count Text Nat
 
