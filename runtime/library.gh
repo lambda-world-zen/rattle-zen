@@ -75,6 +75,10 @@ rawSeek b w = rawSeek b w
 -- 1 when somebody else holds this piece of a tree, or the children of this branch; else 0.
 rawKept : a -> Nat
 rawKept t = rawKept t
+
+-- Whether a new key w goes into a leaf with room, by one walk that counts no holder: 0 no, 1 yes, 2 ask fits, 3 the key is there already.
+rawFits : a -> Nat -> Nat
+rawFits t w = rawFits t w
 -- Two walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
 -- fields; two words before an object is how many hold it. The leaf where w is or belongs.
 rawLeaf : a -> Nat -> a
@@ -465,7 +469,14 @@ after : Nat -> Tree k v -> Tree k v
 after n t = if n == 0 then Bare else t
 
 slow : Tree k v -> k -> v -> Nat -> Tree k v
-slow t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else (if rawKept t == 1 then fits t (rawWord k) k else False)) else False) then added t (rawWord k) k v else into t k v kind
+slow t k v kind = if kind == 0 then (if rawWord k == 18446744073709551615 then unshared t k v kind else if rawKept t == 1 then shared t k v (rawFits t (rawWord k)) else unshared t k v kind) else unshared t k v kind
+
+-- A put of a number into a map somebody else holds, told by one walk what it finds: the key there, or a leaf with room.
+shared : Tree k v -> k -> v -> Nat -> Tree k v
+shared t k v found = if found == 3 then renewed t (rawWord k) v else if found == 1 then (if full t then unshared t k v 0 else added t (rawWord k) k v) else unshared t k v 0
+
+unshared : Tree k v -> k -> v -> Nat -> Tree k v
+unshared t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else (if rawKept t == 1 then room t (rawWord k) k else False)) else False) then added t (rawWord k) k v else into t k v kind
 
 -- The number w, which is k and no key of t and not the highest number there is, into a map somebody else holds: each
 -- piece is searched once, as a number, and a branch is told by the old one itself, which is held with all under it.
@@ -479,6 +490,9 @@ added t w k v = match t with
 
 -- Whether the leaf where the number w, which is k, belongs has room for it, and no branch on the way down has a first
 -- key above it: then added needs nothing split and no first key changed. A full branch on the way is no hindrance.
+room : Tree k v -> Nat -> k -> Bool
+room t w k = let f = rawFits t w in if f == 2 then fits t w k else f == 1
+
 fits : Tree k v -> Nat -> k -> Bool
 fits t w k = match t with
   | Bare -> False
