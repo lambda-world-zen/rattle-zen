@@ -14,6 +14,15 @@ ioNever : Io a
 ioStart : Io a -> Io (Fiber a)
 ioJoin : Fiber a -> Io (Option a)
 ioCancel : Fiber a -> Io Unit
+-- An answer that no fiber works out: ioFill gives it once, and says whether it was the first to. ioAwait waits for it.
+-- It is no fiber: it cannot be cancelled, and a fiber's own answer cannot be filled by another.
+ioPromise : Io (Promise a)
+ioFill : Promise a -> Io a -> Io Bool
+ioAwait : Promise a -> Io (Option a)
+-- A value that fibers share. ioChange puts in its place what the step makes of it, one step at a time, and answers
+-- with the value before. The step is a pure one: \a -> ioPure (next a).
+ioShared : Io a -> Io (Shared a)
+ioChange : Shared a -> (a -> Io a) -> Io a
 ioPrint : Text ->{Console} Io Unit
 ioRun : Io a ->{Console} Option a
 
