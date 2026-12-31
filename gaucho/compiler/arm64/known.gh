@@ -49,42 +49,42 @@ copies whole (Hand next made done tasks left) = match tasks with
   | Cons task rest -> copies whole (one whole task (Hand next made done rest left))
 
 one : Whole -> Task -> Hand -> Hand
-one whole (Task n env) (Hand next (Whole all made) done tasks left) = match mapGet made n with
+one whole (Task n funs) (Hand next (Whole all made) done tasks left) = match mapGet made n with
   | None -> Hand next (Whole all made) done tasks left
-  | Some (Routine name params body) -> match turned whole env body (Hand next (Whole all made) done tasks left) with
+  | Some (Routine name params body) -> match turned whole funs body (Hand next (Whole all made) done tasks left) with
     | Turned code (Hand next2 (Whole kinds after) done2 tasks2 left2) -> Hand next2 (Whole kinds (mapPut after n (Routine name params code))) done2 tasks2 left2
 
 -- ---------------------------------------------------------------- the code
 
 turned : Whole -> Map Nat Fun -> Code -> Hand -> Turned
-turned whole env c hand = match c with
-  | Do s step rest -> (match turnedStep whole env step hand with
-    | Turned now after -> match turned whole (learnt whole env s step) rest after with
+turned whole funs c hand = match c with
+  | Do s step rest -> (match turnedStep whole funs step hand with
+    | Turned now after -> match turned whole (learnt whole funs s step) rest after with
       | Turned more last -> Turned (match now with
         | Jump f xs -> Do s (Call f xs) more
         | _ -> if idle step then (if inCode s more then Do s step more else more) else Do s step more) last)
-  | Join s first rest -> (match turned whole env first hand with
-    | Turned f after -> match turned whole env rest after with
+  | Join s first rest -> (match turned whole funs first hand with
+    | Turned f after -> match turned whole funs rest after with
       | Turned r last -> Turned (Join s f r) last)
-  | Jump f xs -> turnedStep whole env (Call f xs) hand
-  | Leap a xs -> (match turnedStep whole env (Enter a xs) hand with
+  | Jump f xs -> turnedStep whole funs (Call f xs) hand
+  | Leap a xs -> (match turnedStep whole funs (Enter a xs) hand with
     | Turned (Jump f ys) after -> Turned (Jump f ys) after
     | _ -> Turned c hand)
-  | Choose a yes no -> (match turned whole env yes hand with
-    | Turned y after -> match turned whole env no after with
+  | Choose a yes no -> (match turned whole funs yes hand with
+    | Turned y after -> match turned whole funs no after with
       | Turned n last -> Turned (Choose a y n) last)
-  | Switch a arms other -> (match turnedArms whole env arms hand with
+  | Switch a arms other -> (match turnedArms whole funs arms hand with
     | Arms made after -> match other with
       | None -> Turned (Switch a made None) after
-      | Some o -> match turned whole env o after with
+      | Some o -> match turned whole funs o after with
         | Turned r last -> Turned (Switch a made (Some r)) last)
   | Give _ -> Turned c hand
 
 turnedArms : Whole -> Map Nat Fun -> List (Case Code) -> Hand -> Arms
-turnedArms whole env arms hand = match arms with
+turnedArms whole funs arms hand = match arms with
   | Nil -> Arms Nil hand
-  | Cons (Case tag name xs body) rest -> match turned whole env body hand with
-    | Turned b after -> match turnedArms whole env rest after with
+  | Cons (Case tag name xs body) rest -> match turned whole funs body hand with
+    | Turned b after -> match turnedArms whole funs rest after with
       | Arms made last -> Arms (Cons (Case tag name xs b) made) last
 
 -- A step that only names a function or gives it another name: not needed once every use of it is a direct call.
@@ -95,12 +95,12 @@ idle step = match step with
   | _ -> False
 
 learnt : Whole -> Map Nat Fun -> Nat -> Step -> Map Nat Fun
-learnt whole env s step = match step with
-  | Close f xs -> if ready whole f (length xs) then mapPut env s (Fun f xs False) else env
-  | Same (Slot x) -> (match mapGet env x with
-    | Some fun -> mapPut env s fun
-    | None -> env)
-  | _ -> env
+learnt whole funs s step = match step with
+  | Close f xs -> if ready whole f (length xs) then mapPut funs s (Fun f xs False) else funs
+  | Same (Slot x) -> (match mapGet funs x with
+    | Some fun -> mapPut funs s fun
+    | None -> funs)
+  | _ -> funs
 
 -- A function of the program whose captured arguments are of a known kind: a copy's own arguments must be counted right.
 ready : Whole -> Nat -> Nat -> Bool
@@ -120,11 +120,11 @@ allKnown kinds params n = if n == 0 then True else match params with
 -- A call as a jump, whichever it was: a direct call for one of a known function, a call of the copy for one that is given
 -- a known function. Give when it stays what it was.
 turnedStep : Whole -> Map Nat Fun -> Step -> Hand -> Turned
-turnedStep whole env step hand = match step with
-  | Enter (Slot s) xs -> (match mapGet env s with
+turnedStep whole funs step hand = match step with
+  | Enter (Slot s) xs -> (match mapGet funs s with
     | None -> Turned (Give Nothing) hand
     | Some (Fun f held _) -> if waits whole f held == length xs then Turned (Jump f (append held xs)) hand else Turned (Give Nothing) hand)
-  | Call g xs -> (match spotted whole env g xs xs 0 None with
+  | Call g xs -> (match spotted whole funs g xs xs 0 None with
     | None -> Turned (Jump g xs) hand
     | Some (Spot i (Fun f held must)) -> match copyOf whole g i f held must hand with
       | None -> Turned (Jump g xs) hand
@@ -139,15 +139,15 @@ waits (Whole _ made) f held = match mapGet made f with
 
 -- The argument to build in: one with no closure behind it before any other, since it has to be.
 spotted : Whole -> Map Nat Fun -> Nat -> List Atom -> List Atom -> Nat -> Option Spot -> Option Spot
-spotted whole env g every xs i found = match xs with
+spotted whole funs g every xs i found = match xs with
   | Nil -> found
-  | Cons (Slot s) rest -> (match mapGet env s with
-    | None -> spotted whole env g every rest (i + 1) found
+  | Cons (Slot s) rest -> (match mapGet funs s with
+    | None -> spotted whole funs g every rest (i + 1) found
     | Some (Fun f held must) -> (
       if must then Some (Spot i (Fun f held must)) else match found with
-        | Some _ -> spotted whole env g every rest (i + 1) found
-        | None -> spotted whole env g every rest (i + 1) (if onlyCalled whole g i (waits whole f held) 4 then Some (Spot i (Fun f held must)) else None)))
-  | Cons _ rest -> spotted whole env g every rest (i + 1) found
+        | Some _ -> spotted whole funs g every rest (i + 1) found
+        | None -> spotted whole funs g every rest (i + 1) (if onlyCalled whole g i (waits whole f held) 4 then Some (Spot i (Fun f held must)) else None)))
+  | Cons _ rest -> spotted whole funs g every rest (i + 1) found
 
 replaced : Nat -> List a -> List a -> List a
 replaced i new xs = match xs with
@@ -174,8 +174,8 @@ copyOf (Whole all0 whole) g i f held must (Hand next (Whole all made) done tasks
               | Some ks -> ks
               | None -> mapEmpty) in
             let copy = Routine (name ++ " with " ++ inner) (replaced i own params) body in
-            let env = mapPut mapEmpty p (Fun f (map (\s -> Slot s) own) True) in
-            Some (Turned (Jump next Nil) (Hand (next + 1) (Whole (mapPut all next kinds) (mapPut made next copy)) (mapPut done key next) (Cons (Task next env) tasks) (if must then left else left - 1))))
+            let funs = mapPut mapEmpty p (Fun f (map (\s -> Slot s) own) True) in
+            Some (Turned (Jump next Nil) (Hand (next + 1) (Whole (mapPut all next kinds) (mapPut made next copy)) (mapPut done key next) (Cons (Task next funs) tasks) (if must then left else left - 1))))
 
 row : Nat -> Nat -> List Nat
 row from n = if n == 0 then Nil else Cons from (row (from + 1) (n - 1))
