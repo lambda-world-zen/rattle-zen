@@ -25,14 +25,10 @@ for f in one.objects/std.o one.objects/host.o one.objects/scheduler.o reader one
 ls lent | grep -vx files > list; mv list lent/files
 # Damaged: cut short, wrong magic, a symbol table pointing past the end.
 head -c 20 lent/reader > lent/short; printf 'NOPE' | cat - <(tail -c +5 lent/reader) > lent/magic
-python3 -I -c '
-import struct,sys
-d=bytearray(open(sys.argv[1],"rb").read()); n=struct.unpack_from("<I",d,16)[0]; at=32
-for _ in range(n):
-    cmd,size=struct.unpack_from("<II",d,at)
-    if cmd==2: struct.pack_into("<I",d,at+8,len(d)+64); break
-    at+=size
-open(sys.argv[2],"wb").write(d)' lent/reader lent/past
+perl -e '
+my ($from, $to) = @ARGV; local $/; open F, "<:raw", $from or die; my $d = <F>; my $n = unpack "V", substr $d, 16, 4; my $at = 32; my $done = 0;
+for (1 .. $n) { my ($cmd, $size) = unpack "VV", substr $d, $at, 8; if ($cmd == 2) { substr($d, $at + 8, 4) = pack "V", length($d) + 64; $done = 1; last } $at += $size }
+die "no symbol table to spoil" unless $done; open T, ">:raw", $to or die; print T $d' lent/reader lent/past
 printf 'short\nmagic\npast\n' >> lent/files
 perl -e 'alarm 120; exec @ARGV' "$work/reader" lent out > said 2>&1 || true
-python3 -I "$here/compare.py" said lent
+bash "$here/compare.sh" "$work/said" "$work/lent"
