@@ -7,6 +7,7 @@ here=$(realpath "$(dirname "$0")")
 repo=$(realpath "$here/../../../..")
 rev=${1:?revision}
 bundle=$(realpath "${2:?Mac proof stream}")
+exports=${3:-}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$repo"
@@ -74,8 +75,8 @@ for file in lang/examples/hello.rz "$std"/examples/*.rz lang/compiler/core/examp
   "$work/export" "$std/prelude.rz" "$std/concurrent.rz" "$file" >"$work/core"
   receive "$name" "$work/core"
   cat "$work/module" >>"$work/terms"
-  printf 'export\t%s\t%s\t' "${file#"$repo"/}" "$(sha256sum <"$work/core" | cut -d' ' -f1)"
-  base64 -w0 <"$work/core"
+  printf 'export\t%s\t%s' "${file#"$repo"/}" "$(sha256sum <"$work/core" | cut -d' ' -f1)"
+  if [[ -n $exports ]]; then cp "$work/core" "$exports/$name.json"; fi
   echo
   check_module "$name"
 done
