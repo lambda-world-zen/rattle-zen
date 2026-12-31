@@ -32,7 +32,7 @@ gives "two programs lent" $'0 a b\n1 refused [0]' "$g" run runs.gh --program /bi
 gives "no such file" "gaucho: none.gh is not a .gh file here [66]" "$g" run none.gh
 got=$("$g" build hello.gh -o "$work/x.app" 2>&1) && code=0 || code=$?; expect "a name macOS would stop" 64 "$code"
 # The reference programs, and lists that must fail for the reason given.
-if [[ -d $root/lang/examples ]]; then got=$(cd "$root" && "$g" test gaucho/tools/golden/programs 2>&1 | tail -1) || true; expect "the reference programs" "20/20 exact" "$got"; fi
+if [[ -d $root/lang/examples ]]; then got=$(cd "$root" && "$g" test gaucho/tools/check/programs 2>&1 | tail -1) || true; expect "the reference programs" "20/20 exact" "$got"; fi
 printf '42\n' > uses.out; printf '43\n' > changed.out; mkdir src; printf 'x' > src/a; printf 'copied\na -> xx\n' > w.out; printf 'copied\nb -> xx\n' > b.out; printf 'copied\nb -> xy\n' > bad.out
 sed 's/"copied"/"copied\\nb -> xx"/; s/writeFile f "b"/writeFile f "b.out"/' files.gh > w.gh; printf 'f : Nat -> Nat\nf n = if n == 0 then 0 else 1 + f (n + 1)\nmain : Unit ->{Console} Unit\nmain = print (showNat (f 1))\n' > dies.gh
 fails() { local code=0 got; echo "$2" > list; got=$("$g" test list 2>&1) || code=$?; expect "test: $1" "$3 0/1 exact [1]" "$(tr '\n' ' ' <<< "$got")[$code]"; }
