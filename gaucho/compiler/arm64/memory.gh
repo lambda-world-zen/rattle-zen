@@ -602,11 +602,12 @@ shelved f =
   leave f c22
 
 -- What the system made goes back to it: a large object, or a parker's semaphore; the parker, of 17 bytes, to its list.
+-- The lowest bit says that every field is boxed and is no part of the size: a large block, size 0, may have it.
 returned : Frame -> Machine
 returned f =
   let c0 = emit (Immediate Sub (X 10) (X 19) 16 0) (enter f 1)
   let c1 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 8)) c0
-  let c2 = emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c1
+  let c2 = emit (Shifted Add (X 11) XZR (X 11) Lsr 57) (emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c1)
   let c3 = IfZero (X 11) 1 c2
   let c4 = emit (Memory Load Full (X 0) (X 19) Plain (Plus 8)) c3
   let c5 = invoke "_dispatch_release" c4
