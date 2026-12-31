@@ -2,7 +2,7 @@
 -- arm64/library.gh compiles this file into an object of its own: each host_ function becomes the symbol _ghost_NAME,
 -- each raw function, which here only calls itself so that the checker has its type, the machine routine of the same
 -- name in arm64/host.gh. The rules and every refusal are those of lang/runtime/host: a path is walked name by name
--- from an open folder and no link is ever followed; the one program is run by the launcher on descriptor 3.
+-- from an open folder and no link is ever followed. A program is lent no other program to run.
 -- A call that fails answers 4294967296 and the system's error number.
 
 rawOpenat : Nat -> Bytes -> Nat -> Nat -> Nat
@@ -337,35 +337,7 @@ replaced folder name b mode = match part folder mode 0 with
     | None -> Ok ()
     | Some n -> let gone = rawUnlinkat folder (ended temporary) 0 in Err (because n)
 
--- ---------------------------------------------------------------- the one program
-
-data Launcher = Launcher
-
--- The launcher greets once. What has been greeted is marked by closing descriptor 3 on exec, which no one else sets.
-greeted : Nat -> Bool
-greeted u =
-  let marked = rawFcntl 3 1 0
-  if marked == 1 then True else if marked == 0 then (
-    let what = bytesConcat (byte 3) (bytesConcat (rawSpace 3) (bytesConcat (byte 1) (rawSpace 3)))
-    in if rawPoll what 1 1000 == 1 then (if odd (at what 6) then hello (rawSpace 8) else False) else False) else False
-
-odd : Nat -> Bool
-odd n = if n < 2 then n == 1 else odd (n - 2)
-
-hello : Bytes -> Bool
-hello room = if rawReadInto 3 room 0 8 == 8 then (match bytesCompare room (textBytes "ZENHOST1") with
-  | Equal -> let quiet = rawSignal 13 1 in rawFcntl 3 2 1 < 4294967296
-  | _ -> False) else False
-
-host_withProcess : (Launcher -> Nat) -> Result HostError Nat
-host_withProcess f = if greeted 0 then Ok (rawLend f Launcher) else Err NotGranted
-
-data Request = Request Nat Bytes | Unfit
-
-spoken : Arguments -> Nat -> Bytes -> Request
-spoken arguments n out = match arguments with
-  | NoArguments -> Request n out
-  | Argument t rest -> if holdsZero (textBytes t) 0 then Unfit else spoken rest (n + 1) (bytesConcat out (ended t))
+-- ---------------------------------------------------------------- numbers the network also writes
 
 quotient : Nat -> Nat
 quotient n = match u64FromNat n with
@@ -382,46 +354,6 @@ four n left out = if left == 0 then out else let q = quotient n in four q (left 
 word : Nat -> Bytes
 word n = four (smaller n 4294967295) 4 (textBytes "")
 
--- Exactly n bytes from the launcher, or none if it is gone.
-exactly : Bytes -> Nat -> Option Bytes
-exactly room have = if have == bytesLength room then Some room else let r = rawReadInto 3 room have (bytesLength room - have) in match failed r with
-  | Some 4 -> exactly room have
-  | Some _ -> None
-  | None -> if r == 0 then None else exactly room (have + r)
-
-host_runProgram : Launcher -> Arguments -> Nat -> Nat -> Result HostError Finished
-host_runProgram l arguments ms most = host_runProgramAt l 0 arguments ms most
-
--- The launcher may be lent several programs (--program given more than once); a program asks for one by its place
--- in that list, carried in the upper half of the request's first word, the count of arguments in the lower half.
--- A place past the list starts nothing and is answered NotGranted.
-host_runProgramAt : Launcher -> Nat -> Arguments -> Nat -> Nat -> Result HostError Finished
-host_runProgramAt l place arguments ms most = if 65535 < place then Err NotGranted else match spoken arguments 0 (textBytes "") with
-  | Unfit -> Err BadPath
-  | Request n text -> if 262144 < bytesLength text then Err TooLarge else if 4096 < n then Err TooLarge else (
-    match sent 3 (bytesConcat (bytesConcat (word (place * 65536 + n)) (word (bytesLength text))) (bytesConcat (bytesConcat (word ms) (word most)) text)) 0 with
-      | Some _ -> Err NotGranted
-      | None -> match exactly (rawSpace 16) 0 with
-        | None -> Err NotGranted
-        | Some head -> match exactly (rawSpace (little head 8)) 0 with
-          | None -> Err NotGranted
-          | Some out -> match exactly (rawSpace (little head 12)) 0 with
-            | None -> Err NotGranted
-            | Some err -> finished (little head 0) (little head 4) out err)
-
-finished : Nat -> Nat -> Bytes -> Bytes -> Result HostError Finished
-finished how value out err = match how with
-  | 0 -> (match asText out with
-    | Err e -> Err e
-    | Ok o -> match asText err with
-      | Err e -> Err e
-      | Ok e -> Ok (Finished value o e))
-  | 1 -> Err (Killed value)
-  | 2 -> Err PastDeadline
-  | 3 -> Err TooMuchOutput
-  | 4 -> Err (CannotStart value)
-  | _ -> Err NotGranted
-
 -- ---------------------------------------------------------------- what is kept: a function no one reaches is dropped
 
 -- Never called: the types of the grants are loaded for a program that asks for one.
@@ -434,7 +366,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) (kept (host_runProgramAt Launcher 0 NoArguments 0 0) 0))))))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) 0)))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

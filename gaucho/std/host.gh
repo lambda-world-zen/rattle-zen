@@ -1,23 +1,16 @@
--- What a program sees of the machine, loaded only for one that asks: withFiles and withProcess lend it the folders
--- and the one program that the person who started it named. Each capability is good only inside its callback.
+-- What a program sees of the machine, loaded only for one that asks: withFiles lends it the folders that the person
+-- who started it named. The capability is good only inside its callback. A program is lent no other program to run:
+-- withProcess and runProgram are refused when a program is checked (31 December 2026).
 --
 --   withFiles   : (Files ->{Files, e} a) ->{Grant, e} Result HostError a
---   withProcess : (Process ->{Process, e} a) ->{Grant, e} Result HostError a
 --   readFile    : Files -> Place -> Text -> Nat ->{Files} Result HostError Text      the most bytes to accept
 --   listFolder  : Files -> Place -> Text ->{Files} Result HostError Entries          "" is the folder itself
 --   writeFile   : Files -> Text -> Text ->{Files} Result HostError Unit              only in Output
---   runProgram  : Process -> Arguments -> Nat -> Nat ->{Process} Result HostError Finished
---                                                               milliseconds allowed, the most bytes to accept
 
 data Place = Source | Output
 
 data Kind = PlainFile | Folder | Link | OtherKind
 
 data Entries = NoEntries | Entry Text Kind Entries
-
-data Arguments = NoArguments | Argument Text Arguments
-
--- The exit code, what it printed, and what it printed as errors.
-data Finished = Finished Nat Text Text
 
 data HostError = NotGranted | BadPath | IsLink | Missing | NotAFolder | NotAFile | TooLarge | NotText | Denied | PastDeadline | TooMuchOutput | CannotStart Nat | Killed Nat | SystemError Nat

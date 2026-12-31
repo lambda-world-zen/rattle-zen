@@ -31,7 +31,6 @@ asks : Tokens -> Bool
 asks ts = match ts with
   | Done -> False
   | Next (Placed _ (Name "withFiles")) _ -> True
-  | Next (Placed _ (Name "withProcess")) _ -> True
   | Next (Placed _ (Name "withInput")) _ -> True
   | Next (Placed _ (Name "withNet")) _ -> True
   | Next _ rest -> asks rest
@@ -84,8 +83,36 @@ own std ds n = match ds with
   | Nil -> n
   | Cons (Def _ _ _ (At file _ _)) rest -> own std rest (if setHas std file then n else n + 1)
 
+-- What lent a program another program to run, until 31 December 2026. A Gaucho program starts none: the names are
+-- refused where they are written, unless the file declares them itself. The sentence is the one the compiler through
+-- Rust says (lang/fork/gaucho/src/check.rs).
+gone : Text -> Bool
+gone n = if n == "withProcess" then True else if n == "runProgram" then True else n == "runProgramAt"
+
+starting : Tokens -> Set Text -> Option Refusal
+starting ts own = match ts with
+  | Done -> None
+  | Next (Placed at (Name n)) rest -> if gone n then (if setHas own n then starting rest own else Some (Refusal at (n ++ " would start another program, and a Gaucho program starts no other program: what it needs is written in Gaucho"))) else starting rest own
+  | Next _ rest -> starting rest own
+
+startsOne : List SourceFile -> Nat -> Option Refusal
+startsOne files i = match files with
+  | Nil -> None
+  | Cons (SourceFile _ source lib) rest -> if lib then startsOne rest (i + 1) else match header i source with
+    | Err _ -> startsOne rest (i + 1)
+    | Ok h -> match lexFile i (body h source) with
+      | Err _ -> startsOne rest (i + 1)
+      | Ok ts -> match starting ts (topNames source) with
+        | Some r -> Some r
+        | None -> startsOne rest (i + 1)
+
 compile : List SourceFile -> Result Failure Ready
-compile files = match kinds files 0 (Kinds setEmpty setEmpty) with
+compile files = match startsOne files 0 with
+  | Some r -> Err (Mistake r)
+  | None -> compiled files
+
+compiled : List SourceFile -> Result Failure Ready
+compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
   | Kinds std infer -> match parseFiles files with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
