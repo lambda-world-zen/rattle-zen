@@ -1,10 +1,11 @@
 -- library.gh as named routines: its std_ functions under their own symbols, the machine routines of arm64/std.gh in
 -- the place of its raw functions, no main, and every other routine renamed so that no name meets one of a program's.
+-- A raw function that is an instruction or two is no call: its instructions stand where it is used (arm64/ops.gh).
 export (libraryRoutines)
 import std.fold (foldl)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
-import arm64.steps (Routine(..), Routines(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (Encoded(..))
 import arm64.closure (routineName)
@@ -54,10 +55,27 @@ native i (Routine name params body) = match rawRoutine (written name 0) with
      | Some "raw" -> Err "no machine routine has this name"
      | _ -> map quiet (lowerAs 0 (Some i) (Routine name params body))
 
+-- The code with each call of such a raw function as a step of its own.
+inPlace : Map Nat Routine -> Code -> Code
+inPlace all c = match c with
+  | Do s (Call i xs) rest -> Do s (match mapGet all i with
+    | Some (Routine name _ _) -> if short (written name 0) then Native (written name 0) xs else Call i xs
+    | None -> Call i xs) (inPlace all rest)
+  | Do s step rest -> Do s step (inPlace all rest)
+  | Join s first rest -> Join s (inPlace all first) (inPlace all rest)
+  | Choose a yes no -> Choose a (inPlace all yes) (inPlace all no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (inPlace all body)) arms) (map (inPlace all) other)
+  | _ -> c
+
+short : Text -> Bool
+short name = match name with
+  | "rawAdd" | "rawSub" | "rawMul" | "rawHigh" | "rawDivide" | "rawDivideSigned" | "rawWord" | "rawText" | "rawLength" | "rawTaken" | "rawRoom" | "rawByte" | "rawRead" | "rawSole" -> True
+  | _ -> False
+
 each : Nat -> Nat -> Map Nat Routine -> Map Text Text -> List Named -> Result Text (List Named)
 each i end all table out = if i == end then Ok out else match mapGet all i with
   | None -> each (i + 1) end all table out
-  | Some (Routine name params body) -> match native i (Routine name params body) with
+  | Some (Routine name params body) -> match native i (Routine name params (inPlace all body)) with
     | Err why -> Err (name ++ ": " ++ why)
     | Ok (Encoded ws rs) -> each (i + 1) end all table (Cons (Named (renamed table (routineName i)) (Encoded ws (sites table rs))) out)
 
