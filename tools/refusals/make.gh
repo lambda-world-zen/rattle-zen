@@ -8,167 +8,167 @@ data Cases = Nil | Cons Case Cases
 cases : Cases
 cases =
   Cons (Case "nounsafe-reject-1" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nunsafe { print 1 }\nprint 1\n"
-    "unsafe is not part") (
+    "main : Unit ->{Console} Unit\nunsafe (print 1)\nprint 1\n"
+    "there is no name called unsafe here") (
   Cons (Case "nounsafe-reject-2" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet x = unsafe(1)\nprint 1\n"
-    "unsafe is not part") (
+    "main : Unit ->{Console} Unit\nlet x = unsafe 1\nprint 1\n"
+    "there is no name called unsafe here") (
   Cons (Case "nounsafe-reject-3" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\nlet p = *const 0\nprint 1\n"
-    "raw pointers") (
+    "a name or a value belongs here, and this is *") (
   Cons (Case "nounsafe-reject-4" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\nlet p = *mut x\nprint 1\n"
-    "raw pointers") (
+    "a name or a value belongs here, and this is *") (
   Cons (Case "nounsafe-reject-5" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet p = ptr.null()\nprint 1\n"
-    "raw pointers") (
+    "main : Unit ->{Console} Unit\nlet p = null_ptr ()\nprint 1\n"
+    "there is no name called null_ptr here") (
   Cons (Case "nounsafe-reject-6" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet p = null_mut()\nprint 1\n"
-    "raw pointers") (
+    "main : Unit ->{Console} Unit\nlet p = null_mut ()\nprint 1\n"
+    "there is no name called null_mut here") (
   Cons (Case "nounsafe-reject-7" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\nlet p = &raw x\nprint 1\n"
-    "raw pointers") (
+    "unexpected character '&'") (
   Cons (Case "nounsafe-reject-8" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet a = x.as_ptr()\nprint 1\n"
-    "raw pointers") (
+    "main : Unit ->{Console} Unit\nlet a = as_ptr 1\nprint 1\n"
+    "there is no name called as_ptr here") (
   Cons (Case "nounsafe-reject-9" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet z = zeroed()\nprint 1\n"
-    "zero-filled") (
+    "main : Unit ->{Console} Unit\nlet z = zeroed ()\nprint 1\n"
+    "there is no name called zeroed here") (
   Cons (Case "nounsafe-reject-10" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet z = MaybeUninit.uninit()\nprint 1\n"
-    "zero-filled") (
+    "main : Unit ->{Console} Unit\nlet z = uninit ()\nprint 1\n"
+    "there is no name called uninit here") (
   Cons (Case "nounsafe-reject-11" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet z = z.assume_init()\nprint 1\n"
-    "zero-filled") (
+    "main : Unit ->{Console} Unit\nlet z = assume_init 1\nprint 1\n"
+    "there is no name called assume_init here") (
   Cons (Case "nounsafe-reject-12" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet t = transmute(0)\nprint 1\n"
-    "zero-filled") (
+    "main : Unit ->{Console} Unit\nlet t = transmute 0\nprint 1\n"
+    "there is no name called transmute here") (
   Cons (Case "nounsafe-reject-13" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\nextern \"C\" fn puts()\nprint 1\n"
-    "foreign code") (
+    "there is no name called extern here") (
   Cons (Case "nounsafe-reject-14" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet f = ffi.puts\nprint 1\n"
-    "foreign code") (
+    "main : Unit ->{Console} Unit\nlet f = puts \"x\"\nprint 1\n"
+    "there is no name called puts here") (
   Cons (Case "nounsafe-reject-15" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\n#[no_mangle]\nprint 1\n"
-    "foreign code") (
+    "unexpected character '#'") (
   Cons (Case "nounsafe-reject-16" "check" "refused-line-2" "nounsafe"
     "main : Unit ->{Console} Unit\n#![allow(unsafe_code)]\nprint 1\n"
-    "compiler attributes") (
+    "unexpected character '#'") (
   Cons (Case "nounsafe-reject-17" "check" "refused-line-2" "nounsafe"
-    "main : Unit ->{Console} Unit\nlet a = asm(\"nop\")\nprint 1\n"
-    "inline assembly") (
+    "main : Unit ->{Console} Unit\nlet a = asm \"nop\"\nprint 1\n"
+    "there is no name called asm here") (
   Cons (Case "nounsafe-accept-1" "check" "accepted" "nounsafe"
     "main : Unit ->{Console} Unit\nprint \"unsafe, raw pointers and zeroed memory are only words here\"\nprint 1\n"
-    "ok\n") (
+    "main among them") (
   Cons (Case "nounsafe-accept-2" "check" "accepted" "nounsafe"
     "main : Unit ->{Console} Unit\nprint \"extern \\\"C\\\" in a text is just text\"\nprint 1\n"
-    "ok\n") (
+    "main among them") (
   Cons (Case "nounsafe-accept-3" "check" "accepted" "nounsafe"
     "main : Unit ->{Console} Unit\nlet pointers = 3\nprint 1\n"
-    "ok\n") (
+    "main among them") (
   Cons (Case "nounsafe-accept-4" "check" "accepted" "nounsafe"
     "main : Unit ->{Console} Unit\nlet unsafely = 1\nprint 1\n"
-    "ok\n") (
+    "main among them") (
   Cons (Case "nounsafe-accept-5" "check" "accepted" "nounsafe"
     "main : Unit ->{Console} Unit\nprint 1 -- unsafe in a comment is fine\nprint 1\n"
-    "ok\n") (
-  Cons (Case "nonull-reject-1" "emit" "refused-here" "nonull"
+    "main among them") (
+  Cons (Case "nonull-reject-1" "emit" "refused-line-2" "nonull"
     "main : Unit ->{Console} Unit\nprint null\n"
     "reserved") (
-  Cons (Case "nonull-reject-2" "emit" "refused-here" "nonull"
+  Cons (Case "nonull-reject-2" "emit" "refused-line-2" "nonull"
     "main : Unit ->{Console} Unit\nlet null = 1\n"
     "reserved") (
-  Cons (Case "nonull-reject-3" "emit" "refused-here" "nonull"
+  Cons (Case "nonull-reject-3" "emit" "refused-line-2" "nonull"
     "main : Unit ->{Console} Unit\nprint None\n"
-    "explicit absence") (
-  Cons (Case "nonull-reject-4" "emit" "refused-here" "nonull"
+    "not Option") (
+  Cons (Case "nonull-reject-4" "emit" "refused-line-2" "nonull"
     "main : Unit ->{Console} Unit\nlet x\n"
-    "expected let") (
-  Cons (Case "nonull-reject-5" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nlet x = x\n"
-    "unknown binding") (
-  Cons (Case "nonull-reject-6" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint Nothing()\n"
-    "fold(") (
-  Cons (Case "nonull-reject-7" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint Nothing(0)\n"
-    "explicit Nat") (
-  Cons (Case "nonull-reject-8" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint Some(null)\n"
+    "the line ends here, and") (
+  Cons (Case "nonull-reject-5" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nlet x = x\nprint x\n"
+    "there is no name called x here") (
+  Cons (Case "nonull-reject-6" "emit" "refused-line-3" "nonull"
+    "main : Unit ->{Console} Unit\nlet x = None\nprint x\n"
+    "not Option") (
+  Cons (Case "nonull-reject-7" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (None 0)\n"
+    "do not fit: Option") (
+  Cons (Case "nonull-reject-8" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (Some null)\n"
     "reserved") (
-  Cons (Case "nonull-reject-9" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint Some(0)\n"
-    "handle both") (
-  Cons (Case "nonull-reject-10" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint Nothing(Nat) + 1\n"
-    "two Nat") (
-  Cons (Case "nonull-reject-11" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(Some(1), lambda n: n)\n"
-    "fold(") (
-  Cons (Case "nonull-reject-12" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(0, 2, lambda n: n)\n"
-    "requires an Option") (
-  Cons (Case "nonull-reject-13" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(Some(1), \"missing\", lambda n: n)\n"
-    "same type") (
-  Cons (Case "nonull-reject-14" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(Some(1), n, lambda n: n)\n"
-    "unknown binding") (
-  Cons (Case "nonull-reject-15" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(Nothing(Nat), 1, lambda n=0: n)\n"
-    "one payload") (
-  Cons (Case "nonull-reject-16" "emit" "refused-here" "nonull"
-    "main : Unit ->{Console} Unit\nprint fold(Some(1), 0, lambda n: n)\nprint n\n"
-    "unknown binding") (
+  Cons (Case "nonull-reject-9" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (Some 0)\n"
+    "not Option") (
+  Cons (Case "nonull-reject-10" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (None + 1)\n"
+    "do not fit: Nat and Option") (
+  Cons (Case "nonull-reject-11" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match Some 1 with | Some n -> n)\n"
+    "does not say what to do with None") (
+  Cons (Case "nonull-reject-12" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match 0 with | None -> 2 | Some n -> n)\n"
+    "do not fit: Option") (
+  Cons (Case "nonull-reject-13" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match Some 1 with | None -> \"missing\" | Some n -> n)\n"
+    "do not fit: Text and Nat") (
+  Cons (Case "nonull-reject-14" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match Some 1 with | None -> n | Some n -> n)\n"
+    "there is no name called n here") (
+  Cons (Case "nonull-reject-15" "emit" "refused-line-2" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match Some 1 with | None -> 1 | Some n m -> n)\n"
+    "the pattern names 2") (
+  Cons (Case "nonull-reject-16" "emit" "refused-line-3" "nonull"
+    "main : Unit ->{Console} Unit\nprint (match Some 1 with | None -> 0 | Some n -> n)\nprint n\n"
+    "there is no name called n here") (
   Cons (Case "noenv-reject-1" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint getenv(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (getenv \"X\")\n"
+    "there is no name called getenv here") (
   Cons (Case "noenv-reject-2" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint setenv(\"X\", \"Y\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (setenv \"X\" \"Y\")\n"
+    "there is no name called setenv here") (
   Cons (Case "noenv-reject-3" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint unsetenv(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (unsetenv \"X\")\n"
+    "there is no name called unsetenv here") (
   Cons (Case "noenv-reject-4" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint putenv(\"X=Y\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (putenv \"X=Y\")\n"
+    "there is no name called putenv here") (
   Cons (Case "noenv-reject-5" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint std::env::var_os(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (var_os \"X\")\n"
+    "there is no name called var_os here") (
   Cons (Case "noenv-reject-6" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint std :: env :: vars()\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (vars ())\n"
+    "there is no name called vars here") (
   Cons (Case "noenv-reject-7" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint process.env.X\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (processEnv \"X\")\n"
+    "there is no name called processEnv here") (
   Cons (Case "noenv-reject-8" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint os.environ\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (environ ())\n"
+    "there is no name called environ here") (
   Cons (Case "noenv-reject-9" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint System.getenv(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (lookupEnv \"X\")\n"
+    "there is no name called lookupEnv here") (
   Cons (Case "noenv-reject-10" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint environment\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (environment ())\n"
+    "there is no name called environment here") (
   Cons (Case "noenv-reject-11" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint env!(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (env \"X\")\n"
+    "there is no name called env here") (
   Cons (Case "noenv-reject-12" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint option_env!(\"X\")\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (option_env \"X\")\n"
+    "there is no name called option_env here") (
   Cons (Case "noenv-reject-13" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint Env.get \"X\"\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (envGet \"X\")\n"
+    "there is no name called envGet here") (
   Cons (Case "noenv-reject-14" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint dotenv()\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (dotenv ())\n"
+    "there is no name called dotenv here") (
   Cons (Case "noenv-reject-15" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint getEnv \"X\"\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (getEnv \"X\")\n"
+    "there is no name called getEnv here") (
   Cons (Case "noenv-reject-16" "build" "not-built" "noenv"
-    "main : Unit ->{Console} Unit\nprint set_var \"X\"\n"
-    "no ambient environment") (
+    "main : Unit ->{Console} Unit\nprint (set_var \"X\" \"Y\")\n"
+    "there is no name called set_var here") (
   Cons (Case "core-hidden-1" "check" "refused-file" "core"
     "call : (Unit -> Unit) -> Unit\ncall f = f ()\nmain : Unit ->{Console} Unit\nmain = call (\\u -> print \"x\")\n"
     "uses Console") (

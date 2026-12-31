@@ -1,0 +1,23 @@
+-- A value that may be missing says so in its type: what is printed for one that is there, one that is not, a text that
+-- only reads "null", and a missing value inside one that is there.
+given : Option a -> b -> (a -> b) -> b
+given found instead use = match found with
+  | None -> instead
+  | Some x -> use x
+
+zero : Option Nat
+zero = Some 0
+
+missing : Option Nat
+missing = None
+
+noText : Option Text
+noText = None
+
+main : Unit ->{Console} Unit
+main =
+  let a = print (showNat (given zero 99 (\n -> n)))
+  let b = print (showNat (given missing 99 (\n -> n)))
+  let c = print (given noText "missing" (\t -> t))
+  let d = print (given (Some "null") "missing" (\t -> t))
+  print (showNat (given (Some missing) 1 (\inner -> given inner 2 (\v -> v + 3))))
