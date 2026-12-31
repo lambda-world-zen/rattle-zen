@@ -10,7 +10,7 @@ import macho.read (Facts(..), facts)
 import sign.sign (signed)
 import store.bytes (unhex)
 import std.fold (Semigroup, Foldable, append, length, find)
-import syntax.load (Load(..), load, supply, takes, give)
+import syntax.load (Load(..), load, alone, supply, takes, give)
 import carried (carried, takenIn)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
@@ -42,10 +42,10 @@ gathered files program step = match step with
   | other -> other
 
 sources : Files -> Text ->{Files} Result Text (List SourceFile)
-sources files path = match readFile files Source path most with
-  | Err IsLink -> Err ("error: " ++ path ++ " is a link: name the file it leads to")
-  | Err e -> Err ("error: cannot read " ++ path)
-  | Ok text -> match gathered files path (load path text 0) with
+sources files path = match readFile files Source (alone path) most with
+  | Err IsLink -> Err ("error: " ++ alone path ++ " is a link: name the file it leads to")
+  | Err e -> Err ("error: cannot read " ++ alone path)
+  | Ok text -> match gathered files (alone path) (load path text 0) with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
     | Stopped (Refusal (At file line col) message) own -> (
       let pre = libraryOf library text own in
