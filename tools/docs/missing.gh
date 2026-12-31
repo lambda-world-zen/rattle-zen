@@ -1,0 +1,59 @@
+-- Which public functions of a source have no comment above them. A function is public when the export line names it;
+-- in a source without an export line every function with a signature is. Types and classes are not counted.
+export (Missing(..), missing, exports, public)
+import std.list (List(..), reversed)
+import syntax.chars (code, piece, inName)
+import store.text (lines, words, starts, dropped)
+
+-- The public functions without a comment, in the order they were named, and how many public functions there are.
+data Missing = Missing (List Text) Nat
+
+missing : Text -> Missing
+missing text = bare (public text) (lines text) Nil 0
+
+-- The public functions of a source, in the order they were named.
+public : Text -> List Text
+public text = let ls = lines text in match exports ls with
+  | Some names -> names
+  | None -> signed ls Nil
+
+-- The functions of the export line, or None for a source that has none.
+exports : List Text -> Option (List Text)
+exports ls = match ls with
+  | Nil -> None
+  | Cons l rest -> match dropped l "export (" with
+    | Some names -> Some (small (words names) Nil)
+    | None -> exports rest
+
+-- The names that start with a small letter, without what follows the name.
+small : List Text -> List Text -> List Text
+small items out = match items with
+  | Nil -> reversed out
+  | Cons item rest -> let b = textBytes item in if isSmall (code b 0) then small rest (Cons (piece b 0 (nameEnd b 0)) out) else small rest out
+
+isSmall : Nat -> Bool
+isSmall c = if c < 97 then False else c < 123
+
+nameEnd : Bytes -> Nat -> Nat
+nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
+
+-- Every name with a signature that starts its line.
+signed : List Text -> List Text -> List Text
+signed ls out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> match words l with
+    | Cons name (Cons colon more) -> if (if colon == ":" then starts l name else False) then signed rest (if isSmall (code (textBytes name) 0) then Cons name out else out) else signed rest out
+    | _ -> signed rest out
+
+bare : List Text -> List Text -> List Text -> Nat -> Missing
+bare names ls out n = match names with
+  | Nil -> Missing (reversed out) n
+  | Cons name rest -> match above name ls "" with
+    | None -> bare rest ls out n
+    | Some line -> bare rest ls (if starts line "--" then out else Cons name out) (n + 1)
+
+-- The line above the first line of a function; None for a name the source does not define at the start of a line.
+above : Text -> List Text -> Text -> Option Text
+above name ls before = match ls with
+  | Nil -> None
+  | Cons l rest -> if starts l (name ++ " ") then Some before else above name rest l
