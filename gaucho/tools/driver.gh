@@ -1,0 +1,239 @@
+-- The build driver, a native Gaucho program: from a source file to a signed Mac program, as
+-- gaucho/compiler/macho/build.sh does with xxd, nm, otool, lipo and grep. It is lent two folders, the one the source
+-- file stands in and a work folder that the gaucho command makes for this one build, and three programs by their
+-- place: 0 the Gaucho compiler, 1 Apple's ld, 2 codesign. All three run in the work folder with nothing else open.
+--
+-- The work folder holds `request`, one line VERB FILE; `sdk`, the SDK's folder and its version, a line each;
+-- in/library/ with the library; pieces/ with std.o, host.o and scheduler.o; an empty out/. The verbs:
+--   check FILE      is the program right
+--   emit FILE       its linked, fused core, printed
+--   build FILE      the signed program, in the file `program`
+--   library FILE    an object of the runtime, in program.o; scheduler FILE the same for the fibers'
+-- What is wrong is printed. The file `done` is written only when all went well: a program has no exit code yet.
+import syntax.token (Refusal)
+import syntax.tree (List(..))
+import syntax.spans (SourceFile(..))
+import syntax.load (Load(..), load, supply)
+import store.bytes (unhex)
+import macho.read (Facts(..), Names(..), facts)
+import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
+
+data Asked = Asked Text Text
+
+most : Nat
+most = 200000000
+
+kept : Files -> Text ->{Files} Option Text
+kept files name = match readFile files Output name most with
+  | Ok t -> Some t
+  | Err e -> None
+
+-- The first line's two words, and a text's lines.
+asked : Text -> Option Asked
+asked t = match lines t with
+  | Cons l rest -> parted l 0
+  | Nil -> None
+
+parted : Text -> Nat -> Option Asked
+parted l i = if i < textByteLength l then (if cut l i (i + 1) == " " then Some (Asked (cut l 0 i) (cut l (i + 1) (textByteLength l))) else parted l (i + 1)) else None
+
+cut : Text -> Nat -> Nat -> Text
+cut t from to = match textSlice t from to with
+  | Some s -> s
+  | None -> ""
+
+lines : Text -> List Text
+lines t = linesFrom t 0 0
+
+linesFrom : Text -> Nat -> Nat -> List Text
+linesFrom t from at = (
+  if at == textByteLength t then (if from == at then Nil else Cons (cut t from at) Nil)
+  else if cut t at (at + 1) == "\n" then Cons (cut t from at) (linesFrom t (at + 1) (at + 1))
+  else linesFrom t from (at + 1))
+
+-- The source file and those it imports, copied beside the library. One that is not there is left for the compiler to
+-- name, with the line that asks for it.
+gathered : Files -> Load ->{Files} List SourceFile
+gathered files step = match step with
+  | Need path pending -> gathered files (supply pending (match readFile files Source path most with
+    | Ok t -> Some t
+    | Err e -> None))
+  | Loaded own -> own
+  | Stopped why own -> own
+
+copied : Files -> List SourceFile ->{Files} Bool
+copied files own = match own with
+  | Nil -> True
+  | Cons (SourceFile path text lib) rest -> match writeFile files ("in/" ++ path) text with
+    | Err e -> False
+    | Ok u -> copied files rest
+
+append : List Text -> List Text -> List Text
+append xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (append rest ys)
+
+-- Arguments with nothing in them but their letters, parted by spaces.
+words : Text -> List Text
+words t = wordsFrom t 0 0
+
+wordsFrom : Text -> Nat -> Nat -> List Text
+wordsFrom t from at = (
+  if at == textByteLength t then Cons (cut t from at) Nil
+  else if cut t at (at + 1) == " " then Cons (cut t from at) (wordsFrom t (at + 1) (at + 1))
+  else wordsFrom t from (at + 1))
+
+arguments : List Text -> Arguments
+arguments ts = match ts with
+  | Nil -> NoArguments
+  | Cons t rest -> Argument t (arguments rest)
+
+why : HostError -> Text
+why e = match e with
+  | NotGranted -> "it was not lent"
+  | PastDeadline -> "it took too long"
+  | TooMuchOutput -> "it printed too much"
+  | CannotStart n -> "it cannot start, system error " ++ showNat n
+  | Killed n -> "it was stopped by signal " ++ showNat n
+  | _ -> "it could not be run"
+
+-- A tool's run: what it printed on both streams, or what to say.
+ran : Process -> Nat -> Text -> List Text ->{Process} Result Text Text
+ran p place name args = match runProgramAt p place (arguments args) 600000 16000000 with
+  | Err e -> Err (name ++ ": " ++ why e)
+  | Ok (Finished code out err) -> if code == 0 then Ok (out ++ err) else Err (name ++ " ended with " ++ showNat code ++ "\n" ++ out ++ err)
+
+-- The compiler's word on the program: what it said, and whether it accepted it.
+data Verdict = Accepted Text | Rejected Text
+
+compiled : Files -> Process -> Text -> Text ->{Files, Process} Verdict
+compiled files p verb path = match writeFile files "in/job" (verb ++ " " ++ path ++ "\n") with
+  | Err e -> Rejected "cannot write in the work folder"
+  | Ok u -> match ran p 0 "the compiler" (Cons "in" (Cons "out" Nil)) with
+    | Err e -> Rejected e
+    | Ok said -> match kept files "out/verdict" with
+      | Some "ok\n" -> Accepted said
+      | _ -> Rejected said
+
+object : Files ->{Files} Result Text Bytes
+object files = match kept files "out/object.hex" with
+  | None -> Err "the compiler wrote no object"
+  | Some hex -> let b = unhex hex in match writeBytes files "program.o" b with
+    | Err e -> Err "cannot write the object"
+    | Ok u -> Ok b
+
+read : Files -> Text ->{Files} Result Text Facts
+read files name = match readPart files Output name 0 most with
+  | Err e -> Err ("cannot read " ++ name)
+  | Ok b -> match facts b with
+    | Err e -> Err (name ++ ": " ++ e)
+    | Ok f -> Ok f
+
+pieces : Files -> List Text ->{Files} Result Text Pieces
+pieces files names = match names with
+  | Nil -> Ok NoPiece
+  | Cons n rest -> match read files ("pieces/" ++ n ++ ".o") with
+    | Err e -> Err e
+    | Ok f -> match pieces files rest with
+      | Err e -> Err e
+      | Ok more -> Ok (Some1 (Piece n f) more)
+
+objectsOf : Names -> List Text -> List Text
+objectsOf names after = match names with
+  | NoName -> after
+  | Name n rest -> Cons ("pieces/" ++ n ++ ".o") (objectsOf rest after)
+
+linked : Files -> Process ->{Files, Process} Result Text Unit
+linked files p = match object files with
+  | Err e -> Err e
+  | Ok b -> match facts b with
+    | Err e -> Err ("the program's object: " ++ e)
+    | Ok program -> match pieces files (Cons "std" (Cons "host" (Cons "scheduler" Nil))) with
+      | Err e -> Err e
+      | Ok all -> let names = chosen program all in match twice program all names with
+        | Name n rest -> Err ("defined twice: " ++ joined (Name n rest))
+        | NoName -> signed files p program all names
+
+signed : Files -> Process -> Facts -> Pieces -> Names ->{Files, Process} Result Text Unit
+signed files p program all names = match kept files "sdk" with
+  | None -> Err "the work folder does not say where the SDK is"
+  | Some t -> match lines t with
+    | Cons folder (Cons version Nil) -> (match ran p 1 "ld" (append (words "-arch arm64 -platform_version macos 13.0") (Cons version (Cons "-syslibroot" (Cons folder (append (words "-no_adhoc_codesign program.o") (objectsOf names (words "-lSystem -o program"))))))) with
+      | Err e -> Err e
+      | Ok said -> match ran p 2 "codesign" (words "--sign - --timestamp=none program") with
+        | Err e -> Err e
+        | Ok said -> match ran p 2 "codesign" (words "--verify --strict program") with
+          | Err e -> Err e
+          | Ok said -> audited files program all names)
+    | _ -> Err "the work folder does not say where the SDK is"
+
+audited : Files -> Facts -> Pieces -> Names ->{Files} Result Text Unit
+audited files program all names = match read files "program" with
+  | Err e -> Err e
+  | Ok whole -> match audit program whole all names with
+    | NoName -> Ok ()
+    | Name n rest -> Err ("the program must not be used: " ++ joined (Name n rest))
+
+ended : Files -> Result Text Unit ->{Files, Console} Unit
+ended files r = match r with
+  | Err e -> print e
+  | Ok u -> match writeFile files "done" "ok\n" with
+    | Err e -> print "cannot write in the work folder"
+    | Ok v -> ()
+
+wanted : Files -> Process -> Asked ->{Files, Process, Console} Unit
+wanted files p a = match a with
+  | Asked verb path -> match readFile files Source path most with
+    | Err e -> print ("cannot read " ++ path)
+    | Ok text -> if copied files (gathered files (load path text 0)) then does files p verb path else print "cannot write in the work folder"
+
+does : Files -> Process -> Text -> Text ->{Files, Process, Console} Unit
+does files p verb path = (
+  if verb == "check" then shown files (compiled files p "check" path)
+  else if verb == "emit" then (match compiled files p "core" path with
+    | Rejected said -> print (trimmed said)
+    | Accepted said -> match kept files "out/core" with
+      | None -> print "the compiler wrote no core"
+      | Some core -> let u = print (trimmed core) in ended files (Ok ()))
+  else if verb == "build" then after files (compiled files p "object" path) p
+  else if verb == "library" then piece files (compiled files p "library" path)
+  else if verb == "scheduler" then piece files (compiled files p "scheduler" path)
+  else print ("no such work: " ++ verb))
+
+shown : Files -> Verdict ->{Files, Console} Unit
+shown files v = match v with
+  | Rejected said -> print (trimmed said)
+  | Accepted said -> let u = print (trimmed said) in ended files (Ok ())
+
+after : Files -> Verdict -> Process ->{Files, Process, Console} Unit
+after files v p = match v with
+  | Rejected said -> print (trimmed said)
+  | Accepted said -> ended files (linked files p)
+
+piece : Files -> Verdict ->{Files, Console} Unit
+piece files v = match v with
+  | Rejected said -> print (trimmed said)
+  | Accepted said -> match object files with
+    | Err e -> print e
+    | Ok b -> ended files (Ok ())
+
+-- print ends its line itself.
+trimmed : Text -> Text
+trimmed t = let n = textByteLength t in if n == 0 then t else if cut t (n - 1) n == "\n" then cut t 0 (n - 1) else t
+
+begin : Files -> Process ->{Files, Process, Console} Unit
+begin files p = match kept files "request" with
+  | None -> print "the work folder has no request"
+  | Some t -> match asked t with
+    | None -> print "a request is VERB FILE"
+    | Some a -> wanted files p a
+
+lent : Files ->{Files, Grant, Console} Unit
+lent files = match withProcess (\p -> begin files p) with
+  | Ok u -> ()
+  | Err e -> print "the driver was lent no programs"
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles lent with
+  | Ok u -> ()
+  | Err e -> print "the driver was lent no folders"
