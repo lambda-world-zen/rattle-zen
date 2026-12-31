@@ -364,12 +364,12 @@ applied scene w callee needs ks args = match callee with
       | Known f -> told v f ks
       | _ -> v) callee needs ks xs)))
 
--- ioRunFiles files io: the reads that io describes are done by a reader made of the grant, for as long as it runs.
-lending : Work -> List Atom -> Last
-lending w xs = match xs with
-  | Cons files io -> (match partly w (Runtime "readAsked") 2 "bb" (Cons files Nil) with
+-- ioRunFiles files io, ioRunNet net io: what io asks for is done by a function made of the grant, for as long as it runs.
+lending : Work -> Text -> Text -> List Atom -> Last
+lending w asked serve xs = match xs with
+  | Cons files io -> (match partly w (Runtime asked) 2 "bb" (Cons files Nil) with
     | Last made closure -> match put made None "b" closure with
-     | Got v reader -> match put v None "b" (Native "ioServe" (Cons reader io)) with
+     | Got v reader -> match put v None "b" (Native serve (Cons reader io)) with
        | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
   | Nil -> Last w (Same Nothing)
 
@@ -378,7 +378,8 @@ given w callee needs ks xs =
   let n = length xs
   (if n < needs then partly w callee needs ks xs
   else if n == needs then (match callee with
-    | Runtime "ioRunFiles" -> lending w xs
+    | Runtime "ioRunFiles" -> lending w "readAsked" "ioServe" xs
+    | Runtime "ioRunNet" -> lending w "netAsked" "ioServeNet" xs
     | _ -> Last w (full callee xs))
   else match cut xs needs Nil with
     | Cut now more -> match put w None "b" (full callee now) with
