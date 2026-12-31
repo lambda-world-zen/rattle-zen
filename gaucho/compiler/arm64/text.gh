@@ -35,6 +35,7 @@ textRoutine name = match name with
   | "== Text" -> Some "_gtext_same"
   | "hasPiece" -> Some "_gtext_has"
   | "isPiece" -> Some "_gtext_part"
+  | "pieceIs" -> Some "_gtext_look"
   | "print Text" -> Some "_gtext_say"
   | "print Nat" -> Some "_gtext_say_nat"
   | "print Bool" -> Some "_gtext_say_bool"
@@ -121,6 +122,27 @@ part =
   let c8 = Go 2 (letters Octet 1 c7)
   let c9 = emit (Ret (X 30)) (literal (X 0) 1 (Mark 3 c8))
   emit (Ret (X 30)) (literal (X 0) 0 (Mark 4 c9))
+
+-- Both in one, for text X0, bytes X1 to X2 and text X3: 0 when X0 has no such piece, 1 when it is not X3, 2 when it is. A
+-- piece with all the letters of a text that is not empty begins and ends with a character, so only one that differs is
+-- asked for that; two empty ones are the same. X4 keeps where the piece begins, X5 where it ends, X6 the text.
+look : Machine
+look =
+  let c1 = emit (Memory Load Full (X 9) (X 0) Plain (Plus 0)) Empty
+  let c2 = When (Cond 8) 1 (emit (Shifted Subs XZR (X 2) (X 9) Lsl 0) c1)
+  let c3 = When (Cond 8) 1 (emit (Shifted Subs XZR (X 1) (X 2) Lsl 0) c2)
+  let c4 = emit (Shifted Add (X 6) XZR (X 0) Lsl 0) (emit (Shifted Add (X 5) XZR (X 2) Lsl 0) (emit (Shifted Add (X 4) XZR (X 1) Lsl 0) c3))
+  let c5 = emit (Shifted Sub (X 2) (X 2) (X 1) Lsl 0) (emit (Memory Load Full (X 12) (X 3) Plain (Plus 0)) c4)
+  let c6 = IfZero (X 2) 4 (When (Cond 1) 4 (emit (Shifted Subs XZR (X 2) (X 12) Lsl 0) c5))
+  let c7 = Mark 7 (emit (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c6)
+  let c8 = Go 7 (letters Full 8 (When (Cond 3) 2 (emit (Immediate Subs XZR (X 2) 8 0) c7)))
+  let c9 = Go 2 (letters Octet 1 (IfZero (X 2) 3 (Mark 2 c8)))
+  let c10 = emit (Ret (X 30)) (literal (X 0) 2 (Mark 3 c9))
+  let c11 = emit (Shifted Add (X 0) XZR (X 6) Lsl 0) (emit (Shifted Add (X 2) XZR (X 5) Lsl 0) (emit (Shifted Add (X 1) XZR (X 4) Lsl 0) (Mark 4 c10)))
+  let c12 = emit (Shifted Sub (X 13) (X 2) (X 1) Lsl 0) (uncut 2 6 (uncut 1 5 c11))
+  let c13 = literal (X 0) 2 (literal (X 9) 1 (emit (Shifted Adds XZR (X 13) (X 12) Lsl 0) c12))
+  let c14 = emit (Ret (X 30)) (emit (Csel (X 0) (X 0) (X 9) (Cond 0)) c13)
+  emit (Ret (X 30)) (literal (X 0) 0 (Mark 1 c14))
 
 -- The next n letters of both, on to 4 when they differ.
 letters : Size -> Nat -> Machine -> Machine
@@ -238,16 +260,36 @@ added io =
   let c5 = When (Cond 8) 1 (emit (Immediate Subs XZR (X 12) 16 0) c4)
   let c6 = emit (Shifted Add (X 13) (X 9) (X 12) Lsl 0) c5
   let c7 = emit (Shifted Add (X 11) XZR (X 11) Lsr 57) (emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c6)
-  let c8 = emit (Immediate Add (X 14) (X 13) 24 0) (IfZero (X 11) 2 c7)
+  let c8 = emit (Immediate Add (X 14) (X 13) 24 0) (IfZero (X 11) 2 (Mark 8 (atOnce c7)))
   let c9 = Go 3 (When (Cond 8) 1 (emit (Shifted Subs XZR (X 14) (X 11) Lsl 4) c8))
   let c10 = emit (Immediate Add (X 14) (X 13) 7 0) (emit (Immediate Add (X 10) (X 9) 7 0) (Mark 2 c9))
   let c11 = emit (Shifted Add (X 14) XZR (X 14) Lsr 9) (emit (Shifted Add (X 10) XZR (X 10) Lsr 9) c10)
   let c12 = Mark 3 (When (Cond 1) 1 (emit (Shifted Subs XZR (X 10) (X 14) Lsl 0) c11))
   let c13 = emit (Shifted Add (X 9) (X 0) (X 9) Lsl 0) (emit (Memory Store Full (X 13) (X 0) Plain (Plus 0)) c12)
-  let c14 = emit (Memory Load Octet (W 10) (X 1) Plain (Plus 8)) (IfZero (X 12) 5 (Mark 4 c13))
-  let c15 = emit (Immediate Add (X 1) (X 1) 1 0) (emit (Memory Store Octet (W 10) (X 9) Plain (Plus 8)) c14)
-  let c16 = Go 4 (emit (Immediate Sub (X 12) (X 12) 1 0) (emit (Immediate Add (X 9) (X 9) 1 0) c15))
-  Mark 1 (emit (Ret (X 30)) (Mark 5 c16))
+  let c14 = Go 4 (written Half 2 (When (Cond 3) 6 (emit (Immediate Subs XZR (X 12) 2 0) (Mark 4 c13))))
+  let c15 = written Octet 1 (IfZero (X 12) 5 (Mark 6 c14))
+  Mark 1 (emit (Ret (X 30)) (Mark 5 c15))
+
+-- Up to 8 letters go in one move, when the block has 8 places behind the text's end; on to 8 when not. X9 how long the text
+-- is, X12 the piece, X13 both, X11 the block in sixteens, 0 for a large one, whose size is a multiple of 512. The move may
+-- read behind the piece, never past the 8 bytes its first letter stands in, and what it writes behind the end is not read.
+atOnce : Machine -> Machine
+atOnce c =
+  let c1 = When (Cond 8) 8 (emit (Immediate Subs XZR (X 12) 8 0) c)
+  let c2 = IfZero (X 11) 7 (emit (Immediate Add (X 14) (X 9) 32 0) c1)
+  let c3 = Go 9 (When (Cond 8) 8 (emit (Shifted Subs XZR (X 14) (X 11) Lsl 4) c2))
+  let c4 = emit (Immediate Add (X 14) (X 9) 15 0) (emit (Immediate Add (X 10) (X 9) 7 0) (Mark 7 c3))
+  let c5 = emit (Shifted Add (X 14) XZR (X 14) Lsr 9) (emit (Shifted Add (X 10) XZR (X 10) Lsr 9) c4)
+  let c6 = Mark 9 (When (Cond 1) 8 (emit (Shifted Subs XZR (X 10) (X 14) Lsl 0) c5))
+  let c7 = emit (Shifted Add (X 9) (X 0) (X 9) Lsl 0) (emit (Memory Store Full (X 13) (X 0) Plain (Plus 0)) c6)
+  let c8 = emit (Memory Store Full (X 10) (X 9) Plain (Plus 8)) (emit (Memory Load Full (X 10) (X 1) Plain (Plus 8)) c7)
+  emit (Ret (X 30)) c8
+
+-- The next n letters of X1 written at X9.
+written : Size -> Nat -> Machine -> Machine
+written size n c =
+  let c1 = emit (Memory Store size (W 10) (X 9) Plain (Plus 8)) (emit (Memory Load size (W 10) (X 1) Plain (Plus 8)) c)
+  emit (Immediate Sub (X 12) (X 12) n 0) (emit (Immediate Add (X 9) (X 9) n 0) (emit (Immediate Add (X 1) (X 1) n 0) c1))
 
 -- X19 the number, X20 how many digits: counted first, then written from the last.
 shown : Frame -> Machine
@@ -364,7 +406,7 @@ textRoutines u = runtimeFor False 0 0 0
 -- it starts at (arm64/answer.gh).
 runtimeFor : Bool -> Nat -> Nat -> Nat -> Result Text (List Named)
 runtimeFor io width kept start =
-  let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (named "_gtext_has" has (named "_gtext_part" part (Ok (Cons (literalRoutine "\n") Nil))))
+  let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (named "_gtext_has" has (named "_gtext_look" look (named "_gtext_part" part (Ok (Cons (literalRoutine "\n") Nil)))))
   let r2 = named "_gtext_join" (framed 4 (\f -> join f)) (joinsUpTo 7 (growsUpTo io 7 (named "_gtext_room" (framed 3 (\f -> room io f)) r1)))
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3

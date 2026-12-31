@@ -164,6 +164,7 @@ pieceLooking : Text -> Bool
 pieceLooking name = match name with
   | "_gtext_has" -> True
   | "_gtext_part" -> True
+  | "_gtext_look" -> True
   | _ -> False
 
 -- The runtime without the routines of this kind, unless some step asks for the operation.
@@ -185,7 +186,7 @@ assemble files width (Routines n table) whole =
 
 assembleLinked : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assembleLinked files width (Routines n table) whole =
-  let bools = unless "print Bool" boolPrinting table (unless "hasPiece" pieceLooking table whole)
+  let bools = unless "print Bool" boolPrinting table (if anyDoes "pieceIs" table (mapKeys table) 0 then whole else unless "hasPiece" pieceLooking table whole)
   let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" (Cons "sumOfNumbers" (Cons "leastOfNumbers" (Cons "greatestOfNumbers" Nil)))))))
   match mapGet table 0 with
     | None -> Err "missing main"
