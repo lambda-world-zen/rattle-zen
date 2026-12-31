@@ -1,0 +1,45 @@
+-- Work that changes what a node keeps, and the receipt for it, written in one step: a node stopped at any moment has
+-- both or neither when it is back, never the work without its receipt. So a request may be sent again until an answer
+-- comes: the first time that stands does the work, every later one gets the kept answer.
+export (Change(..), Done(..), doneOnce, Book(..), bookIn)
+import std.herd (Herd, Told(..), herdEmpty, herdGet, herdPut, herdBytes, herdFrom)
+
+-- What is kept from now on, and the answer.
+data Change = Change Herd Text
+
+-- The answer, and whether the work was done for this asking or had been done before.
+data Done = Done Text Bool
+
+-- What a node keeps, and its receipts: for the number of each request that was done, its answer.
+data Book = Book Herd Herd
+
+-- The request with this number, in the book of this name in the second folder. The work is a pure step from what was kept
+-- to what is kept, so there is nothing else that a stop could leave half done. The caller makes the number once and sends
+-- it with every asking. One program at a time may write a book.
+doneOnce : Files -> Text -> Text -> (Herd -> Change) ->{Files} Result Text Done
+doneOnce files name number work = match bookIn files Output name with
+  | Err why -> Err why
+  | Ok (Book kept receipts) -> match herdGet number receipts with
+    | Is answer -> Ok (Done answer False)
+    | Unsaid -> (match work kept with
+      | Change after answer -> match writeBytes files name (bookBytes (Book after (herdPut number answer receipts))) with
+        | Ok u -> Ok (Done answer True)
+        | Err e -> Err ("the book " ++ name ++ " cannot be written, and nothing was done"))
+    | _ -> Err ("the receipt " ++ number ++ " in " ++ name ++ " is no text")
+
+-- A book that is not there yet is an empty one.
+bookIn : Files -> Place -> Text ->{Files} Result Text Book
+bookIn files place name = match readPart files place name 0 1000000000 with
+  | Err Missing -> Ok (Book herdEmpty herdEmpty)
+  | Err e -> Err ("the book " ++ name ++ " cannot be read")
+  | Ok b -> match herdFrom b with
+    | Err why -> Err (name ++ ": " ++ why)
+    | Ok both -> bind (part "kept" both) (\kept -> map (\receipts -> Book kept receipts) (part "receipts" both))
+
+part : Text -> Herd -> Result Text Herd
+part name both = match herdGet name both with
+  | Is b -> herdFrom b
+  | _ -> Err ("this is no book: it does not say its " ++ name)
+
+bookBytes : Book -> Bytes
+bookBytes (Book kept receipts) = herdBytes (herdPut "kept" (herdBytes kept) (herdPut "receipts" (herdBytes receipts) herdEmpty))
