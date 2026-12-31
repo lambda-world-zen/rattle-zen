@@ -3,6 +3,7 @@
 -- the case of a missing place still wants the old array, so somebody holds it when it is changed and all of it is
 -- copied. Whether the place exists is asked first instead: then the change is the last use of a on its path, and the
 -- case of a missing place has never handed a over. Nothing is changed when the other case uses a too: it needs the copy.
+-- And since the place is there, the array itself is the answer, arrayPut, with no Some made of it.
 export (askFirst)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -31,17 +32,22 @@ asked new s step rest = match step with
         | None -> None
         | Some (Arm _ missing) -> match present arms with
           | None -> None
-          | Some there -> (
-            if inArms a (Cons there Nil) then None
-            else if inCode a missing then (
+          | Some (Case tag name fields body) -> (
+            if inArms a (Cons (Case tag name fields body) Nil) then None
+            else (
               let size = new + s + s in
               let has = size + 1 in
               Some (Do size (Native ("arrayLength" ++ kind) (Cons (Slot a) Nil))
                 (Do has (Native "< Nat" (Cons i (Cons (Slot size) Nil)))
-                  (Choose (Slot has) (Do s step (Switch on (askArms new (Cons there Nil)) None)) (askFirst new missing)))))
-            else None))
+                  (Choose (Slot has) (Do (answered fields s) (Native ("arrayPut" ++ kind) (Cons (Slot a) (Cons i xs))) (askFirst new body)) (askFirst new missing)))))))
       | _ -> None)
   | _ -> None
+
+-- Where the changed array goes: to the slot the case names, else to the one the answer had.
+answered : List (Option Nat) -> Nat -> Nat
+answered fields s = match fields with
+  | Cons (Some field) _ -> field
+  | _ -> s
 
 -- What an arraySet works on, as the end of its name says it.
 setting : Text -> Option Text

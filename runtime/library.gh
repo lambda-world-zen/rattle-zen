@@ -293,6 +293,11 @@ arraySetOf : Vec a -> Nat -> a -> Option (Vec a)
 arraySetOf v i x = match v with
   | Vec n b -> if i < n then Some (Vec n (rawOver (if rawSole b then b else rawCopy (rawBuffer n) b 0 n) i x)) else None
 
+-- The same for a place that is there, which the program has asked first (arm64/askfirst.gh): no Some is made.
+arrayPutOf : Vec a -> Nat -> a -> Vec a
+arrayPutOf v i x = match v with
+  | Vec n b -> Vec n (rawOver (if rawSole b then b else rawCopy (rawBuffer n) b 0 n) i x)
+
 arraySliceOf : Vec a -> Nat -> Nat -> Option (Vec a)
 arraySliceOf v i j = match v with
   | Vec n b -> if j < i then None else if n < j then None else let size = rawSub j i in Some (Vec size (rawCopy (rawBuffer size) b i size))
@@ -559,6 +564,9 @@ std_arrayPush_u a0 a1 = arrayPushOf a0 a1
 std_arraySet_u : Vec Nat -> Nat -> Nat -> Option (Vec Nat)
 std_arraySet_u a0 a1 a2 = arraySetOf a0 a1 a2
 
+std_arrayPut_u : Vec Nat -> Nat -> Nat -> Vec Nat
+std_arrayPut_u a0 a1 a2 = arrayPutOf a0 a1 a2
+
 std_arraySlice_u : Vec Nat -> Nat -> Nat -> Option (Vec Nat)
 std_arraySlice_u a0 a1 a2 = arraySliceOf a0 a1 a2
 
@@ -594,6 +602,9 @@ std_arrayPush_b a0 a1 = arrayPushOf a0 a1
 
 std_arraySet_b : Vec Held -> Nat -> Held -> Option (Vec Held)
 std_arraySet_b a0 a1 a2 = arraySetOf a0 a1 a2
+
+std_arrayPut_b : Vec Held -> Nat -> Held -> Vec Held
+std_arrayPut_b a0 a1 a2 = arrayPutOf a0 a1 a2
 
 std_arraySlice_b : Vec Held -> Nat -> Nat -> Option (Vec Held)
 std_arraySlice_b a0 a1 a2 = arraySliceOf a0 a1 a2
@@ -703,10 +714,10 @@ textsKept : Bytes -> Nat -> Nat
 textsKept b n = kept (std_word b) (kept (std_length b) (kept (std_one n) (kept (std_byteAt b n) (kept (std_slice b n n) (kept (std_compare b b) (kept (std_textLength b) (kept (std_textSlice b n n) (kept (std_textFrom b) n))))))))
 
 held0 : Nat -> Nat
-held0 n = kept (std_setHas_u std_mapEmpty_uu n n) (kept (std_arrayDistinct_u std_arrayEmpty_u n) (kept (std_arraySlice_u std_arrayEmpty_u n n) (kept (std_arraySet_u std_arrayEmpty_u n n) (kept (std_arrayPush_u std_arrayEmpty_u n) (kept (std_arrayAt_u std_arrayEmpty_u n) (kept (std_arrayLength_u std_arrayEmpty_u) (kept (std_arrayEmpty_u) (n))))))))
+held0 n = kept (std_arrayPut_u std_arrayEmpty_u n n) (kept (std_setHas_u std_mapEmpty_uu n n) (kept (std_arrayDistinct_u std_arrayEmpty_u n) (kept (std_arraySlice_u std_arrayEmpty_u n n) (kept (std_arraySet_u std_arrayEmpty_u n n) (kept (std_arrayPush_u std_arrayEmpty_u n) (kept (std_arrayAt_u std_arrayEmpty_u n) (kept (std_arrayLength_u std_arrayEmpty_u) (kept (std_arrayEmpty_u) (n)))))))))
 
 held1 : Nat -> Nat
-held1 n = kept (std_arrayPush_b std_arrayEmpty_b Held) (kept (std_arrayAt_b std_arrayEmpty_b n) (kept (std_arrayLength_b std_arrayEmpty_b) (kept (std_arrayEmpty_b) (kept (std_setBoth_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setMinus_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setUnion_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setPut_u std_mapEmpty_uu n n) (n))))))))
+held1 n = kept (std_arrayPut_b std_arrayEmpty_b n Held) (kept (std_arrayPush_b std_arrayEmpty_b Held) (kept (std_arrayAt_b std_arrayEmpty_b n) (kept (std_arrayLength_b std_arrayEmpty_b) (kept (std_arrayEmpty_b) (kept (std_setBoth_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setMinus_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setUnion_u std_mapEmpty_uu std_mapEmpty_uu n) (kept (std_setPut_u std_mapEmpty_uu n n) (n)))))))))
 
 held2 : Nat -> Nat
 held2 n = kept (std_setBoth_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setMinus_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setUnion_b std_mapEmpty_bu std_mapEmpty_bu n) (kept (std_setPut_b std_mapEmpty_bu Held n) (kept (std_setHas_b std_mapEmpty_bu Held n) (kept (std_arrayDistinct_b std_arrayEmpty_b n) (kept (std_arraySlice_b std_arrayEmpty_b n n) (kept (std_arraySet_b std_arrayEmpty_b n Held) (n))))))))
