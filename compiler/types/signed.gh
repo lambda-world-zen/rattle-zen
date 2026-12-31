@@ -53,7 +53,7 @@ entry (Cons (Def "main" _ _ at) _) polys s =
   let bad = Err (Refusal at "main : Unit ->{Console} Unit or main : Unit -> Unit")
   match mapGet polys "main" with
     | Some (Poly Nil _ t _) -> match resolve s t with
-      | Apply (Apply (Apply (Con "->") _) (Con "Unit")) (Con "Unit") -> Ok ()
+      | Apply (Apply (Apply (Con "->") _) (Con "Unit")) (Con ("Unit" | "Bool")) -> Ok ()
       | _ -> bad
     | _ -> bad
 entry (Cons _ rest) polys s = entry rest polys s

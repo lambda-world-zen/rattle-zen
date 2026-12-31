@@ -6,6 +6,8 @@ import syntax.tree (List(..), Def(..), reversed)
 import types.unify (TypeTerm(..), Solution(..), walk, headOf)
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.check (CheckedUnit(..))
+import types.globals (Globals(..))
+import types.schemes (Poly(..))
 import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
@@ -19,6 +21,7 @@ import arm64.counts (counted, countAll, reuseAll)
 import arm64.fields (columns)
 import arm64.tailcons (filling)
 import arm64.kept (kept)
+import arm64.answer (answering)
 import arm64.many (manyAtOnce)
 import arm64.stops (placedName)
 import arm64.inline (entry)
@@ -545,9 +548,19 @@ unlikeAll kept keys k = match arrayAt keys k with
 -- The copies of the functions, and the same fused or why they are not: of a program, and of the library or the
 -- scheduler, which are made of the routines their names say.
 flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flattenProgram unit fs result = match chained (factsOf unit) fs with
+flattenProgram unit fs result = map (\rs -> if answers unit then answering rs else rs) (match chained (factsOf unit) fs with
   | None -> copies True unit fs result
-  | Some fewer -> copies True unit fewer (optimise (factsOf unit) fewer)
+  | Some fewer -> copies True unit fewer (optimise (factsOf unit) fewer))
+
+-- Whether main says how it went, by a Bool.
+answers : CheckedUnit -> Bool
+answers (CheckedUnit _ _ _ (Program (Globals _ _ polys) (Bodies s _))) = match mapGet polys "main" with
+  | Some (Poly _ _ t _) -> (match walk s t with
+    | Apply _ result -> (match headOf s result with
+      | Some "Bool" -> True
+      | _ -> False)
+    | _ -> False)
+  | None -> False
 
 flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
 flatten unit fs result = copies False unit fs result

@@ -45,7 +45,7 @@ checks file exs = match exs with
 
 program : Text -> Text -> Text -> List Example -> Text
 program file name names exs =
-  (if name == "std.list" then "" else "import std.list (List(..))\n") ++ "import std.expect (expectSame, report)\nimport " ++ name ++ " " ++ names ++ "\n\nmain : Unit ->{Console} Unit\nmain = report (" ++ checks file exs ++ ")\n"
+  (if name == "std.list" then "" else "import std.list (List(..))\n") ++ "import std.expect (expectSame, report)\nimport " ++ name ++ " " ++ names ++ "\n\nmain : Unit ->{Console} Bool\nmain = report (" ++ checks file exs ++ ")\n"
 
 size : List a -> Nat -> Nat
 size items n = match items with
