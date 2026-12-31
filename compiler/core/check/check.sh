@@ -50,7 +50,7 @@ for ((p = 0; p < parts; p++)); do limited 240 "$work/core" "$work/in/$p" "$work/
 { grep -rlE '^(captures )?refused .*\?[0-9]' "$work/rust" "$work/gaucho" || true; } | while read -r f; do sed -i '' -E '/^(captures )?refused /s/\?[0-9]+/?n/g' "$f"; echo "$f" >> "$work/numbered"; done
 [[ ! -f $work/numbered ]] || echo "$(grep -c "^$work/rust" "$work/numbered") refusals compared without the number of an unknown type"
 cp -R "$work/rust" "$work/rust.raw"; cp -R "$work/rust" "$work/rust.kept"
-python3 -I "$here/fusion.py" "$work/rust" "$work/gaucho"
+perl "$here/fusion.pl" "$work/rust" "$work/gaucho"
 if ! diff -r "$work/rust" "$work/gaucho" > "$work/diff"; then
   echo "FAIL: $(diff -rq "$work/rust" "$work/gaucho" | wc -l) files differ after $((SECONDS - start)) s"; cat "$work"/said.*
   cd "$work"; { diff -rq rust gaucho || true; } | awk 'NR <= 30 {print $2}'  | while read -r f; do echo "$f"; diff "$f" "gaucho/${f#rust/}" | cut -c1-300 | sed -n 2,5p || true; done; exit 1
@@ -58,7 +58,7 @@ fi
 echo "every body, slot, entry and refusal the same; Gaucho $((SECONDS - start)) s in $parts parts"
 for w in "${wrongs[@]}"; do
   for ((p = 0; p < parts; p++)); do mkdir "$work/$w/out/$p"; limited 60 "$work/$w/core" "$work/in/$p" "$work/$w/out/$p" > /dev/null & done; wait || true
-  python3 -I "$here/fusion.py" "$work/rust.raw" "$work/$w/out" > /dev/null; rm -rf "$work/rust.raw"; cp -R "$work/rust.kept" "$work/rust.raw"
+  perl "$here/fusion.pl" "$work/rust.raw" "$work/$w/out" > /dev/null; rm -rf "$work/rust.raw"; cp -R "$work/rust.kept" "$work/rust.raw"
   n=$({ diff -rq "$work/rust" "$work/$w/out" || true; } | wc -l | tr -d ' ')
   if [[ $n -gt 1 ]]; then echo "wrong copy noticed: $w, $n files differ"; else echo "FAIL $w was not noticed"; bad=1; fi
 done
