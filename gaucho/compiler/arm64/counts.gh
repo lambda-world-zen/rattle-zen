@@ -9,6 +9,7 @@ import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
+import arm64.inline (Whole(..), inlined, completed, entry)
 import syntax.chars (code, piece)
 
 -- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), the names of the program's functions, and
@@ -310,7 +311,11 @@ data Ready = Ready (Map Nat (Map Nat Text)) (Map Nat Routine)
 -- Every routine of the program counted, its slots' kinds by its number. An argument its body never reads has no kind of
 -- its own there: its callers say what it holds, and then it is given back like any other.
 countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
-countAll all callers names whole = match readied callers (mapKeys all) 0 (Ready all whole) with
+countAll all callers names whole = match inlined names callers all whole with
+  | Whole kinds made -> countCopied callers names kinds made
+
+countCopied : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Map Nat Routine
+countCopied callers names all whole = match readied callers (mapKeys all) 0 (Ready all whole) with
   | Ready kindsOf made -> (
     let keys = mapKeys kindsOf in
     let closed = closedAll made (mapKeys made) 0 setEmpty in
@@ -328,16 +333,6 @@ readied callers keys i (Ready all made) = match arrayAt keys i with
         | None -> kinds
         | Some ks -> completed params ks 0 kinds) with
         | Direct short held -> readied callers keys (i + 1) (Ready (mapPut all n held) (mapPut made n (Routine name params short)))
-
-completed : List Nat -> Text -> Nat -> Map Nat Text -> Map Nat Text
-completed params ks i kinds = match params with
-  | Nil -> kinds
-  | Cons s rest -> completed rest ks (i + 1) (match mapGet kinds s with
-    | Some _ -> kinds
-    | None -> match textSlice ks i (i + 1) with
-      | None -> kinds
-      | Some "v" -> kinds
-      | Some k -> mapPut kinds s k)
 
 countEach : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat (Set Nat) -> Map Nat Routine -> Array Nat -> Nat -> Map Nat Routine
 countEach kindsOf names lends made keys i = match arrayAt keys i with
@@ -451,16 +446,6 @@ candidates kindsOf made closed keys i out = match arrayAt keys i with
         | None -> mapEmpty) in
       let ps = (if entry name then setEmpty else plainBoxed kinds params 0 setEmpty) in
       candidates kindsOf made closed keys (i + 1) (if 0 < setLength ps then mapPut out n ps else out))
-
--- A built-in of the library or of the host is called by compiled programs, which give it what they hand over: it keeps owning.
--- So is a machine routine (raw), which stands in for its body and has its own rule above.
-entry : Text -> Bool
-entry name = if starts name "std_" 4 then True else if starts name "host_" 5 then True else if starts name "runAction" 9 then True else starts name "raw" 3
-
-starts : Text -> Text -> Nat -> Bool
-starts name word n = match textSlice name 0 n with
-  | Some head -> head == word
-  | None -> False
 
 plainBoxed : Map Nat Text -> List Nat -> Nat -> Set Nat -> Set Nat
 plainBoxed kinds params j out = match params with
