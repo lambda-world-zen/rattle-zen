@@ -1,6 +1,6 @@
 -- Build both directions of the conversion from the same constructor order. A field that has a name is handed to
--- fieldCLASS with it, so the author of a class can derive by field names; one that may be missing, an Option, goes
--- through maybeCLASS first, which gets the operations for what is inside.
+-- fieldCLASS with it, so the author of a class can derive by field names; an Option goes through maybeCLASS
+-- first and a List through manyCLASS, which get the operations for what is inside.
 export (shapeDef, var, call)
 import syntax.token (At(..))
 import syntax.tree (List(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..), Decl(..))
@@ -14,6 +14,12 @@ call at n args = Expr at (EApp (var at n) args)
 
 data Row = Row (List Pat) (List Expr) Pat Expr Expr
 
+inner : At -> Text -> Ty -> Expr
+inner place cls (Ty _ form) = match form with
+  | TApp (Ty _ (TCon "Option")) t -> call place ("maybe" ++ cls) (Cons (inner place cls t) Nil)
+  | TApp (Ty _ (TCon "List")) t -> call place ("many" ++ cls) (Cons (inner place cls t) Nil)
+  | _ -> call place ("shape" ++ cls) (Cons (Expr place EUnit) Nil)
+
 row : At -> Text -> List Text -> List Ty -> Nat -> Row
 row at cls names ts i = match ts with
   | Nil -> Row Nil Nil (Pat at (PCon "End" Nil)) (Expr at (ECon "End")) (call at ("empty" ++ cls) (Cons (Expr at EUnit) Nil))
@@ -23,9 +29,7 @@ row at cls names ts i = match ts with
       let bindPart = Pat at (PVar name) in
       let readPart = var at name in
       let shape = call place ("shape" ++ cls) (Cons (Expr place EUnit) Nil) in
-      let component = match names with | Nil -> shape | Cons n _ -> call place ("field" ++ cls) (Cons (Expr place (EText n)) (Cons (match form with
-        | TApp (Ty _ (TCon "Option")) _ -> call place ("maybe" ++ cls) (Cons shape Nil)
-        | _ -> shape) Nil)) in
+      let component = match names with | Nil -> shape | Cons n _ -> call place ("field" ++ cls) (Cons (Expr place (EText n)) (Cons (inner place cls (Ty place form)) Nil)) in
       Row (Cons bindPart ps) (Cons readPart xs)
         (Pat at (PCon "Both" (Cons bindPart (Cons p Nil))))
         (Expr at (EApp (Expr at (ECon "Both")) (Cons readPart (Cons x Nil))))
