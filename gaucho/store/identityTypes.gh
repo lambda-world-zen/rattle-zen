@@ -1,10 +1,11 @@
 -- Function objects number classes across the object, but variables only
 -- within one scheme. The first occurrence can be in a constraint.
 export (schemeBytes)
+import std.fold (Foldable, length)
 import syntax.tree (List(..), Ty(..), TyForm(..))
 import types.schemes (Poly(..), Predicate(..))
 import types.unify (TypeTerm(..))
-import store.data (Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, abilityNames, inOrder)
 
 data Scope = Scope Writing (Map Nat Nat)
 

@@ -3,6 +3,7 @@
 -- published at its place, and hole fills offered as completions and code actions. The library comes from the
 -- compiler's lent folder; the program is started as the lsp job with --input.
 export (serve)
+import std.fold (Foldable, length, Semigroup, append)
 import std.bytes (byteOf)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
@@ -263,7 +264,7 @@ rooted files docs path text only root best = (
 better : Option Tried -> Tried -> Tried
 better best now = match best with
   | None -> now
-  | Some b -> if whole now then now else if size (ownOf b) 0 < size (ownOf now) 0 then now else b
+  | Some b -> if whole now then now else if length (ownOf b) < length (ownOf now) then now else b
 
 whole : Tried -> Bool
 whole t = match t with
@@ -275,19 +276,6 @@ ownOf (Tried root own refused) = own
 
 above : Text -> Option Text
 above root = if textByteLength root < 2 then None else (let up = folder (piece (textBytes root) 0 (textByteLength root - 1)) in if up == "" then None else Some up)
-
-size : List SourceFile -> Nat -> Nat
-size xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> size rest (n + 1)
-
-joinedFiles : List SourceFile -> List SourceFile -> List SourceFile
-joinedFiles xs ys = onFiles (reversed xs) ys
-
-onFiles : List SourceFile -> List SourceFile -> List SourceFile
-onFiles back ys = match back with
-  | Nil -> ys
-  | Cons x rest -> onFiles rest (Cons x ys)
 
 onlyModule : Text -> Bool
 onlyModule text = match header 0 text with
@@ -308,10 +296,10 @@ sourcesFor files library docs uri text = (
 assembled : List SourceFile -> Text -> Bool -> Tried -> Sources
 assembled library text only (Tried root own refused) = (
   let libs = libraryOf library text own in
-  let n = size libs 0 in
+  let n = length libs in
   match refused with
-    | Some (Refusal (At f line col) words) -> Sources (joinedFiles libs own) n root (Some (Refusal (At (f + n) line col) words))
-    | None -> Sources (joinedFiles libs (if only then joinedFiles own (Cons (SourceFile "main.gh" "main : Unit -> Unit\nmain = ()\n" False) Nil) else own)) (n + size own 0 - 1) root None)
+    | Some (Refusal (At f line col) words) -> Sources (append libs own) n root (Some (Refusal (At (f + n) line col) words))
+    | None -> Sources (append libs (if only then append own (Cons (SourceFile "main.gh" "main : Unit -> Unit\nmain = ()\n" False) Nil) else own)) (n + length own - 1) root None)
 
 -- The open documents checked again, each told what was found: this one first, then those that read it.
 again : Server -> List Text -> List Text ->{Files} Step
@@ -433,11 +421,6 @@ compiled files = match compile files with
 
 rowCol : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> At
 rowCol file b i stop line col = if i == stop then At file line col else if code b i == 10 then rowCol file b (i + 1) stop (line + 1) 1 else rowCol file b (i + 1) stop line (col + 1)
-
-onto : List Text -> List Text -> List Text
-onto back ys = match back with
-  | Nil -> ys
-  | Cons x rest -> onto rest (Cons x ys)
 
 -- Completion and code actions: the hole at the asked place, and the fills the checker's search finds for it.
 filled : Server -> Text -> Id -> Json -> Bool ->{Files} Step

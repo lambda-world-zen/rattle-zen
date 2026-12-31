@@ -2,6 +2,7 @@
 -- the caller's: take `sourcesOf`, check them in that order, give the outcome to `reported`, and `published` just
 -- before sending, which refuses when any of the files has moved on since.
 export (Target(..), Found(..), Inputs(..), Report(..), target, inputsOf, sourcesOf, reported, published)
+import std.fold (Foldable, length)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import syntax.spans (SourceFile(..), Place(..), place)
@@ -43,14 +44,9 @@ textOf files i = match files with
 -- The files of one check. A place in a file names it by a number of 16 bits, and no file may stand twice.
 inputsOf : Document -> List Document -> Result EditRefusal Inputs
 inputsOf app libraries = (
-  if 65535 < counted libraries 0 then Err InvalidRange
+  if 65535 < length libraries then Err InvalidRange
   else if apart libraries app setEmpty then Ok (Inputs libraries app)
   else Err WrongDocument)
-
-counted : List Document -> Nat -> Nat
-counted documents n = match documents with
-  | Nil -> n
-  | Cons d rest -> counted rest (n + 1)
 
 apart : List Document -> Document -> Set Text -> Bool
 apart libraries app seen = match libraries with
@@ -83,7 +79,7 @@ published (Report (Inputs libraries app) told) appNow librariesNow = match curre
 
 -- A different number of files is refused before any is looked at.
 current : List Document -> List Document -> Result EditRefusal Unit
-current before now = if counted before 0 == counted now 0 then each before now else Err WrongDocument
+current before now = if length before == length now then each before now else Err WrongDocument
 
 each : List Document -> List Document -> Result EditRefusal Unit
 each before now = match before with
