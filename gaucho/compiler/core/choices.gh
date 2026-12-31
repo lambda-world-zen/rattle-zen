@@ -1,5 +1,5 @@
 -- A set of named choices is one number. gaucho/std/set.gh keeps a set as bits when bitOf of std.order gives each of its
--- keys a bit, and as a tree when it answers 0, as it does where it is written. Here bitOf and its way back, choiceOf,
+-- keys a bit, and as a tree when it answers 0, as it does where it is written. Here bitOf, its place and its way back, choiceOf,
 -- get their real answers for a type of at most 64 constructors that carry nothing. The place of a constructor is where
 -- the type's own compare puts it, found by running that compare on every pair, here, while compiling. A compare that
 -- cannot be run so, or that is no order, leaves both functions as they are written, and the set stays a tree.
@@ -40,13 +40,14 @@ ends t tail = let n = textByteLength t in let m = textByteLength tail in if n < 
   | Some s -> s == tail
   | None -> False
 
-data Asked = Bit | Back
+data Asked = Bit | Place | Back
 
--- One of the two, as std.order writes them: another body is somebody's own.
+-- One of the three, as std.order writes them: another body is somebody's own.
 askedOf : Nat -> Function -> Option Asked
 askedOf file (Function name ids (Body ps _ (Core _ (At at _ _) _ node)) _) = (
   if at == file then (match node with
     | NNat 0 -> if ends name "bitOf" then Some Bit else None
+    | NNat 64 -> if ends name "placeOf" then Some Place else None
     | NCon "None" -> if ends name "choiceOf" then Some Back else None
     | _ -> None) else None)
 
@@ -62,7 +63,8 @@ answered file table dictionaries numbers fs f = match askedOf file f with
     | Function name (Cons id Nil) (Body (Cons p Nil) slots root) calls -> (match placesFor table dictionaries numbers fs id with
       | None -> f
       | Some (Places head names) -> Function name (Cons id Nil) (Body (Cons p Nil) slots (match asked with
-        | Bit -> bits head root p names
+        | Bit -> numbersFor (\n -> n * 2) 1 head root p names
+        | Place -> numbersFor (\n -> n + 1) 0 head root p names
         | Back -> backs head root p names)) calls)
     | _ -> f)
 
@@ -232,15 +234,16 @@ filled slots vs slotted = match slots with
 first : Nat
 first = 4000000000
 
-bits : Text -> Core -> Nat -> List Text -> Core
-bits head (Core i place t _) p names = Core i place t (NMatch (Core first place (Con head) (NLocal p)) (arms place names 1 (first + 1)))
+-- A number for each choice, each made from the one before.
+numbersFor : (Nat -> Nat) -> Nat -> Text -> Core -> Nat -> List Text -> Core
+numbersFor next least head (Core i place t _) p names = Core i place t (NMatch (Core first place (Con head) (NLocal p)) (arms next place names least (first + 1)))
 
-arms : At -> List Text -> Nat -> Nat -> List (Branch Core)
-arms place names bit n = match names with
+arms : (Nat -> Nat) -> At -> List Text -> Nat -> Nat -> List (Branch Core)
+arms next place names bit n = match names with
   | Nil -> Nil
   | Cons c rest -> Cons (Branch (Fields c Nil) (Core n place (Con "Nat") (NNat bit))) (match rest with
     | Nil -> Nil
-    | Cons _ _ -> arms place rest (bit * 2) (n + 1))
+    | Cons _ _ -> arms next place rest (next bit) (n + 1))
 
 backs : Text -> Core -> Nat -> List Text -> Core
 backs head (Core i place _ _) p names = match chain place head p names 0 first with

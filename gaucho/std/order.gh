@@ -1,14 +1,17 @@
 -- Keys that can be put in order. compare answers for the left key beside the right one.
-export (Ordered(..), bitOf, choiceOf)
+export (Ordered(..), bitOf, placeOf, choiceOf)
 
 class Ordered (k : Type)
   compare : k -> k -> Order
 
--- For a type of at most 64 choices that carry nothing, the compiler answers in place of these two: a number with one
--- bit, 1 for the least, 2 for the next, 4, and so on; and the choice at a place, from 0. For any other key they answer
+-- For a type of at most 64 choices that carry nothing, the compiler answers in place of these three: a number with one
+-- bit, 1 for the least, 2 for the next, 4, and so on; the place, 0 for the least; and the choice at a place. For any other key they answer
 -- as written here (compiler/core/choices.gh).
 bitOf : Ordered k => k -> Nat
 bitOf k = 0
+
+placeOf : Ordered k => k -> Nat
+placeOf k = 64
 
 choiceOf : Ordered k => Nat -> Option k
 choiceOf i = None

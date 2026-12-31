@@ -1,12 +1,15 @@
 -- Values by key, in the order of the keys. Putting a key again replaces its value.
 export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
-import std.order (Ordered(..))
+import std.order (Ordered(..), placeOf, choiceOf)
 import std.tree (Tree(..), size, balanced, joined, together)
-import std.array (Array(..))
+import std.array (Array(..), arrayPush)
+import std.slots (Slots, slotsEmpty, slotsHeld, slotAt, slotPut, slotCut, slotsOver, slotsKept, slotsLength)
 
 data Entry k v = Entry k v
 
-data Map k v = Map (Tree (Entry k v))
+-- A map by named choices is Table, a place for each choice. A map by any other keys is a tree. An empty map is a tree
+-- until a key says which it is.
+data Map k v = Map (Tree (Entry k v)) | Table (Slots v)
 
 -- A map taken apart at a key: the smaller keys, whether the key was there, the larger keys.
 data Parts k v = Parts (Tree (Entry k v)) Bool (Tree (Entry k v))
@@ -17,10 +20,12 @@ mapEmpty = Map Leaf
 mapLength : Map k v -> Nat
 mapLength m = match m with
   | Map t -> size t
+  | Table s -> slotsHeld s
 
 mapGet : Ordered k => Map k v -> k -> Option v
 mapGet m k = match m with
   | Map t -> found t k
+  | Table s -> slotAt s (placeOf k)
 
 found : Ordered k => Tree (Entry k v) -> k -> Option v
 found t k = match t with
@@ -32,7 +37,30 @@ found t k = match t with
 
 mapPut : Ordered k => Map k v -> k -> v -> Map k v
 mapPut m k v = match m with
-  | Map t -> Map (placed t k v)
+  | Table s -> Table (slotPut s (placeOf k) v)
+  | Map t -> let place = placeOf k in if place == 64 then Map (placed t k v) else Table (slotPut (tabled t (slotsEmpty (rooms k 0))) place v)
+
+-- How many choices the type has.
+rooms : Ordered k => k -> Nat -> Nat
+rooms k i = match alike k (choiceOf i) with
+  | None -> i
+  | Some j -> rooms j (i + 1)
+
+-- The answer, for a key of the first one's type.
+alike : k -> Option k -> Option k
+alike k found = found
+
+-- A tree's entries, each at its place.
+tabled : Ordered k => Tree (Entry k v) -> Slots v -> Slots v
+tabled t s = match t with
+  | Leaf -> s
+  | Node h n l (Entry k v) r -> tabled r (slotPut (tabled l s) (placeOf k) v)
+
+-- The other map of a table: an empty tree, or one somebody built by hand.
+beside : Ordered k => Map k v -> Slots v -> Slots v
+beside m s = match m with
+  | Table t -> t
+  | Map t -> tabled t (slotsEmpty (slotsLength s))
 
 placed : Ordered k => Tree (Entry k v) -> k -> v -> Tree (Entry k v)
 placed t k v = match t with
@@ -45,6 +73,7 @@ placed t k v = match t with
 mapCut : Ordered k => Map k v -> k -> Map k v
 mapCut m k = match m with
   | Map t -> Map (without t k)
+  | Table s -> Table (slotCut s (placeOf k))
 
 without : Ordered k => Tree (Entry k v) -> k -> Tree (Entry k v)
 without t k = match t with
@@ -54,9 +83,17 @@ without t k = match t with
     | Equal -> together l r
     | Greater -> balanced l (Entry j w) (without r k)
 
-mapKeys : Map k v -> Array k
+mapKeys : Ordered k => Map k v -> Array k
 mapKeys m = match m with
   | Map t -> Array (keysOf t)
+  | Table s -> filled s 0 (Array Leaf)
+
+filled : Ordered k => Slots v -> Nat -> Array k -> Array k
+filled s i out = match choiceOf i with
+  | None -> out
+  | Some k -> filled s (i + 1) (match slotAt s i with
+    | None -> out
+    | Some _ -> arrayPush out k)
 
 keysOf : Tree (Entry k v) -> Tree k
 keysOf t = match t with
@@ -74,7 +111,9 @@ parts t k = match t with
 -- Every key of either; a key in both keeps its value from the first.
 mapUnion : Ordered k => Map k v -> Map k v -> Map k v
 mapUnion a b = match a with
+  | Table s -> Table (slotsOver s (beside b s))
   | Map s -> match b with
+    | Table t -> Table (slotsOver (beside a t) t)
     | Map t -> Map (either s t)
 
 either : Ordered k => Tree (Entry k v) -> Tree (Entry k v) -> Tree (Entry k v)
@@ -86,13 +125,17 @@ either s t = match s with
 -- The entries of the first whose key is in the second.
 mapBoth : Ordered k => Map k v -> Map k v -> Map k v
 mapBoth a b = match a with
+  | Table s -> Table (slotsKept True s (beside b s))
   | Map s -> match b with
+    | Table t -> Table (slotsKept True (beside a t) t)
     | Map t -> Map (kept True s t)
 
 -- The entries of the first whose key is not in the second.
 mapMinus : Ordered k => Map k v -> Map k v -> Map k v
 mapMinus a b = match a with
+  | Table s -> Table (slotsKept False s (beside b s))
   | Map s -> match b with
+    | Table t -> Table (slotsKept False (beside a t) t)
     | Map t -> Map (kept False s t)
 
 kept : Ordered k => Bool -> Tree (Entry k v) -> Tree (Entry k v) -> Tree (Entry k v)

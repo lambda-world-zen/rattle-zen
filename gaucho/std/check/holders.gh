@@ -104,6 +104,7 @@ heightIs t = match t with -- library
 even : Map k v -> Bool -- library
 even m = match m with -- library
   | Map t -> (match heightIs t with | Some h -> True | None -> False) -- library
+  | Table s -> True -- library
 
 runs : Text -> (List Step -> Bool) -> Text
 runs name good = law 1 400 name steps stepsText good
