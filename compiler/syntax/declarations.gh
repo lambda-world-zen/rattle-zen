@@ -10,6 +10,7 @@ import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
 import syntax.derive (derive)
+import syntax.fields (declaredFields, Named(..))
 import syntax.open (opens, extending, opened, extended)
 
 -- What a file declares, in order, or its first mistake.
@@ -80,9 +81,9 @@ dataType : At -> Tokens -> Result Refusal (Parsed (List Decl))
 dataType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
   bind (variables s a Nil Nil) (\(Parsed (Params params labels) b) ->
   bind (take "=" b) (\(Parsed _ c) ->
-  bind (constructors c Nil) (\(Parsed all d) ->
+  bind (constructors c Nil Nil) (\(Parsed (Ctors all named) d) ->
   let decl = DData s params all at in
-  let ds = onto labels (Cons decl Nil) in
+  let ds = onto labels (Cons decl named) in
   if deriving d then bind (parent (beyond d) Nil) (\(Parsed classes end) ->
     bind (newline end) (\(Parsed _ rest) ->
     bind (derive decl classes) (\instances -> Ok (Parsed (onto (reversed ds) instances) rest))))
@@ -171,10 +172,25 @@ deriving ts = match ts with
   | Next (Placed _ (Name "deriving")) (Next (Placed _ (Name _)) _) -> True
   | _ -> False
 
-constructors : Tokens -> List Ctor -> Result Refusal (Parsed (List Ctor))
-constructors ts done = match constructor ts with
+-- The constructors, and for each whose fields have names, the names.
+data Ctors = Ctors (List Ctor) (List Decl)
+
+constructors : Tokens -> List Ctor -> List Decl -> Result Refusal (Parsed Ctors)
+constructors ts done named = match (if braced ts then withNames ts else map (\(Parsed c rest) -> Parsed (Ctors (Cons c Nil) Nil) rest) (constructor ts)) with
   | Err r -> Err r
-  | Ok (Parsed c rest) -> if sees "|" rest then constructors (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
+  | Ok (Parsed (Ctors c names) rest) -> (
+    let all = onto c done in
+    let known = onto names named in
+    if sees "|" rest then constructors (beyond rest) all known else Ok (Parsed (Ctors (reversed all) known) rest))
+
+braced : Tokens -> Bool
+braced ts = match ts with
+  | Next (Placed _ (Name _)) rest -> sees "{" rest
+  | _ -> False
+
+withNames : Tokens -> Result Refusal (Parsed Ctors)
+withNames ts = bind (upper ts) (\(Parsed (Word at s) a) ->
+  bind (declaredFields (beyond a)) (\(Parsed (Named names types) rest) -> Ok (Parsed (Ctors (Cons (Ctor s types at) Nil) (Cons (DFields s names at) Nil)) rest)))
 
 constructor : Tokens -> Result Refusal (Parsed Ctor)
 constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else bind (beforeTypes deriving a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
