@@ -36,7 +36,7 @@ data Turn = Turn (Link Greeted) Store Bytes Nat Text Call
 
 -- Where a session waits: for what is kept of the root; for the check and build, these objects fetched; for the
 -- run, with the answer's type and what will be said of it.
-data Pause = Counting (Link Greeted) Store Bytes Nat Bool Text | Looking Turn | Making Turn Nat | Running Turn Text Text
+data Pause = Counting (Link Greeted) Store Bytes Nat Bool Text | Looking Turn | Finding Turn Nat Root | Making Turn Nat (List Bytes) | Storing Turn Facts Nat | Running Turn Text Text
 
 data Step = Over Session | Wanting Job Pause
 
@@ -135,8 +135,12 @@ resume p a = match p with
     | NotKept -> fetched turn True
     | Not code why -> answer turn (Failed code why) why
     | Said t -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
-  | Making turn n -> (match a with
-    | Known facts -> run turn facts n "checked and built"
+  | Finding turn n root -> (match a with
+    | Said held -> sourced (builders turn (textBytes held) 0) n True root
+    | _ -> sourced turn n True root)
+  | Storing turn facts n -> run turn facts n "checked and built"
+  | Making turn n came -> (match a with
+    | Known facts -> stored turn facts n came
     | Not code why -> answer turn (Failed code why) (why ++ ", " ++ showNat n ++ " objects fetched")
     | _ -> answer turn (Failed 2 "this receiver's builder failed") "builder failed")
   | Running turn output line -> (match a with
@@ -173,26 +177,68 @@ number b i n = (
   if i == bytesLength b then (if i == 0 then None else Some n)
   else let c = byteAt b i in if c < 48 then None else if 57 < c then None else number b (i + 1) (n * 10 + (c - 48)))
 
--- What the store lacks of the program, then the check, the build and the run, if this receiver has a builder.
+-- What the store lacks of the program, then the check, the build and the run, if this receiver has a builder. The
+-- root comes from the caller; of its sources the builder is asked first, which keeps those of programs it built.
 fetched : Turn -> Bool ->{Net} Step
 fetched turn builds = match turn with
   | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s (Cons root Nil) Nil) with
     | Broken kept why -> Over (Session (did ++ "call ended: " ++ why) kept)
     | Fetched kept next n -> match rootOf kept root with
       | Err why -> unfit (Turn next kept nonce k did call) why
-      | Ok (Root entry identity sources) -> match fetch kept next id (lacking kept sources Nil) with
-        | Broken all why -> Over (Session (did ++ "call ended: " ++ why) all)
-        | Fetched all last more -> arrived (Turn last all nonce k did call) (n + more) builds (whole all entry identity sources "" 0)
+      | Ok (Root entry identity sources) -> match (if builds then lacking kept sources Nil else Nil) with
+        | Nil -> sourced (Turn next kept nonce k did call) n builds (Root entry identity sources)
+        | wanted -> Wanting (Pieces wanted) (Finding (Turn next kept nonce k did call) n (Root entry identity sources))
+
+-- The sources still lacking come from the caller; `n` objects came before them.
+sourced : Turn -> Nat -> Bool -> Root ->{Net} Step
+sourced turn n builds (Root entry identity sources) = match turn with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s sources Nil) with
+    | Broken all why -> Over (Session (did ++ "call ended: " ++ why) all)
+    | Fetched all last more -> arrived (Turn last all nonce k did call) (n + more) builds (whole all entry identity sources "" 0) (lacking s sources Nil)
+
+-- What the builder holds, as it printed it: a line with a name and a size, then that many bytes, again and again.
+-- Only an object whose bytes give its name is taken: the builder's folder is believed no more than a caller.
+builders : Turn -> Bytes -> Nat -> Turn
+builders turn b i = match turn with
+  | Turn l s nonce k did call -> Turn l (taken s b i) nonce k did call
+
+taken : Store -> Bytes -> Nat -> Store
+taken s b i = if bytesLength b < i + 66 then s else match number (slice b (i + 65) (lineEnd b (i + 65))) 0 0 with
+  | None -> s
+  | Some size -> if bytesLength b < lineEnd b (i + 65) + 1 + size then s else taken (trusted s (slice b i (i + 64)) (slice b (lineEnd b (i + 65) + 1) (lineEnd b (i + 65) + 1 + size))) b (lineEnd b (i + 65) + 1 + size)
+
+lineEnd : Bytes -> Nat -> Nat
+lineEnd b i = if i < bytesLength b then (if byteAt b i == 10 then i else lineEnd b (i + 1)) else i
+
+trusted : Store -> Bytes -> Bytes -> Store
+trusted s name object = match textFromBytes name with
+  | Err e -> s
+  | Ok hex -> if hexOf (fingerprint object) == hex then (match s with
+    | Store objects size -> Store (mapPut objects hex object) (size + bytesLength object)) else s
+
+-- A program that was checked and built: what came from the caller for it is handed to the builder to keep.
+stored : Turn -> Facts -> Nat -> List Bytes ->{Net} Step
+stored turn facts n came = match turn with
+  | Turn l s nonce k did call -> match objects s came with
+    | Nil -> run (Turn l s nonce k did call) facts n "checked and built"
+    | some -> Wanting (Hold some) (Storing (Turn l s nonce k did call) facts n)
+
+objects : Store -> List Bytes -> List Object
+objects s names = match names with
+  | Nil -> Nil
+  | Cons h rest -> match held s h with
+    | Some b -> Cons (Object h b) (objects s rest)
+    | None -> objects s rest
 
 unfit : Turn -> Text ->{Net} Step
 unfit turn why = answer turn (Failed 1 ("refused: " ++ why)) ("refused: " ++ why)
 
-arrived : Turn -> Nat -> Bool -> Ready ->{Net} Step
-arrived turn n builds ready = match ready with
+arrived : Turn -> Nat -> Bool -> Ready -> List Bytes ->{Net} Step
+arrived turn n builds ready came = match ready with
   | Unfit why -> unfit turn why
   | Whole entry identity text sources -> match turn with
     | Turn l s nonce k did (Call id root signature ms grants t input) -> let same = Turn l s nonce k did (Call id root signature ms grants t input) in (
-      if builds then Wanting (Make root entry identity text signature) (Making same n)
+      if builds then Wanting (Make root entry identity text signature) (Making same n came)
       else let line = entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat n ++ " objects fetched" in answer same (Failed 2 ("not built: " ++ line ++ "; this receiver has no builder")) line)
 
 rootOf : Store -> Bytes -> Result Text Root
