@@ -2,8 +2,8 @@
 -- and where to learn more. The compiler's passes say a short sentence of their own, which the comparisons with the
 -- frozen compiler read; here that sentence is looked up. One that is not in the table is printed as it is. The rules
 -- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
-export (told, sentences)
-import syntax.token (Refusal(..))
+export (told, sentences, whole)
+import syntax.token (At(..), Refusal(..))
 import syntax.chars (code, isDigit, digitsEnd)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd)
@@ -18,15 +18,20 @@ import std.list (List(..), firstAt, cut)
 data Lesson = Lesson Text Text Text
 
 told : List SourceFile -> Refusal -> Text
-told files (Refusal at message) = match lesson files message with
+told files refusal = match placed refusal with | Refusal at message -> match lesson files message with
   | None -> marked whole files (Refusal at message)
   | Some (Lesson what help name) -> marked whole files (Refusal at what) ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
 
 -- The same words without the lines, for an editor that marks the place itself.
-sentences : List SourceFile -> Text -> Text
-sentences files message = match lesson files message with
+sentences : List SourceFile -> Refusal -> Text
+sentences files refusal = match placed refusal with | Refusal _ message -> match lesson files message with
   | None -> message
   | Some (Lesson what help name) -> what ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name
+
+-- Lines with one name are read as the arms of one match, so a name written twice is said as an arm that is never reached.
+-- An arm never starts a line, and a definition always does.
+placed : Refusal -> Refusal
+placed (Refusal (At file line col) message) = if (if col == 1 then message == "this arm can never be reached" else False) then Refusal (At file line col) "this name is defined twice" else Refusal (At file line col) message
 
 -- The whole of what stands at the place: a name or a number, a text to its end, what brackets hold.
 whole : Bytes -> Nat -> Nat -> Nat
@@ -51,7 +56,34 @@ lesson files message = match between "this match does not cover " ": every case 
     | Some (Unknown kind name) -> Some (Lesson ("there is no " ++ kind ++ " called " ++ name ++ " here") (near files kind name) "names")
     | None -> match between "expected " ", found " message with
       | Some wanted -> fits (upTo "expected " message) (rest ", found " message) wanted
-      | None -> if isSome (firstAt " needs the Console ability" message 0) then Some (Lesson "this function writes to the screen, and its type does not say so" "What a function does to the outside world stands on its arrow:\n\n    greet : Text ->{Console} Unit" "abilities") else None
+      | None -> if isSome (firstAt " needs the Console ability" message 0) then Some (Lesson "this function writes to the screen, and its type does not say so" "What a function does to the outside world stands on its arrow:\n\n    greet : Text ->{Console} Unit" "abilities") else hinted hints message
+
+-- The checker's own sentence, when it says what happened already: what to do about it, and the lesson. The first text is
+-- the part of the sentence that is always the same.
+hinted : List Lesson -> Text -> Option Lesson
+hinted known message = match known with
+  | Nil -> None
+  | Cons (Lesson part help name) more -> if isSome (firstAt part message 0) then Some (Lesson message help name) else hinted more message
+
+hints : List Lesson
+hints = (Cons (Lesson "this arm can never be reached" "An arm above it already takes everything that would come here. Take this one out, or move it up." "match") (
+  Cons (Lesson " field(s), the pattern names " "An arm names every field of its case. One you do not use is written _:\n\n    | Circle _ -> ..." "match") (
+  Cons (Lesson " is defined twice" "Keep one of the two, or give one of them another name." "names") (
+  Cons (Lesson " already has a signature" "Keep one of the two signatures." "names") (
+  Cons (Lesson " is named twice" "Every parameter has a name of its own. One you do not use is written _." "names") (
+  Cons (Lesson " has a signature but no definition" "Write what it is on the line below the signature." "names") (
+  Cons (Lesson " is exported but not declared here" "Take it out of the export list, or write it in this file." "names") (
+  Cons (Lesson " does not export " "A file gives others only what its export list names. Add it there, or import another name." "names") (
+  Cons (Lesson " has no export list" "The first line of that file says what others may use:\n\n    export (area, Shape(..))" "names") (
+  Cons (Lesson " already means something else in this file" "Import it under another name:\n\n    import shapes (area as shapeArea)" "names") (
+  Cons (Lesson "there is no readable file " "A module is a file that stands beside the program: text.chars is the file text/chars.gh." "names") (
+  Cons (Lesson "files import each other in a circle" "Put what both of them need into a third file, and let both import that one." "names") (
+  Cons (Lesson " takes more parameters than its type " "Each parameter has an arrow of its own in the type:\n\n    add : Nat -> Nat -> Nat\n    add a b = a + b" "types") (
+  Cons (Lesson "print takes one value" "Join the pieces into one text:\n\n    print \"\\(name) is \\(age)\"" "types") (
+  Cons (Lesson ": write a signature for " "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
+  Cons (Lesson " needs a signature" "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
+  Cons (Lesson " ability, which its signature does not give" "Name it on the arrow, beside the others:\n\n    greet : Text ->{Console} Unit" "abilities") (
+  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil))))))))))))))))))
 
 -- The text between two others, the first of each.
 between : Text -> Text -> Text -> Option Text
@@ -145,7 +177,7 @@ unlike label found wanted =
   let a = plainType wanted 0 0 ""
   let b = plainType found 0 0 ""
   let pair = " do not fit: " ++ a ++ " and " ++ b
-  (if tooMany label found wanted then Lesson "this function is given one thing too many" ("With what stands before this, it has already given its answer, of type " ++ a ++ ". Take this away, or put brackets round what belongs together.") "types"
+  (if tooMany label found wanted then Lesson "this function is given one thing too many" ("What stands before this is complete already, so the two do not fit: " ++ a ++ " takes nothing more. Take this away, or put brackets round what belongs together.") "types"
   else match label with
     | "argument: " -> Lesson ("what is wanted here and what is given" ++ pair) (a ++ " is wanted, and this is " ++ b ++ "." ++ turned found wanted) "types"
     | "both branches have one type: " -> Lesson ("the two branches of this if" ++ pair) ("Both have to give the same type. The first gives " ++ a ++ ", and the second, marked here, gives " ++ b ++ "." ++ turned found wanted) "types"
