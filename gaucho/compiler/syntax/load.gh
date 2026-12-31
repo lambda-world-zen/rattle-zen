@@ -1,6 +1,6 @@
 -- The caller supplies each requested file from a granted folder or an editor buffer.
 -- Errors keep discovery order for provisional file numbers. Success returns dependencies first.
-export (Load(..), Pending, load, alone, loadFrom, supply, takes, give, folder, pathOf)
+export (Load(..), Pending, load, alone, moduleAt, loadFrom, supply, takes, give, folder, pathOf)
 import syntax.chars (code, piece)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
