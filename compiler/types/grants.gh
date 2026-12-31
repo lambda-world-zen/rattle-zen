@@ -30,6 +30,7 @@ operation state ability args t = match args with
 --   fileSize : Files -> Place -> Text ->{Files} Result HostError Nat
 -- and one that writes bytes as they are, into the output folder like writeFile:
 --   writeBytes : Files -> Text -> Bytes ->{Files} Result HostError Unit
+--   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
 -- and one that names which lent program by its place, 0 the first (runProgram is runProgramAt 0):
 --   runProgramAt : Process -> Nat -> Arguments -> Nat -> Nat ->{Process} Result HostError Finished
 hostOperation : Solution -> At -> Text -> Option Builtin
@@ -49,7 +50,7 @@ hostOperation s at name = match name with
   | "fileSize" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Nat")))
   | "listFolder" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Entries")))
   | "writeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
-  | "writeBytes" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
+  | "writeBytes" | "writeProgram" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
   | "runProgram" -> Some (operation s "Process" (Cons "Nat" (Cons "Nat" (Cons "Arguments" (Cons "Process" Nil)))) (hostResult (Con "Finished")))
   | "runProgramAt" -> Some (operation s "Process" (Cons "Nat" (Cons "Nat" (Cons "Arguments" (Cons "Nat" (Cons "Process" Nil))))) (hostResult (Con "Finished")))
   | _ -> None
