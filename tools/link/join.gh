@@ -219,7 +219,7 @@ codes parts where jumps = match parts with
 -- For each: the page of its entry in the table, the entry, and a jump there (x16 is free between routines).
 stubs : Nat -> Nat -> Nat -> Bytes
 stubs n at entry = if n == 0 then noBytes else (
-  bytesConcat (fours (Cons (2415919120 + pages (over at 4096) (over entry 4096)) (Cons (4181721616 + 1024 * over (rest entry 4096) 8) (Cons 3592356352 Nil)))) (stubs (n - 1) (at + 12) (entry + 8)))
+  bytesConcat (fours [2415919120 + pages (over at 4096) (over entry 4096), 4181721616 + 1024 * over (rest entry 4096) 8, 3592356352]) (stubs (n - 1) (at + 12) (entry + 8)))
 
 -- The table as the loader wants it: each entry holds the number of its name and how far the next entry is.
 entries : Nat -> Nat -> Bytes
@@ -235,10 +235,10 @@ asking ns at numbers texts = match ns with
 
 fixups : List Text -> Nat -> Nat -> Bytes
 fixups ns n table = match asking ns 1 noBytes (byteOf 0) with
-  | Asking numbers texts -> let body = glued (Cons (fours (Cons 0 (Cons 32 (Cons 80 (Cons (80 + 4 * n) (Cons n (Cons 1 (Cons 0 (Cons 0 Nil)))))))))
-      (Cons (fours (Cons 4 (Cons 0 (Cons 0 (Cons 24 (Cons 0 (Cons 0 Nil)))))))
-      (Cons (glued (Cons (four 24) (Cons (put 16384 2) (Cons (put 6 2) (Cons (eight table) (Cons (four 0) (Cons (put 1 2) (Cons (put 0 2) Nil))))))))
-      (Cons numbers (Cons texts Nil))))) in filledUp body 8
+  | Asking numbers texts -> let body = glued [fours [0, 32, 80, 80 + 4 * n, n, 1, 0, 0],
+      fours [4, 0, 0, 24, 0, 0],
+      glued [four 24, put 16384 2, put 6 2, eight table, four 0, put 1 2, put 0 2],
+      numbers, texts] in filledUp body 8
 
 filledUp : Bytes -> Nat -> Bytes
 filledUp b to = bytesConcat b (zeros (up (bytesLength b) to - bytesLength b))
@@ -299,16 +299,16 @@ written text jumps main calls n sdk names defined = match theirs calls names wit
     let indirectAt = symbolsAt + bytesLength symbols in
     let stringsAt = indirectAt + 8 * n in
     let end = stringsAt + bytesLength strings in
-    let body = glued (Cons (segment "__PAGEZERO" 0 start 0 0 0 0 0 noBytes)
-      (Cons (segment "__TEXT" start table 0 table 5 2 0 (bytesConcat (section "__text" "__TEXT" 4096 (jumps - 4096) 4 2147484672 0 0) (section "__stubs" "__TEXT" jumps (12 * n) 2 2147484680 0 12)))
-      (Cons (segment "__DATA_CONST" (start + table) 16384 table 16384 3 1 16 (section "__got" "__DATA_CONST" table (8 * n) 3 6 n 0))
-      (Cons (segment "__LINKEDIT" (start + last) (up (end - last) 16384) last (end - last) 1 0 0 noBytes)
-      (Cons (bytes (filling last (bytesLength fix)))
-      (Cons (bytes (naming symbolsAt (defined + n) stringsAt (bytesLength strings)))
-      (Cons (bytes (sorting defined n indirectAt))
-      (Cons (bytes loader) (Cons (bytes (number (stamp text))) (Cons (bytes (made sdk)) (Cons (bytes (entry main)) (Cons (bytes libSystem) Nil)))))))))))) in
+    let body = glued [segment "__PAGEZERO" 0 start 0 0 0 0 0 noBytes,
+      segment "__TEXT" start table 0 table 5 2 0 (bytesConcat (section "__text" "__TEXT" 4096 (jumps - 4096) 4 2147484672 0 0) (section "__stubs" "__TEXT" jumps (12 * n) 2 2147484680 0 12)),
+      segment "__DATA_CONST" (start + table) 16384 table 16384 3 1 16 (section "__got" "__DATA_CONST" table (8 * n) 3 6 n 0),
+      segment "__LINKEDIT" (start + last) (up (end - last) 16384) last (end - last) 1 0 0 noBytes,
+      bytes (filling last (bytesLength fix)),
+      bytes (naming symbolsAt (defined + n) stringsAt (bytesLength strings)),
+      bytes (sorting defined n indirectAt),
+      bytes loader, bytes (number (stamp text)), bytes (made sdk), bytes (entry main), bytes libSystem] in
     let head = bytesConcat (bytes (header 12 (bytesLength body))) body in
     let code_ = bytesConcat text (stubs n (start + jumps) (start + table)) in
     let front = bytesConcat (bytesConcat head (zeros (4096 - bytesLength head))) code_ in
     let table_ = entries 0 n in
-    glued (Cons front (Cons (zeros (table - bytesLength front)) (Cons table_ (Cons (zeros (16384 - 8 * n)) (Cons fix (Cons symbols (Cons indirect (Cons indirect (Cons strings Nil))))))))))
+    glued [front, zeros (table - bytesLength front), table_, zeros (16384 - 8 * n), fix, symbols, indirect, indirect, strings])
