@@ -3,7 +3,7 @@
 -- names it, as Text or as Bytes. The file stands in the program's folder and is read with its modules, never by the
 -- program that runs. The loader writes a small module with the content in it, so what follows, checker, names and
 -- identities, sees one more module and learns nothing new: another content is another function.
-export (Taken(..), taken, asModule, takenPath, isTaken, contentOf)
+export (Taken(..), taken, asModule, takenPath, isTaken, contentOf, wordEnd)
 import syntax.token (At(..), Refusal(..))
 import syntax.chars (code, piece, inName, isDigit)
 import syntax.items (capital)

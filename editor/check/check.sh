@@ -47,7 +47,7 @@ step "completion offers the chain" "$(has "$(answer 2)" "\"newText\":\"$fill\"")
 action="{\"title\":\"Fill with $fill\",\"kind\":\"quickfix\",\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"$uri\",\"version\":1}"
 step "a code action for the same fill" "$(has "$(answer 4)" "$action")"
 step "filled, the program checks clean" "$(has "$(mark 2)" '"version":2,"diagnostics":[]}')"
-step "a type mistake at its place" "$(has "$(mark 3)" '"message":"argument: expected Text, found Nat"}]')"
+step "a type mistake at its place" "$(has "$(mark 3)" '"message":"what is wanted here and what is given do not fit: Text and Nat')"
 step "no hole under the cursor, nothing offered" "$([[ $(answer 5) == '{"jsonrpc":"2.0","id":5,"result":[]}' ]] && echo 0 || echo 1)"
 back="\"diagnostics\":[{\"range\":{\"start\":{\"line\":$((line + 1)),\"character\":$((col - 1))},"
 step "the hole back below a line with é and 😀, reported there" "$(has "$(mark 4)" "$back")"

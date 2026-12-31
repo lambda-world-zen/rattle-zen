@@ -2,11 +2,14 @@
 -- and where to learn more. The compiler's passes say a short sentence of their own, which the comparisons with the
 -- frozen compiler read; here that sentence is looked up. One that is not in the table is printed as it is. The rules
 -- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
-export (told)
+export (told, sentences)
 import syntax.token (Refusal(..))
-import syntax.chars (code)
+import syntax.chars (code, isDigit)
 import syntax.spans (SourceFile(..))
-import core.report (report, marked)
+import syntax.lexer (lineEnd)
+import syntax.inside (textEnd, closing)
+import syntax.embedded (wordEnd)
+import core.report (marked)
 import core.written (topNames)
 import std.fold (find, isSome)
 import std.list (List(..), firstAt, cut)
@@ -16,8 +19,30 @@ data Lesson = Lesson Text Text Text
 
 told : List SourceFile -> Refusal -> Text
 told files (Refusal at message) = match lesson files message with
-  | None -> report files (Refusal at message)
-  | Some (Lesson what help name) -> marked files (Refusal at what) ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
+  | None -> marked whole files (Refusal at message)
+  | Some (Lesson what help name) -> marked whole files (Refusal at what) ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
+
+-- The same words without the lines, for an editor that marks the place itself.
+sentences : List SourceFile -> Text -> Text
+sentences files message = match lesson files message with
+  | None -> message
+  | Some (Lesson what help name) -> what ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name
+
+-- The whole of what stands at the place: a name or a number, a text to its end, what brackets hold.
+whole : Bytes -> Nat -> Nat -> Nat
+whole b from size =
+  let e = lineEnd b (bytesLength b) from
+  let c = code b from
+  let word = wordEnd b from e
+  (if size == 0 then 0
+  else if from < word then word - from
+  else if c == 34 then (match textEnd b e (from + 1) with
+    | Some j -> j - from
+    | None -> size)
+  else if (if c == 40 then True else c == 91) then (match closing b e (from + 1) 0 with
+    | Some j -> j + 1 - from
+    | None -> size)
+  else size)
 
 lesson : List SourceFile -> Text -> Option Lesson
 lesson files message = match between "this match does not cover " ": every case is handled" message with
@@ -25,7 +50,7 @@ lesson files message = match between "this match does not cover " ": every case 
   | None -> match unknown message with
     | Some (Unknown kind name) -> Some (Lesson ("there is no " ++ kind ++ " called " ++ name ++ " here") (near files kind name) "names")
     | None -> match between "expected " ", found " message with
-      | Some wanted -> fits (rest ", found " message) wanted message
+      | Some wanted -> fits (upTo "expected " message) (rest ", found " message) wanted
       | None -> if isSome (firstAt " needs the Console ability" message 0) then Some (Lesson "this function writes to the screen, and its type does not say so" "What a function does to the outside world stands on its arrow:\n\n    greet : Text ->{Console} Unit" "abilities") else None
 
 -- The text between two others, the first of each.
@@ -107,12 +132,63 @@ reach a i b j edits = (
 
 -- The parser's words are its own tokens; the checker's are types, and which of two is the mistaken one it cannot know.
 fits : Text -> Text -> Text -> Option Lesson
-fits found wanted message = match found with
-  | "INDENT" -> Some (Lesson "this line starts a new block, and the line above it is not finished" "To write something over several lines, put brackets round all of it:\n\n    names = (Cons \"Ana\"\n      (Cons \"Bruno\" Nil))" "lines")
-  | "NEWLINE" -> Some (Lesson ("the line ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
+fits label found wanted = match found with
+  | "INDENT" -> Some (Lesson "this line starts a new block, and the line above it is not finished" "To write something over several lines, put brackets round all of it:\n\n    names = [\"Ana\",\n      \"Bruno\"]" "lines")
+  | "NEWLINE" -> Some (if wanted == "else" then Lesson "this if has no else" "An if always gives something. Say what it gives when the answer is no:\n\n    if ... then ... else ..." "lines" else Lesson ("the line ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
   | "DEDENT" -> Some (Lesson ("the block ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
   | "EOF" -> Some (Lesson ("the file ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
-  | _ -> if isType wanted then Some (Lesson ("two types meet here and do not fit: " ++ wanted ++ " and " ++ found) "One of the two was meant to be the other. Look at what this is given to, and at its type." "types") else if closes wanted then Some (Lesson ("a closing " ++ wanted ++ " is missing before this") onLines "lines") else Some (Lesson (thing wanted ++ " belongs here, and this is " ++ found) onLines "lines")
+  | _ -> Some (if isType wanted then unlike label found wanted else if closes wanted then Lesson ("a closing " ++ wanted ++ " is missing before this") onLines "lines" else Lesson (thing wanted ++ " belongs here, and this is " ++ found) onLines "lines")
+
+-- Two types that do not fit, by what the checker was reading when they met. The first is the one wanted.
+unlike : Text -> Text -> Text -> Lesson
+unlike label found wanted =
+  let a = plainType wanted 0 0 ""
+  let b = plainType found 0 0 ""
+  let pair = " do not fit: " ++ a ++ " and " ++ b
+  (if tooMany label found wanted then Lesson "this function is given one thing too many" ("With what stands before this, it has already given its answer, of type " ++ a ++ ". Take this away, or put brackets round what belongs together.") "types"
+  else match label with
+    | "argument: " -> Lesson ("what is wanted here and what is given" ++ pair) (a ++ " is wanted, and this is " ++ b ++ "." ++ turned found wanted) "types"
+    | "both branches have one type: " -> Lesson ("the two branches of this if" ++ pair) ("Both have to give the same type. The first gives " ++ a ++ ", and the second, marked here, gives " ++ b ++ "." ++ turned found wanted) "types"
+    | "every arm has one type: " -> Lesson ("the answers of this match" ++ pair) ("Every case has to give the same type. This one gives " ++ b ++ ", and " ++ a ++ " is wanted." ++ turned found wanted) "types"
+    | "condition: " -> Lesson ("a question and this" ++ pair) "What stands between if and then is answered with True or False, such as n < 4." "types"
+    | "a step before the last one: " -> Lesson ("a step before the last one, which gives nothing, and this" ++ pair) "Only the last line of a block gives its value. To use this one, give it a name:\n\n    let answer = ..." "types"
+    | _ -> match firstAt ": " label 0 with
+      | Some i -> let who = cut label 0 i in if single who == False then Lesson ("two types meet here and" ++ pair) ("One of the two was meant to be the other." ++ turned found wanted) "types" else if code (textBytes who) 0 < 65 then Lesson ("the two sides of " ++ who ++ pair) (a ++ " is wanted, and this is " ++ b ++ "." ++ turned found wanted) "types" else Lesson ("what " ++ who ++ " promises and what it gives" ++ pair) ("Its signature says that it gives " ++ a ++ ", and this is " ++ b ++ "." ++ turned found wanted) "types"
+      | None -> Lesson ("two types meet here and" ++ pair) ("One of the two was meant to be the other. Look at what this is given to, and at its type." ++ turned found wanted) "types")
+
+-- An answer that is no function was given one more argument: the checker asked it for a function whose answer nobody knows.
+tooMany : Text -> Text -> Text -> Bool
+tooMany label found wanted = if label == "argument: " then (if holds "-> ?" found then (if code (textBytes wanted) 0 == 63 then False else holds "->" wanted == False) else False) else False
+
+holds : Text -> Text -> Bool
+holds a t = isSome (firstAt a t 0)
+
+-- How one becomes the other, when there is one way.
+turned : Text -> Text -> Text
+turned found wanted = (
+  if (if wanted == "Text" then found == "Nat" else False) then " A number becomes a text with showNat:\n\n    showNat ..."
+  else if begins "Option " found then " It may be absent, so say what to do then:\n\n    match ... with\n      | Some value -> ...\n      | None -> ..."
+  else if begins "Result " found then " It may have failed, so say what to do then:\n\n    match ... with\n      | Ok value -> ...\n      | Err why -> ..."
+  else "")
+
+begins : Text -> Text -> Bool
+begins a t = match firstAt a t 0 with
+  | Some 0 -> True
+  | _ -> False
+
+-- A type as a person would say it: what is not known yet, ?12 to the checker, is something.
+plainType : Text -> Nat -> Nat -> Text -> Text
+plainType t from i out = match firstAt "?" t i with
+  | None -> out ++ cut t from (textByteLength t)
+  | Some at -> let end = digitsAfter (textBytes t) (at + 1) in plainType t end end (out ++ cut t from at ++ "something")
+
+digitsAfter : Bytes -> Nat -> Nat
+digitsAfter b i = if isDigit (code b i) then digitsAfter b (i + 1) else i
+
+upTo : Text -> Text -> Text
+upTo a t = match firstAt a t 0 with
+  | None -> ""
+  | Some i -> cut t 0 i
 
 closes : Text -> Bool
 closes t = if t == ")" then True else if t == "]" then True else t == "}"
@@ -129,4 +205,4 @@ thing wanted = match wanted with
   | _ -> wanted
 
 isType : Text -> Bool
-isType t = if t == "NEWLINE" then False else if t == "INDENT" then False else if t == "DEDENT" then False else let c = code (textBytes t) 0 in if c == 40 then 1 < textByteLength t else if 64 < c then c < 91 else False
+isType t = if t == "NEWLINE" then False else if t == "INDENT" then False else if t == "DEDENT" then False else if begins "?" t then True else let c = code (textBytes t) 0 in if c == 40 then 1 < textByteLength t else if 64 < c then c < 91 else False

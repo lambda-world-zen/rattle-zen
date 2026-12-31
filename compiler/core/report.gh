@@ -39,18 +39,19 @@ plain : Text -> Text
 plain message = "error: " ++ message
 
 report : List SourceFile -> Refusal -> Text
-report files (Refusal at message) = let said = marked files (Refusal at message) in if said == plain message then said else said ++ "\n\nfound 1 error"
+report files (Refusal at message) = let said = marked (\b from size -> size) files (Refusal at message) in if said == plain message then said else said ++ "\n\nfound 1 error"
 
--- The words, the place and the marked line.
-marked : List SourceFile -> Refusal -> Text
-marked files (Refusal (At file line col) message) =
+-- The words, the place and the marked line. The first argument says how many bytes to mark: it is given the source, the
+-- place and how many the character there takes.
+marked : (Bytes -> Nat -> Nat -> Nat) -> List SourceFile -> Refusal -> Text
+marked long files (Refusal (At file line col) message) =
   let at = At file line col
   match place (if (if file == 0 then line == 0 else False) then None else Some at) files with
     | Program -> plain message
-    | FileEnd f _ from -> onFile files f from 0 message
-    | ByteRange f _ from size -> onFile files f from size message
+    | FileEnd f _ from -> onFile long files f from 0 message
+    | ByteRange f _ from size -> onFile long files f from size message
 
-onFile : List SourceFile -> Nat -> Nat -> Nat -> Text -> Text
-onFile files f from size message = match fileAt files f with
+onFile : (Bytes -> Nat -> Nat -> Nat) -> List SourceFile -> Nat -> Nat -> Nat -> Text -> Text
+onFile long files f from size message = match fileAt files f with
   | None -> plain message
-  | Some file -> drawn file from size message
+  | Some (SourceFile path source lib) -> drawn (SourceFile path source lib) from (long (textBytes source) from size) message
