@@ -808,9 +808,10 @@ held5 n = kept (std_mapKeys_bb std_mapEmpty_bb) (kept (std_mapCut_bb std_mapEmpt
 -- A table nobody else holds is changed where it pointed; of a shared one the buffers are copied first.
 data Table k v = Table Nat (Buffer Nat) (Buffer k) (Buffer v)
 
--- Where a number starts in an index of that many places.
+-- Where a number starts in an index of that many places. The low bits of the product keep numbers that follow one another
+-- apart, the high ones numbers that differ only high up; both together, so keys at even steps seldom meet.
 scattered : Nat -> Nat -> Nat
-scattered w room = rawAnd (rawRight (rawMul w 11400714819323198485) 32) (rawSub room 1)
+scattered w room = let x = rawMul w 11400714819323198485 in rawAnd (rawAdd x (rawRight x 40)) (rawSub room 1)
 
 onward : Buffer Nat -> Nat -> Nat
 onward ix i = rawAnd (rawAdd i 1) (rawSub (rawRoom ix) 1)
@@ -859,10 +860,11 @@ rawTally b at last counts = rawTally b at last counts
 rawDeal : Buffer k -> Nat -> Nat -> Buffer Nat -> Buffer k -> Nat
 rawDeal b at last places to = rawDeal b at last places to
 
--- Cuts w out of a table of plain values where it stands and answers 1, also when w is not in; 0, and nothing written,
--- when somebody else holds the table or one of its buffers. The last key and its value take the place that came free,
+-- Cuts w out of a table where it stands and answers 1, also when w is not in; 0, and nothing written, when somebody
+-- else holds the table or one of its buffers. It counts no value down: one that is an object is given back before
+-- (cutHeld). The last key and its value take the place that came free,
 -- so the keys stay close together, and what stood behind w in the index moves up, so no mark is left for a cut key.
-rawDrop : Table Nat Nat -> Nat -> Nat
+rawDrop : Table Nat v -> Nat -> Nat
 rawDrop t w = rawDrop t w
 
 -- The first free place from i on.
@@ -1023,7 +1025,11 @@ std_hashPut_ub : Table Nat Held -> Nat -> Held -> Table Nat Held
 std_hashPut_ub a0 a1 a2 = let at = rawPlace a0 a1 in if at == 0 then hashPutOf a0 a1 a2 else heldAt a0 (rawSub at 1) a2
 
 std_hashCut_ub : Table Nat Held -> Nat -> Table Nat Held
-std_hashCut_ub a0 a1 = hashCutOf a0 a1
+std_hashCut_ub a0 a1 = if rawLook a0 a1 == 0 then a0 else (let at = rawPlace a0 a1 in if at == 0 then hashCutOf a0 a1 else cutHeld (heldAt a0 (rawSub at 1) Held) a1)
+
+-- The value under w has been given back and a literal, which nobody counts, stands there: the table's words may move.
+cutHeld : Table Nat Held -> Nat -> Table Nat Held
+cutHeld t w = if rawDrop t w == 1 then t else hashCutOf t w
 
 std_hashKeys_ub : Table Nat Held -> Vec Nat
 std_hashKeys_ub a0 = hashKeysOf a0
