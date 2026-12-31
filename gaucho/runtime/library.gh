@@ -840,6 +840,19 @@ rawValue t p = rawValue t p
 rawSet : Table Nat Nat -> Nat -> Nat -> Nat
 rawSet t w v = rawSet t w v
 
+-- For a sort by digits, three loops over a buffer of keys. The bits in which some key differs from the first; the buffer
+-- has one. Counts in the last buffer how many keys have each digit, the bits of `last` from the bit `at` on; answers 0.
+-- Writes each key to where its digit's next one goes, as the fourth buffer says, in the fifth, which is full; answers
+-- how many keys.
+rawVaried : Buffer k -> Nat
+rawVaried b = rawVaried b
+
+rawTally : Buffer k -> Nat -> Nat -> Buffer Nat -> Nat
+rawTally b at last counts = rawTally b at last counts
+
+rawDeal : Buffer k -> Nat -> Nat -> Buffer Nat -> Buffer k -> Nat
+rawDeal b at last places to = rawDeal b at last places to
+
 -- The first free place from i on.
 free : Buffer Nat -> Nat -> Nat
 free ix i = if rawRead ix i == 0 then i else free ix (onward ix i)
@@ -910,15 +923,28 @@ stillIn ix ks j n out = if j < n then stillIn ix ks (rawAdd j 1) n (if pointed i
 
 inOrder : Nat -> Buffer k -> Buffer k
 inOrder n b = if n < 65 then insertedAll b 0 n (rawBuffer n) else (
-  let bits = varied b (rawWord (rawRead b 0)) 1 n 0 in
-  if n < 1025 then byDigits n bits 8 0 b (rawCopy (rawBuffer n) b 0 n) else byDigits n bits 11 0 b (rawCopy (rawBuffer n) b 0 n))
+  let bits = rawVaried b in
+  let wide = (if n < 1025 then 8 else 11) in
+  let top = reach bits 0 in
+  if top < wide + wide + wide + 1 then byDigits n bits wide 0 b (rawCopy (rawBuffer n) b 0 n) else mended (byDigits n bits wide (rawSub top (rawAdd wide wide)) b (rawCopy (rawBuffer n) b 0 n)) 1 n n bits wide)
+
+-- How many bits a number takes.
+reach : Nat -> Nat -> Nat
+reach bits n = if bits == 0 then n else reach (rawRight bits 1) (rawAdd n 1)
+
+-- Keys all over the numbers are sorted by their two highest digits only: then nearly all are in order, and the few that
+-- are not change places with their neighbours. If that takes more steps than there are keys, all digits are gone through.
+mended : Buffer k -> Nat -> Nat -> Nat -> Nat -> Nat -> Buffer k
+mended b j n left bits wide = if j < n then (if rawWord (rawRead b j) < rawWord (rawRead b (rawSub j 1)) then (if left == 0 then byDigits n bits wide 0 b (rawCopy (rawBuffer n) b 0 n) else mended (swapped b j) (if j == 1 then 2 else rawSub j 1) n (rawSub left 1) bits wide) else mended b (rawAdd j 1) n left bits wide) else b
+
+swapped : Buffer k -> Nat -> Buffer k
+swapped b j =
+  let k = rawRead b j
+  let before = rawRead b (rawSub j 1)
+  rawOver (rawOver b j before) (rawSub j 1) k
 
 insertedAll : Buffer k -> Nat -> Nat -> Buffer k -> Buffer k
 insertedAll b j n out = if j < n then insertedAll b (rawAdd j 1) n (rawPut out (rawSeek out (rawWord (rawRead b j))) (rawRead b j)) else out
-
--- The bits in which some key differs from the first: a digit that all have in common needs no round.
-varied : Buffer k -> Nat -> Nat -> Nat -> Nat -> Nat
-varied b first j n out = if j < n then varied b first (rawAdd j 1) n (rawOr out (rawXor (rawWord (rawRead b j)) first)) else out
 
 -- Sorts by digits of so many bits, the lowest first, from the bit `at` on. Each round goes from one of two full buffers
 -- to the other and keeps the order of those with the same digit, so after the last all are in order.
@@ -927,21 +953,15 @@ byDigits n bits wide at from to =
   if 63 < at then from else if rawRight bits at == 0 then from else (
     let last = rawSub (rawLeft 1 wide) 1 in
     if rawAnd (rawRight bits at) last == 0 then byDigits n bits wide (rawAdd at wide) from to else (
-      let next = dealt from at last 0 n (firsts (tallied from at last 0 n (zeros (rawBuffer (rawAdd last 1)) 0 (rawAdd last 1))) 0 0) to in
-      byDigits n bits wide (rawAdd at wide) next from))
+      let places = firsts (zeros (rawBuffer (rawAdd last 1)) 0 (rawAdd last 1)) from at last in
+      byDigits (rawDeal from at last places to) bits wide (rawAdd at wide) to from))
 
--- How many keys have each digit.
-tallied : Buffer k -> Nat -> Nat -> Nat -> Nat -> Buffer Nat -> Buffer Nat
-tallied b at last j n counts =
-  if j < n then (let d = rawAnd (rawRight (rawWord (rawRead b j)) at) last in tallied b at last (rawAdd j 1) n (rawOver counts d (rawAdd (rawRead counts d) 1))) else counts
+-- For each digit, where the first key that has it goes: how many keys have a lower one.
+firsts : Buffer Nat -> Buffer k -> Nat -> Nat -> Buffer Nat
+firsts counts b at last = summed counts 0 (rawTally b at last counts)
 
--- In place of how many, where the first of them goes.
-firsts : Buffer Nat -> Nat -> Nat -> Buffer Nat
-firsts counts d before = if d < rawTaken counts then (let here = rawRead counts d in firsts (rawOver counts d before) (rawAdd d 1) (rawAdd before here)) else counts
-
-dealt : Buffer k -> Nat -> Nat -> Nat -> Nat -> Buffer Nat -> Buffer k -> Buffer k
-dealt b at last j n places to =
-  if j < n then (let k = rawRead b j in let d = rawAnd (rawRight (rawWord k) at) last in let p = rawRead places d in dealt b at last (rawAdd j 1) n (rawOver places d (rawAdd p 1)) (rawOver to p k)) else to
+summed : Buffer Nat -> Nat -> Nat -> Buffer Nat
+summed counts d before = if d < rawTaken counts then (let here = rawRead counts d in summed (rawOver counts d before) (rawAdd d 1) (rawAdd before here)) else counts
 
 -- The built-ins of the hash table, for plain and for boxed values under plain number keys.
 

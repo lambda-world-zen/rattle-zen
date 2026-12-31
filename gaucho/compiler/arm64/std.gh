@@ -283,4 +283,12 @@ rawRoutine name = match name with
   | "rawMatch" -> framed 0 (\f -> matching f)
   | "rawBuffer" -> framed 1 (\f -> buffer f)
   | "rawCopy" -> framed 4 (\f -> copied f)
+  | _ -> sortRoutine name
+
+-- The loops of a sort by digits; a function of its own, since the frozen compiler takes only so many arms in one.
+sortRoutine : Text -> Option (Result Text Encoded)
+sortRoutine name = match name with
+  | "rawVaried" -> only (Cons 4181721097 (Cons 2432712714 (Cons 4181721419 (Cons 3531603968 (Cons 3019899081 (Cons 4164977996 (Cons 3389718924 (Cons 2852913152 (Cons 3506439465 (Cons 402653179 (Cons 3596551104 Nil)))))))))))
+  | "rawTally" -> only (Cons 4181721097 (Cons 2432712714 (Cons 2432712811 (Cons 3019899177 (Cons 4164977996 (Cons 2596349324 (Cons 2315387276 (Cons 4167858541 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653176 (Cons 3531603968 (Cons 3596551104 Nil))))))))))))))
+  | "rawDeal" -> only (Cons 4181721096 (Cons 2852652009 (Cons 2432712714 (Cons 2432712811 (Cons 2432712847 (Cons 3019899209 (Cons 4164977998 (Cons 2596349388 (Cons 2315387276 (Cons 4167858541 (Cons 4163729902 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653175 (Cons 2852652000 (Cons 3596551104 Nil)))))))))))))))))
   | _ -> None
