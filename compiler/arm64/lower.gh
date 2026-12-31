@@ -5,6 +5,7 @@ import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
 import arm64.lives (housed)
 import arm64.slots (Homes(..), homesFor, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
+import arm64.neat (neat)
 import arm64.words (Reg(..))
 import arm64.ops (primitive, transfer, fetch, copyValue)
 import arm64.text (literalName)
@@ -140,7 +141,7 @@ lowerAs width own routine = match housed routine with
   | Routine name params body -> match homesFor width (Routine name params body) with
     | Err why -> Err why
     | Ok (Homes f n) -> match compile (Homes f (if n < width then width else n)) own None body (Built 1 (Mark 0 (enter f n))) with
-      | Built _ c -> finish c
+      | Built _ c -> finish (neat c)
 
 -- X10 stays live across the failed tests only. No call precedes extraction.
 extract : Homes -> List (Option Nat) -> Nat -> Machine -> Machine
@@ -154,8 +155,16 @@ selectArm h own dest arms other (Built k c) = match arms with
   | Nil -> match other with
     | Some body -> compile h own dest body (Built k c)
     | None -> Built k (invoke "_abort" c)
-  | Cons (Case tag name xs body) rest -> match compile h own dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
+  | Cons (Case tag name xs body) rest -> if alone rest other then compile h own dest body (Built k (extract h xs 1 c)) else match compile h own dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
     | Built j one -> selectArm h own dest rest other (Built j (Mark k one))
+
+-- The last case with nothing behind it needs no test: the checker let no value through that fits none.
+alone : List (Case Code) -> Option Code -> Bool
+alone rest other = match rest with
+  | Nil -> (match other with
+    | None -> True
+    | Some _ -> False)
+  | Cons _ _ -> False
 
 testTag : Text -> Nat -> Machine -> Machine
 testTag name tag c = match name with
