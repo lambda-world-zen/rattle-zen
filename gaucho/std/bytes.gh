@@ -1,5 +1,5 @@
 -- Bytes, one at a time and in ranges. Joined with append like any list or text; none is empty.
-export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf, allFrom, textUntil, word64)
+export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf, allFrom, textUntil, foldText, word64)
 import std.fold (Semigroup, Monoid, append, empty)
 
 instance Semigroup Bytes
@@ -59,6 +59,20 @@ digitOf c = if c < 58 then c - 48 else c - 87
 -- Whether every byte from i on is so; true past the end.
 allFrom : (Nat -> Bool) -> Bytes -> Nat -> Bool
 allFrom so b i = if i < bytesLength b then (if so (byteAt b i) then allFrom so b (i + 1) else False) else True
+
+-- Every character of a text as its number (its code point), first to last.
+foldText : (b -> Nat -> b) -> b -> Text -> b
+foldText f z t = let b = textBytes t in textFrom f z b (bytesLength b) 0
+
+-- From the byte i on, where a character begins. Its first byte says how many bytes it has; a Text is whole characters.
+textFrom : (b -> Nat -> b) -> b -> Bytes -> Nat -> Nat -> b
+textFrom f z b end i = (
+  if i == end then z else
+  let c = byteAt b i in
+  if c < 128 then textFrom f (f z c) b end (i + 1)
+  else if c < 224 then textFrom f (f z (c * 64 + byteAt b (i + 1) - 12416)) b end (i + 2)
+  else if c < 240 then textFrom f (f z ((c * 64 + byteAt b (i + 1)) * 64 + byteAt b (i + 2) - 925824)) b end (i + 3)
+  else textFrom f (f z (((c * 64 + byteAt b (i + 1)) * 64 + byteAt b (i + 2)) * 64 + byteAt b (i + 3) - 63447168)) b end (i + 4))
 
 -- The text before the first byte with this number; all of it when there is none. The number is that of an ASCII character.
 textUntil : Nat -> Text -> Text
