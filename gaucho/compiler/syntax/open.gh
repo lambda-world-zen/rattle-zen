@@ -1,0 +1,81 @@
+-- A list that other files add to, which is how a program gets plugins:
+--   open commands : List Command                in one file
+--   extend commands with Command "shout" ...    in any other
+-- Each is read as a definition whose name holds a space, which nobody can write, so names are settled in it as in any
+-- other. Then gathered makes the list, in the order the files are read, and what added to it is gone.
+export (opens, extending, opened, extended, gathered)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.tree (Expr(..), Form(..), Scheme(..), Def(..), Decl(..))
+import std.fold (Foldable, foldl, foldr, isSome)
+import std.list (List(..), firstAt)
+
+-- open NAME : ...
+opens : Tokens -> Bool
+opens ts = match ts with
+  | Next (Placed _ (Name "open")) (Next (Placed _ (Name _)) (Next (Placed _ (Symbol ":")) _)) -> True
+  | _ -> False
+
+-- extend NAME with ...
+extending : Tokens -> Bool
+extending ts = match ts with
+  | Next (Placed _ (Name "extend")) (Next (Placed _ (Name _)) (Next (Placed _ (Keyword "with")) _)) -> True
+  | _ -> False
+
+-- The list's name with the two constructors it is made of.
+opened : Text -> Scheme -> At -> List Decl
+opened name t at = Cons (DSig name t at) (Cons (hidden "open " name at (Cons (Expr at (ECon "Nil")) (Cons (Expr at (ECon "Cons")) Nil))) Nil)
+
+extended : Text -> Expr -> At -> Decl
+extended name value at = hidden "extend " name at (Cons value Nil)
+
+hidden : Text -> Text -> At -> List Expr -> Decl
+hidden word name (At file line col) args =
+  let at = At file line col
+  DDef (Def (word ++ name ++ " " ++ showNat line) Nil (Expr at (EApp (Expr at (EVar name)) args)) at)
+
+-- What one declaration is, once names are settled.
+data Part = Opens Text Expr Expr At | Extends Text Expr At | Other
+
+part : Decl -> Part
+part d = match d with
+  | DDef (Def name Nil (Expr _ (EApp (Expr _ (EVar to)) args)) at) -> if isSome (firstAt " " name 0) then (match args with
+    | Cons x Nil -> Extends to x at
+    | Cons none (Cons more Nil) -> Opens to none more at
+    | _ -> Other) else Other
+  | _ -> Other
+
+-- The lists that are open, and what was added to each, the last first.
+data Lists = Lists (Set Text) (Map Text (List Expr))
+
+gathered : List Decl -> Result Refusal (List Decl)
+gathered ds =
+  let lists = foldl (\found d -> collected found (part d)) (Lists setEmpty mapEmpty) ds
+  match lists with
+    | Lists names added -> if (if setLength names == 0 then mapLength added == 0 else False) then Ok ds else bind (known names ds) (\_ -> Ok (foldr (\d rest -> settled added d rest) Nil ds))
+
+collected : Lists -> Part -> Lists
+collected (Lists names added) p = match p with
+  | Opens name _ _ _ -> Lists (setPut names name) added
+  | Extends name x _ -> Lists names (mapPut added name (Cons x (match mapGet added name with
+    | None -> Nil
+    | Some xs -> xs)))
+  | Other -> Lists names added
+
+known : Set Text -> List Decl -> Result Refusal Unit
+known names ds = match ds with
+  | Nil -> Ok ()
+  | Cons d rest -> match part d with
+    | Extends name _ at -> if setHas names name then known names rest else Err (Refusal at (name ++ " is not open: only a list declared with open can be extended"))
+    | _ -> known names rest
+
+settled : Map Text (List Expr) -> Decl -> List Decl -> List Decl
+settled added d rest = match part d with
+  | Other -> Cons d rest
+  | Extends _ _ _ -> rest
+  | Opens name none more at -> (
+    let xs = (match mapGet added name with
+      | None -> Nil
+      | Some them -> them) in
+    let whole = foldl (\tail x -> match x with
+      | Expr place _ -> Expr place (EApp more (Cons x (Cons tail Nil)))) none xs in
+    Cons (DDef (Def name Nil whole at)) rest)
