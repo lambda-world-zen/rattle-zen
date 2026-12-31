@@ -2,7 +2,7 @@
 -- "+@3:12", and so does the call that ends the program when the answer is too large, as far as the finished machine
 -- code. There each such call becomes one of _gh_stop, and a table beside the code says for its place which file, line
 -- and sentence. Only _gh_stop reads the table: a program that does not stop runs the same instructions as without it.
-export (placedName, operation, placeOfStep, spelt, kept, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
+export (placedName, placeIn, operation, placeOfStep, spelt, kept, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
 import std.bytes (byteAt, digitOf)
 import std.fold (length)
 import std.list (item)
@@ -16,7 +16,13 @@ import arm64.text (literalRoutine)
 import macho.pack (Named(..))
 
 placedName : Text -> At -> Text
-placedName op (At file line _) = if (if op == "+" then True else op == "*") then op ++ "@" ++ showNat file ++ ":" ++ showNat line else op
+placedName op (At file line _) = if (if op == "+" then True else if op == "*" then True else op == "ioStart") then op ++ "@" ++ showNat file ++ ":" ++ showNat line else op
+
+-- That place, "@3:12", as a person reads it: the file's path and the line.
+placeIn : List SourceFile -> Text -> Text
+placeIn files place = let b = textBytes place in (match item (number b 1 0) files with
+  | Some (SourceFile path _ _) -> path
+  | None -> "?") ++ ":" ++ showNat (number b (past b 1) 0)
 
 carries : Text -> Bool
 carries name = let b = textBytes name in if code b 1 == 64 then (if code b 0 == 43 then True else code b 0 == 42) else False
