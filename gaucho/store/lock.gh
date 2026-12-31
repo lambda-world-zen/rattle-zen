@@ -2,7 +2,7 @@
 -- two versions of one definition side by side. The lock is `gaucho-lock 1`, then `ALIAS ID` for each import in the
 -- order of the aliases, so the same imports in any order give the same bytes.
 export (imports, lockOf, verified)
-import std.fold (Foldable, length)
+import std.fold (Foldable, length, foldM, isSome)
 import std.digest (isHex)
 import store.objects (Trouble(..), matching, readObject, troubled)
 import store.text (Halves(..), lines, trim, starts, dropped, halves)
@@ -112,7 +112,7 @@ isId id = if textByteLength id == 64 then isHex id else False
 
 fits : Files -> Place -> Text -> Map Text Text -> Map Text Text -> Array Text -> Nat ->{Files} Result Text (Map Text Text)
 fits files place store wanted locked aliases i = match arrayAt aliases i with
-  | None -> extra wanted locked (mapKeys locked) 0
+  | None -> foldM (extra wanted) locked (mapKeys locked)
   | Some alias -> match mapGet locked alias with
     | None -> Err (alias ++ ": not in the lock")
     | Some id -> let prefix = prefixOf wanted alias in (
@@ -121,9 +121,5 @@ fits files place store wanted locked aliases i = match arrayAt aliases i with
         | Ok bytes -> fits files place store wanted locked aliases (i + 1))
       else Err (alias ++ ": stale lock, " ++ id ++ " does not match #" ++ prefix))
 
-extra : Map Text Text -> Map Text Text -> Array Text -> Nat -> Result Text (Map Text Text)
-extra wanted locked aliases i = match arrayAt aliases i with
-  | None -> Ok locked
-  | Some alias -> match mapGet wanted alias with
-    | Some prefix -> extra wanted locked aliases (i + 1)
-    | None -> Err (alias ++ ": in the lock but no longer imported")
+extra : Map Text Text -> Map Text Text -> Text -> Result Text (Map Text Text)
+extra wanted locked alias = if isSome (mapGet wanted alias) then Ok locked else Err (alias ++ ": in the lock but no longer imported")

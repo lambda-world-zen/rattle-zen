@@ -3,7 +3,7 @@ export (contexts)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Scheme(..), Constraint(..), Decl(..), Def(..))
 import std.list (List(..), filter, reversed, traverse)
-import std.fold (Foldable, Semigroup, any, append, foldr, length)
+import std.fold (Foldable, Semigroup, any, append, foldr, length, foldM)
 
 data Need = Need Text Text Text At
 data Scope = Scope (List Need) (List Need)
@@ -14,10 +14,9 @@ contexts ds = bind (collectNeeds ds Nil) (\needs -> match needs with
   | Cons _ _ -> traverse (expandDecl needs) ds)
 
 collectNeeds : List Decl -> List Need -> Result Refusal (List Need)
-collectNeeds ds acc = match ds with
-  | Nil -> Ok (reversed acc)
-  | Cons (DSig f (Scheme cs _) _) rest -> bind (scanNeeds f cs acc) (collectNeeds rest)
-  | Cons _ rest -> collectNeeds rest acc
+collectNeeds ds acc = map reversed (foldM (\out d -> match d with
+  | DSig f (Scheme cs _) _ -> scanNeeds f cs out
+  | _ -> Ok out) acc ds)
 
 scanNeeds : Text -> List Constraint -> List Need -> Result Refusal (List Need)
 scanNeeds f cs acc = match cs with

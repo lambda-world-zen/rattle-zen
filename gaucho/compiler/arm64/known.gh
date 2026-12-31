@@ -2,7 +2,9 @@
 -- a copy with that function in it: what the function captured becomes arguments of the copy, its calls become direct, and no
 -- closure is made when nothing else needs one. A small function is then copied into the loop (arm64/inline.gh). Any routine
 -- will do, of the library or a person's own, as long as it calls the argument with all it waits for, or hands it to another
--- routine that does. One copy for each routine, place and function. Runs before anything is counted.
+-- routine that does. A lambda that captures the function and only calls it gets a copy with it too: so foldM step and
+-- foldEntries f, which give foldl a lambda around what they were given, are the loop written by hand. One copy for each
+-- routine, place and function. Runs before anything is counted.
 export (known)
 import syntax.tree (List(..))
 import std.fold (append, length, foldl)
@@ -17,11 +19,16 @@ data Fun = Fun Nat (List Atom) Bool
 -- A copy whose code has still to be turned, with what its slots are known to hold.
 data Task = Task Nat (Map Nat Fun)
 
--- The next number, the routines, the copies by what they are of, the copies still to turn, and how many more may be begun.
-data Hand = Hand Nat Whole (Map Text Nat) (List Task) Nat
+-- The next number, the routines, the copies by what they are of, the copies still to turn, how many more may be begun, and
+-- the age of each copy: one more than that of the function in it. A routine that calls itself with a new lambda around the
+-- function it was given would be built into itself for ever, so a function of age three is given as a closure.
+data Hand = Hand Nat Whole (Map Text Nat) (List Task) Nat (Map Nat Nat)
 
 data Turned = Turned Code Hand
 data Arms = Arms (List (Case Code)) Hand
+
+-- A step, with the lambda it makes replaced by the copy that has its function in it.
+data Closed = Closed Step Hand
 
 -- An argument that is a known function: its place, and the function.
 data Spot = Spot Nat Fun
@@ -30,29 +37,30 @@ known : Map Nat Text -> Whole -> Whole
 known callers (Whole all made) = match filled callers (mapKeys made) 0 (Whole all made) with
   | Whole kinds whole -> (
     let keys = mapKeys whole in
-    let start = Hand (foldl (\n k -> if k < n then n else k + 1) 0 keys) (Whole kinds whole) mapEmpty Nil 256 in
+    let start = Hand (foldl (\n k -> if k < n then n else k + 1) 0 keys) (Whole kinds whole) mapEmpty Nil 256 mapEmpty in
     copies (Whole kinds whole) (foldl (\hand n -> one (Whole kinds whole) (Task n mapEmpty) hand) start keys))
 
 copies : Whole -> Hand -> Whole
-copies whole (Hand next made done tasks left) = match tasks with
+copies whole (Hand next made done tasks left ages) = match tasks with
   | Nil -> made
-  | Cons task rest -> copies whole (one whole task (Hand next made done rest left))
+  | Cons task rest -> copies whole (one whole task (Hand next made done rest left ages))
 
 one : Whole -> Task -> Hand -> Hand
-one whole (Task n funs) (Hand next (Whole all made) done tasks left) = match mapGet made n with
-  | None -> Hand next (Whole all made) done tasks left
-  | Some (Routine name params body) -> match turned whole funs body (Hand next (Whole all made) done tasks left) with
-    | Turned code (Hand next2 (Whole kinds after) done2 tasks2 left2) -> Hand next2 (Whole kinds (mapPut after n (Routine name params code))) done2 tasks2 left2
+one whole (Task n funs) (Hand next (Whole all made) done tasks left ages) = match mapGet made n with
+  | None -> Hand next (Whole all made) done tasks left ages
+  | Some (Routine name params body) -> match turned whole funs body (Hand next (Whole all made) done tasks left ages) with
+    | Turned code (Hand next2 (Whole kinds after) done2 tasks2 left2 ages2) -> Hand next2 (Whole kinds (mapPut after n (Routine name params code))) done2 tasks2 left2 ages2
 
 -- ---------------------------------------------------------------- the code
 
 turned : Whole -> Map Nat Fun -> Code -> Hand -> Turned
 turned whole funs c hand = match c with
-  | Do s step rest -> (match turnedStep whole funs step hand with
-    | Turned now after -> match turned whole (learnt whole funs s step) rest after with
-      | Turned more last -> Turned (match now with
-        | Jump f xs -> Do s (Call f xs) more
-        | _ -> if idle step then (if inCode s more then Do s step more else more) else Do s step more) last)
+  | Do s given rest -> (match closed whole funs given hand with
+    | Closed step start -> match turnedStep whole funs step start with
+      | Turned now after -> match turned whole (learnt (soFar after) funs s step) rest after with
+        | Turned more last -> Turned (match now with
+          | Jump f xs -> Do s (Call f xs) more
+          | _ -> if idle step then (if inCode s more then Do s step more else more) else Do s step more) last)
   | Join s first rest -> (match turned whole funs first hand with
     | Turned f after -> match turned whole funs rest after with
       | Turned r last -> Turned (Join s f r) last)
@@ -76,6 +84,28 @@ turnedArms whole funs arms hand = match arms with
   | Cons (Case tag name xs body) rest -> match turned whole funs body hand with
     | Turned b after -> match turnedArms whole funs rest after with
       | Arms made last -> Arms (Cons (Case tag name xs b) made) last
+
+-- The routines with the copies made until now. What a copy was made of is always taken from the routines as they came.
+soFar : Hand -> Whole
+soFar (Hand _ made _ _ _ _) = made
+
+closed : Whole -> Map Nat Fun -> Step -> Hand -> Closed
+closed whole funs step hand = match step with
+  | Close g xs -> (match builtIn funs xs 0 with
+    | None -> Closed step hand
+    | Some (Spot i (Fun f held must)) -> match copyOf whole g i f held must hand with
+      | Some (Turned (Jump copy _) after) -> Closed (Close copy (replaced i held xs)) after
+      | _ -> Closed step hand)
+  | _ -> Closed step hand
+
+-- The first of these that is a function with no closure behind it.
+builtIn : Map Nat Fun -> List Atom -> Nat -> Option Spot
+builtIn funs xs i = match xs with
+  | Nil -> None
+  | Cons (Slot s) rest -> (match mapGet funs s with
+    | Some (Fun f held True) -> Some (Spot i (Fun f held True))
+    | _ -> builtIn funs rest (i + 1))
+  | Cons _ rest -> builtIn funs rest (i + 1)
 
 -- A step that only names a function or gives it another name: not needed once every use of it is a direct call.
 idle : Step -> Bool
@@ -113,8 +143,8 @@ turnedStep : Whole -> Map Nat Fun -> Step -> Hand -> Turned
 turnedStep whole funs step hand = match step with
   | Enter (Slot s) xs -> (match mapGet funs s with
     | None -> Turned (Give Nothing) hand
-    | Some (Fun f held _) -> if waits whole f held == length xs then Turned (Jump f (append held xs)) hand else Turned (Give Nothing) hand)
-  | Call g xs -> (match spotted whole funs g xs xs 0 None with
+    | Some (Fun f held _) -> if waits (soFar hand) f held == length xs then Turned (Jump f (append held xs)) hand else Turned (Give Nothing) hand)
+  | Call g xs -> (match spotted whole (soFar hand) funs g xs 0 None with
     | None -> Turned (Jump g xs) hand
     | Some (Spot i (Fun f held must)) -> match copyOf whole g i f held must hand with
       | None -> Turned (Jump g xs) hand
@@ -128,16 +158,16 @@ waits (Whole _ made) f held = match mapGet made f with
   | None -> 0
 
 -- The argument to build in: one with no closure behind it before any other, since it has to be.
-spotted : Whole -> Map Nat Fun -> Nat -> List Atom -> List Atom -> Nat -> Option Spot -> Option Spot
-spotted whole funs g every xs i found = match xs with
+spotted : Whole -> Whole -> Map Nat Fun -> Nat -> List Atom -> Nat -> Option Spot -> Option Spot
+spotted whole now funs g xs i found = match xs with
   | Nil -> found
   | Cons (Slot s) rest -> (match mapGet funs s with
-    | None -> spotted whole funs g every rest (i + 1) found
+    | None -> spotted whole now funs g rest (i + 1) found
     | Some (Fun f held must) -> (
       if must then Some (Spot i (Fun f held must)) else match found with
-        | Some _ -> spotted whole funs g every rest (i + 1) found
-        | None -> spotted whole funs g every rest (i + 1) (if onlyCalled whole g i (waits whole f held) 4 then Some (Spot i (Fun f held must)) else None)))
-  | Cons _ rest -> spotted whole funs g every rest (i + 1) found
+        | Some _ -> spotted whole now funs g rest (i + 1) found
+        | None -> spotted whole now funs g rest (i + 1) (if onlyCalled whole g i (waits now f held) 4 then Some (Spot i (Fun f held must)) else None)))
+  | Cons _ rest -> spotted whole now funs g rest (i + 1) found
 
 replaced : Nat -> List a -> List a -> List a
 replaced i new xs = match xs with
@@ -147,25 +177,26 @@ replaced i new xs = match xs with
 -- ---------------------------------------------------------------- the copies
 
 copyOf : Whole -> Nat -> Nat -> Nat -> List Atom -> Bool -> Hand -> Option Turned
-copyOf (Whole all0 whole) g i f held must (Hand next (Whole all made) done tasks left) =
+copyOf (Whole all0 whole) g i f held must (Hand next (Whole all made) done tasks left ages) =
   let key = showNat g ++ " " ++ showNat i ++ " " ++ showNat f ++ " " ++ showNat (length held)
+  let age = (match mapGet ages f with | None -> 0 | Some n -> n)
   match mapGet done key with
-    | Some n -> Some (Turned (Jump n Nil) (Hand next (Whole all made) done tasks left))
-    | None -> if (if must then False else left == 0) then None else match mapGet whole g with
+    | Some n -> Some (Turned (Jump n Nil) (Hand next (Whole all made) done tasks left ages))
+    | None -> if (if must then False else if left == 0 then True else 2 < age) then None else match mapGet whole g with
       | None -> None
-      | Some (Routine name params body) -> match mapGet whole f with
+      | Some (Routine name params body) -> match mapGet made f with
         | None -> None
         | Some (Routine inner fparams _) -> match item i params with
           | None -> None
           | Some p -> (
             let top = 1 + highest body (highestOf params 0) in
             let own = row top (length held) in
-            let kinds = kindsOf all0 fparams f own (match mapGet all0 g with
+            let kinds = kindsOf all fparams f own (match mapGet all0 g with
               | Some ks -> ks
               | None -> mapEmpty) in
             let copy = Routine (name ++ " with " ++ inner) (replaced i own params) body in
             let funs = mapPut mapEmpty p (Fun f (map (\s -> Slot s) own) True) in
-            Some (Turned (Jump next Nil) (Hand (next + 1) (Whole (mapPut all next kinds) (mapPut made next copy)) (mapPut done key next) (Cons (Task next funs) tasks) (if must then left else left - 1))))
+            Some (Turned (Jump next Nil) (Hand (next + 1) (Whole (mapPut all next kinds) (mapPut made next copy)) (mapPut done key next) (Cons (Task next funs) tasks) (if must then left else left - 1) (mapPut ages next (1 + age)))))
 
 row : Nat -> Nat -> List Nat
 row from n = if n == 0 then Nil else Cons from (row (from + 1) (n - 1))
@@ -221,7 +252,7 @@ calledStep use step = match step with
   | Same a -> free use (Cons a Nil)
   | Make _ _ xs -> free use xs
   | Native _ xs -> free use xs
-  | Close _ xs -> free use xs
+  | Close f xs -> handedOn use f xs 0 False
   | Enter a xs -> if free use xs then (if free use (Cons a Nil) then True else (match use with
     | Use _ _ _ _ wants _ -> length xs == wants)) else False
   | Call f xs -> handedOn use f xs 0 False

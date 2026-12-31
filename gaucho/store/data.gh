@@ -5,7 +5,7 @@
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
 export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, abilityNames, inOrder)
 import std.list (position)
-import std.fold (Foldable, length, foldEntries)
+import std.fold (Foldable, length, foldEntries, foldM)
 import std.bytes (byteOf)
 import std.digest (sha256, sha256Bytes)
 import store.text (joinedWith, lines)
@@ -101,14 +101,10 @@ written shapes next w = match w with
       | Some (Shape params ctors) -> bind (constructors shapes params ctors (put (put w (eight (length params))) (eight (length ctors)))) (\done -> written shapes (next + 1) done)
 
 constructors : Map Text Shape -> List Text -> List Ctor -> Writing -> Result Text Writing
-constructors shapes params ctors w = match ctors with
-  | Nil -> Ok w
-  | Cons (Ctor name types at) rest -> bind (fields shapes params types (put w (eight (length types)))) (\done -> constructors shapes params rest done)
+constructors shapes params ctors w = foldM (\out (Ctor _ types _) -> fields shapes params types (put out (eight (length types)))) w ctors
 
 fields : Map Text Shape -> List Text -> List Ty -> Writing -> Result Text Writing
-fields shapes params types w = match types with
-  | Nil -> Ok w
-  | Cons t rest -> bind (field shapes params t w) (\done -> fields shapes params rest done)
+fields shapes params types w = foldM (\out t -> field shapes params t out) w types
 
 field : Map Text Shape -> List Text -> Ty -> Writing -> Result Text Writing
 field shapes params type w = match type with
@@ -382,15 +378,13 @@ learned found rows known = match found with
 settled : Map Text Known -> Result Text Text
 settled known =
   let source = foldEntries (\out _ (Known b row) -> out ++ row) "" known
-  bind (typesOf source) (\types -> unchanged types known (mapKeys known) 0 source)
+  bind (typesOf source) (\types -> foldM (unchanged types known) source (mapKeys known))
 
 -- Two types of one object that say the same would become one, and the object another. That is refused.
-unchanged : Types -> Map Text Known -> Array Text -> Nat -> Text -> Result Text Text
-unchanged types known keys i source = match arrayAt keys i with
+unchanged : Types -> Map Text Known -> Text -> Text -> Result Text Text
+unchanged types known source hash = match mapGet known hash with
   | None -> Ok source
-  | Some hash -> match mapGet known hash with
-    | None -> Ok source
-    | Some (Known b row) -> bind (dataObject types ("D" ++ hash ++ "_0")) (\again -> if sameBytes again b then unchanged types known keys (i + 1) source else Err ("merging equal slots changes data identity " ++ hash))
+  | Some (Known b _) -> bind (dataObject types ("D" ++ hash ++ "_0")) (\again -> if sameBytes again b then Ok source else Err ("merging equal slots changes data identity " ++ hash))
 
 -- Function identities use the same rooted data objects as the package
 -- store. A constructor is its owner's digest followed by its ordinal.

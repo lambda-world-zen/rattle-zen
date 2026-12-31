@@ -4,7 +4,7 @@
 --
 -- All of it is worked out before anything is written, so a refused package leaves nothing behind.
 export (Index(..), indexOf, writeIndex, importsOf)
-import std.fold (foldEntries)
+import std.fold (foldEntries, foldM)
 import std.digest (sha256)
 import store.data (Types, typesOf, typeNames, constructorNames, dataObject)
 import store.objects (putObject, troubled)
@@ -16,29 +16,24 @@ data Index = Index (Map Text Text) (Map Text Bytes)
 
 -- From each alias's sources, joined.
 indexOf : Map Text Text -> Result Text Index
-indexOf units = unitsFrom units (mapKeys units) 0 (Index mapEmpty mapEmpty)
+indexOf units = foldM (unitsFrom units) (Index mapEmpty mapEmpty) (mapKeys units)
 
-unitsFrom : Map Text Text -> Array Text -> Nat -> Index -> Result Text Index
-unitsFrom units aliases i out = match arrayAt aliases i with
+unitsFrom : Map Text Text -> Index -> Text -> Result Text Index
+unitsFrom units out alias = match mapGet units alias with
   | None -> Ok out
-  | Some alias -> match mapGet units alias with
-    | None -> Ok out
-    | Some source -> match typesOf source with
-      | Err e -> Err (alias ++ ": " ++ e)
-      | Ok types -> bind (typesFrom alias types (typeNames types) out) (\next -> unitsFrom units aliases (i + 1) next)
+  | Some source -> match typesOf source with
+    | Err e -> Err (alias ++ ": " ++ e)
+    | Ok types -> foldM (typeOf alias types) out (typeNames types)
 
-typesFrom : Text -> Types -> List Text -> Index -> Result Text Index
-typesFrom alias types names out = match names with
-  | Nil -> Ok out
-  | Cons name rest -> match out with
-    | Index rows objects -> (
-      let key = alias ++ "\t" ++ name in
-      if mapHas rows key then Err "duplicate type name"
-      else match dataObject types name with
-        | Err e -> Err (alias ++ "." ++ name ++ ": " ++ e)
-        | Ok bytes -> (
-          let id = sha256 bytes in
-          typesFrom alias types rest (Index (mapPut rows key (joinedWith "\t" (Cons id (constructorNames types name)))) (mapPut objects id bytes))))
+typeOf : Text -> Types -> Index -> Text -> Result Text Index
+typeOf alias types (Index rows objects) name = (
+  let key = alias ++ "\t" ++ name in
+  if mapHas rows key then Err "duplicate type name"
+  else match dataObject types name with
+    | Err e -> Err (alias ++ "." ++ name ++ ": " ++ e)
+    | Ok bytes -> (
+      let id = sha256 bytes in
+      Ok (Index (mapPut rows key (joinedWith "\t" (Cons id (constructorNames types name)))) (mapPut objects id bytes))))
 
 mapHas : Map Text a -> Text -> Bool
 mapHas m key = match mapGet m key with

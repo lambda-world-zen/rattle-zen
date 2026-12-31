@@ -5,7 +5,7 @@
 --               written over foldl, so that a container can answer at once or stop early; they must agree with
 --               length t == foldl (\n x -> n + 1) 0 t      and      find p t == the first x of foldr Cons Nil t with p x
 -- Everything else here is written once over those. Look here before writing a function that walks something.
-export (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, foldEntries, Sum(..), isSome)
+export (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between, foldEntries, foldM, Sum(..), isSome)
 
 class Semigroup (a : Type)
   append : a -> a -> a
@@ -45,6 +45,11 @@ foldEntries : (b -> k -> v -> b) -> b -> Map k v -> b
 foldEntries f z m = foldl (\out k -> match mapGet m k with
   | None -> out
   | Some v -> f out k v) z (mapKeys m)
+
+-- A fold whose step may fail, or do whatever else m can: after the first Err or None no step is run.
+--   foldM (\s x -> if x == 0 then Err "a zero" else Ok (s + x)) 0 xs
+foldM : (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m b
+foldM step z xs = foldl (\so x -> bind so (\b -> step b x)) (pure z) xs
 
 isSome : Option a -> Bool
 isSome o = match o with

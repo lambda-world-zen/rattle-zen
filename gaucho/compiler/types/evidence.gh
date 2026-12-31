@@ -10,7 +10,7 @@ import types.schemes (Predicate(..), substituteArgs)
 import types.classes (ClassTable(..), ClassInfo(..))
 import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.instantiate (Bindings(..), freshen)
-import std.fold (Foldable, between, foldl)
+import std.fold (Foldable, between, foldl, foldM)
 
 data Evidence = Instance Nat | Given Nat (List Nat)
 data Wanted = Wanted Nat Predicate (Option Evidence)
@@ -121,14 +121,11 @@ choose table state routes index final (Predicate name args at) = match args with
           | None -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id))
     | Apply _ _ -> nothing table name (render t False) t at
 
-solveAll : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> List Wanted -> Result Refusal Resolution
-solveAll table state routes index final pending out = match pending with
-  | Nil -> Ok (Resolution state (reversed out))
-  | Cons (Wanted node pred None) rest -> match choose table state routes index final pred with
-    | Err e -> Err e
-    | Ok (Choice next found) -> solveAll table next routes index final rest (Cons (Wanted node pred found) out)
-  | Cons done rest -> solveAll table state routes index final rest (Cons done out)
+solveAll : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> Result Refusal Resolution
+solveAll table state routes index final pending = map (\(Resolution s out) -> Resolution s (reversed out)) (foldM (\(Resolution s out) wanted -> match wanted with
+  | Wanted node pred None -> map (\(Choice next found) -> Resolution next (Cons (Wanted node pred found) out)) (choose table s routes index final pred)
+  | done -> Ok (Resolution s (Cons done out))) (Resolution state Nil) pending)
 
 solveWanted : DataTable -> Solution -> ClassTable -> Instances -> List Predicate -> List Wanted -> Bool -> Result Refusal Resolution
 solveWanted table state (ClassTable _ _ _ infos _) (Instances _ _ index _) given pending final = match expand infos (Expansion state (roots given 0 Nil)) setEmpty Nil with
-  | Expansion next routes -> solveAll table next routes index final pending Nil
+  | Expansion next routes -> solveAll table next routes index final pending

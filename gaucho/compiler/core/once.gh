@@ -16,7 +16,7 @@ import types.primitives (libraryPrimitive)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
 import core.verify (signatures)
-import std.fold (any, foldEntries, isSome)
+import std.fold (any, foldEntries, isSome, foldM)
 
 -- The solution, the types used once, signatures by name, methods with their class, the classes, this body's slots.
 data Scene = Scene Solution (Set Text) (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (List Slot)
@@ -54,13 +54,9 @@ written found (Ty _ form) = match form with
   | _ -> False
 
 bodies : Scene -> List Checked -> Result Refusal Unit
-bodies (Scene s once polys methods infos slots) cs = match cs with
-  | Nil -> Ok ()
-  | Cons c rest -> match resolveBody c with
-    | Err why -> Err (Refusal (At 0 0 0) why)
-    | Ok (Body params own root) -> match core (Scene s once polys methods infos own) (Seen (inside params) mapEmpty) root with
-      | Err e -> Err e
-      | Ok _ -> bodies (Scene s once polys methods infos slots) rest
+bodies (Scene s once polys methods infos slots) cs = foldM (\_ c -> match resolveBody c with
+  | Err why -> Err (Refusal (At 0 0 0) why)
+  | Ok (Body params own root) -> map (\_ -> ()) (core (Scene s once polys methods infos own) (Seen (inside params) mapEmpty) root)) () cs
 
 inside : List Nat -> Set Nat
 inside ps = match ps with
@@ -136,11 +132,7 @@ bound : Seen -> Nat -> Seen
 bound (Seen own used) k = Seen (setPut own k) used
 
 all : Scene -> Seen -> List Core -> Result Refusal Seen
-all scene seen xs = match xs with
-  | Nil -> Ok seen
-  | Cons x rest -> match core scene seen x with
-    | Err e -> Err e
-    | Ok next -> all scene next rest
+all scene seen xs = foldM (core scene) seen xs
 
 -- Of several paths one is taken: each starts from the same place, and what any of them used is used after them.
 either : Scene -> Seen -> List Core -> Seen -> Result Refusal Seen
@@ -151,13 +143,9 @@ either scene start xs out = match xs with
     | Ok one -> either scene start rest (together out one)
 
 branches : Scene -> Seen -> List (Branch Core) -> Seen -> Result Refusal Seen
-branches scene start bs out = match bs with
-  | Nil -> Ok out
-  | Cons (Branch shape b) rest -> match core scene (opened start (match shape with
-    | Whole slot -> Cons slot Nil
-    | Fields _ slots -> slots)) b with
-    | Err e -> Err e
-    | Ok one -> branches scene start rest (together out one)
+branches scene start bs out = foldM (\done (Branch shape b) -> map (together done) (core scene (opened start (match shape with
+  | Whole slot -> Cons slot Nil
+  | Fields _ slots -> slots)) b)) out bs
 
 opened : Seen -> List (Option Nat) -> Seen
 opened seen slots = match slots with
