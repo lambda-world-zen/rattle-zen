@@ -15,7 +15,7 @@ cd "$work/cases"
 saved() { local name=$1; shift; local code=0; "$@" > "$name.out" 2> "$name.err" || code=$?; echo $code > "$name.code"; }
 one() { # NAME VERB
   if [[ $2 = build ]]; then
-    saved "$1" "$gaucho" build "$1.gh" -o "$1.app"; if [[ -e $1.app ]]; then echo yes; else echo no; fi > "$1.made"
+    saved "$1" "$gaucho" build "$1.gh" -o "$1.bin"; if [[ -e $1.bin ]]; then echo yes; else echo no; fi > "$1.made"
   else saved "$1" "$gaucho" "$2" "$1.gh"; fi
 }
 export gaucho; export -f saved one
