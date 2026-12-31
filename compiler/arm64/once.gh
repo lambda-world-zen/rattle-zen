@@ -1,0 +1,74 @@
+-- The same sum is worked out once. if a + w < m then a + w else a + w - m adds a and w before the question and again on
+-- each side of it, and each time asks whether the sum is past the largest number. A sum, a difference or a product of
+-- the same two values as one on the way here is that one's answer. What one side of a question works out is not known on
+-- the other side, nor after it. Code that was copied may write a slot a second time: all that is known is forgotten when
+-- it speaks of that slot, and after a Join, whose first code may have written any.
+export (once)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.stops (operation)
+import std.fold (foldl)
+
+-- What slots stand for that only name another value, which slot has the answer of each sum already made, and every
+-- slot that either of them speaks of.
+data Past = Past (Map Nat Text) (Map Text Nat) (Set Nat)
+
+nothing : Past
+nothing = Past mapEmpty mapEmpty setEmpty
+
+once : Code -> Code
+once c = from nothing c
+
+from : Past -> Code -> Code
+from past c = match c with
+  | Do s step rest -> passed (written past s) s step rest
+  | Join s first rest -> Join s (from past first) (from nothing rest)
+  | Choose a yes no -> Choose a (from past yes) (from past no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (from (foldl fieldOf past fields) body)) arms) (map (from past) other)
+  | _ -> c
+
+fieldOf : Past -> Option Nat -> Past
+fieldOf past field = match field with
+  | None -> past
+  | Some s -> written past s
+
+-- What is known once s is written.
+written : Past -> Nat -> Past
+written (Past names made slots) s = if setHas slots s then nothing else Past names made slots
+
+-- The slots with those that these atoms are.
+speaks : Set Nat -> List Atom -> Set Nat
+speaks slots xs = foldl (\all a -> match a with
+  | Slot s -> setPut all s
+  | _ -> all) slots xs
+
+passed : Past -> Nat -> Step -> Code -> Code
+passed (Past names made slots) s step rest = match step with
+  | Same a -> (match unless s (Cons a Nil) (said names a) with
+    | None -> Do s step (from (Past names made slots) rest)
+    | Some word -> Do s step (from (Past (mapPut names s word) made (speaks slots (Cons (Slot s) (Cons a Nil)))) rest))
+  | Native op (Cons a (Cons b Nil)) -> (match unless s (Cons a (Cons b Nil)) (sum names (operation op) a b) with
+    | None -> Do s step (from (Past names made slots) rest)
+    | Some key -> match mapGet made key with
+      | Some t -> Do s (Same (Slot t)) (from (Past (mapPut names s ("s" ++ showNat t)) made (setPut slots s)) rest)
+      | None -> Do s step (from (Past names (mapPut made key s) (speaks slots (Cons (Slot s) (Cons a (Cons b Nil))))) rest))
+  | _ -> Do s step (from (Past names made slots) rest)
+
+-- Nothing when s itself is among what its new value is made of.
+unless : Nat -> List Atom -> Option Text -> Option Text
+unless s xs word = if setHas (speaks setEmpty xs) s then None else word
+
+-- The sum in words: its sign and the two values. None for any other operation.
+sum : Map Nat Text -> Text -> Atom -> Atom -> Option Text
+sum names op a b = if (if op == "+" then True else if op == "-" then True else op == "*") then (match said names a with
+  | None -> None
+  | Some x -> map (\y -> x ++ op ++ y) (said names b)) else None
+
+-- A slot or a number, by the value it stands for.
+said : Map Nat Text -> Atom -> Option Text
+said names a = match a with
+  | Slot s -> (match mapGet names s with
+    | None -> Some ("s" ++ showNat s)
+    | known -> known)
+  | Number n -> Some (showNat n)
+  | _ -> None
