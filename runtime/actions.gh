@@ -35,14 +35,14 @@ drive engine root todo = match engine with
   | Engine pool lock waiting bell -> match root with
     | Ticket stop result win side -> match slotGet result with
       | Some x -> x
-      | None ->
-        let held = lockTake lock
-        let fresh = slotSwap waiting Quiet
-        let free = lockGive lock
-        let now = clockNs ()
-        let keep = collect todo (collect fresh Quiet now) now
-        let woke = parkerWait bell (now + 1000000)
-        drive engine root keep
+      | None -> (
+        let held = lockTake lock in
+        let fresh = slotSwap waiting Quiet in
+        let free = lockGive lock in
+        let now = clockNs () in
+        let keep = collect todo (collect fresh Quiet now) now in
+        let woke = parkerWait bell (now + 1000000) in
+        drive engine root keep)
 
 requestStop : Ticket ->{Trusted} Unit
 requestStop (Ticket stop result win side) = atomStore stop 1
@@ -86,8 +86,8 @@ pairReady engine h frames mask mode win a b =
     | None -> False
     | Some x -> match answerOf b with
       | None -> False
-      | Some y ->
-        let winner = atomLoad win
+      | Some y -> (
+        let winner = atomLoad win in
         let next = (match mode with
           | Combine f -> (match x with
             | None -> Forever
@@ -97,9 +97,9 @@ pairReady engine h frames mask mode win a b =
           | Deadline -> Return (ioWord (if winner == 1 then x else None))
           | Winner -> match (if winner == 1 then x else y) with
             | Some z -> Return z
-            | None -> Forever)
-        let sent = resume engine h next frames mask
-        True
+            | None -> Forever) in
+        let sent = resume engine h next frames mask in
+        True)
 
 pairActions : Engine -> Ticket -> Frames -> Nat -> PairMode -> Action -> Action ->{Trusted} Unit
 pairActions engine h frames mask mode left right =
@@ -111,9 +111,11 @@ pairActions engine h frames mask mode left right =
 awaitAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Bool ->{Trusted} Unit
 awaitAction engine h frames mask child stopping =
   let requested = if stopping then requestStop child else ()
-  suspend engine (\now -> match answerOf child with
-    | Some x -> let sent = resume engine h (Return (if stopping then 0 else ioWord x)) frames mask in True
-    | None -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
+  match answerOf child with
+    | Some x -> advance engine h (Return (if stopping then 0 else ioWord x)) frames mask 1024
+    | None -> suspend engine (\now -> match answerOf child with
+          | Some x -> let sent = resume engine h (Return (if stopping then 0 else ioWord x)) frames mask in True
+          | None -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
 
 -- Finalisers are masked, including while suspended. Restore the prior
 -- result or continue unwinding after the innermost finaliser finishes.
