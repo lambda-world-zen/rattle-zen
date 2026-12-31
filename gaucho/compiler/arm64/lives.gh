@@ -1,0 +1,171 @@
+-- Which place each slot has in a routine's frame: the first nine places are registers, the others memory. A place is
+-- given to a slot from its first value to its last use and then to another, so a routine of many short-lived slots, as
+-- copying small functions in makes them, still works in registers. The code comes back with places for slots, the
+-- arguments in the first ones, in order, as the loop back into a routine expects them. A slot's place is never that of
+-- another whose value is still to be read, on any way through the code: worked out backwards, then given forwards.
+export (housed)
+import syntax.tree (List(..))
+import core.versions (places as numbered)
+import arm64.counts (silent)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+
+-- The code with the slots still to be read after each value is made, but for the one it goes to. Opens is an arm, with
+-- those read from its start on.
+data Lane = Opens (Set Nat) Lane | Ends Code | Makes Nat Step (Set Nat) Lane | Joins Nat Lane (Set Nat) Lane | Ways Atom Lane Lane | Arms Atom (List (Case Lane)) (Option Lane)
+
+-- With the slots read from here on.
+data Lived = Lived Lane (Set Nat)
+data LivedArms = LivedArms (List (Case Lane)) (Set Nat)
+
+housed : Routine -> Routine
+housed (Routine name params body) = match lived body setEmpty with
+  | Lived lane _ -> Routine name (firsts params 0) (house (numbered params 0 mapEmpty) lane)
+
+firsts : List Nat -> Nat -> List Nat
+firsts params i = match params with
+  | Nil -> Nil
+  | Cons _ rest -> Cons i (firsts rest (i + 1))
+
+-- ---------------------------------------------------------------- backwards: what is still read
+
+read : List Atom -> Set Nat -> Set Nat
+read xs out = match xs with
+  | Nil -> out
+  | Cons (Slot s) rest -> read rest (setPut out s)
+  | Cons _ rest -> read rest out
+
+readBy : Step -> Set Nat -> Set Nat
+readBy step out = match step with
+  | Same a -> read (Cons a Nil) out
+  | Make _ _ xs -> read xs out
+  | Native _ xs -> read xs out
+  | Call _ xs -> read xs out
+  | Close _ xs -> read xs out
+  | Enter a xs -> read (Cons a xs) out
+
+-- after: what is read once this code has given its answer.
+lived : Code -> Set Nat -> Lived
+lived c after = match c with
+  | Give a -> Lived (Ends c) (read (Cons a Nil) after)
+  | Jump _ xs -> Lived (Ends c) (read xs after)
+  | Leap a xs -> Lived (Ends c) (read (Cons a xs) after)
+  | Do s step rest -> (match lived rest after with
+    | Lived lane need -> let others = (if silent step then need else setCut need s) in Lived (Makes s step others lane) (readBy step others))
+  | Join s first rest -> (match lived rest after with
+    | Lived lane need -> let others = setCut need s in match lived first others with
+      | Lived begun needed -> Lived (Joins s begun others lane) needed)
+  | Choose a yes no -> (match lived yes after with
+    | Lived one need -> match lived no after with
+      | Lived two more -> Lived (Ways a one two) (read (Cons a Nil) (setUnion need more)))
+  | Switch a arms other -> (match livedArms arms after with
+    | LivedArms made need -> match other with
+      | None -> Lived (Arms a made None) (read (Cons a Nil) need)
+      | Some o -> match lived o after with
+        | Lived last more -> Lived (Arms a made (Some last)) (read (Cons a Nil) (setUnion need more)))
+
+livedArms : List (Case Code) -> Set Nat -> LivedArms
+livedArms arms after = match arms with
+  | Nil -> LivedArms Nil setEmpty
+  | Cons (Case tag name xs body) rest -> match lived body after with
+    | Lived lane need -> match livedArms rest after with
+      | LivedArms made more -> LivedArms (Cons (Case tag name xs (Opens need lane)) made) (setUnion (without xs need) more)
+
+without : List (Option Nat) -> Set Nat -> Set Nat
+without xs need = match xs with
+  | Nil -> need
+  | Cons (Some s) rest -> without rest (setCut need s)
+  | Cons None rest -> without rest need
+
+-- ---------------------------------------------------------------- forwards: the places
+
+-- The first place that holds nothing still to be read.
+room : Map Nat Nat -> Set Nat -> Nat
+room places live = open (taken places (setKeys live) 0 setEmpty) 0
+
+taken : Map Nat Nat -> Array Nat -> Nat -> Set Nat -> Set Nat
+taken places live i out = match arrayAt live i with
+  | None -> out
+  | Some s -> taken places live (i + 1) (match mapGet places s with
+    | Some p -> setPut out p
+    | None -> out)
+
+open : Set Nat -> Nat -> Nat
+open full p = if setHas full p then open full (p + 1) else p
+
+house : Map Nat Nat -> Lane -> Code
+house places lane = match lane with
+  | Opens _ inner -> house places inner
+  | Ends c -> (match c with
+    | Give a -> Give (at places a)
+    | Jump f xs -> Jump f (ats places xs)
+    | Leap a xs -> Leap (at places a) (ats places xs)
+    | _ -> c)
+  | Makes s step live rest -> if silent step then Do 0 (moved places step) (house places rest) else (
+    match kept places step live with
+      | Some p -> house (mapPut places s p) rest
+      | None -> (
+        let p = room places live in
+        Do p (moved places step) (house (mapPut places s p) rest)))
+  | Joins s first live rest -> (
+    let p = room places live in
+    Join p (house places first) (house (mapPut places s p) rest))
+  | Ways a yes no -> Choose (at places a) (house places yes) (house places no)
+  | Arms a arms other -> Switch (at places a) (houseArms places arms) (match other with
+    | None -> None
+    | Some o -> Some (house places o))
+
+-- A slot that only takes over another's last value takes its place too, and nothing moves.
+kept : Map Nat Nat -> Step -> Set Nat -> Option Nat
+kept places step live = match step with
+  | Same (Slot x) -> if setHas live x then None else mapGet places x
+  | _ -> None
+
+houseArms : Map Nat Nat -> List (Case Lane) -> List (Case Code)
+houseArms places arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs lane) rest -> match lodged places xs (needs lane) with
+    | Lodged homes all -> Cons (Case tag name homes (house all lane)) (houseArms places rest)
+
+data Lodged = Lodged (List (Option Nat)) (Map Nat Nat)
+
+-- The fields of a value are read one after another: each goes where nothing still read stands, those before it included.
+lodged : Map Nat Nat -> List (Option Nat) -> Set Nat -> Lodged
+lodged places xs live = lodge places xs (without xs live) live
+
+-- held: what is read later and has its place by now.
+lodge : Map Nat Nat -> List (Option Nat) -> Set Nat -> Set Nat -> Lodged
+lodge places xs held live = match xs with
+  | Nil -> Lodged Nil places
+  | Cons None rest -> (match lodge places rest held live with
+    | Lodged homes all -> Lodged (Cons None homes) all)
+  | Cons (Some s) rest -> if setHas live s then (
+    let p = room places held in
+    match lodge (mapPut places s p) rest (setPut held s) live with
+      | Lodged homes all -> Lodged (Cons (Some p) homes) all) else match lodge places rest held live with
+      | Lodged homes all -> Lodged (Cons None homes) all
+
+needs : Lane -> Set Nat
+needs lane = match lane with
+  | Opens need _ -> need
+  | _ -> setEmpty
+
+at : Map Nat Nat -> Atom -> Atom
+at places a = match a with
+  | Slot s -> (match mapGet places s with
+    | Some p -> Slot p
+    | None -> a)
+  | _ -> a
+
+ats : Map Nat Nat -> List Atom -> List Atom
+ats places xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> Cons (at places x) (ats places rest)
+
+moved : Map Nat Nat -> Step -> Step
+moved places step = match step with
+  | Same a -> Same (at places a)
+  | Make tag name xs -> Make tag name (ats places xs)
+  | Native name xs -> Native name (ats places xs)
+  | Call f xs -> Call f (ats places xs)
+  | Close f xs -> Close f (ats places xs)
+  | Enter a xs -> Enter (at places a) (ats places xs)

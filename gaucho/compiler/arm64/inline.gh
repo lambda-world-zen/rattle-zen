@@ -3,7 +3,7 @@
 -- jump, so a copy never contains a call that could be copied in again without end. What becomes small once its own
 -- calls are copied in is copied in the next time round. The arguments are slots or constants, worked out once before
 -- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
-export (Whole(..), inlined, completed, entry)
+export (Whole(..), inlined, completed, entry, highest, highestOf)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 

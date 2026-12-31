@@ -9,7 +9,8 @@ import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
-import arm64.inline (Whole(..), inlined, completed, entry)
+import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
+import arm64.reuse (reused)
 import syntax.chars (code, piece)
 
 -- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), the names of the program's functions, and
@@ -287,7 +288,7 @@ counted kinds names (Routine name params body) = match direct body kinds with
 countedShort : Know -> Routine -> Routine
 countedShort k (Routine name params body) =
   match walk k body with
-    | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 c)
+    | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (reused (1 + highest body (highestOf params 0)) (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 c))
 
 paramsOf : Know -> List Nat -> Set Nat -> Set Nat
 paramsOf k xs out = match xs with

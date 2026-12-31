@@ -1,6 +1,6 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
-export (Versions(..), concrete, everywhere, nodeType, nodes)
+export (Versions(..), concrete, everywhere, nodeType, nodes, places)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.unify (TypeTerm(..), Solution(..), functionType, resolve)

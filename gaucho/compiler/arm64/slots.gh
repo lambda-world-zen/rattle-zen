@@ -1,31 +1,26 @@
--- Flat slots may be sparse, especially in a lifted lambda. Assign incoming
--- arguments in ABI order, then one home per distinct binder in this routine.
--- The flat checker establishes that every read has a dominating definition.
-export (Homes(..), homes, homesFor, countArgs)
+-- The frame a routine needs: a place for each of its slots, numbered by arm64/lives.gh, the arguments first, and room
+-- for the longest call it makes.
+export (Homes(..), homesFor, countArgs)
 import syntax.tree (List(..))
+import std.fold (length)
 import arm64.counts (silent)
 import arm64.steps (Routine(..), Code(..), Step(..), Case(..))
 import arm64.frame (Frame, frame)
-import std.fold (length)
 
-data Homes = Homes Frame Nat (Map Nat Nat)
-data Scan = Scan (Map Nat Nat) Nat
+-- The frame and how many arguments the routine is given.
+data Homes = Homes Frame Nat
+
+-- How many places are used, and the most arguments handed over.
+data Scan = Scan Nat Nat
 
 countArgs : List a -> Nat
 countArgs xs = length xs
 
 reserve : Nat -> Scan -> Scan
-reserve n (Scan table peak) = Scan table (if peak < n then n else peak)
+reserve n (Scan places peak) = Scan places (if peak < n then n else peak)
 
 place : Nat -> Scan -> Scan
-place s (Scan table peak) = match mapGet table s with
-  | Some _ -> Scan table peak
-  | None -> Scan (mapPut table s (mapLength table)) peak
-
-params : List Nat -> Scan -> Scan
-params xs acc = match xs with
-  | Nil -> acc
-  | Cons s rest -> params rest (place s acc)
+place s (Scan places peak) = Scan (if s < places then places else s + 1) peak
 
 fields : List (Option Nat) -> Scan -> Scan
 fields xs acc = match xs with
@@ -56,11 +51,8 @@ branches arms other acc = match arms with
     | None -> acc
     | Some body -> scan body acc
 
-homes : Routine -> Result Text Homes
-homes routine = homesFor 0 routine
-
 homesFor : Nat -> Routine -> Result Text Homes
-homesFor width (Routine _ args body) = match scan body (params args (Scan mapEmpty width)) with
-  | Scan table peak -> match frame (mapLength table) peak with
+homesFor width (Routine _ args body) = match scan body (Scan (countArgs args) width) with
+  | Scan places peak -> match frame places peak with
     | Err why -> Err why
-    | Ok f -> Ok (Homes f (countArgs args) table)
+    | Ok f -> Ok (Homes f (countArgs args))
