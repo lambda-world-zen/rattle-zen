@@ -1,0 +1,191 @@
+-- What a change breaks: gaucho breaks OLD.gh NEW.gh FILE.gh... compares what two versions of a module give to others and
+-- names every place in the files that uses what is gone or has another type, not only the first as the compiler does.
+-- A native program lent two folders: the sources, and one with `request`, a path on each line: the module as others
+-- import it, its old version, its new one, then the files. A type that only calls its variables by other names is the
+-- same type. Functions and values are followed to where they are used; a data type or a class that changed is said,
+-- with the files that import it.
+import std.fold (Foldable, Semigroup, Monoid, concat, foldl, length, any, between, isSome)
+import std.list (List(..), filter, lines, cut, reversed)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (Ty(..), TyForm(..), Constraint(..), Scheme(..), Ctor(..), Method(..), Decl(..))
+import syntax.header (Header(..), Import(..), header, body)
+import syntax.items (Item(..))
+import syntax.declarations (parseFile)
+import syntax.load (moduleAt)
+import codebase.uses (Use(..), usesOf)
+
+data Sheet = Sheet Text Text Header (List Decl)
+
+source : Files -> Text ->{Files} Result Text Sheet
+source files path = match readFile files Source path 200000000 with
+  | Err e -> Err ("cannot read " ++ path)
+  | Ok text -> match header 0 text with
+    | Err (Refusal at why) -> Err (placed path at ++ why)
+    | Ok h -> match parseFile 0 (body h text) with
+      | Err (Refusal at why) -> Err (placed path at ++ why)
+      | Ok ds -> Ok (Sheet path text h ds)
+
+placed : Text -> At -> Text
+placed path (At _ line col) = path ++ ":" ++ showNat line ++ ":" ++ showNat col ++ ": "
+
+-- ---------------------------------------------------------------- the two versions
+
+-- What one name is to others: a value with its type, or a type or class with what it is made of.
+data Given = Value Scheme At | Made (List Text) (List (List Ty)) At
+
+given : Text -> List Decl -> Option Given
+given name ds = match ds with
+  | Nil -> None
+  | Cons d rest -> match d with
+    | DSig n t at -> if n == name then Some (Value t at) else given name rest
+    | DData n ps cs at -> if n == name then Some (Made (map (\(Ctor c _ _) -> c) cs) (map (\(Ctor _ ts _) -> ts) cs) at) else given name rest
+    | DClass n _ _ ms at -> if n == name then Some (Made (map (\(Method m _ _) -> m) ms) (map (\(Method _ (Scheme _ t) _) -> Cons t Nil) ms) at) else given name rest
+    | _ -> given name rest
+
+-- The names a module exports; without a list, everything it declares.
+exported : Sheet -> List Text
+exported (Sheet _ _ (Header names _ _ _) ds) = match names with
+  | Some items -> map (\(Item _ n _ _) -> n) items
+  | None -> reversed (foldl (\out d -> match d with
+    | DSig n _ _ -> Cons n out
+    | DData n _ _ _ -> Cons n out
+    | DClass n _ _ _ _ -> Cons n out
+    | _ -> out) Nil ds)
+
+-- Which variable of the one stands for which of the other, both ways.
+data Pairs = Pairs (Map Text Text) (Map Text Text)
+
+sameTy : Ty -> Ty -> Pairs -> Option Pairs
+sameTy (Ty _ a) (Ty _ b) (Pairs there back) = match a with
+  | TCon n -> (match b with
+    | TCon m -> if n == m then Some (Pairs there back) else None
+    | _ -> None)
+  | TVar n -> (match b with
+    | TVar m -> (match mapGet there n with
+      | Some k -> if k == m then Some (Pairs there back) else None
+      | None -> match mapGet back m with
+        | Some _ -> None
+        | None -> Some (Pairs (mapPut there n m) (mapPut back m n)))
+    | _ -> None)
+  | TApp f x -> (match b with
+    | TApp g y -> bind (sameTy f g (Pairs there back)) (\p -> sameTy x y p)
+    | _ -> None)
+  | TFun x r does -> match b with
+    | TFun y s may -> if concat does == concat may then bind (sameTy x y (Pairs there back)) (\p -> sameTy r s p) else None
+    | _ -> None
+
+allSame : List Ty -> List Ty -> Pairs -> Option Pairs
+allSame xs ys p = match xs with
+  | Nil -> if length ys == 0 then Some p else None
+  | Cons x more -> match ys with
+    | Nil -> None
+    | Cons y rest -> bind (sameTy x y p) (\q -> allSame more rest q)
+
+constrained : List Constraint -> List Constraint -> Pairs -> Option Pairs
+constrained xs ys p = match xs with
+  | Nil -> if length ys == 0 then Some p else None
+  | Cons (Constraint n ts _) more -> match ys with
+    | Nil -> None
+    | Cons (Constraint m us _) rest -> if n == m then bind (allSame ts us p) (\q -> constrained more rest q) else None
+
+alike : Given -> Given -> Bool
+alike a b = match a with
+  | Value (Scheme cs t) _ -> (match b with
+    | Value (Scheme ds u) _ -> isSome (bind (sameTy t u (Pairs mapEmpty mapEmpty)) (\p -> constrained cs ds p))
+    | _ -> False)
+  | Made names parts _ -> match b with
+    | Made others pieces _ -> if between " " names == between " " others then isSome (foldl (\p t -> bind p (\q -> t q)) (Some (Pairs mapEmpty mapEmpty)) (paired parts pieces)) else False
+    | _ -> False
+
+paired : List (List Ty) -> List (List Ty) -> List (Pairs -> Option Pairs)
+paired xs ys = match xs with
+  | Nil -> Nil
+  | Cons x more -> match ys with
+    | Nil -> Nil
+    | Cons y rest -> Cons (\p -> allSame x y p) (paired more rest)
+
+-- What became of a name: its line before, and its line now when it is still there.
+data Change = Change Text Bool Text (Option Text)
+
+changes : Sheet -> Sheet -> List Change
+changes old new = match old with
+  | Sheet _ text _ ds -> match new with
+    | Sheet _ now _ es -> let still = exported new in foldl (\out n -> match given n ds with
+      | None -> out
+      | Some a -> let was = Change n (isValue a) (lineOf text a) in if any (\m -> m == n) still then (match given n es with
+        | None -> Cons (was None) out
+        | Some b -> if alike a b then out else Cons (was (Some (lineOf now b))) out) else Cons (was None) out) Nil (reversed (exported old))
+
+isValue : Given -> Bool
+isValue g = match g with
+  | Value _ _ -> True
+  | Made _ _ _ -> False
+
+lineOf : Text -> Given -> Text
+lineOf text g = nth (lines text) (match g with
+  | Value _ (At _ line _) -> line
+  | Made _ _ (At _ line _) -> line)
+
+nth : List Text -> Nat -> Text
+nth ls n = match ls with
+  | Nil -> ""
+  | Cons l rest -> if n < 2 then l else nth rest (n - 1)
+
+-- ---------------------------------------------------------------- the files
+
+-- What a file calls the module's name, when it imports it.
+called : Text -> Text -> Sheet -> Option Text
+called moduleName name (Sheet _ _ (Header _ imports _ _) _) = foldl (\found i -> match i with
+  | Import _ target items -> if target == moduleName then foldl (\f item -> match item with
+    | Item _ n _ alias -> if n == name then Some (match alias with
+      | None -> n
+      | Some other -> other) else f) found items else found) None imports
+
+places : Text -> Change -> Sheet -> List Text
+places moduleName (Change name value _ _) file = match file with
+  | Sheet path text _ ds -> match called moduleName name file with
+    | None -> Nil
+    | Some n -> if value then map (\(Use _ _ (At f line col)) -> "  " ++ placed path (At f line col) ++ trimmed (nth (lines text) line)) (filter (\(Use _ u _) -> u == n) (usesOf (setPut setEmpty n) ds Nil)) else Cons ("  " ++ path ++ " imports it") Nil
+
+trimmed : Text -> Text
+trimmed t = if cut t 0 1 == " " then trimmed (cut t 1 (textByteLength t)) else t
+
+told : Text -> List Sheet -> Change -> Text
+told moduleName files (Change name value was now) =
+  let c = Change name value was now
+  let at = foldl (\out f -> foldl (\all p -> Cons p all) out (places moduleName c f)) Nil files
+  let head = (match now with
+    | None -> name ++ " is gone\n  was  " ++ was
+    | Some line -> name ++ " has changed\n  was  " ++ was ++ "\n  now  " ++ line)
+  let many = length at
+  head ++ "\n" ++ (if many == 0 then "  nobody here uses it" else "  " ++ (if value then "used in " else "imported in ") ++ showNat many ++ (if many == 1 then " place\n" else " places\n") ++ between "\n" (reversed at))
+
+-- ---------------------------------------------------------------- the request
+
+read : Files -> List Text -> List Sheet ->{Files} Result Text (List Sheet)
+read files paths done = match paths with
+  | Nil -> Ok (reversed done)
+  | Cons p rest -> match source files p with
+    | Err why -> Err why
+    | Ok s -> read files rest (Cons s done)
+
+answer : Text -> List Sheet -> Text
+answer path all_ = match all_ with
+  | Cons old (Cons new files) -> (match changes old new with
+    | Nil -> "nothing others use has changed"
+    | Cons c more -> between "\n\n" (map (\x -> told (moduleAt "" path) files x) (Cons c more)))
+  | _ -> "a request is the module, its old version, its new one, then the files"
+
+begin : Files ->{Files, Console} Unit
+begin files = match readFile files Output "request" 10000000 with
+  | Err e -> print "the second folder has no request"
+  | Ok t -> match lines t with
+    | Nil -> print "the request is empty"
+    | Cons path rest -> match read files rest Nil with
+      | Err why -> print ("error: " ++ why)
+      | Ok all_ -> print (answer path all_)
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> begin files) with
+  | Err e -> print "error: start it with the folder of the sources and the folder of the request"
+  | Ok u -> ()
