@@ -1,0 +1,68 @@
+-- Describe work without holding a Files grant. Only onDisk needs it, while the
+-- caller still has the folders. The caller supplies the clock in milliseconds.
+export (World(..), File(..), Outcome(..), reading, writing, timeNow, onDisk, inMemory)
+import std.fold (Foldable, find)
+import std.list (List(..))
+
+data World a = Finished a | Reading Place Text Nat (Result HostError Text -> World a) | Writing Text Text (Result HostError Unit -> World a) | TimeNow (Nat -> World a)
+
+instance Functor World
+  map f w = match w with
+    | Finished a -> Finished (f a)
+    | Reading p n limit k -> Reading p n limit (\x -> map f (k x))
+    | Writing n t k -> Writing n t (\x -> map f (k x))
+    | TimeNow k -> TimeNow (\x -> map f (k x))
+
+instance Applicative World
+  pure a = Finished a
+  ap g w = match g with
+    | Finished f -> map f w
+    | Reading p n limit k -> Reading p n limit (\x -> ap (k x) w)
+    | Writing n t k -> Writing n t (\x -> ap (k x) w)
+    | TimeNow k -> TimeNow (\x -> ap (k x) w)
+
+instance Monad World
+  bind w f = match w with
+    | Finished a -> f a
+    | Reading p n limit k -> Reading p n limit (\x -> bind (k x) f)
+    | Writing n t k -> Writing n t (\x -> bind (k x) f)
+    | TimeNow k -> TimeNow (\x -> bind (k x) f)
+
+reading : Place -> Text -> Nat -> World (Result HostError Text)
+reading p name limit = Reading p name limit (\r -> Finished r)
+
+writing : Text -> Text -> World (Result HostError Unit)
+writing name t = Writing name t (\r -> Finished r)
+
+timeNow : World Nat
+timeNow = TimeNow (\n -> Finished n)
+
+onDisk : Files -> (Unit -> Nat) -> World a ->{Files} a
+onDisk files clock w = match w with
+  | Finished a -> a
+  | Reading p n limit k -> onDisk files clock (k (readFile files p n limit))
+  | Writing n t k -> onDisk files clock (k (writeFile files n t))
+  | TimeNow k -> onDisk files clock (k (clock ()))
+
+-- A flat fixture of trusted names. Writes are returned newest first.
+data File = File Text Text
+data Outcome a = Outcome a (List File)
+
+-- The first clock sample is now. The last repeats. A failure is counted
+-- from one across both folders, and zero means no injected failure.
+inMemory : List File -> List Nat -> Nat -> World a -> Outcome a
+inMemory inputs ticks failAt w = simulate inputs Nil ticks failAt w
+
+simulate : List File -> List File -> List Nat -> Nat -> World a -> Outcome a
+simulate inputs outputs ticks failAt w = match w with
+  | Finished a -> Outcome a outputs
+  | Writing n t k -> simulate inputs (Cons (File n t) outputs) ticks failAt (k (Ok ()))
+  | TimeNow k -> (match ticks with
+    | Nil -> simulate inputs outputs Nil failAt (k 0)
+    | Cons n rest -> simulate inputs outputs (match rest with | Nil -> ticks | Cons x xs -> rest) failAt (k n))
+  | Reading p n limit k -> (
+    let folder = match p with | Source -> inputs | Output -> outputs in
+    let result = if failAt == 1 then Err (SystemError 5) else (match find (\file -> match file with | File key t -> key == n) folder with
+      | None -> Err Missing
+      | Some (File key t) -> if limit < textByteLength t then Err TooLarge else Ok t) in
+    simulate inputs outputs ticks (if failAt == 0 then 0 else failAt - 1) (k result))
