@@ -1,0 +1,35 @@
+-- The proof numbers the nearest binder zero. Ignored fields occupy
+-- positions too, but a reference cannot name their absent slots.
+export (Scope(..), Reference(..), resolve, bindFields)
+import editor.json (Json(..))
+
+data Scope = Closed | Binder Json Json Scope
+data Reference = Found Nat Json
+
+resolve : Json -> Scope -> Result Text Reference
+resolve slot scope = match slot with
+  | JNum key -> search key scope 0
+  | _ -> Err "invalid local slot"
+
+search : Text -> Scope -> Nat -> Result Text Reference
+search key scope index = match scope with
+  | Closed -> Err ("out of scope slot " ++ key)
+  | Binder (JNum name) t rest -> if name == key then Ok (Found index t) else search key rest (index + 1)
+  | Binder JNull _ rest -> search key rest (index + 1)
+  | _ -> Err "invalid binder"
+
+-- A pattern's leftmost field is nearest, unlike successive lambdas.
+bindFields : Json -> Json -> Scope -> Result Text Scope
+bindFields slots types scope = match slots with
+  | JEnd -> match types with
+    | JEnd -> Ok scope
+    | _ -> Err "missing field binder"
+  | JItem slot tail -> match types with
+    | JItem ty rest -> match bindFields tail rest scope with
+      | Err e -> Err e
+      | Ok inner -> match slot with
+        | JNull -> Ok (Binder JNull ty inner)
+        | JNum _ -> Ok (Binder slot ty inner)
+        | _ -> Err "invalid field slot"
+    | _ -> Err "extra field binder"
+  | _ -> Err "invalid slots"
