@@ -6,6 +6,11 @@
 #   build ROOT FACTS TEXT builds TEXT with this folder's compiler and keeps it with FACTS under ROOT
 #   run ROOT HEX          runs that build on these bytes, with an empty environment and nothing lent but its input;
 #                         an answer once finished is kept and given again without a run
+# A step whose type says that it touches files is run only where the receiver's owner made the folders world/in, which it
+# reads, and world/out, where it writes; without them it is refused (8). It is kept by its asking, in requests/NUMBER:
+#   with a Request    the number the caller made: the kept answer is given again; other work under it is refused (5); one
+#                     that was started and left no answer is not run again (6)
+#   without one       two askings with one input cannot be told apart, so the second is refused (7)
 # One receiver a folder. Builds are kept under the version receiver.sh gave the compiler, library and driver.
 set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -22,11 +27,26 @@ build)
 run)
   # A function that runs here is pure, so its identity and its input name the work: a finished answer is kept and
   # given back when the same is asked again, without a second run. The answer appears whole or not at all.
-  at=$kept/$2; key=$(printf %s "$3" | shasum -a 256 | cut -c1-64)
-  if [[ -e $at/answers/$key ]]; then cat "$at/answers/$key"; exit 0; fi
+  at=$kept/$2; key=$(printf %s "$3" | shasum -a 256 | cut -c1-64); answer=$at/answers/$key; files=()
+  params=$(sed -n 2p "$at/facts")
+  if [[ $params == Files* ]]; then
+    [[ -d world/in && -d world/out ]] || exit 8
+    files=("$PWD/world/in" "$PWD/world/out"); work="$2 $key"; number=once-$(printf %s "$work" | shasum -a 256 | cut -c1-32)
+    if [[ $params == "Files Request "* ]]; then   # the first field: a length in four bytes, then the number in text
+      [[ ${3:0:8} == 00000020 && ${3:8:64} =~ ^(3[0-9]|6[1-6]){32}$ ]] || exit 9
+      number=$(xxd -r -p <<< "${3:8:64}")
+    fi
+    answer=requests/$number/answer; mkdir -p requests
+    if mkdir "requests/$number" 2> /dev/null; then echo "$work" > "requests/$number/work"
+    elif [[ $number == once-* ]]; then exit 7
+    elif [[ ! -s requests/$number/work ]]; then exit 6
+    elif [[ $(cat "requests/$number/work") != "$work" ]]; then exit 5
+    elif [[ ! -e $answer ]]; then exit 6; fi
+  fi
+  if [[ -e $answer ]]; then cat "$answer"; exit 0; fi
   mkdir -p "$at/answers" jobs; echo "$key" >> "$at/started"; code=0
-  xxd -r -p <<< "$3" | env -i "$at/program" --input > "jobs/answer.$$" || code=$?
-  if [[ $code == 0 ]]; then echo "$key" >> "$at/finished"; mv "jobs/answer.$$" "$at/answers/$key"; cat "$at/answers/$key"
-  else cat "jobs/answer.$$"; rm -f "jobs/answer.$$"; exit $code; fi ;;
+  xxd -r -p <<< "$3" | env -i "$at/program" ${files[@]+"${files[@]}"} --input > "jobs/answer.$$" || code=$?
+  if [[ $code == 0 ]]; then echo "$key" >> "$at/finished"; mv "jobs/answer.$$" "$answer"; cat "$answer"
+  else cat "jobs/answer.$$"; rm -f "jobs/answer.$$"; exit 1; fi ;;
 *) exit 2 ;;
 esac
