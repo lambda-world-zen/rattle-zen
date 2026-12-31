@@ -1,0 +1,255 @@
+-- A set of named choices is one number. gaucho/std/set.gh keeps a set as bits when bitOf of std.order gives each of its
+-- keys a bit, and as a tree when it answers 0, as it does where it is written. Here bitOf and its way back, choiceOf,
+-- get their real answers for a type of at most 64 constructors that carry nothing. The place of a constructor is where
+-- the type's own compare puts it, found by running that compare on every pair, here, while compiling. A compare that
+-- cannot be run so, or that is no order, leaves both functions as they are written, and the set stays a tree.
+export (choices)
+import syntax.token (At(..))
+import syntax.spans (SourceFile(..))
+import types.unify (TypeTerm(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.check (CheckedUnit(..))
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
+import core.linked (Function(..))
+import std.fold (Foldable, length, all, isSome)
+import std.list (List(..), filter, traverse)
+
+-- What a compare works with. Anything else is not run.
+data Value = Number Nat | Truth Bool | Nothing_ | Made Text (List Value)
+
+-- A value and the steps left.
+data Ran = Ran Nat Value
+data RanAll = RanAll Nat (List Value)
+
+-- The functions with their new bodies; None when there is none to give.
+choices : List SourceFile -> CheckedUnit -> List Function -> Option (List Function)
+choices files (CheckedUnit (DataTable _ _ _ table _) (Instances _ _ _ dictionaries) _ _) fs = match orderFile files 0 with
+  | None -> None
+  | Some file -> (match filter (\f -> isSome (askedOf file f)) fs with
+    | Nil -> None
+    | Cons _ _ -> let all_ = numbered fs 0 mapEmpty in Some (map (\f -> answered file table dictionaries all_ fs f) fs))
+
+orderFile : List SourceFile -> Nat -> Option Nat
+orderFile files i = match files with
+  | Nil -> None
+  | Cons (SourceFile path _ _) rest -> if ends path "std/order.gh" then Some i else orderFile rest (i + 1)
+
+ends : Text -> Text -> Bool
+ends t tail = let n = textByteLength t in let m = textByteLength tail in if n < m then False else match textSlice t (n - m) n with
+  | Some s -> s == tail
+  | None -> False
+
+data Asked = Bit | Back
+
+-- One of the two, as std.order writes them: another body is somebody's own.
+askedOf : Nat -> Function -> Option Asked
+askedOf file (Function name ids (Body ps _ (Core _ (At at _ _) _ node)) _) = (
+  if at == file then (match node with
+    | NNat 0 -> if ends name "bitOf" then Some Bit else None
+    | NCon "None" -> if ends name "choiceOf" then Some Back else None
+    | _ -> None) else None)
+
+numbered : List Function -> Nat -> Map Nat Function -> Map Nat Function
+numbered fs i out = match fs with
+  | Nil -> out
+  | Cons f rest -> numbered rest (i + 1) (mapPut out i f)
+
+answered : Nat -> Map Text Family -> List Dictionary -> Map Nat Function -> List Function -> Function -> Function
+answered file table dictionaries numbers fs f = match askedOf file f with
+  | None -> f
+  | Some asked -> (match f with
+    | Function name (Cons id Nil) (Body (Cons p Nil) slots root) calls -> (match placesFor table dictionaries numbers fs id with
+      | None -> f
+      | Some (Places head names) -> Function name (Cons id Nil) (Body (Cons p Nil) slots (match asked with
+        | Bit -> bits head root p names
+        | Back -> backs head root p names)) calls)
+    | _ -> f)
+
+-- A type and its constructors, the least first.
+data Places = Places Text (List Text)
+
+placesFor : Map Text Family -> List Dictionary -> Map Nat Function -> List Function -> Nat -> Option Places
+placesFor table dictionaries numbers fs id = match filter (\d -> match d with | Dictionary n _ _ _ _ _ _ -> n == id) dictionaries with
+  | Cons (Dictionary _ cls head _ _ _ _) _ -> (match mapGet table head with
+    | Some (Family Nil variants) -> bind (plain variants) (\names -> bind (compareOf (dictionaryKey cls head ++ ".") fs) (\f -> map (\line -> Places head line) (ordered numbers f names)))
+    | _ -> None)
+  | Nil -> None
+
+-- Their names, when none carries anything and there are 1 to 64.
+plain : List Variant -> Option (List Text)
+plain variants = (
+  let bare = all (\v -> match v with
+    | Variant _ Nil -> True
+    | _ -> False) variants in
+  let n = length variants in
+  if n == 0 then None else if 64 < n then None else if bare then Some (map (\v -> match v with | Variant name _ -> name) variants) else None)
+
+compareOf : Text -> List Function -> Option Function
+compareOf start fs = match fs with
+  | Nil -> None
+  | Cons (Function name ids body calls) rest -> (
+    let n = textByteLength start in
+    let ours = if textByteLength name < n then False else (match textSlice name 0 n with
+      | Some s -> s == start
+      | None -> False) in
+    if (if ours then ends name "compare" else False) then Some (Function name ids body calls) else compareOf start rest)
+
+-- Each name goes where as many are less than it; then every pair must agree with that order.
+ordered : Map Nat Function -> Function -> List Text -> Option (List Text)
+ordered numbers f names =
+  let said = \a b -> verdict numbers f a b
+  bind (traverse (\a -> lessThan said names a 0) names) (\counts -> bind (sorted names counts 0 (length names)) (\line -> if agrees said line then Some line else None))
+
+lessThan : (Text -> Text -> Option Text) -> List Text -> Text -> Nat -> Option Nat
+lessThan said names a n = match names with
+  | Nil -> Some n
+  | Cons b rest -> bind (said b a) (\v -> lessThan said rest a (if v == "Less" then n + 1 else n))
+
+-- The names by their counts, which must be 0, 1, 2 and so on.
+sorted : List Text -> List Nat -> Nat -> Nat -> Option (List Text)
+sorted names counts i n = if i == n then Some Nil else bind (at names counts i) (\a -> map (\more -> Cons a more) (sorted names counts (i + 1) n))
+
+at : List Text -> List Nat -> Nat -> Option Text
+at names counts i = match names with
+  | Nil -> None
+  | Cons a rest -> match counts with
+    | Nil -> None
+    | Cons c more -> if c == i then Some a else at rest more i
+
+agrees : (Text -> Text -> Option Text) -> List Text -> Bool
+agrees said line = match line with
+  | Nil -> True
+  | Cons a rest -> (
+    let good = if is said a a "Equal" then all (\b -> if is said a b "Less" then is said b a "Greater" else False) rest else False in
+    if good then agrees said rest else False)
+
+is : (Text -> Text -> Option Text) -> Text -> Text -> Text -> Bool
+is said a b want = match said a b with
+  | Some v -> v == want
+  | None -> False
+
+-- ---------------------------------------------------------------- compare, run
+
+verdict : Map Nat Function -> Function -> Text -> Text -> Option Text
+verdict numbers f a b = match called numbers 2000 f (Cons (Made a Nil) (Cons (Made b Nil) Nil)) with
+  | Some (Ran _ (Made v Nil)) -> Some v
+  | _ -> None
+
+called : Map Nat Function -> Nat -> Function -> List Value -> Option Ran
+called numbers fuel (Function _ _ (Body ps _ root) calls) xs = bind (given ps xs mapEmpty) (\slotted -> run numbers calls fuel slotted root)
+
+given : List Nat -> List Value -> Map Nat Value -> Option (Map Nat Value)
+given ps xs slotted = match ps with
+  | Nil -> (match xs with
+    | Nil -> Some slotted
+    | Cons _ _ -> None)
+  | Cons p more -> match xs with
+    | Nil -> None
+    | Cons x rest -> given more rest (mapPut slotted p x)
+
+run : Map Nat Function -> Map Nat Nat -> Nat -> Map Nat Value -> Core -> Option Ran
+run numbers calls fuel slotted (Core i _ _ node) =
+  let go = \left x -> run numbers calls left slotted x
+  if fuel == 0 then None else match node with
+    | NNat n -> Some (Ran (fuel - 1) (Number n))
+    | NBool b -> Some (Ran (fuel - 1) (Truth b))
+    | NUnit -> Some (Ran (fuel - 1) Nothing_)
+    | NCon c -> Some (Ran (fuel - 1) (Made c Nil))
+    | NLocal s -> map (\v -> Ran (fuel - 1) v) (mapGet slotted s)
+    | NGlobal _ -> bind (callee numbers calls i) (\f -> called numbers (fuel - 1) f Nil)
+    | NApp (Core j _ _ f) xs -> bind (runAll numbers calls (fuel - 1) slotted xs) (\r -> match r with
+      | RanAll left vs -> (match f with
+        | NCon c -> Some (Ran left (Made c vs))
+        | NGlobal _ -> if left == 0 then None else bind (callee numbers calls j) (\g -> called numbers (left - 1) g vs)
+        | _ -> None))
+    | NLet s a b -> bind (go (fuel - 1) a) (\r -> match r with
+      | Ran left v -> run numbers calls left (mapPut slotted s v) b)
+    | NSeq a b -> bind (go (fuel - 1) a) (\r -> match r with
+      | Ran left _ -> go left b)
+    | NIf c a b -> bind (go (fuel - 1) c) (\r -> match r with
+      | Ran left (Truth True) -> go left a
+      | Ran left (Truth False) -> go left b
+      | _ -> None)
+    | NOp op a b -> bind (go (fuel - 1) a) (\r -> match r with
+      | Ran left x -> bind (go left b) (\q -> match q with
+        | Ran rest y -> map (\v -> Ran rest v) (worked op x y)))
+    | NMatch x bs -> bind (go (fuel - 1) x) (\r -> match r with
+      | Ran left v -> taken numbers calls left slotted v bs)
+    | _ -> None
+
+callee : Map Nat Function -> Map Nat Nat -> Nat -> Option Function
+callee numbers calls i = bind (mapGet calls i) (\n -> mapGet numbers n)
+
+runAll : Map Nat Function -> Map Nat Nat -> Nat -> Map Nat Value -> List Core -> Option RanAll
+runAll numbers calls fuel slotted xs = match xs with
+  | Nil -> Some (RanAll fuel Nil)
+  | Cons x rest -> bind (run numbers calls fuel slotted x) (\r -> match r with
+    | Ran left v -> map (\q -> match q with
+      | RanAll last vs -> RanAll last (Cons v vs)) (runAll numbers calls left slotted rest))
+
+worked : Text -> Value -> Value -> Option Value
+worked op x y = match x with
+  | Number a -> (match y with
+    | Number b -> (match op with
+      | "<" -> Some (Truth (a < b))
+      | "==" -> Some (Truth (a == b))
+      | _ -> None)
+    | _ -> None)
+  | _ -> None
+
+-- The first case that fits.
+taken : Map Nat Function -> Map Nat Nat -> Nat -> Map Nat Value -> Value -> List (Branch Core) -> Option Ran
+taken numbers calls fuel slotted v bs = match bs with
+  | Nil -> None
+  | Cons (Branch shape b) rest -> match shape with
+    | Whole s -> run numbers calls fuel (held slotted s v) b
+    | Fields c slots -> match fields c v with
+      | None -> taken numbers calls fuel slotted v rest
+      | Some vs -> bind (filled slots vs slotted) (\more -> run numbers calls fuel more b)
+
+fields : Text -> Value -> Option (List Value)
+fields c v = match v with
+  | Made d vs -> if c == d then Some vs else None
+  | Truth b -> if c == (if b then "True" else "False") then Some Nil else None
+  | _ -> None
+
+held : Map Nat Value -> Option Nat -> Value -> Map Nat Value
+held slotted s v = match s with
+  | None -> slotted
+  | Some n -> mapPut slotted n v
+
+filled : List (Option Nat) -> List Value -> Map Nat Value -> Option (Map Nat Value)
+filled slots vs slotted = match slots with
+  | Nil -> Some slotted
+  | Cons s more -> match vs with
+    | Nil -> None
+    | Cons v rest -> filled more rest (held slotted s v)
+
+-- ---------------------------------------------------------------- the new bodies
+
+-- Numbers for nodes that no checker made.
+first : Nat
+first = 4000000000
+
+bits : Text -> Core -> Nat -> List Text -> Core
+bits head (Core i place t _) p names = Core i place t (NMatch (Core first place (Con head) (NLocal p)) (arms place names 1 (first + 1)))
+
+arms : At -> List Text -> Nat -> Nat -> List (Branch Core)
+arms place names bit n = match names with
+  | Nil -> Nil
+  | Cons c rest -> Cons (Branch (Fields c Nil) (Core n place (Con "Nat") (NNat bit))) (match rest with
+    | Nil -> Nil
+    | Cons _ _ -> arms place rest (bit * 2) (n + 1))
+
+backs : Text -> Core -> Nat -> List Text -> Core
+backs head (Core i place _ _) p names = match chain place head p names 0 first with
+  | Core _ _ t node -> Core i place t node
+
+chain : At -> Text -> Nat -> List Text -> Nat -> Nat -> Core
+chain place head p names k n = let t = Apply (Con "Option") (Con head) in match names with
+  | Nil -> Core n place t (NCon "None")
+  | Cons c rest -> (
+    let same = Core (n + 1) place (Con "Bool") (NOp "==" (Core (n + 2) place (Con "Nat") (NLocal p)) (Core (n + 3) place (Con "Nat") (NNat k))) in
+    let some = Core (n + 4) place t (NApp (Core (n + 5) place (Con "Unit") (NCon "Some")) (Cons (Core (n + 6) place (Con head) (NCon c)) Nil)) in
+    Core n place t (NIf same some (chain place head p rest (k + 1) (n + 7))))
