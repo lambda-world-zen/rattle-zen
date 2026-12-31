@@ -9,7 +9,7 @@ instance Foldable List
     | Nil -> z
     | Cons x rest -> foldl f (f z x) rest
   foldr f z xs = lastFirst f z xs 0
-  length xs = counted xs 0
+  length xs = foldl (\n x -> n + 1) 0 xs
   find p xs = match xs with
     | Nil -> None
     | Cons x rest -> if p x then Some x else find p rest
@@ -25,11 +25,6 @@ joined : List a -> List a -> Nat -> List a
 joined xs ys waiting = match xs with
   | Nil -> ys
   | Cons x rest -> if waiting == 1000 then Cons x (onto (reversed rest) ys) else Cons x (joined rest ys (waiting + 1))
-
-counted : List a -> Nat -> Nat
-counted xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> counted rest (n + 1)
 
 instance Functor List
   map f xs = foldr (\x rest -> Cons (f x) rest) Nil xs

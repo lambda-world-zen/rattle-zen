@@ -1,0 +1,615 @@
+-- A list that is made only to be folded at once is never built. foldl g z over a list made by foldr step Nil ys, where
+-- step only ever answers its rest or puts items in front of it, is one foldl over ys: what step would put in front, g is
+-- given at once. The library's map and filter are such foldrs, so a chain of them and a fold is one loop, and so is a
+-- chain of a person's own. A fold is known by what its body does and not by its name; when a step uses its rest in any
+-- other way, or when an argument would be worked out in another order, the code stays as it was written.
+-- It runs on the linked functions before they are copied for each type, so all types here may still be open.
+export (chained)
+import syntax.token (At(..))
+import syntax.tree (List(..), reversed)
+import types.unify (TypeTerm(..), Solution(..), resolve)
+import types.schemes (substitute)
+import types.primitives (pureArrow)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
+import core.linked (Function(..))
+import core.fuse (Facts(..))
+import core.versions (nodeType, nodes, standing)
+import std.list (onto)
+import std.fold (length, foldl)
+
+-- A fold over the constructors of a list, named: foldl f z xs, or foldr f z xs.
+data Kind = ToLeft Text Text | ToRight Text Text
+
+data Scene = Scene Solution (Map Text TypeTerm) (Map Nat Function) (Map Nat Kind)
+
+-- Next node, next slot, slots added last first, what each global calls, whether anything was changed.
+data Work = Work Nat Nat (List Slot) (Map Nat Nat) Bool
+data Out = Out Work Core
+data Outs = Outs Work (List Core)
+data Arms = Arms Work (List (Branch Core))
+
+-- What is worked out before the rest, first to last.
+data Early = Early Nat Core
+
+both : Bool -> Bool -> Bool
+both a b = if a then b else False
+
+is : Nat -> Core -> Bool
+is slot (Core _ _ _ node) = match node with
+  | NLocal s -> s == slot
+  | _ -> False
+
+calls : Nat -> Map Nat Nat -> Core -> Bool
+calls k links (Core i _ _ node) = match node with
+  | NGlobal _ -> (match mapGet links i with
+    | Some target -> target == k
+    | None -> False)
+  | _ -> False
+
+-- ---------------------------------------------------------------- which functions are folds
+
+kinds : List Function -> Nat -> Map Nat Kind -> Map Nat Kind
+kinds fs k out = match fs with
+  | Nil -> out
+  | Cons f rest -> kinds rest (k + 1) (match kindOf k f with
+    | None -> out
+    | Some kind -> mapPut out k kind)
+
+kindOf : Nat -> Function -> Option Kind
+kindOf k (Function _ _ (Body params _ (Core _ _ _ node)) links) = match params with
+  | Cons f (Cons z (Cons xs Nil)) -> (match node with
+    | NMatch x (Cons (Branch (Fields nil Nil) a) (Cons (Branch (Fields cons (Cons (Some h) (Cons (Some t) Nil))) b) Nil)) -> if both (is xs x) (is z a) then turning k links f z h t nil cons b else None
+    | _ -> None)
+  | _ -> None
+
+turning : Nat -> Map Nat Nat -> Nat -> Nat -> Nat -> Nat -> Text -> Text -> Core -> Option Kind
+turning k links f z h t nil cons (Core _ _ _ node) = match node with
+  | NApp g (Cons a (Cons (Core _ _ _ (NApp p (Cons q (Cons r Nil)))) (Cons c Nil))) -> if both (both (calls k links g) (is f a)) (both (both (is f p) (is z q)) (both (is h r) (is t c))) then Some (ToLeft nil cons) else None
+  | NApp g (Cons a (Cons (Core _ _ _ (NApp p (Cons q (Cons r (Cons c Nil))))) Nil)) -> if both (both (is f g) (is h a)) (both (both (calls k links p) (is f q)) (both (is z r) (is t c))) then Some (ToRight nil cons) else None
+  | _ -> None
+
+-- The library's foldr lets only so many items wait and folds the rest, turned round, from the left:
+--   foldr f z xs = lastFirst f z xs 0
+--   lastFirst f z xs n = Nil: z; Cons x rest: if n == most then f x (foldl (\done y -> f y done) z (reversed rest))
+--                                             else f x (lastFirst f z rest (n + 1))
+-- That is a foldr whatever the number is, once every part has been seen to be what it says.
+waiting : Map Nat Function -> List Function -> Nat -> Map Nat Kind -> Map Nat Kind -> Map Nat Kind
+waiting fs todo k kinds out = match todo with
+  | Nil -> out
+  | Cons (Function _ _ (Body params _ root) links) rest -> waiting fs rest (k + 1) kinds (match params with
+    | Cons f (Cons z (Cons xs Nil)) -> (match root with
+      | Core _ _ _ (NApp g (Cons a (Cons b (Cons c (Cons (Core _ _ _ (NNat _)) Nil))))) -> if both (is f a) (both (is z b) (is xs c)) then (match linked links g with
+        | None -> out
+        | Some j -> match lastFirst fs kinds j with
+          | None -> out
+          | Some kind -> mapPut out k kind) else out
+      | _ -> out)
+    | _ -> out)
+
+linked : Map Nat Nat -> Core -> Option Nat
+linked links (Core i _ _ node) = match node with
+  | NGlobal _ -> mapGet links i
+  | _ -> None
+
+lastFirst : Map Nat Function -> Map Nat Kind -> Nat -> Option Kind
+lastFirst fs kinds k = match mapGet fs k with
+  | Some (Function _ _ (Body (Cons f (Cons z (Cons xs (Cons n Nil)))) _ (Core _ _ _ (NMatch x (Cons (Branch (Fields nil Nil) a) (Cons (Branch (Fields cons (Cons (Some h) (Cons (Some t) Nil))) (Core _ _ _ (NIf q far near))) Nil))))) links) -> (
+    if both (both (is xs x) (is z a)) (both (uses f q == 0) (both (nearer k links f z h t near) (farther fs kinds links nil cons f z h t far))) then Some (ToRight nil cons) else None)
+  | _ -> None
+
+nearer : Nat -> Map Nat Nat -> Nat -> Nat -> Nat -> Nat -> Core -> Bool
+nearer k links f z h t (Core _ _ _ node) = match node with
+  | NApp g (Cons a (Cons (Core _ _ _ (NApp p (Cons q (Cons r (Cons c (Cons _ Nil)))))) Nil)) -> both (both (is f g) (is h a)) (both (both (calls k links p) (is f q)) (both (is z r) (is t c)))
+  | _ -> False
+
+farther : Map Nat Function -> Map Nat Kind -> Map Nat Nat -> Text -> Text -> Nat -> Nat -> Nat -> Nat -> Core -> Bool
+farther fs kinds links nil cons f z h t (Core _ _ _ node) = match node with
+  | NApp g (Cons a (Cons (Core _ _ _ (NApp p (Cons (Core _ _ _ (NLam d _ (Core _ _ _ (NLam y _ (Core _ _ _ (NApp f2 (Cons y2 (Cons d2 Nil)))))))) (Cons r (Cons (Core _ _ _ (NApp back (Cons c Nil))) Nil))))) Nil)) -> both (both (both (is f g) (is h a)) (both (is f f2) (both (is y y2) (is d d2)))) (both (both (toLeft kinds links nil cons p) (is z r)) (both (is t c) (turnsRound fs kinds links nil cons back)))
+  | _ -> False
+
+toLeft : Map Nat Kind -> Map Nat Nat -> Text -> Text -> Core -> Bool
+toLeft kinds links nil cons g = match linked links g with
+  | None -> False
+  | Some k -> match mapGet kinds k with
+    | Some (ToLeft n c) -> both (n == nil) (c == cons)
+    | _ -> False
+
+-- back xs = onto xs Nil, and onto xs rest = foldl (\done x -> Cons x done) rest xs.
+turnsRound : Map Nat Function -> Map Nat Kind -> Map Nat Nat -> Text -> Text -> Core -> Bool
+turnsRound fs kinds links nil cons back = match linked links back with
+  | None -> False
+  | Some k -> match mapGet fs k with
+    | Some (Function _ _ (Body (Cons xs Nil) _ (Core _ _ _ (NApp g (Cons a (Cons (Core _ _ _ (NCon end)) Nil))))) inner) -> if both (is xs a) (end == nil) then (match linked inner g with
+      | None -> False
+      | Some j -> putsBefore fs kinds nil cons j) else False
+    | _ -> False
+
+putsBefore : Map Nat Function -> Map Nat Kind -> Text -> Text -> Nat -> Bool
+putsBefore fs kinds nil cons k = match mapGet fs k with
+  | Some (Function _ _ (Body (Cons xs (Cons rest Nil)) _ (Core _ _ _ (NApp g (Cons (Core _ _ _ (NLam d _ (Core _ _ _ (NLam x _ (Core _ _ _ (NApp (Core _ _ _ (NCon c)) (Cons x2 (Cons d2 Nil)))))))) (Cons r (Cons ys Nil)))))) links) -> both (both (toLeft kinds links nil cons g) (c == cons)) (both (both (is x x2) (is d d2)) (both (is rest r) (is xs ys)))
+  | _ -> False
+
+-- ---------------------------------------------------------------- small things about code
+
+uses : Nat -> Core -> Nat
+uses slot x = counted slot (nodes x Nil) 0
+
+counted : Nat -> List Core -> Nat -> Nat
+counted slot xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> counted slot rest (if is slot x then n + 1 else n)
+
+-- Nothing happens when it is worked out, wherever that is.
+still : Core -> Bool
+still (Core _ _ _ node) = match node with
+  | NLam _ _ _ | NLocal _ | NGlobal _ | NCon _ | NNat _ | NText _ | NBool _ | NUnit -> True
+  | _ -> False
+
+-- One that has no number of its own to keep: it may stand in many places.
+small : Core -> Bool
+small (Core _ _ _ node) = match node with
+  | NLocal _ | NNat _ | NBool _ | NUnit -> True
+  | _ -> False
+
+-- The value in the place of each use of the slot.
+replace : Nat -> Core -> Core -> Core
+replace slot value (Core i at t node) = match node with
+  | NLocal s -> if s == slot then (if small value then (match value with
+    | Core _ _ _ n -> Core i at t n) else value) else Core i at t node
+  | NApp f xs -> Core i at t (NApp (replace slot value f) (map (\x -> replace slot value x) xs))
+  | NLam s caps b -> Core i at t (NLam s caps (replace slot value b))
+  | NLet s a b -> Core i at t (NLet s (replace slot value a) (replace slot value b))
+  | NSeq a b -> Core i at t (NSeq (replace slot value a) (replace slot value b))
+  | NOp op a b -> Core i at t (NOp op (replace slot value a) (replace slot value b))
+  | NIf a b c -> Core i at t (NIf (replace slot value a) (replace slot value b) (replace slot value c))
+  | NMatch x bs -> Core i at t (NMatch (replace slot value x) (map (\(Branch p b) -> Branch p (replace slot value b)) bs))
+  | _ -> Core i at t node
+
+node : Work -> At -> TypeTerm -> Node Core -> Out
+node (Work n s slots links any) at t what = Out (Work (n + 1) s slots links any) (Core n at t what)
+
+data Room = Room Work Nat
+
+room : Work -> Text -> At -> Room
+room (Work n s slots links any) name at = Room (Work n (s + 1) (Cons (Slot name at OfLet None) slots) links any) s
+
+target : Work -> Core -> Option Nat
+target (Work _ _ _ links _) (Core i _ _ node) = match node with
+  | NGlobal _ -> mapGet links i
+  | _ -> None
+
+-- ---------------------------------------------------------------- a function's body in the place of its call
+
+data Opened = Opened Work (List Early) Core
+
+-- Only a body that is itself a call is worth it here. One already copied for its types has no type of its own any more.
+opened : Scene -> Work -> Nat -> Core -> List Core -> Option Opened
+opened (Scene s types fs kinds) w k (Core _ _ used _) args = match mapGet fs k with
+  | None -> None
+  | Some (Function name _ (Body params slots root) links) -> if both (isCall root) (length params == length args) then (match (match mapGet types name with
+    | None -> Some mapEmpty
+    | Some t -> standing (resolve s t) (nodeType s used)) with
+      | None -> None
+      | Some sub -> Some (settled (shifted s sub w slots root links) params args)) else None
+
+isCall : Core -> Bool
+isCall (Core _ _ _ node) = match node with
+  | NApp _ _ -> True
+  | _ -> False
+
+data Shifted = Shifted Work Nat Core
+
+-- A copy with numbers of its own: every node and slot moves up by as many as are taken.
+shifted : Solution -> Map Nat TypeTerm -> Work -> List Slot -> Core -> Map Nat Nat -> Shifted
+shifted s sub (Work n next slots links any) own root called =
+  let copy = moved s sub n next root
+  let all = nodes root Nil
+  Shifted (Work (n + highest all 0 + 1) (next + length own) (onto own slots) (relinked all n called links) any) next copy
+
+highest : List Core -> Nat -> Nat
+highest xs n = match xs with
+  | Nil -> n
+  | Cons (Core i _ _ _) rest -> highest rest (if n < i then i else n)
+
+relinked : List Core -> Nat -> Map Nat Nat -> Map Nat Nat -> Map Nat Nat
+relinked xs up from links = match xs with
+  | Nil -> links
+  | Cons (Core i _ _ _) rest -> relinked rest up from (match mapGet from i with
+    | None -> links
+    | Some k -> mapPut links (i + up) k)
+
+moved : Solution -> Map Nat TypeTerm -> Nat -> Nat -> Core -> Core
+moved s sub up by (Core i at t node) =
+  let go = \x -> moved s sub up by x
+  Core (i + up) at (substitute sub (nodeType s t)) (match node with
+    | NLocal k -> NLocal (k + by)
+    | NApp f xs -> NApp (go f) (map go xs)
+    | NLam k caps b -> NLam (k + by) (map (\c -> c + by) caps) (go b)
+    | NLet k a b -> NLet (k + by) (go a) (go b)
+    | NSeq a b -> NSeq (go a) (go b)
+    | NOp op a b -> NOp op (go a) (go b)
+    | NIf a b c -> NIf (go a) (go b) (go c)
+    | NMatch x bs -> NMatch (go x) (map (\(Branch p b) -> Branch (movedShape by p) (go b)) bs)
+    | _ -> node)
+
+movedShape : Nat -> Shape -> Shape
+movedShape by p = match p with
+  | Whole slot -> Whole (map (\k -> k + by) slot)
+  | Fields name slots -> Fields name (map (\slot -> map (\k -> k + by) slot) slots)
+
+-- Each argument stands where its parameter was, when that changes neither how often nor in what order things happen;
+-- the others are worked out before, in the order they were written.
+settled : Shifted -> List Nat -> List Core -> Opened
+settled (Shifted w by root) params args = given w by params args root Nil
+
+given : Work -> Nat -> List Nat -> List Core -> Core -> List Early -> Opened
+given w by params args root out = match params with
+  | Nil -> Opened w (reversed out) root
+  | Cons p ps -> match args with
+    | Nil -> Opened w (reversed out) root
+    | Cons a rest -> if inPlace (p + by) a rest root then given w by ps rest (replace (p + by) a root) out else given w by ps rest root (Cons (Early (p + by) a) out)
+
+inPlace : Nat -> Core -> List Core -> Core -> Bool
+inPlace slot value later root = if small value then True else if uses slot root == 1 then (if still value then True else both (allStill later) (last slot root)) else False
+
+allStill : List Core -> Bool
+allStill xs = match xs with
+  | Nil -> True
+  | Cons x rest -> both (still x) (allStill rest)
+
+last : Nat -> Core -> Bool
+last slot (Core _ _ _ node) = match node with
+  | NApp _ args -> lastOf slot args
+  | _ -> False
+
+lastOf : Nat -> List Core -> Bool
+lastOf slot xs = match xs with
+  | Nil -> False
+  | Cons x Nil -> is slot x
+  | Cons x rest -> lastOf slot rest
+
+-- ---------------------------------------------------------------- a list as the foldr that makes it
+
+-- What is worked out before; the item, the rest and the body of its step; the list it reads.
+data Making = Making Work (List Early) Nat Nat Core Core
+
+making : Scene -> Nat -> Text -> Text -> Work -> Core -> Option Making
+making (Scene s types fs kinds) depth nil cons w (Core _ _ _ node) = if depth == 0 then None else match node with
+  | NApp h args -> (match target w h with
+    | None -> None
+    | Some k -> match mapGet kinds k with
+      | Some (ToLeft _ _) -> None
+      | Some (ToRight n c) -> if both (n == nil) (c == cons) then stepped nil cons w args else None
+      | None -> match opened (Scene s types fs kinds) w k h args with
+        | None -> None
+        | Some (Opened v early root) -> match making (Scene s types fs kinds) (depth - 1) nil cons v root with
+          | None -> None
+          | Some (Making u more x rest b ys) -> Some (Making u (onto (reversed early) more) x rest b ys))
+  | _ -> None
+
+stepped : Text -> Text -> Work -> List Core -> Option Making
+stepped nil cons w args = match args with
+  | Cons (Core _ _ _ (NLam x _ (Core _ _ _ (NLam rest _ b)))) (Cons (Core _ _ _ (NCon end)) (Cons ys Nil)) -> if both (end == nil) (front cons rest b) then Some (Making w Nil x rest b ys) else None
+  | _ -> None
+
+-- Whether it only answers the rest, or puts items in front of it.
+front : Text -> Nat -> Core -> Bool
+front cons rest (Core _ _ _ node) = match node with
+  | NLocal s -> s == rest
+  | NApp (Core _ _ _ (NCon c)) (Cons e (Cons b Nil)) -> both (both (c == cons) (uses rest e == 0)) (front cons rest b)
+  | NIf q a b -> both (uses rest q == 0) (both (front cons rest a) (front cons rest b))
+  | NLet _ v b -> both (uses rest v == 0) (front cons rest b)
+  | NSeq v b -> both (uses rest v == 0) (front cons rest b)
+  | NMatch x bs -> both (uses rest x == 0) (fronts cons rest bs)
+  | _ -> False
+
+fronts : Text -> Nat -> List (Branch Core) -> Bool
+fronts cons rest bs = match bs with
+  | Nil -> True
+  | Cons (Branch _ b) more -> both (front cons rest b) (fronts cons rest more)
+
+-- How many items it can put in front, over all its ways.
+puts : Text -> Core -> Nat
+puts cons (Core _ _ _ node) = match node with
+  | NApp (Core _ _ _ (NCon c)) (Cons _ (Cons b Nil)) -> 1 + puts cons b
+  | NIf _ a b -> puts cons a + puts cons b
+  | NLet _ _ b | NSeq _ b -> puts cons b
+  | NMatch _ bs -> putsOf cons bs 0
+  | _ -> 0
+
+putsOf : Text -> List (Branch Core) -> Nat -> Nat
+putsOf cons bs n = match bs with
+  | Nil -> n
+  | Cons (Branch _ b) rest -> putsOf cons rest (n + puts cons b)
+
+-- The step of the foldr as a step of the foldl: g is given each item it would put in front, and what was so far.
+turned : Text -> Nat -> Core -> TypeTerm -> Work -> Nat -> Core -> Out
+turned cons rest g t w sofar (Core i at _ n) = match n with
+  | NLocal _ -> Out w (Core i at t (NLocal sofar))
+  | NApp _ (Cons e (Cons (Core bi bat bt b) Nil)) -> (match node w at t (NLocal sofar) with
+    | Out v old -> match again v g with
+      | Out u f -> let step = Core i at t (NApp f (Cons old (Cons e Nil))) in match b with
+        | NLocal _ -> Out u step
+        | _ -> match room u "sofar" at with
+          | Room q slot -> match turned cons rest g t q slot (Core bi bat bt b) with
+            | Out p after -> node p at t (NLet slot step after))
+  | NIf q a b -> (match turned cons rest g t w sofar a with
+    | Out v x -> match turned cons rest g t v sofar b with
+      | Out u y -> Out u (Core i at t (NIf q x y)))
+  | NLet s a b -> (match turned cons rest g t w sofar b with
+    | Out v x -> Out v (Core i at t (NLet s a x)))
+  | NSeq a b -> (match turned cons rest g t w sofar b with
+    | Out v x -> Out v (Core i at t (NSeq a x)))
+  | NMatch x bs -> (match turnedAll cons rest g t w sofar bs Nil with
+    | Arms v ys -> Out v (Core i at t (NMatch x ys)))
+  | _ -> Out w (Core i at t n)
+
+turnedAll : Text -> Nat -> Core -> TypeTerm -> Work -> Nat -> List (Branch Core) -> List (Branch Core) -> Arms
+turnedAll cons rest g t w sofar bs out = match bs with
+  | Nil -> Arms w (reversed out)
+  | Cons (Branch p b) more -> match turned cons rest g t w sofar b with
+    | Out v x -> turnedAll cons rest g t v sofar more (Cons (Branch p x) out)
+
+again : Work -> Core -> Out
+again w (Core i at t what) = match what with
+  | NLocal _ -> node w at t what
+  | _ -> Out w (Core i at t what)
+
+-- ---------------------------------------------------------------- one fold
+
+element : TypeTerm -> TypeTerm
+element t = match t with
+  | Apply _ a -> a
+  | _ -> Con "Unit"
+
+-- The fold with its list read where it is made, and that one's list in turn; None when nothing was to be gained.
+folded : Scene -> Text -> Text -> Work -> Core -> Option Out
+folded (Scene s types fs kinds) nil cons w (Core i at t what) = match what with
+  | NApp (Core hi hat ht h) (Cons g (Cons z (Cons list Nil))) -> (match making (Scene s types fs kinds) 8 nil cons w list with
+    | None -> None
+    | Some (Making v early x rest b ys) ->
+      (let answer = nodeType s t in
+      let alone = both (still g) (if small g then True else puts cons b < 2) in
+      match held v alone g "step" with
+        | Held u first g2 -> match held u (if still z then True else length early == 0) z "start" with
+          | Held q second z2 -> match room q "sofar" at with
+            | Room p slot -> match turned cons rest g2 answer p slot b with
+              | Out o body -> (
+                let source = (\(Core _ _ t _) -> nodeType s t) ys in
+                let item = element source in
+                match node o at (pureArrow item answer) (NLam x Nil body) with
+                  | Out n inner -> match node n at (pureArrow answer (pureArrow item answer)) (NLam slot Nil inner) with
+                    | Out m step -> (
+                      let head = Core hi hat (pureArrow (pureArrow answer (pureArrow item answer)) (pureArrow answer (pureArrow source answer))) h in
+                      let call = Core i at t (NApp head (Cons step (Cons z2 (Cons ys Nil)))) in
+                      let whole = (match folded (Scene s types fs kinds) nil cons (changed m) call with
+                        | None -> Out (changed m) call
+                        | Some more -> more) in
+                      Some (before (onto first (onto second early)) whole)))))
+  | _ -> None
+
+changed : Work -> Work
+changed (Work n s slots links any) = Work n s slots links True
+
+data Held = Held Work (List Early) Core
+
+-- As it stands, or worked out before under a name.
+held : Work -> Bool -> Core -> Text -> Held
+held w stays (Core i at t what) name = if stays then Held w Nil (Core i at t what) else match room w name at with
+  | Room v slot -> match node v at t (NLocal slot) with
+    | Out u use -> Held u (Cons (Early slot (Core i at t what)) Nil) use
+
+before : List Early -> Out -> Out
+before early (Out w x) = match reversed early with
+  | Nil -> Out w x
+  | Cons one rest -> wrapped (Cons one rest) w x
+
+-- The last first.
+wrapped : List Early -> Work -> Core -> Out
+wrapped early w (Core i at t what) = match early with
+  | Nil -> Out w (Core i at t what)
+  | Cons (Early slot value) rest -> match node w at t (NLet slot value (Core i at t what)) with
+    | Out v x -> wrapped rest v x
+
+-- ---------------------------------------------------------------- a whole body
+
+visit : Scene -> Work -> Core -> Out
+visit scene w x = match tried scene w x with
+  | None -> inside scene w x
+  | Some (Out v y) -> inside scene v y
+
+-- A fold, or a call of a function that is a fold over its last argument, such as length.
+tried : Scene -> Work -> Core -> Option Out
+tried (Scene s types fs kinds) w (Core i at t what) = match what with
+  | NApp h args -> (match target w h with
+    | None -> None
+    | Some k -> match mapGet kinds k with
+      | Some (ToLeft nil cons) -> folded (Scene s types fs kinds) nil cons w (Core i at t what)
+      | Some (ToRight _ _) -> None
+      | None -> match over (Scene s types fs kinds) k with
+        | None -> None
+        | Some _ -> match opened (Scene s types fs kinds) w k h args with
+          | None -> None
+          | Some (Opened v early root) -> match root with
+            | Core ri rat rt rn -> match target v (headOf root) with
+              | None -> None
+              | Some j -> match mapGet kinds j with
+                | Some (ToLeft nil cons) -> (match folded (Scene s types fs kinds) nil cons v (Core ri rat t rn) with
+                  | None -> None
+                  | Some done -> Some (before early done))
+                | _ -> None)
+  | _ -> None
+
+headOf : Core -> Core
+headOf (Core i at t node) = match node with
+  | NApp h _ -> h
+  | _ -> Core i at t node
+
+-- Whether the function is a foldl over its last parameter.
+over : Scene -> Nat -> Option Nat
+over (Scene _ _ fs kinds) k = match mapGet fs k with
+  | None -> None
+  | Some (Function _ _ (Body params _ (Core _ _ _ node)) links) -> match node with
+    | NApp (Core hi _ _ _) (Cons _ (Cons _ (Cons xs Nil))) -> (match mapGet links hi with
+      | None -> None
+      | Some j -> match mapGet kinds j with
+        | Some (ToLeft _ _) -> if isLast xs params then Some j else None
+        | _ -> None)
+    | _ -> None
+
+isLast : Core -> List Nat -> Bool
+isLast x params = match params with
+  | Nil -> False
+  | Cons p Nil -> is p x
+  | Cons _ rest -> isLast x rest
+
+inside : Scene -> Work -> Core -> Out
+inside scene w (Core i at t node) = match node with
+  | NApp f xs -> (match visit scene w f with
+    | Out v g -> match visitAll scene v xs Nil with
+      | Outs u ys -> Out u (Core i at t (NApp g ys)))
+  | NLam s caps b -> (match visit scene w b with
+    | Out v c -> Out v (Core i at t (NLam s caps c)))
+  | NLet s a b -> two scene w a b (\x y -> Core i at t (NLet s x y))
+  | NSeq a b -> two scene w a b (\x y -> Core i at t (NSeq x y))
+  | NOp op a b -> two scene w a b (\x y -> Core i at t (NOp op x y))
+  | NIf q a b -> (match visit scene w q with
+    | Out v p -> two scene v a b (\x y -> Core i at t (NIf p x y)))
+  | NMatch x bs -> (match visit scene w x with
+    | Out v y -> match visitArms scene v bs Nil with
+      | Arms u cs -> Out u (Core i at t (NMatch y cs)))
+  | _ -> Out w (Core i at t node)
+
+two : Scene -> Work -> Core -> Core -> (Core -> Core -> Core) -> Out
+two scene w a b made = match visit scene w a with
+  | Out v x -> match visit scene v b with
+    | Out u y -> Out u (made x y)
+
+visitAll : Scene -> Work -> List Core -> List Core -> Outs
+visitAll scene w xs out = match xs with
+  | Nil -> Outs w (reversed out)
+  | Cons x rest -> match visit scene w x with
+    | Out v y -> visitAll scene v rest (Cons y out)
+
+visitArms : Scene -> Work -> List (Branch Core) -> List (Branch Core) -> Arms
+visitArms scene w bs out = match bs with
+  | Nil -> Arms w (reversed out)
+  | Cons (Branch p b) rest -> match visit scene w b with
+    | Out v c -> visitArms scene v rest (Cons (Branch p c) out)
+
+-- ---------------------------------------------------------------- after it
+
+-- A lambda given its arguments on the spot is a let for each.
+plain : Work -> Core -> Out
+plain w (Core i at t what) = match what with
+  | NApp f xs -> (match plain w f with
+    | Out v g -> match plainAll v xs Nil with
+      | Outs u ys -> applied u i at t g ys)
+  | NLam s caps b -> (match plain w b with
+    | Out v c -> Out v (Core i at t (NLam s caps c)))
+  | NLet s a b -> twoPlain w a b (\x y -> Core i at t (NLet s x y))
+  | NSeq a b -> twoPlain w a b (\x y -> Core i at t (NSeq x y))
+  | NOp op a b -> twoPlain w a b (\x y -> Core i at t (NOp op x y))
+  | NIf q a b -> (match plain w q with
+    | Out v p -> twoPlain v a b (\x y -> Core i at t (NIf p x y)))
+  | NMatch x bs -> (match plain w x with
+    | Out v y -> match plainArms v bs Nil with
+      | Arms u cs -> Out u (Core i at t (NMatch y cs)))
+  | _ -> Out w (Core i at t what)
+
+twoPlain : Work -> Core -> Core -> (Core -> Core -> Core) -> Out
+twoPlain w a b made = match plain w a with
+  | Out v x -> match plain v b with
+    | Out u y -> Out u (made x y)
+
+plainAll : Work -> List Core -> List Core -> Outs
+plainAll w xs out = match xs with
+  | Nil -> Outs w (reversed out)
+  | Cons x rest -> match plain w x with
+    | Out v y -> plainAll v rest (Cons y out)
+
+plainArms : Work -> List (Branch Core) -> List (Branch Core) -> Arms
+plainArms w bs out = match bs with
+  | Nil -> Arms w (reversed out)
+  | Cons (Branch p b) rest -> match plain w b with
+    | Out v c -> plainArms v rest (Cons (Branch p c) out)
+
+-- The arguments are worked out first to last, before the body, as in a call.
+applied : Work -> Nat -> At -> TypeTerm -> Core -> List Core -> Out
+applied w i at t (Core fi fat ft f) xs = match f with
+  | NLam s _ b -> (match xs with
+    | Cons x Nil -> Out w (Core i at t (NLet s x b))
+    | Cons x rest -> (match b with
+      | Core _ _ _ (NLam _ _ _) -> (match node w at t NUnit with
+        | Out v (Core n _ _ _) -> match applied v n at t b rest with
+          | Out u c -> Out u (Core i at t (NLet s x c)))
+      | _ -> Out w (Core i at t (NApp (Core fi fat ft f) xs)))
+    | Nil -> Out w (Core i at t (NApp (Core fi fat ft f) xs)))
+  | _ -> Out w (Core i at t (NApp (Core fi fat ft f) xs))
+
+-- Every lambda with the outer slots it uses now, in the order it first uses them.
+caught : Core -> Core
+caught (Core i at t node) = Core i at t (match node with
+  | NApp f xs -> NApp (caught f) (map caught xs)
+  | NLam s _ b -> let c = caught b in NLam s (outer (nodes c Nil) (bound (nodes c Nil) (setPut setEmpty s)) setEmpty Nil) c
+  | NLet s a b -> NLet s (caught a) (caught b)
+  | NSeq a b -> NSeq (caught a) (caught b)
+  | NOp op a b -> NOp op (caught a) (caught b)
+  | NIf a b c -> NIf (caught a) (caught b) (caught c)
+  | NMatch x bs -> NMatch (caught x) (map (\(Branch p b) -> Branch p (caught b)) bs)
+  | _ -> node)
+
+outer : List Core -> Set Nat -> Set Nat -> List Nat -> List Nat
+outer xs own seen out = match xs with
+  | Nil -> reversed out
+  | Cons (Core _ _ _ node) rest -> match node with
+    | NLocal s -> if setHas own s then outer rest own seen out else if setHas seen s then outer rest own seen out else outer rest own (setPut seen s) (Cons s out)
+    | _ -> outer rest own seen out
+
+bound : List Core -> Set Nat -> Set Nat
+bound xs own = match xs with
+  | Nil -> own
+  | Cons (Core _ _ _ node) rest -> bound rest (match node with
+    | NLam s _ _ -> setPut own s
+    | NLet s _ _ -> setPut own s
+    | NMatch _ bs -> boundBy bs own
+    | _ -> own)
+
+boundBy : List (Branch Core) -> Set Nat -> Set Nat
+boundBy bs own = match bs with
+  | Nil -> own
+  | Cons (Branch p _) rest -> boundBy rest (match p with
+    | Whole (Some s) -> setPut own s
+    | Whole None -> own
+    | Fields _ slots -> foldl (\known slot -> match slot with
+      | Some k -> setPut known k
+      | None -> known) own slots)
+
+
+linksIn : List Core -> Map Nat Nat -> Map Nat Nat -> Map Nat Nat
+linksIn xs links out = match xs with
+  | Nil -> out
+  | Cons (Core i _ _ _) rest -> linksIn rest links (match mapGet links i with
+    | None -> out
+    | Some k -> mapPut out i k)
+
+data One = One Function Bool
+
+one : Scene -> Function -> One
+one scene (Function name ids (Body params slots root) links) = match visit scene (Work (highest (nodes root Nil) 0 + 1) (length slots) Nil links False) root with
+  | Out (Work n next added known any) body -> (if any then (match plain (Work n next added known any) body with
+    | Out (Work _ _ more all _) simple -> let whole = caught simple in One (Function name ids (Body params (onto (reversed slots) (reversed more)) whole) (linksIn (nodes whole Nil) all mapEmpty)) True)
+    else One (Function name ids (Body params slots root) links) False)
+
+each : Scene -> List Function -> List Function -> Bool -> Option (List Function)
+each scene fs out any = match fs with
+  | Nil -> if any then Some (reversed out) else None
+  | Cons f rest -> match one scene f with
+    | One g now -> each scene rest (Cons g out) (if now then True else any)
+
+-- None when no list is made only to be folded.
+chained : Facts -> List Function -> Option (List Function)
+chained (Facts s types _) fs =
+  let all = foldl (\known f -> mapPut known (mapLength known) f) mapEmpty fs
+  let plainly = kinds fs 0 mapEmpty
+  each (Scene s types all (waiting all fs 0 plainly plainly)) fs Nil False

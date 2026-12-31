@@ -1,6 +1,6 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
-export (Versions(..), concrete, everywhere, nodeType, nodes, places)
+export (Versions(..), concrete, everywhere, nodeType, nodes, places, standing)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.unify (TypeTerm(..), Solution(..), functionType, resolve)
@@ -39,6 +39,12 @@ key t = match t with
   | _ -> "?"
 
 data Binding = Binding (Map Nat TypeTerm) Text
+
+-- What each variable of a type stands for where it is used, if it fits.
+standing : TypeTerm -> TypeTerm -> Option (Map Nat TypeTerm)
+standing scheme used = match standsFor scheme used (Binding mapEmpty "") with
+  | None -> None
+  | Some (Binding sub _) -> Some sub
 
 standsFor : TypeTerm -> TypeTerm -> Binding -> Option Binding
 standsFor scheme used (Binding sub tag) =

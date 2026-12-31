@@ -11,6 +11,7 @@ import types.signed (Bodies(..), Checked(..))
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
 import core.linked (Function(..))
 import core.fuse (Plan(..), Optimised(..), factsOf, optimise)
+import core.chains (chained)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
 import arm64.std (keyed)
@@ -529,7 +530,9 @@ unlikeAll kept keys k = match arrayAt keys k with
 -- The copies of the functions, and the same fused or why they are not: of a program, and of the library or the
 -- scheduler, which are made of the routines their names say.
 flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flattenProgram unit fs result = copies True unit fs result
+flattenProgram unit fs result = match chained (factsOf unit) fs with
+  | None -> copies True unit fs result
+  | Some fewer -> copies True unit fewer (optimise (factsOf unit) fewer)
 
 flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
 flatten unit fs result = copies False unit fs result

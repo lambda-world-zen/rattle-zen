@@ -4,7 +4,7 @@
 -- A primitive that can fail answers Result NumberError r. A collection primitive's type variables are rigid here
 -- and become fresh unknowns at each use (types.instantiate freshen), as the seed makes a fresh unknown per
 -- variable each time it reads the signature.
-export (libraryPrimitive, primitiveNames)
+export (libraryPrimitive, primitiveNames, pureArrow)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece)
 import types.unify (TypeTerm(..), functionType)
