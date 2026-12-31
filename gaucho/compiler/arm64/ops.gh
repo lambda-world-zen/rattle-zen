@@ -38,6 +38,10 @@ primitive name c = match name with
   | "clear" -> invoke "_gh_clear" c
   | "take" -> invoke "_gh_take" c
   | "reclaim" -> invoke "_gh_reclaim" c
+  -- The builder and walk have proved the index in bounds. Both skip
+  -- the two header words of rawBuffer. No boxed value is stored.
+  | ".columnRead" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
+  | ".columnStore" -> Ins (Memory Store Full (X 2) (X 9) Plain (Plus 16)) (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)
   | "hole" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c
   | "fill" -> Ins (Memory Store Full (X 1) (X 0) Plain (Plus 0)) c
   | "+" -> bounded (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)

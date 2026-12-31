@@ -6,7 +6,8 @@ import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)
 import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
-import arm64.frame (finish)
+import arm64.frame (finish, Encoded)
+import arm64.std (rawRoutine)
 import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
@@ -63,7 +64,7 @@ routines width table keys left (Got acc texts) = if left == 0 then Ok (placed te
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
-    | Some (Routine name params body) -> match lowerAs width (Some i) (Routine name params body) with
+    | Some (Routine name params body) -> match machine width i (Routine name params body) with
       | Err e -> Err (titled name ++ ": " ++ e)
       | Ok code -> match prefixes name width i (countArgs params) (countArgs params) acc with
         | Err e -> Err (titled name ++ ": " ++ e)
@@ -167,3 +168,12 @@ assemble width (Routines n table) whole =
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
       | Err e -> Err e
       | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)
+
+machine : Nat -> Nat -> Routine -> Result Text Encoded
+machine width i (Routine name params body) =
+  let primitive = (match name with
+    | ".buffer" -> rawRoutine "rawBuffer"
+    | _ -> None)
+  match primitive with
+    | Some result -> result
+    | None -> lowerAs width (Some i) (Routine name params body)
