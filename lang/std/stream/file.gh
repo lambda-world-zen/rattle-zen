@@ -1,0 +1,12 @@
+-- A file as a stream of its pieces. The pieces only say what to read: ioRunFiles, inside withFiles, reads them.
+export (pieces)
+import stream.share (Ref, ref, read, update)
+import stream.stream (Stream, resource)
+
+-- So many bytes at a time, the last piece what is left. A read that fails is the last piece.
+pieces : Place -> Text -> Nat -> Stream (Result HostError Bytes)
+pieces place path count = resource (ref (Some 0)) (\at -> ioPure ()) (\at -> bind (read at) (\from -> match from with
+  | None -> ioPure None
+  | Some start -> bind (ioReadPart place path start count) (\got -> match got with
+    | Err e -> map (\u -> Some (Err e)) (update at (\old -> None))
+    | Ok b -> if bytesLength b == 0 then ioPure None else map (\u -> Some (Ok b)) (update at (\old -> Some (start + bytesLength b))))))
