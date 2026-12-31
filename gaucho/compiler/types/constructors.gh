@@ -5,6 +5,7 @@ import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.unify (Solution(..), TypeTerm(..), functionType)
 import types.instantiate (Use(..), Bindings(..), freshen)
 import types.schemes (substituteArgs)
+import types.cases (madeBy)
 
 -- Check reachability and field count in a pattern before allocating
 -- variables. Expressions also keep the substitution for storage checks.
@@ -43,4 +44,6 @@ constructorType table state at name = match findConstructor table name with
     | "Files" | "Process" | "Input" | "Net" | "Connection" | "Behind" -> Err (Refusal at (name ++ " has no constructor: only with" ++ name ++ " lends one"))
     | _ -> Err (Refusal at ("unknown constructor " ++ name))
   | Some ctor -> match applyConstructor state ctor with
-    | Applied next t fields bindings -> Ok (Use next (arrows t (reversed fields)) Nil bindings)
+    | Applied next t fields bindings -> Ok (Use next (arrows (match madeBy table name with
+      | Some made -> made
+      | None -> t) (reversed fields)) Nil bindings)

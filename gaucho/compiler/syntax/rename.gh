@@ -31,6 +31,7 @@ declaration ns d = match d with
   | DOnce n a -> DOnce (lookupName ns n) a
   | DFields c names a -> DFields (constructor ns c) names a
   | DSees c a -> DSees c a
+  | DMakes c t a -> DMakes (constructor ns c) (ty ns t) a
   | DRule n c low high a -> DRule (lookupName ns n) (constructor ns c) low high a
 
 definition : Map Text Text -> Def -> Def

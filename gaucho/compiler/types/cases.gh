@@ -1,0 +1,96 @@
+-- Constructors that say what they make: data Term a = Number Nat : Term Nat | Yes Bool : Term Bool. In the arm of
+-- Number on a Term a, a is Nat. That is a fact of this arm and of no other: it stands in the solution while the arm is
+-- read and is taken out after it. A case that cannot make the type at hand is not asked for, and may not be written.
+export (madeBy, madeTypes, remade, saysCases, Learned(..), learned, forgotten, possible)
+import syntax.tree (List(..))
+import types.datatypes (DataTable(..), Family(..))
+import types.marks (madeKey)
+import types.unify (TypeTerm(..), Solution(..), walk, solve, sized, factKey)
+
+madeBy : DataTable -> Text -> Option TypeTerm
+madeBy (DataTable _ _ _ families _) c = match mapGet families (madeKey c) with
+  | Some (Family (Cons made Nil) _) -> Some made
+  | _ -> None
+
+-- Whether any type of the program does this. When none does, nothing here is asked again.
+saysCases : DataTable -> Bool
+saysCases (DataTable _ _ _ families _) = match mapGet families (madeKey "") with
+  | Some _ -> True
+  | None -> False
+
+-- What each such constructor makes, by madeKey.
+madeTypes : DataTable -> Map Text TypeTerm
+madeTypes (DataTable a b c families owners) =
+  let table = DataTable a b c families owners
+  if saysCases table then gathered table (mapKeys owners) 0 (mapPut mapEmpty (madeKey "") (Con "Unit")) else mapEmpty
+
+gathered : DataTable -> Array Text -> Nat -> Map Text TypeTerm -> Map Text TypeTerm
+gathered table keys i out = match arrayAt keys i with
+  | None -> out
+  | Some c -> gathered table keys (i + 1) (match madeBy table c with
+    | None -> out
+    | Some made -> mapPut out (madeKey c) made)
+
+-- The same table once a later step has changed how types are written, labels and sizes taken away.
+remade : (TypeTerm -> TypeTerm) -> DataTable -> DataTable
+remade change (DataTable a b c families owners) =
+  let table = DataTable a b c families owners
+  if saysCases table then DataTable a b c (rewritten change table (mapKeys owners) 0 families) owners else table
+
+rewritten : (TypeTerm -> TypeTerm) -> DataTable -> Array Text -> Nat -> Map Text Family -> Map Text Family
+rewritten change table keys i out = match arrayAt keys i with
+  | None -> out
+  | Some c -> rewritten change table keys (i + 1) (match madeBy table c with
+    | None -> out
+    | Some made -> mapPut out (madeKey c) (Family (Cons (change made) Nil) Nil))
+
+-- The solution with what the arm says, and the variables it says it of; or no value of the type at hand is made so;
+-- or the type at hand is not known yet.
+data Learned = Learned Solution (List Nat) | Never | Unsettled
+
+learned : Solution -> TypeTerm -> TypeTerm -> List Nat -> Learned
+learned s made at facts = match walk s at with
+  | Meta _ -> Unsettled
+  | Rigid r _ -> (match s with
+    | Solution n sub -> Learned (Solution n (mapPut sub (factKey r) made)) (Cons r facts))
+  | Apply g b -> if sized (Apply g b) then plainly s made at facts else (match made with
+    | Apply h a -> (match learned s h g facts with
+      | Learned next more -> learned next a b more
+      | other -> other)
+    | _ -> Never)
+  | _ -> plainly s made at facts
+
+plainly : Solution -> TypeTerm -> TypeTerm -> List Nat -> Learned
+plainly s made at facts = match solve s made at with
+  | Some next -> Learned next facts
+  | None -> Never
+
+-- After the arm: its facts gone. None when it settled something that was open before it, since what it settled may hold
+-- by its facts alone.
+forgotten : Solution -> Solution -> List Nat -> Option Solution
+forgotten (Solution n before) (Solution m after) facts =
+  let left = without after facts
+  if opened (mapKeys left) 0 n before then None else Some (Solution m left)
+
+without : Map Nat TypeTerm -> List Nat -> Map Nat TypeTerm
+without sub facts = match facts with
+  | Nil -> sub
+  | Cons r rest -> without (mapCut sub (factKey r)) rest
+
+opened : Array Nat -> Nat -> Nat -> Map Nat TypeTerm -> Bool
+opened keys i n before = match arrayAt keys i with
+  | None -> False
+  | Some k -> if n < k + 1 then False else match mapGet before k with
+    | None -> True
+    | Some _ -> opened keys (i + 1) n before
+
+-- Whether a constructor that makes this can have made a value of that type, a variable being any type.
+possible : TypeTerm -> TypeTerm -> Bool
+possible made at = match made with
+  | Con m -> (match at with
+    | Con n -> m == n
+    | _ -> True)
+  | Apply f a -> (match at with
+    | Apply g b -> if sized made then True else if possible f g then possible a b else False
+    | _ -> True)
+  | _ -> True

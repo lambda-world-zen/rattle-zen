@@ -80,7 +80,7 @@ readAll files remaining index done = match index with
 -- the primitives. A name that only stands for an argument or a local there is free for anybody.
 reserve : Set Text -> Decl -> Set Text
 reserve taken d = match d with
-  | DRule _ _ _ _ _ | DLabels _ _ _ _ | DOnce _ _ | DFields _ _ _ | DSees _ _ -> taken
+  | DRule _ _ _ _ _ | DLabels _ _ _ _ | DOnce _ _ | DFields _ _ _ | DSees _ _ | DMakes _ _ _ -> taken
   | DSig n _ _ -> setPut taken n
   | DDef f -> calledIn taken f
   | DData n _ cs _ -> foldl (\all c -> match c with | Ctor m _ _ -> setPut all (ctorKey m)) (setPut taken (typeKey n)) cs

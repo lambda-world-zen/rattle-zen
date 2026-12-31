@@ -89,6 +89,7 @@ placeOf d = match d with
   | DOnce a at -> at
   | DFields a b at -> at
   | DSees a at -> at
+  | DMakes a t at -> at
   | DSig name scheme at -> at
   | DData name params ctors at -> at
   | DClass name params supers methods at -> at

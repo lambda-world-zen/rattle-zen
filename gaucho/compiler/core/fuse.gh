@@ -9,6 +9,7 @@ import std.bytes (textUntil)
 import syntax.token (At(..))
 import syntax.tree (List(..), reversed, Def(..))
 import syntax.chars (code, piece)
+import types.cases (madeTypes)
 import types.unify (TypeTerm(..), Solution(..), walk)
 import types.schemes (Poly(..))
 import types.signed (Bodies(..), Checked(..))
@@ -40,8 +41,9 @@ data Out = Out Work Core
 data Outs = Outs Work (List Core)
 data Arms = Arms Work (List (Branch Core))
 
+-- Beside the functions' types, what the constructors that say so make (types/cases.gh).
 factsOf : CheckedUnit -> Facts
-factsOf (CheckedUnit _ _ _ (Program _ (Bodies s checked))) = facts checked s mapEmpty setEmpty
+factsOf (CheckedUnit table _ _ (Program _ (Bodies s checked))) = facts checked s (madeTypes table) setEmpty
 
 facts : List Checked -> Solution -> Map Text TypeTerm -> Set Text -> Facts
 facts cs s types prelude = match cs with

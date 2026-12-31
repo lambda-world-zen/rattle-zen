@@ -128,6 +128,7 @@ showDecl d = match d with
   | DDef def -> showDef def
   | DLabels name p labels at -> "(labels " ++ name ++ " " ++ p ++ " " ++ several (\x -> x) labels ++ place at ++ ")"
   | DOnce name at -> "(once " ++ name ++ place at ++ ")"
+  | DMakes c t at -> "(makes " ++ c ++ " " ++ showType t ++ place at ++ ")"
   | DSees c at -> "(sees " ++ c ++ place at ++ ")"
   | DFields c names at -> "(fields " ++ c ++ " " ++ several (\x -> x) names ++ place at ++ ")"
   | DRule name c low high at -> "(rule " ++ name ++ " " ++ c ++ " " ++ showNat low ++ " " ++ showNat high ++ place at ++ ")"

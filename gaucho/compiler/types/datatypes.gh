@@ -1,5 +1,5 @@
 export (DataTable(..), Family(..), Variant(..), loadData)
-import types.marks (fieldKey, seesKey)
+import types.marks (fieldKey, seesKey, madeKey)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy, walkKind)
@@ -44,13 +44,34 @@ labelKinds owner at labels names = match labels with
     | None -> labelKinds owner at rest (mapPut names l (Label owner))
 
 -- The parameters that stand for a label, each as TYPE PARAMETER; those that stand for a size also as size TYPE PARAMETER.
+-- And the types that have a constructor which says what it makes, as made TYPE.
 labelled : List Decl -> Set Text -> Set Text
 labelled ds out = match ds with
   | Nil -> out
+  | Cons (DMakes _ t _) rest -> labelled rest (setPut out ("made " ++ headName t))
   | Cons (DLabels owner p ls _) rest -> let more = setPut out (owner ++ " " ++ p) in labelled rest (match ls with
     | Nil -> setPut more ("size " ++ owner ++ " " ++ p)
     | _ -> more)
   | Cons _ rest -> labelled rest out
+
+headName : Ty -> Text
+headName (Ty _ form) = match form with
+  | TCon n -> n
+  | TApp f _ -> headName f
+  | _ -> ""
+
+-- What a constructor makes is one type of its own family, with nothing left open in it.
+makes : DataTable -> Text -> Ty -> At -> Result Refusal DataTable
+makes (DataTable state n names table owners) c t at = match kindOf state (Scope names mapEmpty) t with
+  | Err e -> Err e
+  | Ok (Inferred s _ k) -> match requireKind s Star k at (showTy t) with
+    | Err e -> Err e
+    | Ok next -> match mapGet owners c with
+      | None -> Err (Refusal at ("unknown constructor " ++ c))
+      | Some owner -> (if headName t == owner then (match convert (Variables n mapEmpty Nil) t with
+        | Converted (Variables _ _ Nil) made -> Ok (DataTable next n names (mapPut (mapPut table (madeKey c) (Family (Cons made Nil) Nil)) (madeKey "") (Family Nil Nil)) owners)
+        | _ -> Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable, such as " ++ owner ++ " Nat")))
+        else Err (Refusal at (c ++ " is a constructor of " ++ owner ++ ", so it cannot make a " ++ showTy t)))
 
 fallback : Map Text K -> Text -> K -> Map Text K
 fallback names name k = match mapGet names name with
@@ -143,7 +164,7 @@ familyKind state ks acc at name own = match ks with
 checkUsed : Set Text -> At -> Text -> List Text -> Set Text -> Result Refusal Unit
 checkUsed marks at name xs used = match xs with
   | Nil -> Ok ()
-  | Cons p rest -> if (if setHas used p then True else setHas marks (name ++ " " ++ p)) then checkUsed marks at name rest used else Err (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is not used by any constructor"))
+  | Cons p rest -> if (if setHas used p then True else if setHas marks ("made " ++ name) then True else setHas marks (name ++ " " ++ p)) then checkUsed marks at name rest used else Err (Refusal at ("parameter " ++ p ++ " of " ++ name ++ " is not used by any constructor"))
 
 -- A label or a size leaves the types before machine code is made, so the type says which parameters are one.
 unsaid : Set Text -> At -> Text -> List Text -> Kinds -> Map Text K -> Option Refusal
@@ -173,6 +194,9 @@ families marks ds (DataTable state n names table owners) = match ds with
             | Err e -> Err e
             | Ok _ -> families marks rest (DataTable final next names (mapPut table name (Family own vs)) updated)
   | Cons (DFields c fs (At file _ _)) rest -> families marks rest (DataTable state n names table (mapPut (mapPut owners (fieldKey c) (between " " fs)) (seesKey file c) c))
+  | Cons (DMakes c t at) rest -> (match makes (DataTable state n names table owners) c t at with
+    | Err e -> Err e
+    | Ok more -> families marks rest more)
   | Cons (DSees c (At file _ _)) rest -> families marks rest (DataTable state n names table (mapPut owners (seesKey file c) c))
   | Cons _ rest -> families marks rest (DataTable state n names table owners)
 

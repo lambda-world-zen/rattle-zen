@@ -21,10 +21,11 @@ wanted bindings at cs = match cs with
   | Nil -> Nil
   | Cons (Predicate name args _) rest -> Cons (Predicate name (substituteArgs bindings args) at) (wanted bindings at rest)
 
+-- The variables are made new first: in an arm that knows what a is, a function that calls itself does so at any a.
 instantiate : Solution -> List TypeTerm -> Poly -> At -> Use
 instantiate state outer (Poly own cs t _) at = match freshen state mapEmpty outer with
   | Bindings first fixed -> match freshen first fixed own with
-    | Bindings next bindings -> match opened next (substitute bindings (resolve next t)) with
+    | Bindings next bindings -> match opened next (resolve next (substitute bindings t)) with
       | Fresh final ty -> Use final ty (wanted bindings at cs) bindings
 
 closed : TypeTerm -> Bool
