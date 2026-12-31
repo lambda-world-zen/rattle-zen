@@ -13,7 +13,7 @@ export TMPDIR=$work; cd "$work"; mkdir copy
 (cd "$root" && tar cf - gaucho seed tools/gaucho-arm64-whole tools/gaucho-arm64-std tools/gaucho-seed-manifest) | tar xf - -C copy; touch copy/.disposable; bash copy/tools/gaucho-arm64-whole/lay.sh copy
 bash copy/seed/build.sh "$release" copy/gaucho/compiler/main.gh "$work/one" > build.log 2>&1 || { grep -v ^note: build.log | tail -20; exit 1; }
 echo "stage one built by the seed in $SECONDS s"
-mkdir src src/library; cp -R copy/gaucho/compiler/syntax copy/gaucho/store copy/gaucho/tools/macho src/; cp copy/gaucho/std/{prelude,concurrent,host,integers,text}.gh src/library/
+mkdir src src/library; cp -R copy/gaucho/compiler/syntax copy/gaucho/std copy/gaucho/store copy/gaucho/tools/macho src/; cp copy/gaucho/std/{prelude,concurrent,host,integers,text}.gh src/library/
 cp copy/gaucho/tools/macho/check/read.gh src/main.gh; echo 'object main.gh' > src/job
 perl -e 'alarm 300; exec @ARGV' bash copy/gaucho/compiler/macho/build.sh "$work/one" src "$work/reader" > reader.log 2>&1 || { echo 'FAIL the reader does not build'; tail -20 reader.log; exit 1; }
 echo "reader built"

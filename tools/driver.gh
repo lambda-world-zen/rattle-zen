@@ -4,7 +4,8 @@
 import link.join (Loose(..), join)
 import sign.sign (signed)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..))
+import std.fold (Semigroup, Foldable, append, length)
+import std.list (List(..), lines, split, cut, firstAt)
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, supply)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
@@ -17,8 +18,8 @@ import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
 import macho.objects.macho (Written(..), write)
 import store.bytes (unhex)
-import macho.read (Facts(..), Names(..), facts)
-import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
+import macho.read (Facts(..), facts)
+import link.link (Piece(..), chosen, twice, audit, joined)
 
 data Asked = Asked Text Text
 
@@ -30,28 +31,13 @@ kept files name = match readFile files Output name most with
   | Ok t -> Some t
   | Err e -> None
 
--- The first line's two words, and a text's lines.
+-- The first line, parted at its first space.
 asked : Text -> Option Asked
 asked t = match lines t with
-  | Cons l rest -> parted l 0
+  | Cons l rest -> (match firstAt " " l 0 with
+    | None -> None
+    | Some i -> Some (Asked (cut l 0 i) (cut l (i + 1) (textByteLength l))))
   | Nil -> None
-
-parted : Text -> Nat -> Option Asked
-parted l i = if i < textByteLength l then (if cut l i (i + 1) == " " then Some (Asked (cut l 0 i) (cut l (i + 1) (textByteLength l))) else parted l (i + 1)) else None
-
-cut : Text -> Nat -> Nat -> Text
-cut t from to = match textSlice t from to with
-  | Some s -> s
-  | None -> ""
-
-lines : Text -> List Text
-lines t = linesFrom t 0 0
-
-linesFrom : Text -> Nat -> Nat -> List Text
-linesFrom t from at = (
-  if at == textByteLength t then (if from == at then Nil else Cons (cut t from at) Nil)
-  else if cut t at (at + 1) == "\n" then Cons (cut t from at) (linesFrom t (at + 1) (at + 1))
-  else linesFrom t from (at + 1))
 
 -- Read imports from Source only and the trusted library from the kit only.
 gathered : Files -> Load ->{Files} Load
@@ -70,41 +56,21 @@ offered files names = match names with
       | Err e -> Err e
       | Ok more -> Ok (Cons (SourceFile path text True) more)
 
-before : List SourceFile -> List SourceFile -> List SourceFile
-before xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (before rest ys)
-
-count : List SourceFile -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> count rest (n + 1)
-
--- Arguments with nothing in them but their letters, parted by spaces.
-words : Text -> List Text
-words t = wordsFrom t 0 0
-
-wordsFrom : Text -> Nat -> Nat -> List Text
-wordsFrom t from at = (
-  if at == textByteLength t then Cons (cut t from at) Nil
-  else if cut t at (at + 1) == " " then Cons (cut t from at) (wordsFrom t (at + 1) (at + 1))
-  else wordsFrom t from (at + 1))
-
 -- The compiler's word on the program: what it said, and whether it accepted it.
 data Verdict = Accepted Text | Rejected Text
 
 compiled : Files -> Text -> Text ->{Files} Verdict
 compiled files verb path = match readFile files Source path most with
   | Err e -> Rejected ("cannot read " ++ path)
-  | Ok text -> match offered files (words "prelude concurrent host integers text") with
+  | Ok text -> match offered files (split " " "prelude concurrent host integers text") with
     | Err e -> Rejected e
     | Ok library -> match gathered files (load path text 0) with
       | Need missing pending -> Rejected ("error: cannot read " ++ missing)
       | Stopped (Refusal (At file line col) message) own -> (
         let pre = libraryOf library text own in
-        Rejected (report (before pre own) (Refusal (At (file + count pre 0) line col) message)))
+        Rejected (report (append pre own) (Refusal (At (file + length pre) line col) message)))
       | Loaded own -> (
-        let all = before (libraryOf library text own) own in
+        let all = append (libraryOf library text own) own in
         match compile all with
           | Err (Mistake r) -> Rejected (report all r)
           | Err (Unlinked why) -> Rejected ("error: " ++ why)
@@ -136,23 +102,23 @@ read files name = match readPart files Output name 0 most with
     | Err e -> Err (name ++ ": " ++ e)
     | Ok f -> Ok f
 
-pieces : Files -> List Text ->{Files} Result Text Pieces
+pieces : Files -> List Text ->{Files} Result Text (List Piece)
 pieces files names = match names with
-  | Nil -> Ok NoPiece
+  | Nil -> Ok Nil
   | Cons n rest -> match read files ("pieces/" ++ n ++ ".o") with
     | Err e -> Err e
     | Ok f -> match pieces files rest with
       | Err e -> Err e
-      | Ok more -> Ok (Some1 (Piece n f) more)
+      | Ok more -> Ok (Cons (Piece n f) more)
 
-loose : Files -> Names ->{Files} Result Text Loose
+loose : Files -> List Text ->{Files} Result Text (List Loose)
 loose f names = match names with
-  | NoName -> Ok NoLoose
-  | Name n more -> match readPart f Output ("pieces/" ++ n ++ ".o") 0 most with
+  | Nil -> Ok Nil
+  | Cons n more -> match readPart f Output ("pieces/" ++ n ++ ".o") 0 most with
     | Err e -> Err ("no " ++ n ++ ".o")
     | Ok b -> match loose f more with
       | Err e -> Err e
-      | Ok others -> Ok (Loose (n ++ ".o") b others)
+      | Ok others -> Ok (Cons (Loose (n ++ ".o") b) others)
 
 linked : Files ->{Files} Result Text Unit
 linked files = match readPart files Output "program.o" 0 most with
@@ -162,10 +128,10 @@ linked files = match readPart files Output "program.o" 0 most with
     | Ok program -> match pieces files (Cons "std" (Cons "host" (Cons "scheduler" Nil))) with
       | Err e -> Err e
       | Ok all -> let names = chosen program all in match twice program all names with
-        | Name n rest -> Err ("defined twice: " ++ joined (Name n rest))
-        | NoName -> match loose files names with
+        | Cons n rest -> Err ("defined twice: " ++ joined (Cons n rest))
+        | Nil -> match loose files names with
           | Err e -> Err e
-          | Ok more -> match join (Loose "program.o" b more) 983296 with
+          | Ok more -> match join (Cons (Loose "program.o" b) more) 983296 with
             | Err e -> Err e
             | Ok whole -> match signed "program" whole with
               | Err e -> Err e
@@ -173,12 +139,12 @@ linked files = match readPart files Output "program.o" 0 most with
                 | Err e -> Err "cannot write the executable"
                 | Ok u -> audited files program all names
 
-audited : Files -> Facts -> Pieces -> Names ->{Files} Result Text Unit
+audited : Files -> Facts -> List Piece -> List Text ->{Files} Result Text Unit
 audited files program all names = match read files "program" with
   | Err e -> Err e
   | Ok whole -> match audit program whole all names with
-    | NoName -> Ok ()
-    | Name n rest -> Err ("the program must not be used: " ++ joined (Name n rest))
+    | Nil -> Ok ()
+    | Cons n rest -> Err ("the program must not be used: " ++ joined (Cons n rest))
 
 ended : Files -> Result Text Unit ->{Files, Console} Unit
 ended files r = match r with
@@ -189,8 +155,8 @@ ended files r = match r with
 
 wanted : Files -> Asked ->{Files, Console} Unit
 wanted files (Asked verb path) = (
-  if verb == "test" then ended files (prepareCase files (words path))
-  else if verb == "compare" then ended files (compareCase files (words path))
+  if verb == "test" then ended files (prepareCase files (split " " path))
+  else if verb == "compare" then ended files (compareCase files (split " " path))
   else does files verb path)
 
 does : Files -> Text -> Text ->{Files, Console} Unit
@@ -270,14 +236,11 @@ wrote files rows n = match rows with
   | Nil -> (match listFolder files Output "written" with
     | Err e -> Err "cannot read what it wrote"
     | Ok found -> if n == 0 then Err "its output names no file" else if n == plain found 0 then Ok () else Err "it wrote other files too")
-  | Cons row rest -> match arrow row 0 with
+  | Cons row rest -> match firstAt " -> " row 0 with
     | None -> wrote files rest n
     | Some at -> match kept files ("written/" ++ cut row 0 at ++ ".out") with
       | None -> Err ("it did not write " ++ cut row 0 at ++ ".out")
       | Some t -> if t == cut row (at + 4) (textByteLength row) then wrote files rest (n + 1) else Err ("it wrote something else in " ++ cut row 0 at ++ ".out")
-
-arrow : Text -> Nat -> Option Nat
-arrow t at = if at + 4 < textByteLength t then (if cut t at (at + 4) == " -> " then Some at else arrow t (at + 1)) else None
 
 plain : Entries -> Nat -> Nat
 plain found n = match found with

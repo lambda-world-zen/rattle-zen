@@ -3,74 +3,57 @@
 -- object already chosen needs, until nothing more is added), which names are defined twice, and what in the linked
 -- program is not allowed: an import from macOS outside the list for the objects linked, or a definition that is
 -- neither the program's own kind of name nor one of the linked objects'.
-export (Piece(..), Pieces(..), chosen, twice, audit, joined)
-import macho.read (Facts(..), Names(..))
+export (Piece(..), chosen, twice, audit, joined)
+import std.fold (Monoid, Foldable, foldl, foldr, find, any, between, isSome)
+import std.list (List(..), reversed, split, firstAt)
+import macho.read (Facts(..))
 
 data Piece = Piece Text Facts
-data Pieces = NoPiece | Some1 Piece Pieces
 
-defined : Facts -> Names
+defined : Facts -> List Text
 defined f = match f with
   | Facts a l d n -> d
 
-needed : Facts -> Names
+needed : Facts -> List Text
 needed f = match f with
   | Facts a l d n -> n
 
-put : Names -> Set Text -> Set Text
-put names s = match names with
-  | NoName -> s
-  | Name n rest -> put rest (setPut s n)
+put : List Text -> Set Text -> Set Text
+put names s = foldl (\all n -> setPut all n) s names
 
-meets : Names -> Set Text -> Bool
-meets names s = match names with
-  | NoName -> False
-  | Name n rest -> if setHas s n then True else meets rest s
-
--- The names of the pieces chosen so far, newest first.
-picked : Names -> Text -> Bool
-picked names n = match names with
-  | NoName -> False
-  | Name m rest -> if m == n then True else picked rest n
+oneOf : Text -> List Text -> Bool
+oneOf t names = any (\n -> n == t) names
 
 -- One pass over the pieces: each not yet chosen that offers a wanted name is added, and what it needs is wanted too.
-pass : Pieces -> Names -> Set Text -> Bool -> Pieces -> Names
+pass : List Piece -> List Text -> Set Text -> Bool -> List Piece -> List Text
 pass left got wanted moved all = match left with
-  | NoPiece -> if moved then pass all got wanted False all else got
-  | Some1 (Piece name facts) rest -> (
-    if picked got name then pass rest got wanted moved all else if meets (defined facts) wanted then pass rest (Name name got) (put (needed facts) wanted) True all else pass rest got wanted moved all)
+  | Nil -> if moved then pass all got wanted False all else got
+  | Cons (Piece name facts) rest -> (
+    if oneOf name got then pass rest got wanted moved all else if any (\n -> setHas wanted n) (defined facts) then pass rest (Cons name got) (put (needed facts) wanted) True all else pass rest got wanted moved all)
 
 -- The pieces the program is linked with, in the order they were chosen.
-chosen : Facts -> Pieces -> Names
-chosen program pieces = reversedNames (pass pieces NoName (put (needed program) setEmpty) False pieces) NoName
+chosen : Facts -> List Piece -> List Text
+chosen program pieces = reversed (pass pieces Nil (put (needed program) setEmpty) False pieces)
 
-reversedNames : Names -> Names -> Names
-reversedNames names out = match names with
-  | NoName -> out
-  | Name n rest -> reversedNames rest (Name n out)
-
-factsOf : Pieces -> Text -> Option Facts
-factsOf pieces name = match pieces with
-  | NoPiece -> None
-  | Some1 (Piece n f) rest -> if n == name then Some f else factsOf rest name
+factsOf : List Piece -> Text -> Option Facts
+factsOf pieces name = match find (\p -> match p with
+  | Piece n f -> n == name) pieces with
+  | None -> None
+  | Some (Piece n f) -> Some f
 
 -- Every name the program and the chosen pieces define, and those defined more than once.
-data Seen = Seen (Set Text) Names
+data Seen = Seen (Set Text) (List Text)
 
-seeing : Names -> Seen -> Seen
-seeing names s = match names with
-  | NoName -> s
-  | Name n rest -> match s with
-    | Seen set dup -> if setHas set n then seeing rest (Seen set (Name n dup)) else seeing rest (Seen (setPut set n) dup)
+seeing : List Text -> Seen -> Seen
+seeing names s = foldl (\seen n -> match seen with
+  | Seen set dup -> if setHas set n then Seen set (Cons n dup) else Seen (setPut set n) dup) s names
 
-allSeen : Facts -> Pieces -> Names -> Seen
-allSeen program pieces names = match names with
-  | NoName -> seeing (defined program) (Seen setEmpty NoName)
-  | Name n rest -> match factsOf pieces n with
-    | None -> allSeen program pieces rest
-    | Some f -> seeing (defined f) (allSeen program pieces rest)
+allSeen : Facts -> List Piece -> List Text -> Seen
+allSeen program pieces names = foldr (\n seen -> match factsOf pieces n with
+  | None -> seen
+  | Some f -> seeing (defined f) seen) (seeing (defined program) (Seen setEmpty Nil)) names
 
-twice : Facts -> Pieces -> Names -> Names
+twice : Facts -> List Piece -> List Text -> List Text
 twice program pieces names = match allSeen program pieces names with
   | Seen s dup -> dup
 
@@ -86,42 +69,27 @@ after t p = match textSlice t (textByteLength p) (textByteLength t) with
   | Some s -> s
   | None -> ""
 
-oneOf : Text -> Names -> Bool
-oneOf t names = match names with
-  | NoName -> False
-  | Name n rest -> if t == n then True else oneOf t rest
-
-words : Text -> Names
-words t = wordsFrom t 0 0 NoName
-
-wordsFrom : Text -> Nat -> Nat -> Names -> Names
-wordsFrom t from at out = if at < textByteLength t then (if piece t at == " " then wordsFrom t (at + 1) (at + 1) (cutWord t from at out) else wordsFrom t from (at + 1) out) else cutWord t from at out
-
-cutWord : Text -> Nat -> Nat -> Names -> Names
-cutWord t from at out = if from < at then (match textSlice t from at with
-  | Some w -> Name w out
-  | None -> out) else out
+words : Text -> List Text
+words t = split " " t
 
 piece : Text -> Nat -> Text
 piece t at = match textSlice t at (at + 1) with
   | Some s -> s
   | None -> ""
 
-digitsOnly : Text -> Nat -> Bool
-digitsOnly t at = if at < textByteLength t then (if isDigitText (piece t at) then digitsOnly t (at + 1) else False) else True
+-- Whether every letter of a text, from a place on, is one of these.
+only : Text -> Text -> Nat -> Bool
+only letters t at = if at < textByteLength t then (if isSome (firstAt (piece t at) letters 0) then only letters t (at + 1) else False) else True
 
-isDigitText : Text -> Bool
-isDigitText c = oneOf c (words "0 1 2 3 4 5 6 7 8 9")
-
-hexOnly : Text -> Nat -> Bool
-hexOnly t at = if at < textByteLength t then (if oneOf (piece t at) (words "0 1 2 3 4 5 6 7 8 9 a b c d e f A B C D E F") then hexOnly t (at + 1) else False) else True
+digits : Text
+digits = "0123456789"
 
 -- Digits, then optionally _apply and digits: the program's own numbered routines.
 numbered : Text -> Bool
 numbered t = if 0 < textByteLength t then numberedFrom t 0 else False
 
 numberedFrom : Text -> Nat -> Bool
-numberedFrom t at = if at < textByteLength t then (if isDigitText (piece t at) then numberedFrom t (at + 1) else if 0 < at then applied (after t (cutAt t at)) else False) else True
+numberedFrom t at = if at < textByteLength t then (if only digits (piece t at) 0 then numberedFrom t (at + 1) else if 0 < at then applied (after t (cutAt t at)) else False) else True
 
 applied : Text -> Bool
 applied rest = if starts rest "_apply" then applyDigits (after rest "_apply") else False
@@ -132,67 +100,56 @@ cutAt t at = match textSlice t 0 at with
   | None -> ""
 
 applyDigits : Text -> Bool
-applyDigits t = if 0 < textByteLength t then digitsOnly t 0 else False
+applyDigits t = if 0 < textByteLength t then only digits t 0 else False
 
 -- The names a program's own object may define.
 ownName : Text -> Bool
-ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new chunk large zeroed keep drop free mask boxes share clear open take part ainc adec fence rest lock unlock refill give shelve system table") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
+ownName n = if n == "_main" then True else if starts n "_gh_" then oneOf (after n "_gh_") (words "apply new chunk large zeroed keep drop free mask boxes share clear open take part ainc adec fence rest lock unlock refill give shelve system table reclaim retake") else if starts n "_gtext_" then gtext (after n "_gtext_") else if starts n "_gh" then numbered (after n "_gh") else False
 
 gtext : Text -> Bool
-gtext m = if starts m "of_" then hexOnly (after m "of_") 0 else oneOf m (words "join join3 join4 join5 join6 join7 same say say_nat show")
+gtext m = if starts m "of_" then only "0123456789abcdefABCDEF" (after m "of_") 0 else oneOf m (words "join join3 join4 join5 join6 join7 same say say_nat show")
 
-base : Names
+base : List Text
 base = words "abort calloc free malloc memcmp memcpy write"
 
-hostCalls : Names
+hostCalls : List Text
 hostCalls = words "_NSGetArgc _NSGetArgv __error close closedir fcntl fdopendir fstat getpid mkdirat openat poll pread read readdir renameat signal unlinkat socket bind listen accept connect setsockopt getsockopt"
 
-schedulerCalls : Names
+schedulerCalls : List Text
 schedulerCalls = words "clock_gettime_nsec_np dispatch_release dispatch_semaphore_create dispatch_semaphore_signal dispatch_semaphore_wait dispatch_time pthread_create pthread_join sched_yield"
 
-importAllowed : Names -> Text -> Bool
+importAllowed : List Text -> Text -> Bool
 importAllowed linked n = if starts n "_" then allowedCall linked (after n "_") else False
 
-allowedCall : Names -> Text -> Bool
-allowedCall linked m = if oneOf m base then True else if oneOf m hostCalls then picked linked "host" else if oneOf m schedulerCalls then picked linked "scheduler" else False
+allowedCall : List Text -> Text -> Bool
+allowedCall linked m = if oneOf m base then True else if oneOf m hostCalls then oneOf "host" linked else if oneOf m schedulerCalls then oneOf "scheduler" linked else False
 
 -- What is wrong with the linked program, one line each; nothing when all is allowed.
-audit : Facts -> Facts -> Pieces -> Names -> Names
+audit : Facts -> Facts -> List Piece -> List Text -> List Text
 audit program linked pieces names = match linked with
-  | Facts arch libs d n -> badArch arch (badLibs libs (badImports names n (badOwn (defined program) (badDefined (knownOf (allSeen program pieces names)) d NoName))))
+  | Facts arch libs d n -> (
+    let known = knownOf (allSeen program pieces names) in
+    let strange = bad "unexpected definition " (\m -> setHas known m) d Nil in
+    let own = bad "unexpected definition " ownName (defined program) strange in
+    badArch arch (badLibs libs (bad "unexpected import " (\m -> importAllowed names m) n own)))
 
 knownOf : Seen -> Set Text
 knownOf s = match s with
   | Seen set dup -> setPut set "__mh_execute_header"
 
-badArch : Text -> Names -> Names
-badArch arch out = if arch == "arm64" then out else Name ("not arm64: " ++ arch) out
+badArch : Text -> List Text -> List Text
+badArch arch out = if arch == "arm64" then out else Cons ("not arm64: " ++ arch) out
 
-badLibs : Names -> Names -> Names
+badLibs : List Text -> List Text -> List Text
 badLibs libs out = match libs with
-  | NoName -> Name "links no library" out
-  | Name l rest -> if l == "/usr/lib/libSystem.B.dylib" then (match rest with
-    | NoName -> out
-    | Name m more -> Name ("links another library " ++ m) out) else Name ("links another library " ++ l) out
+  | Nil -> Cons "links no library" out
+  | Cons l rest -> if l == "/usr/lib/libSystem.B.dylib" then (match rest with
+    | Nil -> out
+    | Cons m more -> Cons ("links another library " ++ m) out) else Cons ("links another library " ++ l) out
 
-badImports : Names -> Names -> Names -> Names
-badImports linked n out = match n with
-  | NoName -> out
-  | Name m rest -> badImports linked rest (if importAllowed linked m then out else Name ("unexpected import " ++ m) out)
+-- The names that are not allowed, each with what it is, put before the complaints there are.
+bad : Text -> (Text -> Bool) -> List Text -> List Text -> List Text
+bad what allowed names out = foldl (\all m -> if allowed m then all else Cons (what ++ m) all) out names
 
-badOwn : Names -> Names -> Names
-badOwn own out = match own with
-  | NoName -> out
-  | Name m rest -> badOwn rest (if ownName m then out else Name ("unexpected definition " ++ m) out)
-
-badDefined : Set Text -> Names -> Names -> Names
-badDefined known d out = match d with
-  | NoName -> out
-  | Name m rest -> badDefined known rest (if setHas known m then out else Name ("unexpected definition " ++ m) out)
-
-joined : Names -> Text
-joined names = match names with
-  | NoName -> ""
-  | Name n rest -> match rest with
-    | NoName -> n
-    | _ -> n ++ " " ++ joined rest
+joined : List Text -> Text
+joined names = between " " names
