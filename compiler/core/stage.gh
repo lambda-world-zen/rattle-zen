@@ -19,6 +19,7 @@ import core.versions (Versions(..), concrete)
 import core.verify (verifyUnit)
 import core.again (verifyFused)
 import core.written (topNames, shown)
+import core.once (usedOnce)
 import core.ruled (Unwrapped(..), rulesOf, lawful, unwrapped)
 
 -- How many definitions are the program's own, what the checker settled, what main reaches as written (the proofs
@@ -108,7 +109,7 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
       | Err r -> Err (mistake files r)
-      | Ok typed -> match (match lawful ds with | Some r -> Err r | None -> verifyUnit "type checking" typed) with
+      | Ok typed -> match (match lawful ds with | Some r -> Err r | None -> bind (verifyUnit "type checking" typed) (\_ -> usedOnce ds typed)) with
         | Err r -> Err (mistake files r)
         | Ok _ -> match link typed with
           | Err why -> Err (Unlinked (shown files why))
