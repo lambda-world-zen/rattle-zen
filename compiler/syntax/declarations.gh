@@ -10,6 +10,7 @@ import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
 import syntax.derive (derive)
+import syntax.open (opens, extending, opened, extended)
 
 -- What a file declares, in order, or its first mistake.
 parseFile : Nat -> Text -> Result Refusal (List Decl)
@@ -32,9 +33,21 @@ declared ts done = (
   else if sees "data" ts then (match dataType (here ts) (beyond ts) with
     | Err r -> Err r
     | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
+  else if opens ts then (match signature (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed (Method s t at) rest) -> declared (newlines rest) (onto (opened s t at) done))
+  else if extending ts then (match extension (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
   else match declaration ts with
     | Err r -> Err r
     | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
+
+-- NAME with what is added, after the word extend.
+extension : Tokens -> Result Refusal (Parsed Decl)
+extension ts = bind (lower ts) (\(Parsed (Word at s) a) ->
+  bind (take "with" a) (\(Parsed _ b) ->
+  bind (if atNewline b then block (beyond b) else line b) (\(Parsed x rest) -> Ok (Parsed (extended s x at) rest))))
 
 declaration : Tokens -> Result Refusal (Parsed Decl)
 declaration ts = (
