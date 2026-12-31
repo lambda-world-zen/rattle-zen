@@ -14,7 +14,7 @@ import core.fuse (Plan(..), Optimised(..), factsOf, optimise)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
 import arm64.std (keyed)
-import arm64.counts (counted)
+import arm64.counts (counted, countAll)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 
 -- A constructor's number in its type, and how many fields it has.
@@ -30,8 +30,9 @@ data Bound = Bound Nat Step | Joined Nat Code
 -- Next slot, next routine, steps so far with the last first, routines made, the wrappers among them by name.
 data Work = Work Nat Nat (List Bound) (Map Nat Routine) Wraps
 
--- The wrappers by name, and what each slot of the function at hand holds: b boxed, u not, v unknown.
-data Wraps = Wraps (Map Text Nat) (Map Nat Text)
+-- The wrappers by name; what each slot of the function at hand holds: b boxed, u not, v unknown; the same for every
+-- routine already flattened, by its number; and what the callers of a function say its arguments hold, a letter each.
+data Wraps = Wraps (Map Text Nat) (Map Nat Text) (Map Nat (Map Nat Text)) (Map Nat Text)
 
 data Got = Got Work Atom
 data Atoms = Atoms Work (List Atom)
@@ -124,7 +125,7 @@ kindIn : Scene -> TypeTerm -> Text
 kindIn (Scene (Facts s _ _ _ _) _ _ _) t = kindOf s t
 
 note : Work -> Nat -> Text -> Work
-note (Work slot n steps made (Wraps wraps kinds)) k kind = Work slot n steps made (Wraps wraps (if kind == "v" then kinds else mapPut kinds k kind))
+note (Work slot n steps made (Wraps wraps kinds all callers)) k kind = Work slot n steps made (Wraps wraps (if kind == "v" then kinds else mapPut kinds k kind) all callers)
 
 -- What the first n arguments of a function type hold.
 inputs : Solution -> TypeTerm -> Nat -> Text
@@ -153,11 +154,27 @@ lettered ks i out = match textSlice ks i (i + 1) with
   | None -> out
   | Some k -> lettered ks (i + 1) (mapPut out i k)
 
-countedIn : Scene -> Wraps -> Routine -> Routine
-countedIn (Scene (Facts _ _ _ texts _) _ _ _) (Wraps _ kinds) r = counted kinds texts r
+-- A routine is counted when the whole program is flattened (countAll): an argument its body never reads shows what it
+-- holds only where the routine is called. Until then what its slots hold is kept under its number.
+keptKinds : Nat -> Wraps -> Wraps
+keptKinds n (Wraps wraps kinds all callers) = Wraps wraps kinds (mapPut all n kinds) callers
+
+-- What a call says the arguments of function f hold.
+told : Work -> Nat -> Text -> Work
+told (Work slot n steps made (Wraps wraps kinds all callers)) f ks = Work slot n steps made (Wraps wraps kinds all (mapPut callers f (match mapGet callers f with
+  | None -> ks
+  | Some before -> surer before ks 0 "")))
+
+surer : Text -> Text -> Nat -> Text -> Text
+surer before ks i out = match textSlice before i (i + 1) with
+  | None -> out
+  | Some "v" -> surer before ks (i + 1) (out ++ (match textSlice ks i (i + 1) with
+    | None -> "v"
+    | Some k -> k))
+  | Some k -> surer before ks (i + 1) (out ++ k)
 
 bare : Wraps -> Wraps
-bare (Wraps wraps _) = Wraps wraps mapEmpty
+bare (Wraps wraps _ all callers) = Wraps wraps mapEmpty all callers
 
 -- ---------------------------------------------------------------- steps written down
 
@@ -304,14 +321,14 @@ slots xs out = match xs with
 
 -- Too few arguments: a closure. A constructor or a runtime operation gets a routine of its own once.
 partly : Work -> Callee -> Nat -> Text -> List Atom -> Last
-partly (Work slot n steps made (Wraps wraps kinds)) callee needs ks xs = match callee with
-  | Known f -> Last (Work slot n steps made (Wraps wraps kinds)) (Close f xs)
+partly (Work slot n steps made (Wraps wraps kinds all callers)) callee needs ks xs = match callee with
+  | Known f -> Last (Work slot n steps made (Wraps wraps kinds all callers)) (Close f xs)
   | _ -> let name = calleeName callee ++ "/" ++ ks in match mapGet wraps name with
-    | Some f -> Last (Work slot n steps made (Wraps wraps kinds)) (Close f xs)
+    | Some f -> Last (Work slot n steps made (Wraps wraps kinds all callers)) (Close f xs)
     | None -> (
       let given = numbered 0 needs Nil in
       let routine = counted (lettered ks 0 mapEmpty) mapEmpty (Routine name given (Do needs (full callee (slots given Nil)) (Give (Slot needs)))) in
-      Last (Work slot (n + 1) steps (mapPut made n routine) (Wraps (mapPut wraps name n) kinds)) (Close n xs))
+      Last (Work slot (n + 1) steps (mapPut made n routine) (Wraps (mapPut wraps name n) kinds all callers)) (Close n xs))
 
 calleeName : Callee -> Text
 calleeName callee = match callee with
@@ -336,7 +353,9 @@ applied scene w callee needs ks args = match callee with
       | Nil -> Ok (Last w (full callee Nil))
       | _ -> match put w None "b" (full callee Nil) with
         | Got v f -> andThen (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
-    else andThen (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given v callee needs ks xs)))
+    else andThen (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given (match callee with
+      | Known f -> told v f ks
+      | _ -> v) callee needs ks xs)))
 
 given : Work -> Callee -> Nat -> Text -> List Atom -> Last
 given w callee needs ks xs =
@@ -359,7 +378,7 @@ merged params (Core i at t node) = match node with
 
 lambda : Scene -> Work -> Nat -> List Nat -> Core -> Result Text Last
 lambda (Scene p here found plan) w slot caps b = match merged (Cons slot Nil) b with
-  | Merged params inner -> andThen (tail (Scene p here found plan) True w inner) (\(Ended (Work next n steps made wraps) code) -> Ok (Last (Work next (n + 1) steps (mapPut made n (countedIn (Scene p here found plan) wraps (Routine (here ++ " \\" ++ showNat slot) (onto (reversed caps) params) code))) wraps) (Close n (slots caps Nil))))
+  | Merged params inner -> andThen (tail (Scene p here found plan) True w inner) (\(Ended (Work next n steps made wraps) code) -> Ok (Last (Work next (n + 1) steps (mapPut made n (Routine (here ++ " \\" ++ showNat slot) (onto (reversed caps) params) code)) (keptKinds n wraps)) (Close n (slots caps Nil))))
 
 -- ---------------------------------------------------------------- expressions
 
@@ -449,7 +468,7 @@ cases (Scene (Facts s builds known texts fused) here found plan) leaves w a bs o
 one : Facts -> Nat -> Function -> Plan -> Work -> Result Text Work
 one p i (Function name _ (Body params slotted core) found) plan (Work _ n _ made wraps) = match tail (Scene p name found plan) True (Work (length slotted 0) n Nil made (bare wraps)) core with
   | Err e -> Err (name ++ ": " ++ e)
-  | Ok (Ended (Work _ next _ more wraps2) code) -> Ok (Work 0 next Nil (mapPut more i (countedIn (Scene p name found plan) wraps2 (Routine name params code))) wraps2)
+  | Ok (Ended (Work _ next _ more wraps2) code) -> Ok (Work 0 next Nil (mapPut more i (Routine name params code)) (keptKinds i wraps2))
 
 plain : Facts -> List Function -> Nat -> Work -> Result Text Work
 plain p fs i w = match fs with
@@ -490,9 +509,9 @@ flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checke
   let builds = families table (mapKeys table) 0 mapEmpty
   let known = arities fs 0 mapEmpty
   let texts = names fs 0 mapEmpty
-  let start = Work 0 (length fs 0) Nil mapEmpty (Wraps mapEmpty mapEmpty)
+  let start = Work 0 (length fs 0) Nil mapEmpty (Wraps mapEmpty mapEmpty mapEmpty mapEmpty)
   match (match result with
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
     | Err e -> Err e
-    | Ok (Work _ n _ made _) -> Ok (Routines n made)
+    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> Ok (Routines n (countAll all callers texts made))

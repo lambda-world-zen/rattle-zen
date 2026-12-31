@@ -159,7 +159,7 @@ allowed ms = match u64ToNat ms with
   | Ok n -> if 60000 < n then 60000 else n
 
 result : Text -> Text -> Option Outcome
-result output t = if output == "Text" then Some (Done TText (VText t)) else match number (textBytes t) 0 0 with
+result output t = if output == "Text" then Some (if 65536 < textByteLength t then Failed 3 "the program's answer is longer than the 65536 bytes a message holds" else Done TText (VText t)) else match number (textBytes t) 0 0 with
   | None -> None
   | Some n -> Some (Done TNat (VNat (small n)))
 

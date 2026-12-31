@@ -12,7 +12,7 @@ data Arithmetic = Add | Sub | Adds | Subs
 data WideMove = Movz | Movk | Movn
 -- Architectural code from EQ (0) through AL (14).
 data Condition = Cond Nat
-data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset
+data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Umulh Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset
 
 wide : Reg -> Bool
 wide r = match r with
@@ -183,6 +183,7 @@ encode ins = match ins with
   | Madd d n m a -> multiply 452984832 d n m a
   | Msub d n m a -> multiply 453017600 d n m a
   | Udiv d n m -> three 448792576 d n m
+  | Umulh d n m -> three 465599488 d n m
   | Sdiv d n m -> three 448793600 d n m
   | Csel d n m (Cond c) -> if c < 15 then three (444596224 + c * 4096) d n m else Err "invalid condition"
   | Branch off -> insert 335544320 1 (signedField off 4 33554432)
