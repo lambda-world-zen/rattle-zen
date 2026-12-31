@@ -28,6 +28,9 @@ rawSignal n how = rawSignal n how
 -- Into the bytes from place at, up to n.
 rawReadInto : Nat -> Bytes -> Nat -> Nat -> Nat
 rawReadInto fd into at n = rawReadInto fd into at n
+-- The same from a place in the file: into the bytes from place at, up to n, from there.
+rawReadAt : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat
+rawReadAt fd into at n from = rawReadAt fd into at n from
 rawWriteFrom : Nat -> Bytes -> Nat -> Nat -> Nat
 rawWriteFrom fd from at n = rawWriteFrom fd from at n
 -- These answer with an address, 0 for none.
@@ -232,6 +235,31 @@ host_readFile lent place path limit = let most = smaller limit 46116860184273879
   | Err e -> Err e
   | Ok fd -> let got = contents fd most in let shut = rawClose fd in got
 
+-- A part of a file as bytes, never more than the file holds, so nothing is set aside for what is not there.
+portion : Nat -> Nat -> Nat -> Result HostError Bytes
+portion fd from count = match plainFile fd with
+  | Err e -> Err e
+  | Ok size -> let wanted = (if from < size then smaller count (size - from) else 0) in if wanted == 0 then Ok (textBytes "") else gathered fd (rawSpace wanted) 0 from
+
+-- macOS refuses to read 2 GiB at once.
+gathered : Nat -> Bytes -> Nat -> Nat -> Result HostError Bytes
+gathered fd room have from =
+  let left = bytesLength room - have
+  if left == 0 then Ok room else (let r = rawReadAt fd room have (smaller left 1073741824) (from + have) in match failed r with
+    | Some 4 -> gathered fd room have from
+    | Some n -> Err (because n)
+    | None -> if r == 0 then Ok (rawShorten room have) else gathered fd room (have + r) from)
+
+host_readPart : Lent -> Place -> Text -> Nat -> Nat -> Result HostError Bytes
+host_readPart lent place path from count = match openLast (walk lent place path False) (noLink + 4) with
+  | Err e -> Err e
+  | Ok fd -> let got = portion fd from count in let shut = rawClose fd in got
+
+host_fileSize : Lent -> Place -> Text -> Result HostError Nat
+host_fileSize lent place path = match openLast (walk lent place path False) (noLink + 4) with
+  | Err e -> Err e
+  | Ok fd -> let size = plainFile fd in let shut = rawClose fd in size
+
 -- ---------------------------------------------------------------- listing
 
 kindOf : Nat -> Kind
@@ -384,4 +412,4 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0))))))
+  print (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0))))))))

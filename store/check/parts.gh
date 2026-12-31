@@ -1,0 +1,68 @@
+-- Parts and sizes of files through the Files grant. git.sh makes the folder; parts.out was written by hand.
+import store.bytes (hexOf)
+
+why : HostError -> Text
+why e = match e with
+  | NotGranted -> "not granted"
+  | BadPath -> "bad path"
+  | IsLink -> "a link"
+  | Missing -> "missing"
+  | NotAFolder -> "not a folder"
+  | NotAFile -> "not a file"
+  | NotText -> "not text"
+  | SystemError n -> "error " ++ showNat n
+  | _ -> "another refusal"
+
+part : Files -> Place -> Text -> Nat -> Nat ->{Files, Console} Unit
+part files place path from count = print (path ++ " " ++ showNat from ++ "+" ++ showNat count ++ ": " ++ (match readPart files place path from count with
+  | Ok b -> showNat (bytesLength b) ++ " " ++ hexOf b
+  | Err e -> why e))
+
+size : Files -> Place -> Text ->{Files, Console} Unit
+size files place path = print (path ++ " size: " ++ (match fileSize files place path with
+  | Ok n -> showNat n
+  | Err e -> why e))
+
+whole : Files -> Text ->{Files, Console} Unit
+whole files path = print (path ++ " whole: " ++ (match readPart files Source path 0 18446744073709551615 with
+  | Ok b -> showNat (bytesLength b)
+  | Err e -> why e))
+
+text : Files -> Text ->{Files, Console} Unit
+text files path = print (path ++ " as text: " ++ (match readFile files Source path 5000 with
+  | Ok t -> t
+  | Err e -> why e))
+
+tour : Files ->{Files, Console} Unit
+tour files =
+  size files Source "bytes"
+  part files Source "bytes" 0 4
+  part files Source "bytes" 254 4
+  part files Source "bytes" 995 100
+  part files Source "bytes" 1000 5
+  part files Source "bytes" 18446744073709551615 5
+  part files Source "bytes" 3 0
+  whole files "bytes"
+  text files "bytes"
+  size files Source "empty"
+  part files Source "empty" 0 9
+  size files Source "far"
+  part files Source "far" 4999999999 9
+  part files Source "in/deep" 1 2
+  part files Output "written" 0 3
+  part files Source "written" 0 3
+  part files Source "link" 0 4
+  size files Source "link"
+  part files Source "round/deep" 0 4
+  part files Source "in" 0 4
+  size files Source "in"
+  part files Source "none" 0 4
+  part files Source "../outside" 0 4
+  size files Source "../outside"
+  part files Source "/etc/passwd" 0 4
+  part files Source "" 0 4
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles tour with
+  | Ok u -> print "done"
+  | Err e -> print (why e)

@@ -1,9 +1,6 @@
--- Bytes of files that are not text. Files gives only text, so they come as hexadecimal from the one program lent to
--- this one, which must be /usr/bin/xxd. It is asked for a part of a file, never for a whole pack. When the runtime
--- reads bytes itself, only this module changes.
+-- Bytes of files that are not text, read in parts through the Files grant: a part of a pack, never a whole one.
 export (readRange, readAll, sizeOf, hexOf, unhex)
-import store.buffer (Buffer(..), emptyBuffer, grown, whole, byteOf, noBytes, half)
-import store.text (Halves(..), halves)
+import store.buffer (byteOf, noBytes, half)
 import syntax.chars (code)
 
 digit : Nat -> Nat
@@ -18,13 +15,6 @@ unhexed b at count = (
 
 unhex : Text -> Bytes
 unhex t = unhexed (textBytes t) 0 (half (textByteLength t))
-
--- Rows of 256 bytes, each ended by a line feed.
-rows : Bytes -> Nat -> Buffer -> Bytes
-rows b at out = (
-  if at + 513 < bytesLength b then rows b (at + 513) (grown out (unhexed b at 256))
-  else if at < bytesLength b then whole (grown out (unhexed b at (half (bytesLength b - at))))
-  else whole out)
 
 hexOf : Bytes -> Text
 hexOf b = hexed b 0 (bytesLength b)
@@ -50,44 +40,20 @@ hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
   | Some d -> d
   | None -> ""
 
--- What xxd said, None when it could not read the file.
-asked : Process -> Arguments ->{Process} Result Text (Option Text)
-asked process words = match runProgram process words 60000 16000000 with
-  | Err NotGranted -> Err "no program was lent to read bytes: lend /usr/bin/xxd"
-  | Err e -> Err "the program lent to read bytes did not finish"
-  | Ok (Finished 0 out said) -> Ok (Some out)
-  | Ok (Finished n out said) -> Ok None
-
-once : Nat
-once = 4194304
+-- What the grant answered: None for a file that cannot be read.
+heard : Result HostError a -> Result Text (Option a)
+heard answer = match answer with
+  | Ok found -> Ok (Some found)
+  | Err NotGranted -> Err "no folder was lent to read repositories from"
+  | Err e -> Ok None
 
 -- Up to `count` bytes from `at`: fewer when the file ends, None when it cannot be read.
-readRange : Process -> Text -> Nat -> Nat ->{Process} Result Text (Option Bytes)
-readRange process path at count = rangeFrom process path at count emptyBuffer
-
-rangeFrom : Process -> Text -> Nat -> Nat -> Buffer ->{Process} Result Text (Option Bytes)
-rangeFrom process path at count out = (
-  let some = if once < count then once else count in
-  if some == 0 then Ok (Some (whole out))
-  else match asked process (Argument "-p" (Argument "-c" (Argument "256" (Argument "-s" (Argument (showNat at) (Argument "-l" (Argument (showNat some) (Argument path NoArguments)))))))) with
-    | Err e -> Err e
-    | Ok None -> Ok None
-    | Ok (Some text) -> let read = rows (textBytes text) 0 emptyBuffer in (
-      if bytesLength read < some then Ok (Some (whole (grown out read)))
-      else rangeFrom process path (at + some) (count - some) (grown out read)))
+readRange : Files -> Text -> Nat -> Nat ->{Files} Result Text (Option Bytes)
+readRange files path at count = heard (readPart files Source path at count)
 
 -- The most bytes one file may have.
-readAll : Process -> Text ->{Process} Result Text (Option Bytes)
-readAll process path = readRange process path 0 1073741824
+readAll : Files -> Text ->{Files} Result Text (Option Bytes)
+readAll files path = readRange files path 0 1073741824
 
--- How long a file of at least 20 bytes is, from where its twentieth byte before the end stands.
-sizeOf : Process -> Text ->{Process} Result Text (Option Nat)
-sizeOf process path = match asked process (Argument "-s" (Argument "-20" (Argument "-l" (Argument "1" (Argument path NoArguments))))) with
-  | Err e -> Err e
-  | Ok None -> Ok None
-  | Ok (Some text) -> match halves text ":" with
-    | None -> Ok None
-    | Some (Halves place rest) -> Ok (Some (hexNumber (textBytes place) 0 0 + 20))
-
-hexNumber : Bytes -> Nat -> Nat -> Nat
-hexNumber b i n = if i < bytesLength b then hexNumber b (i + 1) (n * 16 + digit (code b i)) else n
+sizeOf : Files -> Text ->{Files} Result Text (Option Nat)
+sizeOf files path = heard (fileSize files Source path)

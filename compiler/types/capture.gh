@@ -236,6 +236,8 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "status" -> arguments ctx state (Operation "Network" 2) args setEmpty
   | "setting" -> arguments ctx state (Operation "Config" 2) args setEmpty
   | "readFile" -> arguments ctx state (Operation "Files" 4) args setEmpty
+  | "readPart" -> arguments ctx state (Operation "Files" 5) args setEmpty
+  | "fileSize" -> arguments ctx state (Operation "Files" 3) args setEmpty
   | "listFolder" -> arguments ctx state (Operation "Files" 3) args setEmpty
   | "writeFile" -> arguments ctx state (Operation "Files" 3) args setEmpty
   | "runProgram" -> arguments ctx state (Operation "Process" 4) args setEmpty
@@ -302,6 +304,7 @@ declare own n = match n with
   | "withFiles" -> setPut own n
   | "withProcess" -> setPut own n
   | "readFile" -> setPut own n
+  | "readPart" | "fileSize" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" -> setPut own n
   | "runProgram" -> setPut own n

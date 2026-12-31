@@ -29,23 +29,23 @@ slice b from to = match bytesSlice b from to with
   | Some s -> s
   | None -> noBytes
 
--- `folder` is the repository inside the lent folder, whose own full path is `root`; `shown` is its name in refusals.
-openRepository : Files -> Process -> Text -> Text -> Text ->{Files, Process} Result Text Repository
-openRepository files process root folder shown = match listFolder files Source (folder ++ "/.git") with
-  | Ok entries -> openAt files process root (folder ++ "/.git/objects")
+-- `folder` is the repository inside the lent folder; `shown` is its name in refusals.
+openRepository : Files -> Text -> Text ->{Files} Result Text Repository
+openRepository files folder shown = match listFolder files Source (folder ++ "/.git") with
+  | Ok entries -> openAt files (folder ++ "/.git/objects")
   | Err NotGranted -> Err "no folder was lent to read repositories from"
   | Err e -> match listFolder files Source (folder ++ "/objects") with
-    | Ok entries -> openAt files process root (folder ++ "/objects")
+    | Ok entries -> openAt files (folder ++ "/objects")
     | Err e -> Err (shown ++ " is not a Git repository")
 
-openAt : Files -> Process -> Text -> Text ->{Files, Process} Result Text Repository
-openAt files process root objects = let folders = (match listFolder files Source objects with
+openAt : Files -> Text ->{Files} Result Text Repository
+openAt files objects = let folders = (match listFolder files Source objects with
     | Err e -> setEmpty
     | Ok entries -> namesOf entries setEmpty) in match listFolder files Source (objects ++ "/pack") with
-  | Err e -> Ok (Repository (root ++ "/" ++ objects) folders Nil)
-  | Ok entries -> match packsOf process (root ++ "/" ++ objects ++ "/pack/") (setKeys (stems entries setEmpty)) 0 with
+  | Err e -> Ok (Repository objects folders Nil)
+  | Ok entries -> match packsOf files (objects ++ "/pack/") (setKeys (stems entries setEmpty)) 0 with
     | Err e -> Err e
-    | Ok packs -> Ok (Repository (root ++ "/" ++ objects) folders packs)
+    | Ok packs -> Ok (Repository objects folders packs)
 
 namesOf : Entries -> Set Text -> Set Text
 namesOf entries out = match entries with
@@ -61,46 +61,46 @@ stems entries out = match entries with
     else if piece (textBytes name) (n - 4) n == ".idx" then stems rest (setPut out (piece (textBytes name) 0 (n - 4)))
     else stems rest out)
 
-packsOf : Process -> Text -> Array Text -> Nat ->{Process} Result Text (List Pack)
-packsOf process folder names i = match arrayAt names i with
+packsOf : Files -> Text -> Array Text -> Nat ->{Files} Result Text (List Pack)
+packsOf files folder names i = match arrayAt names i with
   | None -> Ok Nil
-  | Some name -> match openPack process folder name with
+  | Some name -> match openPack files folder name with
     | Err e -> Err e
-    | Ok pack -> match packsOf process folder names (i + 1) with
+    | Ok pack -> match packsOf files folder names (i + 1) with
       | Err e -> Err e
       | Ok rest -> Ok (Cons pack rest)
 
-openPack : Process -> Text -> Text ->{Process} Result Text Pack
-openPack process folder name = match readRange process (folder ++ name ++ ".idx") 0 kept with
+openPack : Files -> Text -> Text ->{Files} Result Text Pack
+openPack files folder name = match readRange files (folder ++ name ++ ".idx") 0 kept with
   | Err e -> Err e
   | Ok None -> Err (name ++ ".idx: cannot be read")
   | Ok (Some table) -> (
     if bytesLength table < 1032 then Err (name ++ ".idx: not a version 2 pack index")
-    else if hexOf (slice table 0 8) == "ff744f6300000002" then (match indexSize process (folder ++ name ++ ".idx") table with
+    else if hexOf (slice table 0 8) == "ff744f6300000002" then (match indexSize files (folder ++ name ++ ".idx") table with
       | Err e -> Err e
       | Ok None -> Err (name ++ ".idx: index is cut short")
       | Ok (Some size) -> let count = long table 1028 in (
         if size < 1072 + count * 28 then Err (name ++ ".idx: index is cut short")
-        else openBody process folder name count table))
+        else openBody files folder name count table))
     else Err (name ++ ".idx: not a version 2 pack index"))
 
 kept : Nat
 kept = 1048576
 
-indexSize : Process -> Text -> Bytes ->{Process} Result Text (Option Nat)
-indexSize process path start = if bytesLength start < kept then Ok (Some (bytesLength start)) else sizeOf process path
+indexSize : Files -> Text -> Bytes ->{Files} Result Text (Option Nat)
+indexSize files path start = if bytesLength start < kept then Ok (Some (bytesLength start)) else sizeOf files path
 
 -- A part of an index: from what is held of it, or read.
-indexed : Process -> Text -> Bytes -> Nat -> Nat ->{Process} Result Text (Option Bytes)
-indexed process path start at count = (
-  if bytesLength start < at + count then readRange process (path ++ ".idx") at count
+indexed : Files -> Text -> Bytes -> Nat -> Nat ->{Files} Result Text (Option Bytes)
+indexed files path start at count = (
+  if bytesLength start < at + count then readRange files (path ++ ".idx") at count
   else Ok (Some (slice start at (at + count))))
 
-openBody : Process -> Text -> Text -> Nat -> Bytes ->{Process} Result Text Pack
-openBody process folder name count table = match readRange process (folder ++ name ++ ".pack") 0 12 with
+openBody : Files -> Text -> Text -> Nat -> Bytes ->{Files} Result Text Pack
+openBody files folder name count table = match readRange files (folder ++ name ++ ".pack") 0 12 with
   | Err e -> Err e
   | Ok None -> Err (name ++ ".pack: cannot be read")
-  | Ok (Some start) -> match sizeOf process (folder ++ name ++ ".pack") with
+  | Ok (Some start) -> match sizeOf files (folder ++ name ++ ".pack") with
     | Err e -> Err e
     | Ok None -> Err (name ++ ".pack: not a version 2 or 3 pack")
     | Ok (Some size) -> (
@@ -116,15 +116,15 @@ isPack start = match start with
   | _ -> False
 
 -- The object's bytes, once they hash to `id` and it is what was wanted.
-readObject : Process -> Repository -> Text -> Text ->{Process} Result Text Bytes
-readObject process repository id want = match repository with
-  | Repository objects folders packs -> match loose process objects folders id with
+readObject : Files -> Repository -> Text -> Text ->{Files} Result Text Bytes
+readObject files repository id want = match repository with
+  | Repository objects folders packs -> match loose files objects folders id with
     | Err e -> Err (corrupt id e)
     | Ok (Some thing) -> judged id want thing
-    | Ok None -> match find process packs (unhex id) with
+    | Ok None -> match find files packs (unhex id) with
       | Err e -> Err e
       | Ok None -> Err ("missing " ++ want ++ " " ++ id)
-      | Ok (Some (Found pack at)) -> match packed process repository pack at 0 with
+      | Ok (Some (Found pack at)) -> match packed files repository pack at 0 with
         | Err e -> Err (corrupt id e)
         | Ok thing -> judged id want thing
 
@@ -147,11 +147,11 @@ nameOf sort = match sort with
   | 4 -> "tag"
   | _ -> "unknown"
 
-loose : Process -> Text -> Set Text -> Text ->{Process} Result Text (Option Thing)
-loose process objects folders id = if setHas folders (piece (textBytes id) 0 2) then looseIn process objects id else Ok None
+loose : Files -> Text -> Set Text -> Text ->{Files} Result Text (Option Thing)
+loose files objects folders id = if setHas folders (piece (textBytes id) 0 2) then looseIn files objects id else Ok None
 
-looseIn : Process -> Text -> Text ->{Process} Result Text (Option Thing)
-looseIn process objects id = match readAll process (objects ++ "/" ++ piece (textBytes id) 0 2 ++ "/" ++ piece (textBytes id) 2 40) with
+looseIn : Files -> Text -> Text ->{Files} Result Text (Option Thing)
+looseIn files objects id = match readAll files (objects ++ "/" ++ piece (textBytes id) 0 2 ++ "/" ++ piece (textBytes id) 2 40) with
   | Err e -> Err e
   | Ok None -> Ok None
   | Ok (Some raw) -> match unzlib raw 0 with
@@ -202,28 +202,28 @@ decimal : Bytes -> Nat -> Nat -> Nat
 decimal b i n = if i < bytesLength b then decimal b (i + 1) (n * 10 + (code b i - 48)) else n
 
 -- The pack that has the object, and where it stands in it.
-find : Process -> List Pack -> Bytes ->{Process} Result Text (Option Found)
-find process packs id = match packs with
+find : Files -> List Pack -> Bytes ->{Files} Result Text (Option Found)
+find files packs id = match packs with
   | Nil -> Ok None
-  | Cons pack rest -> match findIn process pack id with
+  | Cons pack rest -> match findIn files pack id with
     | Err e -> Err e
     | Ok (Some at) -> Ok (Some (Found pack at))
-    | Ok None -> find process rest id
+    | Ok None -> find files rest id
 
-findIn : Process -> Pack -> Bytes ->{Process} Result Text (Option Nat)
-findIn process pack id = match pack with
+findIn : Files -> Pack -> Bytes ->{Files} Result Text (Option Nat)
+findIn files pack id = match pack with
   | Pack path count size table -> (
     let first = code id 0 in
     let low = if first == 0 then 0 else long table (4 + first * 4) in
     let high = long table (8 + first * 4) in
     if high < low + 1 then Ok None
     else if count < high then Err (path ++ ".idx: its first table does not fit")
-    else match indexed process path table (1032 + low * 20) ((high - low) * 20) with
+    else match indexed files path table (1032 + low * 20) ((high - low) * 20) with
       | Err e -> Err e
       | Ok None -> Err (path ++ ".idx: cannot be read")
       | Ok (Some names) -> match among names id 0 (high - low) with
         | None -> Ok None
-        | Some i -> placeOf process path table count (low + i))
+        | Some i -> placeOf files path table count (low + i))
 
 among : Bytes -> Bytes -> Nat -> Nat -> Option Nat
 among names id low high = (
@@ -236,13 +236,13 @@ among names id low high = (
   else None)
 
 -- After the names stand four bytes of checksum each, then the places; one from 2^31 on stands in a last table.
-placeOf : Process -> Text -> Bytes -> Nat -> Nat ->{Process} Result Text (Option Nat)
-placeOf process path table count i = match indexed process path table (1032 + count * 24 + i * 4) 4 with
+placeOf : Files -> Text -> Bytes -> Nat -> Nat ->{Files} Result Text (Option Nat)
+placeOf files path table count i = match indexed files path table (1032 + count * 24 + i * 4) 4 with
   | Err e -> Err e
   | Ok None -> Err (path ++ ".idx: cannot be read")
   | Ok (Some b) -> let at = long b 0 in (
     if at < 2147483648 then Ok (Some at)
-    else match indexed process path table (1032 + count * 28 + (at - 2147483648) * 8) 8 with
+    else match indexed files path table (1032 + count * 28 + (at - 2147483648) * 8) 8 with
       | Err e -> Err e
       | Ok None -> Err (path ++ ".idx: cannot be read")
       | Ok (Some far) -> (
@@ -251,12 +251,12 @@ placeOf process path table count i = match indexed process path table (1032 + co
         else Ok None))
 
 -- The object at a place in a pack, its deltas applied.
-packed : Process -> Repository -> Pack -> Nat -> Nat ->{Process} Result Text Thing
-packed process repository pack at depth = match pack with
+packed : Files -> Repository -> Pack -> Nat -> Nat ->{Files} Result Text Thing
+packed files repository pack at depth = match pack with
   | Pack path count size table -> (
     if 4096 < depth then Err "delta chain too long"
     else if size < at + 21 then Err "offset outside the pack"
-    else match readRange process (path ++ ".pack") at 4096 with
+    else match readRange files (path ++ ".pack") at 4096 with
       | Err e -> Err e
       | Ok None -> Err "the pack cannot be read"
       | Ok (Some b) -> let c = code b 0 in (
@@ -264,7 +264,7 @@ packed process repository pack at depth = match pack with
         match lengthOf b 0 (size - 20 - at) 16 (c - (if c < 128 then sort else sort + 8) * 16) with
           | Err e -> Err e
           | Ok (Got length next j) -> match sort with
-            | 1 | 2 | 3 | 4 -> (match body process path size at b next length with
+            | 1 | 2 | 3 | 4 -> (match body files path size at b next length with
               | Err e -> Err e
               | Ok bytes -> Ok (Thing sort bytes))
             | 6 -> (match backFrom b next (size - at) with
@@ -272,16 +272,16 @@ packed process repository pack at depth = match pack with
               | Ok (Got back after i) -> (
                 if back == 0 then Err "delta base outside the pack"
                 else if at < back then Err "delta base outside the pack"
-                else match body process path size at b after length with
+                else match body files path size at b after length with
                   | Err e -> Err e
-                  | Ok delta -> match packed process repository pack (at - back) (depth + 1) with
+                  | Ok delta -> match packed files repository pack (at - back) (depth + 1) with
                     | Err e -> Err e
                     | Ok base -> changed base delta))
             | 7 -> (
               if size - at < next + 20 then Err "bad delta base"
-              else match body process path size at b (next + 20) length with
+              else match body files path size at b (next + 20) length with
                 | Err e -> Err e
-                | Ok delta -> match named process repository (slice b next (next + 20)) depth with
+                | Ok delta -> match named files repository (slice b next (next + 20)) depth with
                   | Err e -> Err e
                   | Ok base -> changed base delta)
             | _ -> Err ("unknown object type " ++ showNat sort ++ " in pack")))
@@ -318,32 +318,32 @@ backMore b i end back = (
   else Err "bad delta offset")
 
 -- The base a reference delta names, in any pack or loose.
-named : Process -> Repository -> Bytes -> Nat ->{Process} Result Text Thing
-named process repository id depth = match repository with
-  | Repository objects folders packs -> match find process packs id with
+named : Files -> Repository -> Bytes -> Nat ->{Files} Result Text Thing
+named files repository id depth = match repository with
+  | Repository objects folders packs -> match find files packs id with
     | Err e -> Err e
-    | Ok (Some (Found pack at)) -> packed process repository pack at (depth + 1)
-    | Ok None -> match loose process objects folders (hexOf id) with
+    | Ok (Some (Found pack at)) -> packed files repository pack at (depth + 1)
+    | Ok None -> match loose files objects folders (hexOf id) with
       | Err e -> Err e
       | Ok (Some thing) -> Ok thing
       | Ok None -> Err ("delta base " ++ hexOf id ++ " is missing")
 
 -- The compressed bytes `from` bytes into an object whose start is held. How many there are is not written, so what is
 -- held is tried first, and more is read if it ends early.
-body : Process -> Text -> Nat -> Nat -> Bytes -> Nat -> Nat ->{Process} Result Text Bytes
-body process path size at held from length = match unzlib held from with
+body : Files -> Text -> Nat -> Nat -> Bytes -> Nat -> Nat ->{Files} Result Text Bytes
+body files path size at held from length = match unzlib held from with
   | Ok bytes -> if bytesLength bytes == length then Ok bytes else Err "packed size differs"
   | Err why -> (
-    if endsEarly why then bodyIn process path size (at + from) length (8192 + half (half (if 268435456 < length then 268435456 else length)))
+    if endsEarly why then bodyIn files path size (at + from) length (8192 + half (half (if 268435456 < length then 268435456 else length)))
     else Err why)
 
-bodyIn : Process -> Text -> Nat -> Nat -> Nat -> Nat ->{Process} Result Text Bytes
-bodyIn process path size at length some = match readRange process (path ++ ".pack") at (if size < at + some then size - at else some) with
+bodyIn : Files -> Text -> Nat -> Nat -> Nat -> Nat ->{Files} Result Text Bytes
+bodyIn files path size at length some = match readRange files (path ++ ".pack") at (if size < at + some then size - at else some) with
   | Err e -> Err e
   | Ok None -> Err "the pack cannot be read"
   | Ok (Some b) -> match unzlib b 0 with
     | Ok bytes -> if bytesLength bytes == length then Ok bytes else Err "packed size differs"
-    | Err why -> if endsEarly why then (if at + some < size then bodyIn process path size at length (some * 4) else Err why) else Err why
+    | Err why -> if endsEarly why then (if at + some < size then bodyIn files path size at length (some * 4) else Err why) else Err why
 
 endsEarly : Text -> Bool
 endsEarly why = if why == early then True else why == "zlib checksum missing"

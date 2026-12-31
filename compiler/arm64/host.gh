@@ -8,7 +8,7 @@ import macho.objects.macho (Words(..), Relocs(..))
 
 hostCall : Text -> Machine -> Option Machine
 hostCall name c = match name with
-  | "withFiles" | "withProcess" | "readFile" | "listFolder" | "writeFile" | "runProgram" -> Some (invoke ("_ghost_" ++ name) c)
+  | "withFiles" | "withProcess" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "runProgram" -> Some (invoke ("_ghost_" ++ name) c)
   | _ -> None
 
 plus : Nat -> Nat -> Nat -> Machine -> Machine
@@ -73,6 +73,7 @@ hostRoutine name = match name with
   | "rawGetpid" -> called "_getpid" 0 (\c -> c)
   | "rawSignal" -> called "_signal" 2 (\c -> c)
   | "rawReadInto" -> called "_read" 4 (\c -> move 2 3 (plus 1 1 8 (sum 1 1 2 c)))
+  | "rawReadAt" -> called "_pread" 5 (\c -> move 3 4 (move 2 3 (plus 1 1 8 (sum 1 1 2 c))))
   | "rawWriteFrom" -> called "_write" 4 (\c -> move 2 3 (plus 1 1 8 (sum 1 1 2 c)))
   | "rawFdopendir" -> framed 0 0 (\f -> invoke "_fdopendir" (enter f 0))
   | "rawReaddir" -> framed 0 0 (\f -> invoke "_readdir" (enter f 0))

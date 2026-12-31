@@ -24,11 +24,17 @@ operation state ability args t = match args with
   | Cons arg rest -> match newMeta state with
     | Fresh next r -> let row = if ability == "" then r else Apply (Con ability) r in operation next "" rest (functionType (Con arg) t row)
 
+-- Beside the seed's operations, two that read bytes:
+--   readPart : Files -> Place -> Text -> Nat -> Nat ->{Files} Result HostError Bytes   from a place, at most so many;
+--                                                                                     fewer when the file ends
+--   fileSize : Files -> Place -> Text ->{Files} Result HostError Nat
 hostOperation : Solution -> At -> Text -> Option Builtin
 hostOperation s at name = match name with
   | "withFiles" -> Some (lend s at "Files")
   | "withProcess" -> Some (lend s at "Process")
   | "readFile" -> Some (operation s "Files" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil)))) (hostResult (Con "Text")))
+  | "readPart" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil))))) (hostResult (Con "Bytes")))
+  | "fileSize" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Nat")))
   | "listFolder" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Entries")))
   | "writeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
   | "runProgram" -> Some (operation s "Process" (Cons "Nat" (Cons "Nat" (Cons "Arguments" (Cons "Process" Nil)))) (hostResult (Con "Finished")))

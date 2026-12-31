@@ -21,17 +21,17 @@ fullId what id = (
   if good then Ok id
   else Err ("invalid " ++ what ++ " \"" ++ id ++ "\": give the full 40-digit lowercase SHA-1, not a ref or prefix"))
 
--- `path` is the repository from the lent folder, whose full path is `root`. It may not lead out of that folder.
-openPinned : Files -> Process -> Text -> Text -> Text -> Text ->{Files, Process} Result Text Pinned
-openPinned files process root path commit tree = match fullId "commit" commit with
+-- `path` is the repository from the lent folder. It may not lead out of that folder.
+openPinned : Files -> Text -> Text -> Text ->{Files} Result Text Pinned
+openPinned files path commit tree = match fullId "commit" commit with
   | Err e -> Err e
   | Ok c -> match fullId "tree" tree with
     | Err e -> Err e
     | Ok t -> match inside path with
       | None -> Err (path ++ " is outside the folder lent to this program")
-      | Some folder -> match openRepository files process root folder path with
+      | Some folder -> match openRepository files folder path with
         | Err e -> Err e
-        | Ok repository -> match readObject process repository commit "commit" with
+        | Ok repository -> match readObject files repository commit "commit" with
           | Err e -> Err e
           | Ok body -> match treeOf body with
             | None -> Err ("malformed commit " ++ commit)
@@ -97,8 +97,8 @@ items b id at out = (
           | Some raw -> items b id (zero + 21) (Cons (Item mode name (hexOf raw)) out))
   else Ok (reversed out))
 
-itemsOf : Process -> Repository -> Text ->{Process} Result Text (List Item)
-itemsOf process repository tree = match readObject process repository tree "tree" with
+itemsOf : Files -> Repository -> Text ->{Files} Result Text (List Item)
+itemsOf files repository tree = match readObject files repository tree "tree" with
   | Err e -> Err e
   | Ok body -> items body tree 0 Nil
 
@@ -117,42 +117,42 @@ sortOf mode = match mode with
   | _ -> Unknown
 
 -- Every .gh file of the tree, put before `out` under the alias.
-sourcesOf : Process -> Pinned -> Text -> Sourced ->{Process} Result Text Sourced
-sourcesOf process pinned alias out = match pinned with
-  | Pinned repository tree -> walked process repository alias tree "" out
+sourcesOf : Files -> Pinned -> Text -> Sourced ->{Files} Result Text Sourced
+sourcesOf files pinned alias out = match pinned with
+  | Pinned repository tree -> walked files repository alias tree "" out
 
-walked : Process -> Repository -> Text -> Text -> Text -> Sourced ->{Process} Result Text Sourced
-walked process repository alias tree prefix out = match itemsOf process repository tree with
+walked : Files -> Repository -> Text -> Text -> Text -> Sourced ->{Files} Result Text Sourced
+walked files repository alias tree prefix out = match itemsOf files repository tree with
   | Err e -> Err e
-  | Ok found -> each process repository alias prefix found out
+  | Ok found -> each files repository alias prefix found out
 
-each : Process -> Repository -> Text -> Text -> List Item -> Sourced ->{Process} Result Text Sourced
-each process repository alias prefix found out = match found with
+each : Files -> Repository -> Text -> Text -> List Item -> Sourced ->{Files} Result Text Sourced
+each files repository alias prefix found out = match found with
   | Nil -> Ok out
   | Cons (Item mode name id) rest -> let path = prefix ++ name in match sortOf mode with
-    | AFolder -> (match walked process repository alias id (path ++ "/") out with
+    | AFolder -> (match walked files repository alias id (path ++ "/") out with
       | Err e -> Err e
-      | Ok more -> each process repository alias prefix rest more)
+      | Ok more -> each files repository alias prefix rest more)
     | AFile -> (
-      if isSource path then (match readObject process repository id "blob" with
+      if isSource path then (match readObject files repository id "blob" with
         | Err e -> Err e
         | Ok bytes -> match textFromBytes bytes with
           | Err e -> Err (path ++ " is not UTF-8")
-          | Ok text -> each process repository alias prefix rest (Sourced alias path text out))
-      else each process repository alias prefix rest out)
-    | ALink -> if isSource path then Err (linked path) else each process repository alias prefix rest out
-    | Unknown -> each process repository alias prefix rest out
+          | Ok text -> each files repository alias prefix rest (Sourced alias path text out))
+      else each files repository alias prefix rest out)
+    | ALink -> if isSource path then Err (linked path) else each files repository alias prefix rest out
+    | Unknown -> each files repository alias prefix rest out
 
 linked : Text -> Text
 linked path = path ++ " is a link or submodule, not a source file"
 
 -- The committed bytes of one .gh file.
-sourceOf : Process -> Pinned -> Text ->{Process} Result Text Bytes
-sourceOf process pinned path = match pinned with
+sourceOf : Files -> Pinned -> Text ->{Files} Result Text Bytes
+sourceOf files pinned path = match pinned with
   | Pinned repository tree -> (
     if isSource path then (
       let parts = split path in
-      if allSteps parts then stepped process repository tree path tree parts
+      if allSteps parts then stepped files repository tree path tree parts
       else Err ("invalid path \"" ++ path ++ "\""))
     else Err (path ++ " is not a Gaucho source (.gh)"))
 
@@ -162,8 +162,8 @@ allSteps parts = match parts with
   | Cons ("" | "." | "..") rest -> False
   | Cons part rest -> allSteps rest
 
-stepped : Process -> Repository -> Text -> Text -> Text -> List Text ->{Process} Result Text Bytes
-stepped process repository top path tree parts = match itemsOf process repository tree with
+stepped : Files -> Repository -> Text -> Text -> Text -> List Text ->{Files} Result Text Bytes
+stepped files repository top path tree parts = match itemsOf files repository tree with
   | Err e -> Err e
   | Ok found -> match parts with
     | Nil -> Err (untracked path top)
@@ -171,10 +171,10 @@ stepped process repository top path tree parts = match itemsOf process repositor
       | None -> Err (untracked path top)
       | Some (Item mode name id) -> match rest with
         | Nil -> (match sortOf mode with
-          | AFile -> readObject process repository id "blob"
+          | AFile -> readObject files repository id "blob"
           | _ -> Err (linked path))
         | Cons next more -> match sortOf mode with
-          | AFolder -> stepped process repository top path id rest
+          | AFolder -> stepped files repository top path id rest
           | _ -> Err (untracked path top)
 
 untracked : Text -> Text -> Text
@@ -186,20 +186,20 @@ itemNamed found name = match found with
   | Cons (Item mode its id) rest -> if its == name then Some (Item mode its id) else itemNamed rest name
 
 -- Every source a package file depends on, each repository found from the folder the package file is in.
-sourcedFrom : Files -> Process -> Text -> Text -> Manifest ->{Files, Process} Result Text Sourced
-sourcedFrom files process root folder manifest = match manifest with
-  | Manifest name version deps -> depsFrom files process root folder deps (mapKeys deps) 0 NoSources
+sourcedFrom : Files -> Text -> Manifest ->{Files} Result Text Sourced
+sourcedFrom files folder manifest = match manifest with
+  | Manifest name version deps -> depsFrom files folder deps (mapKeys deps) 0 NoSources
 
-depsFrom : Files -> Process -> Text -> Text -> Map Text Dep -> Array Text -> Nat -> Sourced ->{Files, Process} Result Text Sourced
-depsFrom files process root folder deps aliases i out = match arrayAt aliases i with
+depsFrom : Files -> Text -> Map Text Dep -> Array Text -> Nat -> Sourced ->{Files} Result Text Sourced
+depsFrom files folder deps aliases i out = match arrayAt aliases i with
   | None -> Ok out
   | Some alias -> match mapGet deps alias with
     | None -> Ok out
-    | Some (Dep git commit tree) -> match openPinned files process root (beside folder git) commit tree with
+    | Some (Dep git commit tree) -> match openPinned files (beside folder git) commit tree with
       | Err e -> Err e
-      | Ok pinned -> match sourcesOf process pinned alias out with
+      | Ok pinned -> match sourcesOf files pinned alias out with
         | Err e -> Err e
-        | Ok more -> depsFrom files process root folder deps aliases (i + 1) more
+        | Ok more -> depsFrom files folder deps aliases (i + 1) more
 
 beside : Text -> Text -> Text
 beside folder git = if folder == "" then git else if starts git "/" then git else folder ++ "/" ++ git

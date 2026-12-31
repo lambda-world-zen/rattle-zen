@@ -113,5 +113,5 @@ def seed(row):
 with ThreadPoolExecutor(8) as pool: said = list(pool.map(lambda x: seed(x[1]), rows))
 want = [(sort, row, w) for (sort, row), w in zip(rows, said)]
 want.append(('wrong ids', ['list', '../out', *hist[0]], 'refused ../out is outside the folder lent to this program'))
-(src / 'want').write_text(json.dumps(want)); (src / 'plan').write_text(f'{src}\n' + ''.join('\t'.join(row) + '\n' for _, row, _ in want))
+(src / 'want').write_text(json.dumps(want)); (src / 'plan').write_text(''.join('\t'.join([str(i), *row]) + '\n' for i, (_, row, _) in enumerate(want)))
 print(f'{len(want)} rows, {sum(w == "stopped" for *_, w in want)} on which the seed\'s reader itself stops')
