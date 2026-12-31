@@ -815,9 +815,16 @@ scattered w room = rawAnd (rawRight (rawMul w 11400714819323198485) 32) (rawSub 
 onward : Buffer Nat -> Nat -> Nat
 onward ix i = rawAnd (rawAdd i 1) (rawSub (rawRoom ix) 1)
 
--- The place of the index where w pointed, or the free one where the search for it ends.
-sought : Buffer Nat -> Buffer k -> Nat -> Nat -> Nat
-sought ix ks w i = let p = rawRead ix i in if p == 0 then i else if p == 1 then sought ix ks w (onward ix i) else if rawWord (rawRead ks (rawSub p 2)) == w then i else sought ix ks w (onward ix i)
+-- The place of the index where the number w pointed, or the free one where the search for it ends: it starts where
+-- w scatters to (as scattered says) and goes on past cut keys and other keys. One routine of the machine, since a
+-- look-up is little else. The index must have places.
+rawFind : Buffer Nat -> Buffer k -> Nat -> Nat
+rawFind ix ks w = rawFind ix ks w
+
+-- Writes a new index for the keys of ks, which are all in: every place free first, then each key's place and 2 where
+-- its number scatters to or in the next free place. The index is new and has room for them. Answers how many keys.
+rawIndex : Buffer Nat -> Buffer k -> Nat
+rawIndex ix ks = rawIndex ix ks
 
 -- The first free place from i on.
 free : Buffer Nat -> Nat -> Nat
@@ -835,11 +842,11 @@ hashLengthOf t = match t with
 
 hashGetOf : Table k v -> k -> Option v
 hashGetOf t k = match t with
-  | Table _ ix ks vs -> if rawRoom ix == 0 then None else (let p = rawRead ix (sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))) in if p == 0 then None else Some (rawRead vs (rawSub p 2)))
+  | Table _ ix ks vs -> if rawRoom ix == 0 then None else (let p = rawRead ix (rawFind ix ks (rawWord k)) in if p == 0 then None else Some (rawRead vs (rawSub p 2)))
 
 hashHasOf : Table k v -> k -> Bool
 hashHasOf t k = match t with
-  | Table _ ix ks _ -> if rawRoom ix == 0 then False else (if rawRead ix (sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))) == 0 then False else True)
+  | Table _ ix ks _ -> if rawRoom ix == 0 then False else (if rawRead ix (rawFind ix ks (rawWord k)) == 0 then False else True)
 
 hashPutOf : Table k v -> k -> v -> Table k v
 hashPutOf t k v = match t with
@@ -848,26 +855,30 @@ hashPutOf t k v = match t with
 -- The same for a table with room for one more key.
 hashPutIn : Nat -> Buffer Nat -> Buffer k -> Buffer v -> k -> v -> Table k v
 hashPutIn live ix ks vs k v =
-  let i = sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix))
+  let i = rawFind ix ks (rawWord k)
   let p = rawRead ix i
   let n = rawTaken ks
   if p == 0 then Table (rawAdd live 1) (rawOver (alone ix) i (rawAdd n 2)) (rawStore (alone ks) n k) (rawStore (alone vs) n v) else Table live ix ks (rawOver (alone vs) (rawSub p 2) v)
 
 hashCutOf : Table k v -> k -> Table k v
 hashCutOf t k = match t with
-  | Table live ix ks vs -> if rawRoom ix == 0 then t else (let i = sought ix ks (rawWord k) (scattered (rawWord k) (rawRoom ix)) in if rawRead ix i == 0 then Table live ix ks vs else (if rawTaken ks < rawAdd live live then Table (rawSub live 1) (rawOver (alone ix) i 1) ks vs else anew (rawSub live 1) (rawOver (alone ix) i 1) ks vs 0))
+  | Table live ix ks vs -> if rawRoom ix == 0 then t else (let i = rawFind ix ks (rawWord k) in if rawRead ix i == 0 then Table live ix ks vs else (if rawTaken ks < rawAdd live live then Table (rawSub live 1) (rawOver (alone ix) i 1) ks vs else anew (rawSub live 1) (rawOver (alone ix) i 1) ks vs 0))
 
--- The table made anew with only the keys that are in, and room for `more` and as many again: after a cut that left
+-- When no key was cut (as many are in as stand there) the keys and values are copied as they stand and the index is
+-- written by one routine; else key by key.
+-- The table made anew with only the keys that are in, in the least index whose half holds them and `more`, so a full
+-- table gets twice its room: after a cut that left
 -- half of what pointed dead, or when a put finds no room.
 anew : Nat -> Buffer Nat -> Buffer k -> Buffer v -> Nat -> Table k v
 anew live ix ks vs more =
-  let room = places (rawAdd (rawAdd live live) more) 8
-  let held = rawSub room (rawRight room 3)
-  carried live ix ks vs 0 (rawTaken ks) (zeros (rawBuffer room) 0 room) (rawBuffer held) (rawBuffer held)
+  let room = places (rawAdd live more) 8
+  let held = rawRight room 1
+  if live == rawTaken ks then (let nix = rawBuffer room in Table (rawIndex nix ks) nix (rawCopy (rawBuffer held) ks 0 live) (rawCopy (rawBuffer held) vs 0 live)) else carried live ix ks vs 0 (rawTaken ks) (zeros (rawBuffer room) 0 room) (rawBuffer held) (rawBuffer held)
 
--- The least power of two, from p on, whose seven eighths hold n keys.
+-- The least power of two, from p on, whose half holds n keys: a key is then found in a place or two, where a
+-- fuller index is searched for four.
 places : Nat -> Nat -> Nat
-places n p = if rawSub p (rawRight p 3) < n then places n (rawAdd p p) else p
+places n p = if rawRight p 1 < n then places n (rawAdd p p) else p
 
 -- Every key from j on that is still in, with its value, behind what the new buffers have.
 carried : Nat -> Buffer Nat -> Buffer k -> Buffer v -> Nat -> Nat -> Buffer Nat -> Buffer k -> Buffer v -> Table k v
@@ -875,7 +886,7 @@ carried live ix ks vs j n nix nks nvs = if j < n then (if pointed ix ks j then (
 
 -- Whether the key at place j is in: the index still points at it.
 pointed : Buffer Nat -> Buffer k -> Nat -> Bool
-pointed ix ks j = rawRead ix (sought ix ks (rawWord (rawRead ks j)) (scattered (rawWord (rawRead ks j)) (rawRoom ix))) == rawAdd j 2
+pointed ix ks j = rawRead ix (rawFind ix ks (rawWord (rawRead ks j))) == rawAdd j 2
 
 -- The keys that are in, lowest first: put into a tree, which keeps them in order. A walk in order is what a tree is
 -- for; a table that is walked often is the wrong shape, and T1349 chooses by that.
