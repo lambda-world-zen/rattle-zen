@@ -9,7 +9,8 @@ import std.digest (sha256Bytes)
 signed : Text -> Bytes -> Result Text Bytes
 signed name b =
   let end = 32 + little b 20 4
-  (if bytesLength b < 32 then Err "not a Mach-O program"
+  (if textByteLength name == 0 then Err "a program needs a name to be signed"
+  else if bytesLength b < 32 then Err "not a Mach-O program"
   else if little b 0 4 == 4277009103 then (
     if little b 4 4 == 16777228 then (
       if little b 12 4 == 2 then (
@@ -65,10 +66,14 @@ placed : Text -> Bytes -> Nat -> Seen -> Result Text Bytes
 placed name b end seen = match seen with
   | Seen (Some text) (Some link) (Some first) (Some number) -> (
     if first < end + 16 then Err "no room in its header for a signature"
+    else if filled b end (end + 16) then Err "something is written where the signature's command goes"
     else if little b (link + 40) 8 + little b (link + 48) 8 == bytesLength b then Ok (whole (identity name number) b end text link first)
     else Err "something follows its last segment")
   | Seen _ _ _ None -> Err "it has no number (LC_UUID)"
   | _ -> Err "it lacks a segment every program has"
+
+filled : Bytes -> Nat -> Nat -> Bool
+filled b at to = if at == to then False else if code b at == 0 then filled b (at + 1) to else True
 
 -- codesign's name for a program without one of its own: the file's name, then UUID and the program's number.
 identity : Text -> Bytes -> Bytes

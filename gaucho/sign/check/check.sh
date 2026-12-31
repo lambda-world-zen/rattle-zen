@@ -20,8 +20,10 @@ for n in hello signer compiler; do codesign --remove-signature apple/$n; cp appl
 changed() { cp "$1" "$2"; printf "$4" | dd of="$2" bs=1 seek="$3" conv=notrunc 2>/dev/null; }
 cp apple/hello lent/already; changed lent/hello lent/intel 4 '\007'; changed lent/hello lent/object 12 '\001'; echo 'not a program at all, only text' > lent/text
 head -c 200 lent/hello > lent/cut; { cat lent/hello; echo more; } > lent/longer; : > lent/empty
-at=$(perl -0777 -ne 'print index($_, "__text\0") + 48' lent/hello); changed lent/hello lent/full "$at" '\350\003\000\000'
-printf '%s\n' hello signer compiler already intel object text cut longer empty full > lent/cases
+at=$(perl -0777 -ne 'print index($_, "__text\0") + 48' lent/hello); end=$((32 + $(od -An -tu4 -j20 -N4 lent/hello)))
+changed lent/hello lent/full "$at" "$(printf '\\%03o\\%03o\\000\\000' $(((end + 8) % 256)) $(((end + 8) / 256)))" # the first section 8 bytes after the commands
+changed lent/hello lent/busy $((end + 15)) '\001'
+printf '%s\n' hello signer compiler already intel object text cut longer empty full busy > lent/cases
 s=$SECONDS; perl -e 'alarm 200; exec @ARGV' ./signer lent out > said 2>&1 || true; echo "signed in $((SECONDS - s)) s"
 bad=0; expect() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "WRONG $1: $3 (wanted $2)"; bad=1; fi; }
 for n in hello signer compiler; do
@@ -39,4 +41,5 @@ if [[ -e out/hello.signed ]]; then changed out/hello.signed touched 16500 'zz'; 
 no() { expect "refused: $2" "$1: $2" "$(grep "^$1:" said || true)"; }
 no already "it is signed already"; no intel "not for arm64"; no object "a Mach-O file that is not a program"; no text "not a Mach-O program"; no empty "not a Mach-O program"
 no cut "its load commands are cut short"; no longer "something follows its last segment"; no full "no room in its header for a signature"
+no busy "something is written where the signature's command goes"; no unnamed "a program needs a name to be signed"
 [[ $bad == 0 ]] && echo "all as expected in $SECONDS s"; exit $bad
