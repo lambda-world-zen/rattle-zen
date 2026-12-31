@@ -130,9 +130,9 @@ laid objects address = match objects with
   | Nil -> Ok Nil
   | Cons (Loose name b) more -> match opened name b address with
     | Err e -> Err (name ++ ": " ++ e)
-    | Ok p -> match laid more (up (address + sizeOf p) 16) with
-      | Err e -> Err e
-      | Ok others -> Ok (Cons p others)
+    | Ok p ->
+      others <- laid more (up (address + sizeOf p) 16)
+      Ok (Cons p others)
 
 sizeOf : Part -> Nat
 sizeOf p = match p with
@@ -204,13 +204,11 @@ filled p where jumps = match p with
 
 -- The code from the low-th place up to the high-th, by halves, so that no byte is copied more often than there are halvings.
 span : Part -> Array Nat -> Nat -> Nat -> Nat -> Result Text Bytes
-span p to jumps low high = if high == low + 1 then one p to jumps low else (
-  let middle = low + half (high - low) in
-  match span p to jumps low middle with
-    | Err e -> Err e
-    | Ok first -> match span p to jumps middle high with
-      | Err e -> Err e
-      | Ok second -> Ok (bytesConcat first second))
+span p to jumps low high = if high == low + 1 then one p to jumps low else
+  let middle = low + half (high - low)
+  first <- span p to jumps low middle
+  second <- span p to jumps middle high
+  Ok (bytesConcat first second)
 
 one : Part -> Array Nat -> Nat -> Nat -> Result Text Bytes
 one p to jumps i = match p with
@@ -258,11 +256,11 @@ inPage w target = if w < 2432696320 then Err "not an empty addition" else if 243
 codes : List Part -> Map Text Nat -> Nat -> Result Text Bytes
 codes parts where jumps = match parts with
   | Nil -> Ok noBytes
-  | Cons p more -> match filled p where jumps with
-    | Err e -> Err e
-    | Ok first -> match codes more where jumps with
-      | Err e -> Err e
-      | Ok others -> let long = bytesLength first in Ok (bytesConcat first (bytesConcat (zeros (up long 16 - long)) others))
+  | Cons p more ->
+    first <- filled p where jumps
+    others <- codes more where jumps
+    let long = bytesLength first
+    Ok (bytesConcat first (bytesConcat (zeros (up long 16 - long)) others))
 
 -- ---------------------------------------------------------------- calls of macOS
 
@@ -334,20 +332,17 @@ section : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
 section name inside from size align flags first each = glued (Cons (padded name 16) (Cons (padded inside 16) (Cons (eight (start + from)) (Cons (eight size) (Cons (fours (Cons from (Cons align (Cons 0 (Cons 0 (Cons flags (Cons first (Cons each (Cons 0 Nil))))))))) Nil)))))
 
 join : List Loose -> Nat -> Result Text Bytes
-join objects sdk = match laid objects (start + 4096) with
-  | Err e -> Err e
-  | Ok parts -> match defining parts (Known mapEmpty Nil mapEmpty) with
-    | Err e -> Err e
-    | Ok (Known where order asked) -> (
-      let calls = foreign (mapKeys asked) 0 where in
-      let n = length calls in
-      match mapGet where "_main" with
-        | None -> Err "no _main"
-        | Some main -> if n == 0 then Err "it asks nothing of macOS" else if 2048 < n then Err "too many macOS calls" else (
-          let jumps = codeEnd parts (start + 4096) in
-          match codes parts (jumping calls jumps where) jumps with
-            | Err e -> Err e
-            | Ok text -> Ok (written text (jumps - start) (main - start) calls n sdk (own order where (Listing emptyBuffer (grown emptyBuffer (byteOf 0)))) (length order))))
+join objects sdk =
+  parts <- laid objects (start + 4096)
+  Known where order asked <- defining parts (Known mapEmpty Nil mapEmpty)
+  let calls = foreign (mapKeys asked) 0 where
+  let n = length calls
+  match mapGet where "_main" with
+    | None -> Err "no _main"
+    | Some main -> if n == 0 then Err "it asks nothing of macOS" else if 2048 < n then Err "too many macOS calls" else
+      let jumps = codeEnd parts (start + 4096)
+      text <- codes parts (jumping calls jumps where) jumps
+      Ok (written text (jumps - start) (main - start) calls n sdk (own order where (Listing emptyBuffer (grown emptyBuffer (byteOf 0)))) (length order))
 
 written : Bytes -> Nat -> Nat -> List Text -> Nat -> Nat -> Listing -> Nat -> Bytes
 written text jumps main calls n sdk names defined = match theirs calls names with

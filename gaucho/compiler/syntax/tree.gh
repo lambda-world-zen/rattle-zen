@@ -18,7 +18,8 @@ data PatForm p = PVar Text | PWild | PNat Nat | PText Text | PCon Text (List p) 
 
 data Expr = Expr At (Form Expr)
 
-data Form e = ENat Nat | EText Text | EBool Bool | EUnit | EVar Text | ECon Text | EApp e (List e) | EOp Text e e | ELam Text e | EPLam (List Pat) e | ELet Text e e | EPLet Pat e e | EIf e e e | EMatch e (List (Arm e)) | ESeq e e
+-- A step is p <- a and what comes after it; the checker makes it a match or a bind.
+data Form e = ENat Nat | EText Text | EBool Bool | EUnit | EVar Text | ECon Text | EApp e (List e) | EOp Text e e | ELam Text e | EPLam (List Pat) e | ELet Text e e | EPLet Pat e e | EIf e e e | EMatch e (List (Arm e)) | ESeq e e | EStep Pat e e
 
 -- Pattern, guard, body.
 data Arm e = Arm Pat (Option e) e

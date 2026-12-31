@@ -93,6 +93,7 @@ exprForm form = match form with
   | EPLet p value body -> "plet " ++ showPat p ++ " " ++ showExpr value ++ " " ++ showExpr body
   | EIf c a b -> "if " ++ showExpr c ++ " " ++ showExpr a ++ " " ++ showExpr b
   | EMatch value arms -> "match " ++ showExpr value ++ " " ++ several (\x -> showArm x) arms
+  | EStep p value body -> "step " ++ showPat p ++ " " ++ showExpr value ++ " " ++ showExpr body
   | ESeq a b -> "seq " ++ showExpr a ++ " " ++ showExpr b
 
 showArm : Arm Expr -> Text

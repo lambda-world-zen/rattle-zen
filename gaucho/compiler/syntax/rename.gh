@@ -82,6 +82,7 @@ expression ns e = match e with
   | Expr a (EPLet p x y) -> Expr a (EPLet (pattern ns p) (expression ns x) (expression ns y))
   | Expr a (EIf x y z) -> Expr a (EIf (expression ns x) (expression ns y) (expression ns z))
   | Expr a (EMatch x xs) -> Expr a (EMatch (expression ns x) (arms ns xs Nil))
+  | Expr a (EStep p x y) -> Expr a (EStep (pattern ns p) (expression ns x) (expression ns y))
   | Expr a (ESeq x y) -> Expr a (ESeq (expression ns x) (expression ns y))
   | _ -> e
 

@@ -89,6 +89,7 @@ expression rules (Expr at form) =
     | EPLam ps b -> orElse (first (\p -> pattern rules p) ps) (\u -> each b)
     | ELet _ a b -> orElse (each a) (\u -> each b)
     | EPLet p a b -> orElse (pattern rules p) (\u -> orElse (each a) (\v -> each b))
+    | EStep p a b -> orElse (pattern rules p) (\u -> orElse (each a) (\v -> each b))
     | EIf c a b -> orElse (each c) (\u -> orElse (each a) (\v -> each b))
     | EMatch x arms -> orElse (each x) (\u -> first (\a -> arm rules a) arms)
     | ESeq a b -> orElse (each a) (\u -> each b)

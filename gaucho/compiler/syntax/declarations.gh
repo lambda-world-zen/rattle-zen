@@ -7,7 +7,7 @@ import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
 import syntax.types (atype, atypes, atType, scheme, kind)
 import syntax.patterns (pattern, apatterns, natural)
-import syntax.expressions (expr, letNode)
+import syntax.expressions (line, block)
 import std.list (onto)
 
 -- What a file declares, in order, or its first mistake.
@@ -180,49 +180,3 @@ definition ts = bind (lower ts) (\(Parsed (Word at s) a) ->
   bind (apatterns a Nil) (\(Parsed ps b) ->
   bind (take "=" b) (\(Parsed _ c) ->
   bind (if atNewline c then block (beyond c) else line c) (\(Parsed body rest) -> Ok (Parsed (Def s ps body at) rest)))))
-
-line : Tokens -> Result Refusal (Parsed Expr)
-line ts = bind (expr ts) (\(Parsed e a) -> bind (newline a) (\(Parsed _ rest) -> Ok (Parsed e rest)))
-
--- A block: lets and expressions, a line each, the last an expression.
-data Step = Let Pat Expr At | Run Expr At
-
-block : Tokens -> Result Refusal (Parsed Expr)
-block ts = bind (indent ts) (\(Parsed _ a) -> bind (steps a Nil) (\(Parsed all rest) -> nested all rest))
-
--- The steps, last first.
-steps : Tokens -> List Step -> Result Refusal (Parsed (List Step))
-steps ts done = (
-  if atDedent ts then Ok (Parsed done (beyond ts))
-  else match step ts with
-    | Err r -> Err r
-    | Ok (Parsed s rest) -> steps rest (Cons s done))
-
-step : Tokens -> Result Refusal (Parsed Step)
-step ts = (
-  if (if sees "let" ts then (if hasIn ts 0 0 then False else True) else False) then bind (pattern (beyond ts)) (\(Parsed p a) ->
-    bind (take "=" a) (\(Parsed _ b) ->
-    bind (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
-  else bind (line ts) (\(Parsed e rest) -> Ok (Parsed (Run e (here ts)) rest)))
-
--- Whether an in outside brackets stands on this line. Counts the brackets opened and closed so far.
-hasIn : Tokens -> Nat -> Nat -> Bool
-hasIn ts opened closed = match ts with
-  | Next (Placed at (Newline | End)) rest -> False
-  | Next (Placed at (Symbol ("(" | "{"))) rest -> hasIn rest (opened + 1) closed
-  | Next (Placed at (Symbol (")" | "}"))) rest -> hasIn rest opened (closed + 1)
-  | Next (Placed at (Keyword "in")) rest -> if opened == closed then True else hasIn rest opened closed
-  | Next t rest -> hasIn rest opened closed
-  | Done -> False
-
-nested : List Step -> Tokens -> Result Refusal (Parsed Expr)
-nested all rest = match all with
-  | Cons (Run e at) before -> Ok (Parsed (around before e) rest)
-  | Cons (Let p e at) before -> refused at "a block ends with an expression, not a let"
-  | Nil -> refused (here rest) "a block needs an expression"
-
-around : List Step -> Expr -> Expr
-around before body = match before with
-  | Nil -> body
-  | Cons (Let p e at) rest -> around rest (letNode p at e body)
-  | Cons (Run e at) rest -> around rest (Expr at (ESeq e body))

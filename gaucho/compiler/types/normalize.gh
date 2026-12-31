@@ -1,10 +1,10 @@
 export (normalize)
-import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..))
+import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
 import syntax.token (At(..), Refusal(..))
 import types.patterns (Index(..))
 import types.rows (rowsOf)
 import types.decision (decisionTree, Action(..), Emitted(..))
-import types.matchplan (matchPlan, parameters, Parameters(..))
+import types.matchplan (matchPlan, simpleFields, parameters, Parameters(..))
 
 -- Thread the fresh-name counter in source order, including guards.
 normalize : Index -> Expr -> Nat -> Result Refusal Emitted
@@ -17,12 +17,17 @@ normalize ix (Expr at form) n = match form with
     | Ok (Emitted x k) -> cases ix at x arms Nil k
   | EPLam pats b -> match normalize ix b n with
     | Err e -> Err e
-    | Ok (Emitted body k) -> patternBody ix at pats None body k
+    | Ok (Emitted body k) -> patternBody ix at "this function does" pats None body k
   | EPLet p v b -> match normalize ix v n with
     | Err e -> Err e
     | Ok (Emitted value k) -> match normalize ix b k with
       | Err e -> Err e
-      | Ok (Emitted body j) -> patternBody ix at (Cons p Nil) (Some value) body j
+      | Ok (Emitted body j) -> patternBody ix at "this let does" (Cons p Nil) (Some value) body j
+  | EStep p v b -> match normalize ix v n with
+    | Err e -> Err e
+    | Ok (Emitted value k) -> match normalize ix b k with
+      | Err e -> Err e
+      | Ok (Emitted body j) -> if simpleFields (Cons p Nil) then Ok (Emitted (Expr at (EStep p value body)) j) else stepped at (patternBody ix at "this step does" (Cons p Nil) (Some value) body j)
   | ELam name b -> match normalize ix b n with
     | Err e -> Err e
     | Ok (Emitted b1 kb) -> Ok (Emitted (Expr at (ELam name b1)) kb)
@@ -73,11 +78,14 @@ wrap : At -> List Text -> Expr -> Expr
 wrap at Nil body = body
 wrap at (Cons x xs) body = wrap at xs (Expr at (ELam x body))
 
-patternBody : Index -> At -> List Pat -> Option Expr -> Expr -> Nat -> Result Refusal Emitted
-patternBody ix at pats value body n =
-  let label = match value with
-    | None -> "this function does"
-    | Some _ -> "this let does"
+-- What a let of the same pattern becomes, with the step in the place of the let.
+stepped : At -> Result Refusal Emitted -> Result Refusal Emitted
+stepped at made = match made with
+  | Ok (Emitted (Expr _ (ELet name value tree)) n) -> Ok (Emitted (Expr at (EStep (Pat at (PVar name)) value tree)) n)
+  | other -> other
+
+patternBody : Index -> At -> Text -> List Pat -> Option Expr -> Expr -> Nat -> Result Refusal Emitted
+patternBody ix at label pats value body n =
   match rowsOf ix (Cons pats Nil) Nil at label None with
     | Err e -> Err e
     | Ok rows -> match parameters pats n Nil with

@@ -25,6 +25,7 @@ scan polys ids (Expr _ form) acc = match form with
   | EApp h args -> scanList polys ids args (scan polys ids h acc)
   | ELam _ b -> scan polys ids b acc
   | ELet _ a b -> scan polys ids b (scan polys ids a acc)
+  | EStep _ a b -> scan polys ids b (scan polys ids a acc)
   | ESeq a b -> scan polys ids b (scan polys ids a acc)
   | EOp _ a b -> scan polys ids b (scan polys ids a acc)
   | EIf a b c -> scan polys ids c (scan polys ids b (scan polys ids a acc))

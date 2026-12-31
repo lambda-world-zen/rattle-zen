@@ -38,6 +38,7 @@ usesLocal names (Expr _ form) = match form with
   | EPLam ps b -> usesLocal (hideAll names ps) b
   | ELet n v b -> if usesLocal names v then True else usesLocal (setCut names n) b
   | EPLet p v b -> if usesLocal names v then True else usesLocal (hide names p) b
+  | EStep p v b -> if usesLocal names v then True else usesLocal (hide names p) b
   | ESeq a b -> if usesLocal names a then True else usesLocal names b
   | EOp _ a b -> if usesLocal names a then True else usesLocal names b
   | EIf a b c -> if usesLocal names a then True else if usesLocal names b then True else usesLocal names c
