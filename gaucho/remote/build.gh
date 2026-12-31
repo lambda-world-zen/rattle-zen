@@ -19,7 +19,7 @@ import remote.wrap (runner)
 data Facts = Facts Text (List Text) Text
 
 -- Is this root's build kept; check and build it (root, entry, identity claimed, sources joined, signature); run it.
-data Job = Look Bytes | Make Bytes Text Text Text Bytes | Run Bytes Facts Value Nat
+data Job = CountAnswers | Look Bytes | Make Bytes Text Text Text Bytes | Run Bytes Facts Value Nat
 
 -- NotLent: this receiver has no builder. Said: the program printed this. Not: why there is no answer, 1 refused, 2 not built, 3 it ran and failed.
 data Answer = NotLent | NotKept | Known Facts | Said Text | Not Nat Text
@@ -65,6 +65,9 @@ data Ran = Ended Nat Text | TooBig | Late | TooLong | Lost
 
 perform : Input -> Job ->{Input, Console} Answer
 perform i job = match job with
+  | CountAnswers -> (match asked i "summary" Nil 10000 64 with
+    | Ended 0 out -> Said out
+    | _ -> Not 2 "could not count answers")
   | Look root -> looked (asked i "kept" (Cons (hexOf root) Nil) 10000 4096)
   | Make root entry claimed text signature -> (match verdict entry claimed signature (asked i "verify" (Cons entry (Cons text Nil)) 60000 65536) with
     | Known (Facts name params output) -> built (Facts name params output) (asked i "build" (Cons (hexOf root) (Cons (factText entry params output) (Cons (text ++ runner (hexOf (slice root 0 16)) entry params output) Nil))) 120000 65536)

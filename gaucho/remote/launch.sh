@@ -3,7 +3,7 @@
 # A receiver's outer layer: starts PEER with an empty environment and does the jobs it asks for on its standard output,
 # by BUILDER in FOLDER, answering on its standard input; the messages are described in gaucho/remote/build.gh. Each job
 # has an empty environment, no input, no other open file, a deadline and bounded output, and all it started is killed
-# when it is over. The peer cannot name a program: a job is one of the builder's four verbs. Ends with the peer's code.
+# when it is over. The peer cannot name a program: a job is one of the builder's five verbs. Ends with the peer's code.
 # The two are joined by plain pipes: on macOS a poll on a named pipe never wakes for a write of 64 KB or more.
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [[ $# -ge 3 && $1 == /* && $2 == /* && $3 == /* ]] || { echo "usage: launch /BUILDER /FOLDER /PEER [ARGUMENT]..." >&2; exit 64; }
@@ -22,7 +22,7 @@ $peer = started($hears, $asks, 1, 0, @peer); close $asks; close $hears;
 sub tell_peer { my $all = shift; while (length $all) { my $n = syswrite $told, $all; return unless $n; substr($all, 0, $n) = "" } }
 tell_peer(sprintf("b%08d", 2 * length $keys) . unpack("H*", $keys)); $keys = "";
 my $have = ""; sub more { sysread($asked, $have, 65536, length $have) }
-sub done { my ($verb, $ms, $most, @fields) = @_; return (902, "") if $verb !~ /^(kept|verify|build|run)$/ || grep { /\0/ } @fields;
+sub done { my ($verb, $ms, $most, @fields) = @_; return (902, "") if $verb !~ /^(kept|verify|build|run|summary)$/ || grep { /\0/ } @fields;
   my $end = time + $ms / 1000; pipe(my $r, my $w) or return (902, ""); my ($out, $how, $over) = ("", undef, 0);
   $job = started(undef, $w, 0, 1, $builder, $verb, @fields); close $w;
   while (!defined $how) { my $left = $end - time; if ($left <= 0) { $how = 900; last }

@@ -7,7 +7,7 @@
 -- type gives no permission: who is speaking, what was granted and what is compiled belong to the caller.
 --
 -- Kinds: 0 Hello, 1 Call, 2 Reply, 3 Need (definitions the receiver lacks, by hash), 4 Objects (the answer to one
--- Need), 5 Reserve, 6 Reserved, 7 Cancel. An id is 16 bytes and a hash is 32: the writer trusts its caller for
+-- Need), 5 Reserve, 6 Reserved, 7 Cancel, 128 AskKept, 129 KeptAnswers. An id is 16 bytes and a hash is 32: the writer trusts its caller for
 -- that, as the types of the seed's own module do.
 export (Refusal(..), said, hex, Limits(..), standard, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes)
 import std.fold (Semigroup, append)
@@ -100,7 +100,7 @@ data Objects = Objects Bytes (Array Object)
 
 -- Reserve asks for a fresh call id, which only the receiver gives; Reserved answers with one, or none when the
 -- receiver is full; Cancel stops a call, whose Reply says how it ended.
-data Message = Hello Nat | CallOf Call | ReplyOf Reply | NeedOf Need | ObjectsOf Objects | Reserve | Reserved (Option Bytes) | Cancel Bytes
+data Message = Hello Nat | CallOf Call | ReplyOf Reply | NeedOf Need | ObjectsOf Objects | Reserve | Reserved (Option Bytes) | Cancel Bytes | AskKept | KeptAnswers Text
 
 -- A message read from a longer run of bytes, and where the next frame starts.
 data Framed = Framed Message Nat
@@ -288,6 +288,8 @@ body limits m = match m with
   | Reserve -> Ok (header 5)
   | Reserved None -> Ok (append (header 6) (byteOf 0))
   | Reserved (Some id) -> Ok (append (header 6) (append (byteOf 1) id))
+  | AskKept -> Ok (header 128)
+  | KeptAnswers line -> bind (textOut line) (\b -> Ok (append (header 129) b))
   | Cancel id -> Ok (append (header 7) id)
 
 -- The whole frame, its length first. Refuses what a receiver with these limits would refuse, so a sender never
@@ -490,6 +492,8 @@ payload limits i kind = (
   else if kind == 4 then readDependencies limits i
   else if kind == 5 then Ok (Got Reserve i)
   else if kind == 6 then readReserved i
+  else if kind == 128 then Ok (Got AskKept i)
+  else if kind == 129 then bind (readText limits i) (\g -> Ok (Got (KeptAnswers (val g)) (rest g)))
   else if kind == 7 then bind (take i 16) (\id -> Ok (Got (Cancel (val id)) (rest id)))
   else Err (Malformed "unknown message kind"))
 
