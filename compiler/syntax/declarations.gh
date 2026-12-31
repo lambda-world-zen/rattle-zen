@@ -9,6 +9,7 @@ import syntax.types (atype, atypes, beforeTypes, atType, scheme, kind)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
+import syntax.context (contexts)
 import syntax.derive (derive)
 import syntax.fields (declaredFields, Named(..))
 import syntax.open (opens, extending, opened, extended)
@@ -24,7 +25,7 @@ declarations ts = declared (newlines ts) Nil
 
 declared : Tokens -> List Decl -> Result Refusal (List Decl)
 declared ts done = (
-  if atEnd ts then Ok (reversed done)
+  if atEnd ts then contexts (reversed done)
   else if ranged ts then (match ruled (beyond ts) with
     | Err r -> Err r
     | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))

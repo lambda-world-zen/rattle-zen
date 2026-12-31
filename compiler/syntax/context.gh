@@ -1,0 +1,113 @@
+-- Same-file direct calls. Context values become leading arguments before type checking.
+export (contexts)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Scheme(..), Constraint(..), Decl(..), Def(..))
+import std.list (List(..), filter, reversed, traverse)
+import std.fold (Foldable, Semigroup, any, append, foldr, length)
+
+data Need = Need Text Text Text At
+data Scope = Scope (List Need) (List Need)
+
+contexts : List Decl -> Result Refusal (List Decl)
+contexts ds = bind (collectNeeds ds Nil) (\needs -> match needs with
+  | Nil -> Ok ds
+  | Cons _ _ -> traverse (expandDecl needs) ds)
+
+collectNeeds : List Decl -> List Need -> Result Refusal (List Need)
+collectNeeds ds acc = match ds with
+  | Nil -> Ok (reversed acc)
+  | Cons (DSig f (Scheme cs _) _) rest -> bind (scanNeeds f cs acc) (collectNeeds rest)
+  | Cons _ rest -> collectNeeds rest acc
+
+scanNeeds : Text -> List Constraint -> List Need -> Result Refusal (List Need)
+scanNeeds f cs acc = match cs with
+  | Nil -> Ok acc
+  | Cons (Constraint "Using" args at) rest -> match args with
+    | Cons (Ty _ (TVar n)) (Cons (Ty _ (TCon t)) Nil) -> scanNeeds f rest (Cons (Need f n t at) acc)
+    | _ -> Err (Refusal at "write Using followed by a name and a type, as in Using lang Language")
+  | Cons _ rest -> scanNeeds f rest acc
+
+needsOf : List Need -> Text -> List Need
+needsOf ns f = filter (\(Need g _ _ _) -> g == f) ns
+
+expandDecl : List Need -> Decl -> Result Refusal Decl
+expandDecl ns d = match d with
+  | DSig f (Scheme cs ty) at -> (
+    let rest = filter (\(Constraint c _ _) -> if c == "Using" then False else True) cs in
+    let full = foldr (\(Need _ _ t p) r -> Ty p (TFun (Ty p (TCon t)) r None)) ty (needsOf ns f) in
+    Ok (DSig f (Scheme rest full) at))
+  | DDef def -> map DDef (expandDef ns def)
+  | DInstance c ts defs at -> map (\ds -> DInstance c ts ds at) (traverse (expandDef ns) defs)
+  | _ -> Ok d
+
+expandDef : List Need -> Def -> Result Refusal Def
+expandDef ns def = match def with
+  | Def f ps body at -> (
+    let own = needsOf ns f in
+    let params = map (\(Need _ n _ p) -> Pat p (PVar n)) own in
+    let scope = under ps (Scope (filter (\(Need name _ _ _) -> if any (bindsName name) params then False else True) ns) own) in
+    map (\b -> Def f (append params ps) b at) (expandExpr scope body))
+
+bindsName : Text -> Pat -> Bool
+bindsName n pat = match pat with
+  | Pat _ (PVar x) -> x == n
+  | Pat _ (PCon _ ps) -> any (bindsName n) ps
+  | Pat _ (PAs x p) -> if x == n then True else bindsName n p
+  | Pat _ (POr ps) -> any (bindsName n) ps
+  | _ -> False
+
+under : List Pat -> Scope -> Scope
+under ps scope = match scope with
+  | Scope ns own -> (
+    let visible = \n -> if any (bindsName n) ps then False else True in
+    Scope (filter (\(Need f _ _ _) -> visible f) ns) (filter (\(Need _ n _ _) -> visible n) own))
+
+supply : At -> List Need -> Need -> Result Refusal Expr
+supply at own need = match need with
+  | Need f _ t _ -> match filter (\(Need _ _ u _) -> t == u) own with
+    | Nil -> Err (Refusal at (f ++ " needs " ++ t ++ ". Add (using value) to this call or Using value " ++ t ++ " to the signature"))
+    | Cons (Need _ x _ _) Nil -> Ok (Expr at (EVar x))
+    | Cons (Need _ x _ _) (Cons (Need _ y _ _) _) -> Err (Refusal at (f ++ " needs " ++ t ++ ". Both " ++ x ++ " and " ++ y ++ " match. Choose one with (using " ++ x ++ ")"))
+
+arguments : At -> List Need -> List Need -> List Expr -> List Expr -> Result Refusal (List Expr)
+arguments at own needs back chosen = match back with
+  | Cons (Expr _ (EApp (Expr _ (EVar "using")) (Cons value Nil))) rest -> arguments at own needs rest (Cons value chosen)
+  | _ -> match chosen with
+    | Nil -> map (\xs -> append xs (reversed back)) (traverse (supply at own) needs)
+    | Cons _ _ -> if length chosen == length needs then Ok (append chosen (reversed back)) else Err (Refusal at "give one (using value) for each Using parameter")
+
+expandExpr : Scope -> Expr -> Result Refusal Expr
+expandExpr scope e = match e with
+  | Expr at form -> (
+    let go = expandExpr scope in
+    let nested = \ps -> expandExpr (under ps scope) in
+    let local = \n -> nested (Cons (Pat at (PVar n)) Nil) in
+    let field = \(Given n p v) -> map (Given n p) (go v) in
+    map (Expr at) (match form with
+      | EApp head args -> (match scope with
+        | Scope ns own -> match head with
+          | Expr p (EVar f) -> (match needsOf ns f with
+            | Nil -> map (EApp head) (traverse go args)
+            | Cons a rest -> bind (arguments p own (Cons a rest) (reversed args) Nil) (\xs -> map (EApp head) (traverse go xs)))
+          | _ -> liftA2 EApp (go head) (traverse go args))
+      | EOp op a b -> liftA2 (EOp op) (go a) (go b)
+      | ELam x b -> map (ELam x) (local x b)
+      | EPLam ps b -> map (EPLam ps) (nested ps b)
+      | ELet x a b -> liftA2 (ELet x) (go a) (local x b)
+      | EPLet p a b -> liftA2 (EPLet p) (go a) (nested (Cons p Nil) b)
+      | EIf a b c -> ap (liftA2 EIf (go a) (go b)) (go c)
+      | EMatch a arms -> liftA2 EMatch (go a) (traverse (expandArm scope) arms)
+      | ESeq a b -> liftA2 ESeq (go a) (go b)
+      | EStep p a b -> liftA2 (EStep p) (go a) (nested (Cons p Nil) b)
+      | EField a x -> map (\b -> EField b x) (go a)
+      | EWith a fs -> liftA2 EWith (go a) (traverse field fs)
+      | EMake t fs -> map (EMake t) (traverse field fs)
+      | _ -> Ok form))
+
+expandArm : Scope -> Arm Expr -> Result Refusal (Arm Expr)
+expandArm scope arm = match arm with
+  | Arm p guard body -> (
+    let go = expandExpr (under (Cons p Nil) scope) in
+    match guard with
+      | None -> map (Arm p None) (go body)
+      | Some g -> liftA2 (\x y -> Arm p (Some x) y) (go g) (go body))
