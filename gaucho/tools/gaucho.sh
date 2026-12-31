@@ -30,7 +30,7 @@ if [[ $verb == build ]]; then
   [[ ! -d $out ]] || { echo "gaucho: $out is a folder" >&2; exit 64; }
   [[ ! $out -ef $file ]] || { echo "gaucho: $out is the source itself" >&2; exit 64; }
   parted "$out"; [[ -d $dir ]] || { echo "gaucho: there is no folder $dir" >&2; exit 66; }
-  real "$dir"; said=$("$kit/build" "$folder" "$at" --input <<< "${#name}"$'\n'"$name$base")
+  real "$dir"; said=$(printf '%s\n%s%s\n' "${#name}" "$name" "$base" | "$kit/build" "$folder" "$at" --input) || : # a pipe: bash keeps a here-string in a file of the system's
   [[ $said == built ]] || { printf '%s\n' "$said" >&2; exit 1; }
   exit 0
 fi
