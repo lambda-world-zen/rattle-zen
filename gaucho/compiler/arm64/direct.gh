@@ -1,7 +1,8 @@
 -- Answers that are only looked at once make no object. A program reads a byte as match bytesAt b i with, which makes a
 -- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
 -- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
--- and one more; and u8ToNat, which cannot fail, is the byte itself.
+-- and one more; and u8ToNat, which cannot fail, is the byte itself. An array is asked whether it has the place, then for
+-- what stands there, with no Some made of it.
 -- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
 -- answer of a join is used only by a later join, its pieces are handed to that one, up to seven.
 export (Direct(..), Arm(..), direct, arm, inArms, inCode, looked)
@@ -64,7 +65,18 @@ short s step rest = match step with
       | None -> None
       | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
     | Some _ -> None)
+  | Native "arrayAt/u" xs -> placed "arrayItem/u" s xs rest
+  | Native "arrayAt/b" xs -> placed "arrayItem/b" s xs rest
   | Native op xs -> if joins op then handed s xs rest else None
+  | _ -> None
+
+placed : Text -> Nat -> List Atom -> Code -> Option Code
+placed item s xs rest = match looked s rest with
+  | Some (Switch a arms other) -> (match arm "Some" arms other with
+    | None -> None
+    | Some (Arm field some) -> match arm "None" arms other with
+      | None -> None
+      | Some (Arm none past) -> Some (Do s (Native "arrayHas" xs) (Choose (Slot s) (named field (Native item xs) some) past)))
   | _ -> None
 
 joins : Text -> Bool
