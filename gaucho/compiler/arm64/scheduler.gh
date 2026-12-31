@@ -6,7 +6,7 @@ import syntax.chars (code, piece)
 import arm64.steps (Routines(..), Routine(..))
 import arm64.closure (routineName)
 import arm64.program (uncounted)
-import arm64.workers (workerRoutines, actionRoutines)
+import arm64.workers (workerRoutines, countedRoutines)
 import arm64.frame (Encoded(..))
 import macho.objects.macho (Reloc(..), Relocs(..))
 import macho.pack (Named(..))
@@ -80,7 +80,7 @@ isolate names xs out = match xs with
 schedulerObject : Routines -> Result Text (List Named)
 schedulerObject (Routines n table) = match entry table (mapKeys table) 0 with
   | Err why -> Err why
-  | Ok target -> match withWorkers (Routines n table) actionRoutines with
+  | Ok target -> match withWorkers (Routines n table) countedRoutines with
     | Err why -> Err why
     | Ok xs -> isolateResult target xs
 

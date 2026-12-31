@@ -7,6 +7,7 @@ export (counted, silent, countAll)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.text (textRoutine)
+import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
 import syntax.chars (code, piece)
 
@@ -82,6 +83,9 @@ masked k s step c =
   let n = (match step with
     | Make _ _ xs -> bits k xs 1 0
     | Close _ xs -> bits k xs 1 0
+    | Native name xs -> (match ioShape name with
+      | Some (Descriptor _ _) -> bits k xs 1 0
+      | _ -> 0)
     | _ -> 0)
   if n == 0 then c else if 36028797018963967 < n then Do 0 (Native "an object of more than 54 boxed words" Nil) c else Do 0 (Native "mask" (Cons (Slot s) (Cons (Number n) Nil))) c
 

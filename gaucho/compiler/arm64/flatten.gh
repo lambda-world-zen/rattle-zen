@@ -108,8 +108,15 @@ collection name = match name with
   | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "setEmpty" | "setLength" | "setKeys" -> True
   | _ -> keyed name
 
+answer : Solution -> TypeTerm -> Text
+answer s t = match walk s t with
+  | Apply f b -> (match walk s f with
+    | Con _ -> letter (kindOf s b)
+    | _ -> answer s b)
+  | _ -> "u"
+
 runtimeName : Solution -> Text -> TypeTerm -> Text
-runtimeName s name t = if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
+runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
@@ -304,10 +311,15 @@ cut xs n out = match xs with
   | Nil -> Cut (reversed out) Nil
   | Cons x rest -> if n == 0 then Cut (reversed out) xs else cut rest (n - 1) (Cons x out)
 
+spaces : Nat -> Text
+spaces n = if n == 0 then "" else " " ++ spaces (n - 1)
+
 full : Callee -> List Atom -> Step
 full callee xs = match callee with
   | Known f -> Call f xs
-  | Builds tag name -> Make tag name xs
+  | Builds tag name -> (match xs with
+    | Nil -> Same (Words (spaces tag))
+    | _ -> Make tag name xs)
   | Runtime name -> Native name xs
   | Value _ -> Same Nothing
 
