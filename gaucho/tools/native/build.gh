@@ -1,6 +1,7 @@
 -- gaucho build as one program: it carries the library and the runtime's pieces (kit.gh, written by kit.sh), checks and
 -- compiles in memory, joins, signs, and writes the finished program whole. It starts nothing and leaves nothing.
--- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there; else it says why not.
+-- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there, and
+-- a line for each list that plugins add to follows; else it says why not.
 import kit (library, shared, standard, grants, scheduling)
 import link.join (Loose(..), join)
 import link.link (Piece(..), chosen, twice, audit, joined)
@@ -9,13 +10,15 @@ import macho.pack (pack)
 import macho.read (Facts(..), facts)
 import sign.sign (signed)
 import store.bytes (unhex)
+import store.text (joinedWith)
 import std.fold (Semigroup, Foldable, append, length, find)
+import syntax.plugins (pluginsOf)
 import syntax.load (Load(..), load, alone, supply, takes, give)
 import carried (carried, takenIn)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
-import core.report (report)
+import core.lessons (told)
 import core.stage (Ready(..), Failure(..), libraryOf, compile)
 import arm64.flatten (flattenProgram)
 import arm64.program (executable)
@@ -49,12 +52,12 @@ sources files path = match readFile files Source (alone path) most with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
     | Stopped (Refusal (At file line col) message) own -> (
       let pre = libraryOf library text own in
-      Err (report (append pre own) (Refusal (At (file + length pre) line col) message)))
+      Err (told (append pre own) (Refusal (At (file + length pre) line col) message)))
     | Loaded own -> Ok (append (libraryOf library text own) own)
 
 object : List SourceFile -> Result Text Bytes
 object all = match compile all with
-  | Err (Mistake r) -> Err (report all r)
+  | Err (Mistake r) -> Err (told all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
   | Ok (Ready definitions unit linkedCore functions fused) -> bind (flattenProgram unit functions fused) (\flat -> bind (executable flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
@@ -95,7 +98,7 @@ built files (Request path out) = match sources files path with
     | Err e -> trimmed e
     | Ok image -> match writeProgram files out image with
       | Err e -> "error: cannot write " ++ out ++ " in the output folder"
-      | Ok u -> "built"
+      | Ok u -> joinedWith "\n" (Cons "built" (pluginsOf all))
 
 trimmed : Text -> Text
 trimmed t = let n = textByteLength t in if n == 0 then t else match textSlice t (n - 1) n with
