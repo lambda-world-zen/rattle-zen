@@ -1,17 +1,30 @@
 -- Types, their constraints and kinds.
 export (type, atype, atypes, beforeTypes, atType, scheme, kind)
-import syntax.token (At(..), Refusal(..), Tokens(..))
+import syntax.token (At(..), Refusal(..), Token(..), Tokens(..), Placed(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
+import syntax.patterns (natural)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, isUpper)
 
 atType : Tokens -> Bool
-atType ts = if atName ts then True else sees "(" ts
+atType ts = if atName ts then True else if sees "(" ts then True else atSize ts
+
+-- A number stands in a type as a size: Block 32.
+atSize : Tokens -> Bool
+atSize ts = match ts with
+  | Next (Placed _ (Number _)) _ -> True
+  | _ -> False
 
 type : Tokens -> Result Refusal (Parsed Ty)
-type ts = bind (applied ts) (\(Parsed left rest) ->
+type ts = bind (bind (applied ts) (\(Parsed first more) -> sum first more)) (\(Parsed left rest) ->
   if sees "->" rest then bind (abilities (beyond rest)) (\(Parsed able more) ->
     bind (type more) (\(Parsed right end) -> Ok (Parsed (Ty (here rest) (TFun left right able)) end)))
   else Ok (Parsed left rest))
+
+-- Sizes added up: Block (m + n).
+sum : Ty -> Tokens -> Result Refusal (Parsed Ty)
+sum left ts = (
+  if sees "+" ts then bind (applied (beyond ts)) (\(Parsed right rest) -> sum (Ty (here ts) (TApp (Ty (here ts) (TApp (Ty (here ts) (TCon "+")) left)) right)) rest)
+  else Ok (Parsed left ts))
 
 -- The abilities between braces after an arrow, when there are any.
 abilities : Tokens -> Result Refusal (Parsed (Option Text))
@@ -53,7 +66,15 @@ atype ts = (
   if sees "(" ts then (
     if sees ")" (beyond ts) then Ok (Parsed (Ty (here ts) (TCon "Unit")) (beyond (beyond ts)))
     else bind (type (beyond ts)) (\(Parsed t rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed t end))))
+  else if atSize ts then size ts
   else bind (word ts) (\(Parsed (Word at s) rest) -> Ok (Parsed (Ty at (if isUpper s then TCon s else TVar s)) rest)))
+
+-- Sizes are added up while a program is checked, so the largest is far below the largest number.
+size : Tokens -> Result Refusal (Parsed Ty)
+size ts = match ts with
+  | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n more) ->
+    if 4294967295 < n then refused at "a size in a type is at most 4294967295" else Ok (Parsed (Ty at (TCon (showNat n))) more))
+  | _ -> refused (here ts) "expected a size"
 
 -- As many as there are, after those already read, which come last first.
 atypes : Tokens -> List Ty -> Result Refusal (Parsed (List Ty))

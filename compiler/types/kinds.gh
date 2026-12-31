@@ -1,11 +1,12 @@
 -- A kind variable belongs to one checker. Local names are scoped separately
 -- so two signatures can both use f without sharing its inferred kind.
-export (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, fromKind, kindOf, requireKind, showKind, showTy, solveKind, defaultKind, walkKind)
+export (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, fromKind, kindOf, requireKind, showKind, showTy, numeral, solveKind, defaultKind, walkKind)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Kind(..), Ty(..), TyForm(..))
+import syntax.chars (code)
 
--- Label: one of the labels of the parameter of this type.
-data K = Star | Arrow K K | Unknown Nat | Label Text
+-- Label: one of the labels of the parameter of this type. Size: a number in a type, 32 or m + n.
+data K = Star | Arrow K K | Unknown Nat | Label Text | Size
 data Kinds = Kinds Nat (Map Nat K)
 data Scope = Scope (Map Text K) (Map Text K)
 data Inferred = Inferred Kinds Scope K
@@ -33,6 +34,7 @@ showKind : Kinds -> K -> Text
 showKind state k = match walkKind state k with
   | Arrow a b -> kindArgument state a ++ " -> " ++ showKind state b
   | Label owner -> "label of " ++ owner
+  | Size -> "size"
   | _ -> "Type"
 
 kindArgument : Kinds -> K -> Text
@@ -43,7 +45,7 @@ kindArgument state k = match walkKind state k with
 occurs : Kinds -> Nat -> K -> Bool
 occurs state n k = match walkKind state k with
   | Unknown v -> n == v
-  | Star | Label _ -> False
+  | Star | Label _ | Size -> False
   | Arrow a b -> if occurs state n a then True else occurs state n b
 
 assign : Kinds -> Nat -> K -> Kinds
@@ -70,6 +72,10 @@ solveKind state left right =
       | Unknown m -> bindKind state m b
       | Label other -> if owner == other then Some state else None
       | _ -> None
+    | Size -> match a with
+      | Unknown m -> bindKind state m b
+      | Size -> Some state
+      | _ -> None
     | Arrow x y -> match a with
       | Unknown m -> bindKind state m b
       | Arrow u v -> match solveKind state v y with
@@ -82,19 +88,21 @@ requireKind state expected actual at what = match solveKind state expected actua
   | Some updated -> Ok updated
   | None -> match walkKind state actual with
     | Label owner -> Err (Refusal at (what ++ " is a label of " ++ owner ++ ", not a type"))
+    | Size -> Err (Refusal at (what ++ " is a size, not a type"))
     | _ -> Err (Refusal at (what ++ " has kind " ++ showKind state actual ++ " but is used as kind " ++ showKind state expected))
 
 defaultKind : Kinds -> K -> Kinds
 defaultKind state k = match walkKind state k with
   | Unknown n -> assign state n Star
   | Arrow a b -> defaultKind (defaultKind state a) b
-  | Star | Label _ -> state
+  | Star | Label _ | Size -> state
 
 showTy : Ty -> Text
 showTy (Ty at form) = match form with
   | TCon n -> n
   | TVar n -> n
   | TFun a b _ -> showTy a ++ " -> " ++ showTy b
+  | TApp (Ty _ (TApp (Ty _ (TCon "+")) m)) n -> showTy m ++ " + " ++ showTy n
   | TApp f a -> showTy f ++ " " ++ showArgument a
 
 showArgument : Ty -> Text
@@ -103,12 +111,21 @@ showArgument (Ty at form) = match form with
   | TVar n -> n
   | _ -> "(" ++ showTy (Ty at form) ++ ")"
 
+-- Whether a name in a type is a number, as the parser writes a size.
+numeral : Text -> Bool
+numeral name = let d = code (textBytes name) 0 in if d < 48 then False else d < 58
+
+sizeKind : Text -> Option K
+sizeKind name = if name == "+" then Some (Arrow Size (Arrow Size Size)) else if numeral name then Some Size else None
+
 kindOf : Kinds -> Scope -> Ty -> Result Refusal Inferred
 kindOf state (Scope names locals) (Ty at form) =
   let scope = Scope names locals
   match form with
     | TCon name -> match mapGet names name with
-      | None -> Err (Refusal at ("unknown type " ++ name))
+      | None -> (match sizeKind name with
+        | Some k -> Ok (Inferred state scope k)
+        | None -> Err (Refusal at ("unknown type " ++ name)))
       | Some k -> Ok (Inferred state scope k)
     | TVar name -> match mapGet locals name with
       | Some k -> Ok (Inferred state scope k)
@@ -119,7 +136,7 @@ kindOf state (Scope names locals) (Ty at form) =
       | Ok (Inferred s localScope fk) -> match kindOf s localScope a with
         | Err e -> Err e
         | Ok (Inferred t ctx ak) -> match freshKind t ctx with
-          | Inferred next _ k -> match misfit next names fk ak a with
+          | Inferred next _ k -> match misfit next names f fk ak a with
             | Some why -> Err why
             | None -> match requireKind next (Arrow ak k) fk at (showTy f) with
               | Err e -> Err e
@@ -128,15 +145,24 @@ kindOf state (Scope names locals) (Ty at form) =
       | Err e -> Err e
       | Ok (Inferred s localScope _) -> valueKind s localScope at b
 
--- A label is asked for and something else is given.
-misfit : Kinds -> Map Text K -> K -> K -> Ty -> Option Refusal
-misfit state names fk ak (Ty at form) = match walkKind state fk with
+-- A label or a size is asked for and something else is given.
+misfit : Kinds -> Map Text K -> Ty -> K -> K -> Ty -> Option Refusal
+misfit state names f fk ak (Ty at form) = match walkKind state fk with
   | Arrow p _ -> match walkKind state p with
     | Label owner -> match solveKind state (Label owner) ak with
       | Some _ -> None
       | None -> Some (Refusal at (owner ++ " takes a label here, " ++ listed names owner (mapKeys names) 0 "" ++ ", not " ++ showTy (Ty at form)))
+    | Size -> match solveKind state Size ak with
+      | Some _ -> None
+      | None -> Some (Refusal at ((if adds f then "a sum of sizes" else showTy f) ++ " takes a size here, such as 32, not " ++ showTy (Ty at form)))
     | _ -> None
   | _ -> None
+
+adds : Ty -> Bool
+adds f = match f with
+  | Ty _ (TCon n) -> n == "+"
+  | Ty _ (TApp g _) -> adds g
+  | _ -> False
 
 listed : Map Text K -> Text -> Array Text -> Nat -> Text -> Text
 listed names owner keys i out = match arrayAt keys i with

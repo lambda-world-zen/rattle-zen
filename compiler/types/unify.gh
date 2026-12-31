@@ -1,8 +1,11 @@
 -- Function types are applications of (->) to a row, an input and an output.
 -- Using that representation throughout lets a higher-kinded variable unify
 -- with a partially applied arrow in exactly the same way as with Result e.
-export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve)
-import syntax.tree (List(..))
+export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve, sized, simplest)
+import syntax.tree (List(..), reversed)
+import syntax.chars (code)
+import types.kinds (numeral)
+import std.fold (Foldable, foldl)
 
 data TypeTerm = Meta Nat | Rigid Nat Text | Con Text | Apply TypeTerm TypeTerm
 data Solution = Solution Nat (Map Nat TypeTerm)
@@ -79,7 +82,7 @@ loop state todo = match todo with
   | Cons (Equal a b) rest -> equate state (walk state a) (walk state b) rest
 
 linkMeta : Solution -> Nat -> TypeTerm -> List Equation -> Option Solution
-linkMeta state n t rest = if occurs state n t then None else match state with
+linkMeta state n t rest = if occurs state n t then summed state (Meta n) t rest else match state with
   | Solution count sub -> loop (Solution count (mapPut sub n t)) rest
 
 equate : Solution -> TypeTerm -> TypeTerm -> List Equation -> Option Solution
@@ -91,13 +94,94 @@ equate state a b rest = match b with
     | Meta m -> linkMeta state m b rest
     | Con x -> match b with
       | Con y -> if x == y then loop state rest else None
-      | _ -> None
+      | _ -> summed state a b rest
     | Rigid x _ -> match b with
       | Rigid y _ -> if x == y then loop state rest else None
-      | _ -> None
+      | _ -> summed state a b rest
     | Apply f u -> match b with
-      | Apply g v -> applied state (walk state f) u (walk state g) v rest
-      | _ -> None
+      | Apply g v -> if isSum a then sizes state (gathered state (Size 0 Nil) a) (gathered state (Size 0 Nil) b) rest else applied state (walk state f) u (walk state g) v rest
+      | _ -> summed state a b rest
+
+-- ---------------------------------------------------------------- sizes
+
+-- A size in a type is a number, Con "32", or a sum, Apply (Apply (Con "+") m) n. Two sizes are the same when the numbers
+-- in them add up to the same and the unknown terms are the same ones, in any order.
+data Size = Size Nat (List TypeTerm)
+
+isSum : TypeTerm -> Bool
+isSum t = match t with
+  | Apply (Apply (Con "+") _) _ -> True
+  | _ -> False
+
+-- Whether this is a size as far as can be seen: a sum or a number.
+sized : TypeTerm -> Bool
+sized t = match t with
+  | Con n -> numeral n
+  | _ -> isSum t
+
+gathered : Solution -> Size -> TypeTerm -> Size
+gathered s (Size n parts) t = match walk s t with
+  | Apply (Apply (Con "+") a) b -> gathered s (gathered s (Size n parts) a) b
+  | Con c -> Size (n + counted (textBytes c) 0 0) parts
+  | other -> Size n (Cons other parts)
+
+counted : Bytes -> Nat -> Nat -> Nat
+counted b i n = if i == bytesLength b then n else counted b (i + 1) (n * 10 + (code b i - 48))
+
+summed : Solution -> TypeTerm -> TypeTerm -> List Equation -> Option Solution
+summed state a b rest = if (if isSum a then True else isSum b) then sizes state (gathered state (Size 0 Nil) a) (gathered state (Size 0 Nil) b) rest else None
+
+-- What both sides have is taken from both.
+sizes : Solution -> Size -> Size -> List Equation -> Option Solution
+sizes state (Size n xs) (Size m ys) rest = match shared xs ys Nil with
+  | Two left right -> let low = if n < m then n else m in settled state (Size (n - low) left) (Size (m - low) right) rest
+
+data Two = Two (List TypeTerm) (List TypeTerm)
+
+shared : List TypeTerm -> List TypeTerm -> List TypeTerm -> Two
+shared xs ys left = match xs with
+  | Nil -> Two left ys
+  | Cons x more -> match without x ys Nil with
+    | Some others -> shared more others left
+    | None -> shared more ys (Cons x left)
+
+without : TypeTerm -> List TypeTerm -> List TypeTerm -> Option (List TypeTerm)
+without x ys before = match ys with
+  | Nil -> None
+  | Cons y rest -> if sameUnknown x y then Some (foldl (\all z -> Cons z all) rest before) else without x rest (Cons y before)
+
+sameUnknown : TypeTerm -> TypeTerm -> Bool
+sameUnknown x y = match x with
+  | Meta n -> (match y with
+    | Meta m -> n == m
+    | _ -> False)
+  | Rigid n _ -> (match y with
+    | Rigid m _ -> n == m
+    | _ -> False)
+  | _ -> False
+
+-- One unknown alone on a side is what stands on the other. Two that nothing tells apart are not guessed.
+settled : Solution -> Size -> Size -> List Equation -> Option Solution
+settled state a b rest = match a with
+  | Size 0 (Cons (Meta n) Nil) -> linkMeta state n (written b) rest
+  | Size 0 Nil -> (match b with
+    | Size 0 Nil -> loop state rest
+    | Size 0 (Cons (Meta n) more) -> linkMeta state n (Con "0") (Cons (Equal (Con "0") (written (Size 0 more))) rest)
+    | _ -> None)
+  | _ -> match b with
+    | Size 0 (Cons (Meta n) Nil) -> linkMeta state n (written a) rest
+    | Size 0 Nil -> settled state b a rest
+    | _ -> None
+
+-- A size as short as it can be said: the unknown terms as they came, then the number.
+simplest : TypeTerm -> TypeTerm
+simplest t = match gathered emptySolution (Size 0 Nil) t with
+  | Size n parts -> written (Size n (reversed parts))
+
+written : Size -> TypeTerm
+written (Size n parts) = match parts with
+  | Nil -> Con (showNat n)
+  | Cons p more -> let all = foldl (\sum x -> Apply (Apply (Con "+") sum) x) p more in if n == 0 then all else Apply (Apply (Con "+") all) (Con (showNat n))
 
 -- Distinct tracked abilities can be exchanged over a fresh shared rest.
 -- With an already shared open tail this would construct an infinite row.
