@@ -316,7 +316,7 @@ declare own n = match n with
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeProgram" -> setPut own n
-  | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" -> setPut own n
+  | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" -> setPut own n
   | _ -> own
 
 methods : Set Text -> List Method -> Set Text

@@ -374,7 +374,7 @@ counted name code = match name with
   | "_raw_refused" -> childAction code
   | "_raw_askAction" -> askAction code
   | "_raw_wantAction" -> askAction code
-  | "_raw_connected" | "_raw_went" -> childAction code
+  | "_raw_connected" | "_raw_went" | "_raw_channelAction" -> childAction code
   | "_raw_pin" -> zero 0 (invoke "_raw_pinWalk" (literal (X 1) 1 (move 0 19 code)))
   | "_raw_unpin" -> zero 0 (invoke "_raw_pinWalk" (zero 1 (move 0 19 code)))
   | "_raw_gateNew" -> holder code
@@ -395,7 +395,7 @@ countedNames : List Text
 countedNames =
   let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" Nil)))))))))
   let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
-  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" gates))))))))))))
+  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" gates)))))))))))))
   let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
   let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
   let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotSet" threads)))
