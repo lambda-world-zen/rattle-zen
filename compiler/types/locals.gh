@@ -1,4 +1,5 @@
 export (usesLocal, closedLambda, readsField)
+import syntax.inside (valued)
 import syntax.tree (Expr(..), Form(..), Arm(..), List(..), Pat(..), PatForm(..), Given(..))
 
 -- Remove shadowed names only for the subtree in which they bind.
@@ -53,10 +54,12 @@ closedLambda names name value = match value with
   | Expr _ (ELam _ _) -> if name == "_" then False else if usesLocal names value then False else True
   | _ -> False
 
--- Whether an expression reads or changes a field by its name, anywhere in it.
+-- Whether what an expression means rests on a type it is given, anywhere in it: a field read or changed by its name, a
+-- value written inside a text.
 readsField : Expr -> Bool
 readsField (Expr _ form) = match form with
   | EField _ _ | EWith _ _ -> True
+  | EVar n -> n == valued
   | EMake _ gs -> anyReads (map (\(Given _ _ v) -> v) gs)
   | EApp h args -> if readsField h then True else anyReads args
   | ELam _ b -> readsField b
