@@ -7,8 +7,8 @@
 #   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
 #   gaucho add FILE.gh [as MODULE]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
 #       the code store of this folder, .gaucho/store: functions kept by what they are, names as labels over them
-#   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]
-# test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name. The kit is this file's folder, made by install.sh.
+#   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]
+# test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name; --listen PORT is loopback, with an address before it that address of this machine. The kit is this file's folder, made by install.sh.
 set -euo pipefail
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 parted() { if [[ $1 == */* ]]; then dir=${1%/*}; base=${1##*/}; dir=${dir:-/}; else dir=.; base=$1; fi; } # PATH: its folder and its name
@@ -26,7 +26,7 @@ usage() {
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho add FILE.gh [as MODULE]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
-  echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
+  echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 selection=
 if [[ $# == 1 && $1 == test ]]; then set -- test tests; fi
 if [[ $# -ge 2 && $1 == test && $2 == --replay ]]; then

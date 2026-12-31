@@ -410,7 +410,7 @@ main =
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;
--- withNet lends one loopback port to listen on (--listen PORT) and places to connect to (--connect A.B.C.D:PORT, once for each).
+-- withNet lends one port to listen on (--listen PORT on loopback, or --listen A.B.C.D:PORT on an address of this machine) and places to connect to (--connect A.B.C.D:PORT, once for each).
 -- Every wait is one poll bounded by the deadline the call names, in milliseconds; every failure is a HostError.
 
 rawSocket : Nat -> Nat -> Nat -> Nat
@@ -546,10 +546,10 @@ wireOpened fd =
   let quiet = rawSetsockopt fd 65535 4130 (word 1) 4
   Ok (Line fd)
 
-wireListening : Nat -> Result HostError Nat
-wireListening port = match wireAnswer (rawSocket 2 1 0) with
+wireListening : Bytes -> Result HostError Nat
+wireListening place = match wireAnswer (rawSocket 2 1 0) with
   | Err e -> Err e
-  | Ok fd -> let shut = rawFcntl fd 2 1 in let again = rawSetsockopt fd 65535 4 (word 1) 4 in match wireAnswer (rawBind fd (wireAddress 127 0 0 1 port) 16) with
+  | Ok fd -> let shut = rawFcntl fd 2 1 in let again = rawSetsockopt fd 65535 4 (word 1) 4 in match wireAnswer (rawBind fd place 16) with
     | Err e -> let gone = rawClose fd in Err e
     | Ok _ -> match wireAnswer (rawListen fd 1024) with
       | Err e -> let gone = rawClose fd in Err e
@@ -569,11 +569,17 @@ host_withNet f =
     | None -> (match wireAfter "--connect" with
       | None -> Err NotGranted
       | Some t -> wireLent f None (Some t))
-    | Some p -> match wirePort p with
+    | Some p -> match wireWhere p with
       | None -> Err BadPath
-      | Some port -> match wireListening port with
+      | Some place -> match wireListening place with
         | Err e -> Err e
         | Ok fd -> let done = wireLent f (Some fd) (wireAfter "--connect") in let gone = rawClose fd in done
+
+-- Where to listen: a port alone is loopback, A.B.C.D:PORT is that address of this machine.
+wireWhere : Text -> Option Bytes
+wireWhere t = match wirePort t with
+  | Some port -> Some (wireAddress 127 0 0 1 port)
+  | None -> wirePlace t
 
 host_netAccept : Wire -> Nat -> Result HostError Line
 host_netAccept w ms = match w with
