@@ -1,0 +1,71 @@
+-- The laws of list.gh and fold.gh said for all lists and tried on 200 made-up ones each; then three laws that are wrong
+-- on purpose, which must be shown broken by their smallest value. The whole output is saved in tries.sh.
+import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find, concat, foldMap, any, all, between)
+import std.list (List(..), filter, takeWhile, reversed, onto, item, sorted, split, lines, firstAt)
+import std.tries (Gen, choice, number, oneOf, listOf, textOf, optionOf, law)
+
+data Two a = Two a a
+data Three a = Three a a a
+
+two : Gen a -> Gen (Two a)
+two g = liftA2 (\a b -> Two a b) g g
+
+three : Gen a -> Gen (Three a)
+three g = ap (liftA2 (\a b -> \c -> Three a b c) g g) g
+
+shown : List Nat -> Text
+shown xs = "[" ++ between " " (map (\n -> showNat n) xs) ++ "]"
+
+quoted : Text -> Text
+quoted t = "<" ++ between "\\n" (split "\n" t) ++ ">"
+
+said : (a -> Text) -> Two a -> Text
+said f p = match p with
+  | Two a b -> f a ++ " and " ++ f b
+
+same : List Nat -> List Nat -> Bool
+same xs ys = shown xs == shown ys
+
+numbers : Gen (List Nat)
+numbers = listOf number
+
+got : Option Nat -> Text
+got o = match o with
+  | None -> "none"
+  | Some n -> showNat n
+
+ordered : List Nat -> Bool
+ordered xs = match xs with
+  | Cons x (Cons y rest) -> if y < x then False else ordered (Cons y rest)
+  | _ -> True
+
+times : Nat -> List Nat -> Nat
+times n xs = length (filter (\x -> x == n) xs)
+
+on : Text -> (List Nat -> Bool) -> Text
+on name good = law 1 200 name numbers shown good
+
+pairs : Text -> (List Nat -> List Nat -> Bool) -> Text
+pairs name good = law 2 200 name (two numbers) (said shown) (\p -> match p with | Two a b -> good a b)
+
+main : Unit ->{Console} Unit
+main =
+  print (law 3 200 "append groups as it likes" (three numbers) (\t -> match t with | Three a b c -> shown a ++ shown b ++ shown c) (\t -> match t with | Three a b c -> same (append (append a b) c) (append a (append b c))))
+  print (on "empty changes nothing" (\a -> if same (append (empty ()) a) a then same (append a (empty ())) a else False))
+  print (on "length is a fold" (\a -> length a == foldl (\n x -> n + 1) 0 a))
+  print (pairs "length of both is the sum" (\a b -> length (append a b) == length a + length b))
+  print (on "find is the first that fits" (\a -> got (find (\n -> 3 < n) a) == got (item 0 (filter (\n -> 3 < n) a))))
+  print (on "foldr with Cons gives the list back" (\a -> same (foldr (\x r -> Cons x r) Nil a) a))
+  print (on "map keeps composition" (\a -> same (map (\x -> x * 2 + 1) a) (map (\y -> y + 1) (map (\x -> x * 2) a))))
+  print (pairs "reversed turns both and changes their places" (\a b -> same (reversed (append a b)) (append (reversed b) (reversed a))))
+  print (pairs "onto is reversed, then append" (\a b -> same (onto a b) (append (reversed a) b)))
+  print (on "foldMap is concat of map" (\a -> foldMap (\n -> showNat n) a == concat (map (\n -> showNat n) a)))
+  print (on "sorted is in order" (\a -> ordered (sorted (\x y -> x < y) a)))
+  print (on "sorted keeps what there is" (\a -> all (\n -> times n (sorted (\x y -> x < y) a) == times n a) a))
+  print (on "takeWhile takes only what fits" (\a -> all (\n -> n < 9) (takeWhile (\n -> n < 9) a)))
+  print (law 4 200 "split and between undo each other" textOf quoted (\t -> between "," (split "," t) == t))
+  print (law 5 200 "lines hold no new line" textOf quoted (\t -> all (\l -> match firstAt "\n" l 0 with | None -> True | Some n -> False) (lines t)))
+  print (law 6 200 "an option holds at most one" (optionOf number) got (\o -> length o < 2))
+  print (on "wrong: every sum is below 5000" (\a -> foldl (\t n -> t + n) 0 a < 5000))
+  print (pairs "wrong: append does not care which comes first" (\a b -> same (append a b) (append b a)))
+  print (law 7 200 "wrong: no text has a new line after a letter" textOf quoted (\t -> match firstAt "a\n" t 0 with | None -> True | Some n -> False))

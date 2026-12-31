@@ -1,0 +1,139 @@
+-- Laws tried on many made-up values. A value that breaks one is made smaller while it still breaks it, so what is
+-- printed is the smallest found, with the number that makes the same values again.
+--   law 1 200 "reversed twice" (listOf number) shown (\xs -> same (reversed (reversed xs)) xs)
+-- A maker takes its choices from a tape of numbers, and 0 is always the simplest choice. Making a value smaller is
+-- making its tape shorter or its numbers lower, so no type needs a way of its own to shrink, however it is put together.
+-- Makers are a Monad: map, liftA2 and bind put them together. Tried is not proved.
+export (Gen, choice, number, oneOf, listOf, textOf, optionOf, law)
+import std.fold (Semigroup, Foldable, append, foldl, length, find, concat, foldMap)
+import std.list (List(..), reversed, onto, item)
+
+-- The choices still to give; what the next made-up choice comes from, 0 when every further choice is 0; and the choices
+-- given so far, newest first.
+data Tape = Tape (List Nat) Nat (List Nat)
+data Drawn a = Drawn a Tape
+data Gen a = Gen (Tape -> Drawn a)
+
+drawn : Gen a -> Tape -> Drawn a
+drawn g t = match g with
+  | Gen f -> f t
+
+instance Functor Gen
+  map f g = Gen (\t -> match drawn g t with | Drawn a rest -> Drawn (f a) rest)
+
+instance Applicative Gen
+  pure a = Gen (\t -> Drawn a t)
+  ap mf g = Gen (\t -> match drawn mf t with | Drawn f rest -> drawn (map f g) rest)
+
+instance Monad Gen
+  bind g k = Gen (\t -> match drawn g t with | Drawn a rest -> drawn (k a) rest)
+
+-- A number from 0 to a limit, both of them too.
+choice : Nat -> Gen Nat
+choice limit = Gen (\t -> match t with
+  | Tape (Cons n rest) seed given -> let c = if limit < n then limit else n in Drawn c (Tape rest seed (Cons c given))
+  | Tape Nil seed given -> let c = leftover seed (limit + 1) in Drawn c (Tape Nil (next seed) (Cons c given)))
+
+-- Lehmer's generator: from 0 it stays at 0.
+next : Nat -> Nat
+next seed = leftover (seed * 48271) 2147483647
+
+-- Mostly small, now and then large.
+number : Gen Nat
+number = bind (choice 3) (\size -> choice (if size == 0 then 2 else if size == 1 then 9 else if size == 2 then 100 else 1000000))
+
+-- One of some values; the first is the simplest.
+oneOf : a -> List a -> Gen a
+oneOf first others = map (\n -> match item n (Cons first others) with
+  | Some a -> a
+  | None -> first) (choice (length others))
+
+listOf : Gen a -> Gen (List a)
+listOf g = bind (choice 5) (\more -> if more == 0 then pure Nil else bind g (\x -> map (\xs -> Cons x xs) (listOf g)))
+
+-- Texts with what usually goes wrong in them: spaces, new lines, and letters of two and four bytes.
+textOf : Gen Text
+textOf = map (\ts -> concat ts) (listOf (oneOf "a" (Cons "b" (Cons " " (Cons "," (Cons "\n" (Cons "ñ" (Cons "🦜" Nil))))))))
+
+optionOf : Gen a -> Gen (Option a)
+optionOf g = bind (choice 3) (\n -> if n == 0 then pure None else map (\a -> Some a) g)
+
+-- ---------------------------------------------------------------- trying
+
+-- A value that breaks the law, with the choices it was made of.
+data Broken a = Broken a (List Nat)
+
+broken : Gen a -> (a -> Bool) -> Tape -> Option (Broken a)
+broken g good t = match drawn g t with
+  | Drawn a (Tape rest seed given) -> if good a then None else Some (Broken a (reversed given))
+
+-- One line: the law held on so many values, or the smallest value found that breaks it.
+law : Nat -> Nat -> Text -> Gen a -> (a -> Text) -> (a -> Bool) -> Text
+law seed times name g shown good = name ++ ": " ++ tried seed times 0 g shown good
+
+tried : Nat -> Nat -> Nat -> Gen a -> (a -> Text) -> (a -> Bool) -> Text
+tried seed left done g shown good = if left == 0 then "held on " ++ showNat done else (match broken g good (Tape Nil seed Nil) with
+  | None -> tried (next (seed + done + 1)) (left - 1) (done + 1) g shown good
+  | Some b -> match smallest g good b 1000 with
+    | Broken a choices -> "BROKEN by " ++ shown a ++ ", made from " ++ showNat seed)
+
+-- Any simpler tape that still breaks the law, and again from there, at most so many times.
+smallest : Gen a -> (a -> Bool) -> Broken a -> Nat -> Broken a
+smallest g good b left = if left == 0 then b else (match b with
+  | Broken a choices -> match firstOf g good choices (simpler choices) with
+    | None -> b
+    | Some smaller -> smallest g good smaller (left - 1))
+
+firstOf : Gen a -> (a -> Bool) -> List Nat -> List (List Nat) -> Option (Broken a)
+firstOf g good now tapes = match tapes with
+  | Nil -> None
+  | Cons t rest -> match broken g good (Tape t 0 Nil) with
+    | None -> firstOf g good now rest
+    | Some (Broken a used) -> if below used now then Some (Broken a used) else firstOf g good now rest
+
+-- Shorter, or as long with a lower number at the first place where they differ.
+below : List Nat -> List Nat -> Bool
+below xs ys = if length xs < length ys then True else if length ys < length xs then False else lower xs ys
+
+lower : List Nat -> List Nat -> Bool
+lower xs ys = match xs with
+  | Nil -> False
+  | Cons x xrest -> match ys with
+    | Nil -> False
+    | Cons y yrest -> if x < y then True else if y < x then False else lower xrest yrest
+
+-- The tape without 8, 4, 2 or 1 choices in a row, wherever they stand; then with one number lower, by all of it first,
+-- by half of it, and so on down to 1.
+simpler : List Nat -> List (List Nat)
+simpler tape = append (foldMap (\n -> without n Nil tape) (Cons 8 (Cons 4 (Cons 2 (Cons 1 Nil))))) (lowered Nil tape)
+
+without : Nat -> List Nat -> List Nat -> List (List Nat)
+without n before tape = match tape with
+  | Nil -> Nil
+  | Cons x rest -> Cons (onto before (dropped n tape)) (without n (Cons x before) rest)
+
+dropped : Nat -> List a -> List a
+dropped n xs = if n == 0 then xs else (match xs with
+  | Nil -> Nil
+  | Cons x rest -> dropped (n - 1) rest)
+
+lowered : List Nat -> List Nat -> List (List Nat)
+lowered before tape = match tape with
+  | Nil -> Nil
+  | Cons x rest -> append (map (\by -> onto before (Cons (x - by) rest)) (halves x)) (lowered (Cons x before) rest)
+
+halves : Nat -> List Nat
+halves n = if n == 0 then Nil else Cons n (halves (quotient n 2))
+
+-- Division of numbers up to 64 bits; by 0 it answers 0.
+quotient : Nat -> Nat -> Nat
+quotient n d = settled (bind (u64FromNat n) (\a -> bind (u64FromNat d) (\b -> bind (u64Divide a b) (\q -> u64ToNat q))))
+
+-- What stays when d is taken from n as often as it goes.
+leftover : Nat -> Nat -> Nat
+leftover n d = settled (bind (u64FromNat n) (\a -> bind (u64FromNat d) (\b -> bind (u64Remainder a b) (\r -> u64ToNat r))))
+
+settled : Result NumberError Nat -> Nat
+settled r = match r with
+  | Ok n -> n
+  | Err e -> 0
