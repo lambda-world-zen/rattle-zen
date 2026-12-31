@@ -43,6 +43,8 @@ tracked label = match label with
   | "Files" -> True
   | "Grant" -> True
   | "Process" -> True
+  | "Input" -> True
+  | "Net" -> True
   | _ -> False
 
 rowEnd : Solution -> TypeTerm -> TypeTerm

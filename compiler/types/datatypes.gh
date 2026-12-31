@@ -45,7 +45,13 @@ hostName name ds names = match ds with
 hostNames : List Decl -> Map Text K -> Result Refusal (Map Text K)
 hostNames ds names = match hostName "Files" ds names with
   | Err e -> Err e
-  | Ok next -> hostName "Process" ds next
+  | Ok next -> match hostName "Process" ds next with
+    | Err e -> Err e
+    | Ok more -> match hostName "Input" ds more with
+      | Err e -> Err e
+      | Ok most -> match hostName "Net" ds most with
+        | Err e -> Err e
+        | Ok all -> hostName "Connection" ds all
 
 parameters : Text -> At -> List Text -> Params -> Result Refusal Params
 parameters name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with

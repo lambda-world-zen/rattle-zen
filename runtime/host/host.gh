@@ -412,4 +412,220 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0)))))))))
+
+-- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
+-- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;
+-- withNet lends one loopback port to listen on (--listen PORT) and one place to connect to (--connect A.B.C.D:PORT).
+-- Every wait is one poll bounded by the deadline the call names, in milliseconds; every failure is a HostError.
+
+rawSocket : Nat -> Nat -> Nat -> Nat
+rawSocket domain kind protocol = rawSocket domain kind protocol
+rawBind : Nat -> Bytes -> Nat -> Nat
+rawBind fd address length = rawBind fd address length
+rawConnect : Nat -> Bytes -> Nat -> Nat
+rawConnect fd address length = rawConnect fd address length
+rawListen : Nat -> Nat -> Nat
+rawListen fd backlog = rawListen fd backlog
+rawAccept : Nat -> Nat -> Nat -> Nat
+rawAccept fd address length = rawAccept fd address length
+rawSetsockopt : Nat -> Nat -> Nat -> Bytes -> Nat -> Nat
+rawSetsockopt fd level name value length = rawSetsockopt fd level name value length
+rawGetsockopt : Nat -> Nat -> Nat -> Bytes -> Bytes -> Nat
+rawGetsockopt fd level name value length = rawGetsockopt fd level name value length
+
+data Reader = Reader Nat
+
+-- The listening descriptor, if a port was lent, and the address to connect to, if one was.
+data Wire = Wire (Option Nat) (Option Bytes)
+
+data Line = Line Nat
+
+data Numbers = NoNumbers | Number Nat Numbers
+
+wireSame : Text -> Text -> Bool
+wireSame a b = match bytesCompare (textBytes a) (textBytes b) with
+  | Equal -> True
+  | _ -> False
+
+wireArgument : Nat -> Text
+wireArgument i = match textFromBytes (cString (rawArgument i) (textBytes "")) with
+  | Ok t -> t
+  | Err _ -> ""
+
+wireFlag : Text -> Nat -> Nat -> Option Nat
+wireFlag flag i n = if i < n then (if wireSame (wireArgument i) flag then Some i else wireFlag flag (i + 1) n) else None
+
+wireAfter : Text -> Option Text
+wireAfter flag = let n = rawArguments 0 in match wireFlag flag 1 n with
+  | None -> None
+  | Some i -> if i + 1 < n then Some (wireArgument (i + 1)) else None
+
+-- Numbers parted by any byte that is not a digit, last first; None for an empty part or one too large.
+wireNumbers : Bytes -> Nat -> Nat -> Bool -> Numbers -> Option Numbers
+wireNumbers b i n some out = if i == bytesLength b then (if some then Some (Number n out) else None) else (let d = at b i in if d < 48 then (if some then wireNumbers b (i + 1) 0 False (Number n out) else None) else if 57 < d then (if some then wireNumbers b (i + 1) 0 False (Number n out) else None) else if 65535 < n then None else wireNumbers b (i + 1) (n * 10 + d - 48) True out)
+
+wirePort : Text -> Option Nat
+wirePort t = match wireNumbers (textBytes t) 0 0 False NoNumbers with
+  | Some (Number p NoNumbers) -> if p == 0 then None else if 65535 < p then None else Some p
+  | _ -> None
+
+wireByte : Nat -> Bool
+wireByte n = n < 256
+
+wireAddress : Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+wireAddress a b c d port =
+  let hi = quotient port
+  bytesConcat (byte 16) (bytesConcat (byte 2) (bytesConcat (byte hi) (bytesConcat (byte (port - 256 * hi)) (bytesConcat (byte a) (bytesConcat (byte b) (bytesConcat (byte c) (bytesConcat (byte d) (rawSpace 8))))))))
+
+-- A.B.C.D:PORT, the separators checked.
+wirePlace : Text -> Option Bytes
+wirePlace t =
+  let b = textBytes t
+  match wireNumbers b 0 0 False NoNumbers with
+    | Some (Number p (Number d (Number c (Number y (Number x NoNumbers))))) -> if wireSeparators b 0 0 then (if wireByte x then (if wireByte y then (if wireByte c then (if wireByte d then (if p == 0 then None else if 65535 < p then None else Some (wireAddress x y c d p)) else None) else None) else None) else None) else None
+    | _ -> None
+
+-- Three dots then one colon, nothing else between the digits.
+wireSeparators : Bytes -> Nat -> Nat -> Bool
+wireSeparators b i seen = if i == bytesLength b then seen == 4 else (let v = at b i in if v == 46 then (if seen < 3 then wireSeparators b (i + 1) (seen + 1) else False) else if v == 58 then (if seen == 3 then wireSeparators b (i + 1) 4 else False) else if v < 48 then False else if 57 < v then False else wireSeparators b (i + 1) seen)
+
+-- Linux's numbers where macOS's differ, as the seed's library gives them.
+wireBecause : Nat -> HostError
+wireBecause n = match n with
+  | 35 -> SystemError 11
+  | 54 -> SystemError 104
+  | 57 -> SystemError 107
+  | 60 -> SystemError 110
+  | 61 -> SystemError 111
+  | 65 -> SystemError 113
+  | _ -> because n
+
+wireAnswer : Nat -> Result HostError Nat
+wireAnswer r = match failed r with
+  | None -> Ok r
+  | Some n -> Err (wireBecause n)
+
+-- One poll for reading (1) or writing (4), at most ms.
+wireReady : Nat -> Nat -> Nat -> Result HostError Unit
+wireReady fd events ms =
+  let what = bytesConcat (word fd) (bytesConcat (byte events) (rawSpace 3))
+  let r = rawPoll what 1 (smaller ms 2147483647)
+  match failed r with
+    | Some 4 -> wireReady fd events ms
+    | Some n -> Err (wireBecause n)
+    | None -> if r == 0 then Err PastDeadline else Ok ()
+
+-- At most most bytes, once something is there; none at the end.
+wirePiece : Nat -> Nat -> Nat -> Result HostError Bytes
+wirePiece fd most ms = if most == 0 then Ok (textBytes "") else (match wireReady fd 1 ms with
+  | Err e -> Err e
+  | Ok _ -> let room = rawSpace (smaller most 65536) in let r = rawReadInto fd room 0 (bytesLength room) in match failed r with
+    | Some 4 -> wirePiece fd most ms
+    | Some 35 -> wirePiece fd most ms
+    | Some n -> Err (wireBecause n)
+    | None -> Ok (rawShorten room r))
+
+wirePushed : Nat -> Bytes -> Nat -> Nat -> Result HostError Unit
+wirePushed fd b from ms = if from == bytesLength b then Ok () else (match wireReady fd 4 ms with
+  | Err e -> Err e
+  | Ok _ -> let r = rawWriteFrom fd b from (bytesLength b - from) in match failed r with
+    | Some 4 -> wirePushed fd b from ms
+    | Some 35 -> wirePushed fd b from ms
+    | Some n -> Err (wireBecause n)
+    | None -> wirePushed fd b (from + r) ms)
+
+host_withInput : (Reader -> Nat) -> Result HostError Nat
+host_withInput f = match wireFlag "--input" 1 (rawArguments 0) with
+  | None -> Err NotGranted
+  | Some _ -> Ok (rawLend f (Reader 0))
+
+host_readInput : Reader -> Nat -> Nat -> Result HostError Bytes
+host_readInput r most ms = match r with
+  | Reader fd -> wirePiece fd most ms
+
+-- Close on exec, no wait in a read or a write, and no signal when the other end has gone.
+wireOpened : Nat -> Result HostError Line
+wireOpened fd =
+  let shut = rawFcntl fd 2 1
+  let quick = rawFcntl fd 4 4
+  let quiet = rawSetsockopt fd 65535 4130 (word 1) 4
+  Ok (Line fd)
+
+wireListening : Nat -> Result HostError Nat
+wireListening port = match wireAnswer (rawSocket 2 1 0) with
+  | Err e -> Err e
+  | Ok fd -> let shut = rawFcntl fd 2 1 in let again = rawSetsockopt fd 65535 4 (word 1) 4 in match wireAnswer (rawBind fd (wireAddress 127 0 0 1 port) 16) with
+    | Err e -> let gone = rawClose fd in Err e
+    | Ok _ -> match wireAnswer (rawListen fd 8) with
+      | Err e -> let gone = rawClose fd in Err e
+      | Ok _ -> Ok fd
+
+wireLent : (Wire -> Nat) -> Option Nat -> Option Text -> Result HostError Nat
+wireLent f listener target = match target with
+  | None -> Ok (rawLend f (Wire listener None))
+  | Some t -> match wirePlace t with
+    | None -> Err BadPath
+    | Some place -> Ok (rawLend f (Wire listener (Some place)))
+
+host_withNet : (Wire -> Nat) -> Result HostError Nat
+host_withNet f =
+  let quiet = rawSignal 13 1
+  match wireAfter "--listen" with
+    | None -> (match wireAfter "--connect" with
+      | None -> Err NotGranted
+      | Some t -> wireLent f None (Some t))
+    | Some p -> match wirePort p with
+      | None -> Err BadPath
+      | Some port -> match wireListening port with
+        | Err e -> Err e
+        | Ok fd -> let done = wireLent f (Some fd) (wireAfter "--connect") in let gone = rawClose fd in done
+
+host_netAccept : Wire -> Nat -> Result HostError Line
+host_netAccept w ms = match w with
+  | Wire listener _ -> match listener with
+    | None -> Err NotGranted
+    | Some fd -> match wireReady fd 1 ms with
+      | Err e -> Err e
+      | Ok _ -> match wireAnswer (rawAccept fd 0 0) with
+        | Err e -> Err e
+        | Ok c -> wireOpened c
+
+wireJoined : Nat -> Nat -> Nat -> Result HostError Line
+wireJoined fd r ms = match failed r with
+  | None -> Ok (Line fd)
+  | Some 36 -> (match wireReady fd 4 ms with
+    | Err e -> let gone = rawClose fd in Err e
+    | Ok _ -> let room = rawSpace 4 in let got = rawGetsockopt fd 65535 4103 room (word 4) in let e = little room 0 in if e == 0 then Ok (Line fd) else (let gone = rawClose fd in Err (wireBecause e)))
+  | Some n -> let gone = rawClose fd in Err (wireBecause n)
+
+host_netConnect : Wire -> Nat -> Result HostError Line
+host_netConnect w ms = match w with
+  | Wire _ target -> match target with
+    | None -> Err NotGranted
+    | Some place -> match wireAnswer (rawSocket 2 1 0) with
+      | Err e -> Err e
+      | Ok fd -> match wireOpened fd with
+        | Err e -> Err e
+        | Ok _ -> wireJoined fd (rawConnect fd place 16) ms
+
+host_netSend : Line -> Bytes -> Nat -> Result HostError Unit
+host_netSend c b ms = match c with
+  | Line fd -> wirePushed fd b 0 ms
+
+host_netReceive : Line -> Nat -> Nat -> Result HostError Bytes
+host_netReceive c most ms = match c with
+  | Line fd -> wirePiece fd most ms
+
+host_netClose : Line -> Result HostError Unit
+host_netClose c = match c with
+  | Line fd -> match wireAnswer (rawClose fd) with
+    | Err e -> Err e
+    | Ok _ -> Ok ()
+
+-- The library emits no closures outside main, so main hands over the two callbacks.
+wireKept : (Reader -> Nat) -> (Wire -> Nat) -> Nat -> Nat
+wireKept reading wiring n =
+  let w = Wire None None
+  let c = Line 0
+  kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n)))))))

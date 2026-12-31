@@ -32,6 +32,8 @@ asks ts = match ts with
   | Done -> False
   | Next (Placed _ (Name "withFiles")) _ -> True
   | Next (Placed _ (Name "withProcess")) _ -> True
+  | Next (Placed _ (Name "withInput")) _ -> True
+  | Next (Placed _ (Name "withNet")) _ -> True
   | Next _ rest -> asks rest
 
 -- Whether a file asks for the machine. The words count only as names, not in a comment or a text.

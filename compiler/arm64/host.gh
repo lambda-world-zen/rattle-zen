@@ -8,7 +8,7 @@ import macho.objects.macho (Words(..), Relocs(..))
 
 hostCall : Text -> Machine -> Option Machine
 hostCall name c = match name with
-  | "withFiles" | "withProcess" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "runProgram" -> Some (invoke ("_ghost_" ++ name) c)
+  | "withFiles" | "withProcess" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "runProgram" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netSend" | "netReceive" | "netClose" -> Some (invoke ("_ghost_" ++ name) c)
   | _ -> None
 
 plus : Nat -> Nat -> Nat -> Machine -> Machine
@@ -68,6 +68,13 @@ hostRoutine name = match name with
   | "rawRenameat" -> called "_renameat" 4 (\c -> plus 3 3 8 (plus 1 1 8 c))
   | "rawUnlinkat" -> called "_unlinkat" 3 (\c -> plus 1 1 8 c)
   | "rawClose" -> called "_close" 1 (\c -> c)
+  | "rawSocket" -> called "_socket" 3 (\c -> c)
+  | "rawBind" -> called "_bind" 3 (\c -> plus 1 1 8 c)
+  | "rawConnect" -> called "_connect" 3 (\c -> plus 1 1 8 c)
+  | "rawListen" -> called "_listen" 2 (\c -> c)
+  | "rawAccept" -> called "_accept" 3 (\c -> c)
+  | "rawSetsockopt" -> called "_setsockopt" 5 (\c -> plus 3 3 8 c)
+  | "rawGetsockopt" -> called "_getsockopt" 5 (\c -> plus 4 4 8 (plus 3 3 8 c))
   | "rawFstat" -> called "_fstat" 2 (\c -> plus 1 1 8 c)
   | "rawPoll" -> called "_poll" 3 (\c -> plus 0 0 8 c)
   | "rawGetpid" -> called "_getpid" 0 (\c -> c)

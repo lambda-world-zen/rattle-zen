@@ -121,7 +121,7 @@ arrows s t n = match walk s t with
 -- These answer with whatever the program chose, which may itself be a function.
 operands : Solution -> Text -> TypeTerm -> Nat
 operands s name t = match name with
-  | "await" | "print" | "fork" | "withFiles" | "withProcess" -> 1
+  | "await" | "print" | "fork" | "withFiles" | "withProcess" | "withInput" | "withNet" -> 1
   | "withConfig" | "withNetwork" -> 2
   | _ -> arrows s t 0
 

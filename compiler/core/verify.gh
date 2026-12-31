@@ -91,7 +91,7 @@ evidenceOk (Ctx (Facts s m c k f instances) pass label console given proofs slot
 builtin : Text -> Bool
 builtin n = match n with
   | "showNat" | "withNetwork" | "withConfig" | "status" | "setting" | "fork" | "await" -> True
-  | "withFiles" | "withProcess" | "listFolder" | "writeFile" | "readFile" | "readPart" | "fileSize" | "runProgram" -> True
+  | "withFiles" | "withProcess" | "listFolder" | "writeFile" | "readFile" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netSend" | "netReceive" | "netClose" | "readPart" | "fileSize" | "runProgram" -> True
   | _ -> match libraryPrimitive n with
     | Some _ -> True
     | None -> False

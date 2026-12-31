@@ -40,7 +40,7 @@ arrows t fields = match fields with
 constructorType : DataTable -> Solution -> At -> Text -> Result Refusal Use
 constructorType table state at name = match findConstructor table name with
   | None -> match name with
-    | "Files" | "Process" -> Err (Refusal at (name ++ " has no constructor: only with" ++ name ++ " lends one"))
+    | "Files" | "Process" | "Input" | "Net" | "Connection" -> Err (Refusal at (name ++ " has no constructor: only with" ++ name ++ " lends one"))
     | _ -> Err (Refusal at ("unknown constructor " ++ name))
   | Some ctor -> match applyConstructor state ctor with
     | Applied next t fields bindings -> Ok (Use next (arrows t (reversed fields)) Nil bindings)

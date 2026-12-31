@@ -34,7 +34,7 @@ abilityRow ab = match ab with
   | Some text -> trackedRow (labels text 0 0 setEmpty)
 
 trackedRow : Set Text -> TypeTerm
-trackedRow names = extendRow names "Console" (extendRow names "Files" (extendRow names "Grant" (extendRow names "Process" (Con "pure"))))
+trackedRow names = extendRow names "Console" (extendRow names "Files" (extendRow names "Grant" (extendRow names "Process" (extendRow names "Input" (extendRow names "Net" (Con "pure"))))))
 
 console : Ty -> Bool
 console (Ty _ form) = match form with
