@@ -1,0 +1,51 @@
+-- Build both directions of the conversion from the same constructor order.
+export (shapeDef, var, call)
+import syntax.token (At(..))
+import syntax.tree (List(..), Ty(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..))
+import std.fold (Foldable, foldl)
+
+var : At -> Text -> Expr
+var at n = Expr at (EVar n)
+
+call : At -> Text -> List Expr -> Expr
+call at n args = Expr at (EApp (var at n) args)
+
+data Row = Row (List Pat) (List Expr) Pat Expr Expr
+
+row : At -> Text -> List Ty -> Nat -> Row
+row at cls ts i = match ts with
+  | Nil -> Row Nil Nil (Pat at (PCon "End" Nil)) (Expr at (ECon "End")) (call at ("empty" ++ cls) (Cons (Expr at EUnit) Nil))
+  | Cons (Ty place _) rest -> match row at cls rest (i + 1) with
+    | Row ps xs p x ops -> (
+      let name = "part" ++ showNat i in
+      let bindPart = Pat at (PVar name) in
+      let readPart = var at name in
+      let component = call place ("shape" ++ cls) (Cons (Expr place EUnit) Nil) in
+      Row (Cons bindPart ps) (Cons readPart xs)
+        (Pat at (PCon "Both" (Cons bindPart (Cons p Nil))))
+        (Expr at (EApp (Expr at (ECon "Both")) (Cons readPart (Cons x Nil))))
+        (call at ("pair" ++ cls) (Cons component (Cons ops Nil))))
+
+data Cases = Cases (List (Arm Expr)) (List (Arm Expr)) Expr
+
+casesFor : At -> Text -> List Ctor -> List Text -> Cases
+casesFor at cls cs path = match cs with
+  | Nil -> Cases Nil Nil (Expr at EUnit)
+  | Cons (Ctor c ts _) rest -> match row at cls ts 0 with
+    | Row ps xs p x ops -> (
+      let tags = match rest with | Nil -> path | Cons _ _ -> Cons "Err" path in
+      let into = foldl (\e tag -> Expr at (EApp (Expr at (ECon tag)) (Cons e Nil))) x tags in
+      let out = foldl (\q tag -> Pat at (PCon tag (Cons q Nil))) p tags in
+      let value = match xs with | Nil -> Expr at (ECon c) | Cons _ _ -> Expr at (EApp (Expr at (ECon c)) xs) in
+      let named = call at ("named" ++ cls) (Cons (Expr at (EText c)) (Cons ops Nil)) in
+      match casesFor at cls rest (Cons "Ok" path) with
+        | Cases forward back more -> (
+          let combined = match rest with | Nil -> named | Cons _ _ -> call at ("choice" ++ cls) (Cons named (Cons more Nil)) in
+          Cases (Cons (Arm (Pat at (PCon c ps)) None into) forward) (Cons (Arm out None value) back) combined))
+
+shapeDef : At -> Text -> List Ctor -> Def
+shapeDef at cls cs = match casesFor at cls cs Nil with
+  | Cases forward back ops -> (
+    let convert = \arms -> Expr at (ELam "value" (Expr at (EMatch (var at "value") arms))) in
+    Def ("shape" ++ cls) (Cons (Pat at PWild) Nil)
+      (call at ("adapt" ++ cls) (Cons (convert forward) (Cons (convert back) (Cons ops Nil)))) at)

@@ -1,0 +1,5 @@
+-- A constructor has a row of fields ending in End. Result separates alternatives.
+export (End(..), Both(..))
+
+data End = End
+data Both a b = Both a b
