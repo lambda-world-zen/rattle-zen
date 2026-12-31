@@ -1,0 +1,136 @@
+-- What fibers share: a promise filled once, a value changed one step at a time, and a queue with an end to its room.
+-- Whoever waits holds no worker thread and can be cancelled.
+export (Deferred, deferred, complete, await, Ref, ref, read, Step(..), modify, update, Queue, bounded, offer, take, size)
+import std.fold (append)
+import std.list (List(..), filter, reversed)
+
+data Deferred a = Deferred (Promise a)
+
+deferred : Io (Deferred a)
+deferred = map (\f -> Deferred f) ioPromise
+
+-- Whether this was the first answer. A later one changes nothing.
+complete : Deferred a -> a -> Io Bool
+complete (Deferred f) a = ioFill f (ioPure a)
+
+await : Deferred a -> Io a
+await (Deferred f) = bind (ioAwait f) (\answer -> match answer with
+  | Some a -> ioPure a
+  | None -> ioNever)
+
+data Ref a = Ref (Shared a)
+
+ref : a -> Io (Ref a)
+ref a = map (\c -> Ref c) (ioShared (ioPure a))
+
+read : Ref a -> Io a
+read r = modify r (\a -> Step a a)
+
+-- What is kept from now on, and the answer.
+data Step s a = Step s a
+
+-- The step is worked out twice, once to keep and once to answer.
+modify : Ref s -> (s -> Step s a) -> Io a
+modify (Ref c) f = map (\s -> match f s with
+  | Step after a -> a) (ioChange c (\s -> match f s with
+    | Step after a -> ioPure after))
+
+update : Ref a -> (a -> a) -> Io Unit
+update r f = modify r (\a -> Step (f a) ())
+
+-- One who waits, by number.
+data Waiter = Waiter Nat (Deferred Unit)
+
+-- What stands first, what came last (last first), how many, the next number, who waits to take and who to offer.
+data State a = State (List a) (List a) Nat Nat (List Waiter) (List Waiter)
+
+data Queue a = Queue Nat (Ref (State a))
+
+-- A queue that holds so many, one at the least.
+bounded : Nat -> Io (Queue a)
+bounded room = map (\r -> Queue (if room == 0 then 1 else room) r) (ref (State Nil Nil 0 0 Nil Nil))
+
+size : Queue a -> Io Nat
+size (Queue room r) = map (\s -> match s with
+  | State first last n next takers givers -> n) (read r)
+
+-- An attempt: Some answer, or None when it has to wait.
+taking : State a -> Step (State a) (Option a)
+taking (State first last n next takers givers) = match first with
+  | Cons a rest -> Step (State rest last (n - 1) next takers givers) (Some a)
+  | Nil -> match reversed last with
+    | Cons a rest -> Step (State rest Nil (n - 1) next takers givers) (Some a)
+    | Nil -> Step (State first last n next takers givers) None
+
+offering : Nat -> a -> State a -> Step (State a) (Option Unit)
+offering room a (State first last n next takers givers) = if n < room then Step (State first (Cons a last) (n + 1) next takers givers) (Some ()) else Step (State first last n next takers givers) None
+
+data Side = Takers | Givers
+
+enter : Side -> Waiter -> State a -> State a
+enter side w (State first last n next takers givers) = match side with
+  | Takers -> State first last n next (append takers (Cons w Nil)) givers
+  | Givers -> State first last n next takers (append givers (Cons w Nil))
+
+others : Nat -> List Waiter -> List Waiter
+others i ws = filter (\w -> match w with
+  | Waiter j d -> if i == j then False else True) ws
+
+leave : Nat -> State a -> State a
+leave i (State first last n next takers givers) = State first last n next (others i takers) (others i givers)
+
+-- Whoever stands first in a line, if one may go.
+released : Bool -> List Waiter -> Step (List Waiter) (Option Waiter)
+released may line = match line with
+  | Nil -> Step line None
+  | Cons w more -> if may then Step more (Some w) else Step line None
+
+-- One taker is let go while something is there, one giver while there is room.
+data Freed = Freed (Option Waiter) (Option Waiter)
+
+rouse : Nat -> State a -> Step (State a) Freed
+rouse room (State first last n next takers givers) = match released (0 < n) takers with
+  | Step takersLeft taker -> match released (n < room) givers with
+    | Step giversLeft giver -> Step (State first last n next takersLeft giversLeft) (Freed taker giver)
+
+wake : Option Waiter -> Io Unit
+wake w = match w with
+  | None -> ioPure ()
+  | Some (Waiter i d) -> map (\first -> ()) (complete d ())
+
+roused : Queue a -> Io Unit
+roused (Queue room r) = bind (modify r (rouse room)) (\freed -> match freed with
+  | Freed taker giver -> bind (wake taker) (\u -> wake giver))
+
+number : State a -> Step (State a) Nat
+number (State first last n next takers givers) = Step (State first last n (next + 1) takers givers) next
+
+-- Try, and if it cannot be yet stand in line and try again when let go. Clean-up runs even when cancelled, so a place
+-- in line is given up and a call to one who has gone goes on to the next.
+attempt : Queue a -> Side -> (State a -> Step (State a) (Option b)) -> Io b
+attempt q side try = match q with
+  | Queue room r -> bind (ioGuarantee (modify r try) (roused q)) (\got -> match got with
+    | Some b -> ioPure b
+    | None -> bind deferred (\d -> bind (modify r number) (\i -> bind (ioGuarantee (stand r side try (Waiter i d)) (bind (update r (leave i)) (\u -> roused q))) (\later -> match later with
+      | Some b -> ioPure b
+      | None -> attempt q side try))))
+
+standing : Side -> (State a -> Step (State a) (Option b)) -> Waiter -> State a -> Step (State a) (Option b)
+standing side try w s = match try s with
+  | Step after (Some b) -> Step after (Some b)
+  | Step after None -> Step (enter side w after) None
+
+stand : Ref (State a) -> Side -> (State a -> Step (State a) (Option b)) -> Waiter -> Io (Option b)
+stand r side try w = match w with
+  | Waiter i d -> bind (modify r (standing side try w)) (\got -> match got with
+    | Some b -> ioPure (Some b)
+    | None -> map (\u -> None) (await d))
+
+-- Waits while the queue is empty. Cancelled at the moment it takes, what it took is gone with it.
+take : Queue a -> Io a
+take q = attempt q Takers taking
+
+-- Waits while the queue is full.
+offer : Queue a -> a -> Io Unit
+offer q a = match q with
+  | Queue room r -> attempt q Givers (offering room a)

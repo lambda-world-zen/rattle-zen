@@ -1,0 +1,78 @@
+-- A stream: pieces that come one at a time, each asked for when the one before has been used, so what is held is one
+-- piece and not the whole. What a stream opened is closed once, whether it ended, was left early or was cancelled.
+export (Stream, Scope, unfold, resource, keep, first, prefetch, fold, each)
+import std.list (List(..))
+import stream.share (Ref, ref, read, Step(..), modify, update, Queue, bounded, offer, take)
+
+-- What has to be closed when the stream is over, the last opened first.
+data Scope = Scope (Ref (List (Io Unit)))
+
+-- Opened, it answers with the next piece each time it is asked, and with None from the end on.
+data Stream a = Stream (Scope -> Io (Io (Option a)))
+
+instance Functor Stream
+  map g (Stream open) = Stream (\scope -> map (\pull -> map (\got -> map g got) pull) (open scope))
+
+-- Clean-up is not cancelled midway: opened inside it, nothing is open that is not also down to be closed.
+opened : Scope -> Io r -> (r -> Io Unit) -> Io (Option r)
+opened (Scope open) acquire release = bind (ref None) (\slot ->
+  bind (ioGuarantee (ioPure ()) (bind acquire (\r -> bind (update open (\all -> Cons (release r) all)) (\u -> update slot (\none -> Some r))))) (\u -> read slot))
+
+closed : Ref (List (Io Unit)) -> Io Unit
+closed open = bind (modify open (\all -> match all with
+  | Nil -> Step Nil None
+  | Cons one rest -> Step rest (Some one))) (\next -> match next with
+    | None -> ioPure ()
+    | Some one -> bind one (\u -> closed open))
+
+-- Pieces read from something that is opened and has to be closed.
+resource : Io r -> (r -> Io Unit) -> (r -> Io (Option a)) -> Stream a
+resource acquire release pull = Stream (\scope -> map (\got -> match got with
+  | None -> ioPure None
+  | Some r -> pull r) (opened scope acquire release))
+
+unfold : (s -> Option (Step s a)) -> s -> Stream a
+unfold next start = Stream (\scope -> map (\r -> bind (read r) (\s -> match next s with
+  | None -> ioPure None
+  | Some (Step after a) -> map (\u -> Some a) (update r (\old -> after)))) (ref start))
+
+sought : (a -> Bool) -> Io (Option a) -> Io (Option a)
+sought good pull = bind pull (\got -> match got with
+  | None -> ioPure None
+  | Some a -> if good a then ioPure (Some a) else sought good pull)
+
+keep : (a -> Bool) -> Stream a -> Stream a
+keep good (Stream open) = Stream (\scope -> map (\pull -> sought good pull) (open scope))
+
+-- So many pieces from the front. The one after the last is never asked for.
+first : Nat -> Stream a -> Stream a
+first n (Stream open) = Stream (\scope -> bind (open scope) (\pull -> map (\left -> bind (modify left (\k -> if k == 0 then Step 0 False else Step (k - 1) True)) (\more -> if more then pull else ioPure None)) (ref n)))
+
+-- Another fiber asks for the pieces ahead of time and keeps up to so many ready. It is stopped before what it reads is
+-- closed.
+prefetch : Nat -> Stream a -> Stream a
+prefetch room (Stream open) = Stream (\scope -> bind (open scope) (\pull -> bind (bounded room) (\q ->
+  map (\fiber -> ahead q) (opened scope (ioStart (fetched pull q)) ioCancel))))
+
+fetched : Io (Option a) -> Queue (Option a) -> Io Unit
+fetched pull q = bind pull (\got -> bind (offer q got) (\u -> match got with
+  | None -> ioPure ()
+  | Some a -> fetched pull q))
+
+-- The end stays in the queue for whoever asks again.
+ahead : Queue (Option a) -> Io (Option a)
+ahead q = bind (take q) (\got -> match got with
+  | None -> map (\u -> None) (offer q None)
+  | Some a -> ioPure (Some a))
+
+used : (b -> a -> Io b) -> b -> Io (Option a) -> Io b
+used step z pull = bind pull (\got -> match got with
+  | None -> ioPure z
+  | Some a -> bind (step z a) (\next -> used step next pull))
+
+-- Runs the stream: each piece is used before the next is asked for.
+fold : (b -> a -> Io b) -> b -> Stream a -> Io b
+fold step z (Stream open) = bind (ref Nil) (\all -> ioGuarantee (bind (open (Scope all)) (used step z)) (closed all))
+
+each : (a -> Io Unit) -> Stream a -> Io Unit
+each act s = fold (\u a -> act a) () s
