@@ -9,16 +9,18 @@
 -- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words.
 -- A piece that was Cut is asked again, after a pause that grows, up to four askings in all: what a node runs is pure,
 -- so asking twice is safe, and the node gives a kept answer back without a second run. A refusal is never asked again.
+-- A step (once) touches the world, so it is asked again only while it is sure that it never left here. Once the call has
+-- been written and the connection goes before the answer, or what ran there failed, it is NotKnown and stays so.
 export (Node(..), Known(..), Caller(..), Reached(..), reaching, handedOut)
 import std.bytes (slice, sameBytes)
 import std.list (List(..), reversed)
 import std.digest (sha256Bytes)
 import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
-import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), spread, why)
+import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Step(..), Settled(..), Cloud(..), To(..), spread, stepped, why, whether)
 import remote.auth (Peers(..))
 import remote.link (fresh)
 import remote.dial (dialled)
-import remote.calls (Program, Aside, aside, takenUp, dropped, sent, outcome, Plain(..), plainly, Ending(..), ending)
+import remote.calls (Program, Aside, aside, takenUp, dropped, sent, outcome, NotOut(..), Plain(..), plainly, Ending(..), ending)
 
 -- Name, place, id, shared key.
 data Node = Node Text Nat Bytes Bytes
@@ -31,10 +33,10 @@ data Known = Known Text Text (List Text) Bool
 data Caller = Caller Bytes (List Node) (List Known) Bytes
 
 -- A piece that is out, with its node's name, or how it already ended.
-data Slot = Open Text Aside | Ended (Result Failure Value)
+data Slot = Open Text Aside | Ended Settled
 
 -- How a piece ended and how often it was asked.
-data Tried = Tried Nat (Result Failure Value)
+data Tried = Tried Nat Settled
 
 -- What the program answered, and how often each piece was asked, in the order they were handed out; 0 for a piece
 -- that was cancelled.
@@ -48,7 +50,8 @@ reaching n caller program = match caller with
 reached : Bytes -> List Node -> List Known -> Bytes -> Map Nat (Fiber Tried) -> Cloud a -> Io (Reached a)
 reached me nodes known nonces slots program = match program with
   | Done a -> ioBind (tries slots 0 Nil) (\asked -> ioPure (Reached a asked))
-  | At node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Handed ticket)))
+  | At node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking True me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Handed ticket)))
+  | Once node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking False me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Step ticket)))
   | Cancel h k -> (match h with
     | Handed t -> match mapGet slots t with
       | None -> reached me nodes known nonces slots (k ())
@@ -57,11 +60,20 @@ reached me nodes known nonces slots program = match program with
     | Handed t -> match mapGet slots t with
       | None -> reached me nodes known nonces slots (k (Err NotHanded))
       | Some f -> ioBind (ioJoin f) (\r -> reached me nodes known nonces slots (k (ended r)))
+  | Settle s k -> match s with
+    | Step t -> match mapGet slots t with
+      | None -> reached me nodes known nonces slots (k (NothingHappened NotHanded))
+      | Some f -> ioBind (ioJoin f) (\r -> reached me nodes known nonces slots (k (match r with
+        | None -> NotKnown "a step whose fiber was stopped"
+        | Some (Tried n answer) -> answer)))
 
 ended : Option Tried -> Result Failure Value
 ended r = match r with
   | None -> Err Stopped
-  | Some (Tried n answer) -> answer
+  | Some (Tried n answer) -> match answer with
+    | Happened v -> Ok v
+    | NothingHappened f -> Err f
+    | NotKnown words -> Err (Cut words)
 
 tries : Map Nat (Fiber Tried) -> Nat -> List Nat -> Io (List Nat)
 tries slots t out = match mapGet slots t with
@@ -73,16 +85,23 @@ count r = match r with
   | None -> 0
   | Some (Tried n answer) -> n
 
--- One asking, as a plain piece of network code, and another after a pause when the connection was lost.
-asking : Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Io Tried
-asking me nodes known nonce node piece try = ioBind (ioOnNet (\net -> answered (handedTo net me nodes known (nonceOf nonce try) node piece))) (\r -> match r with
-  | Err e -> ioPure (Tried try (Err (Refused node "this run was lent no network")))
-  | Ok answer -> again me nodes known nonce node piece try answer)
+-- One asking, as a plain piece of network code, and another after a pause when the connection was lost. pure says that
+-- what runs may run twice.
+asking : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Io Tried
+asking pure me nodes known nonce node piece try = ioBind (ioOnNet (\net -> answered pure (handedTo net me nodes known (nonceOf nonce try) node piece))) (\r -> match r with
+  | Err e -> ioPure (Tried try (NothingHappened (Refused node "this run was lent no network")))
+  | Ok answer -> again pure me nodes known nonce node piece try answer)
 
-again : Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Result Failure Value -> Io Tried
-again me nodes known nonce node piece try answer = match answer with
-  | Err (Cut words) -> if try < 4 then ioBind (ioSleep (pause try)) (\u -> asking me nodes known nonce node piece (try + 1)) else ioPure (Tried try answer)
-  | _ -> ioPure (Tried try answer)
+again : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Settled -> Io Tried
+again pure me nodes known nonce node piece try answer =
+  if (if try < 4 then safe pure answer else False) then ioBind (ioSleep (pause try)) (\u -> asking pure me nodes known nonce node piece (try + 1)) else ioPure (Tried try answer)
+
+-- Whether asking again can help and can do no harm.
+safe : Bool -> Settled -> Bool
+safe pure answer = match answer with
+  | NothingHappened (Cut words) -> True
+  | NotKnown words -> pure
+  | _ -> False
 
 -- Two seconds before the second asking, then four, then eight.
 pause : Nat -> Nat
@@ -92,30 +111,36 @@ pause try = if try < 2 then 2000 else 2 * pause (try - 1)
 nonceOf : Bytes -> Nat -> Bytes
 nonceOf nonce try = if try < 2 then nonce else if bytesLength nonce < 32 then nonce else sha256Bytes (bytesConcat nonce (textBytes (showNat try)))
 
-answered : Slot ->{Net} Result Failure Value
-answered slot = match slot with
+-- A piece that ran and failed fails the same way each time; a step that did may have done half of its work.
+answered : Bool -> Slot ->{Net} Settled
+answered pure slot = match slot with
   | Ended r -> r
   | Open node call -> match outcome (takenUp call) 0 with
-    | Err why -> Err (Cut (node ++ ": " ++ why))
+    | Err why -> NotKnown (node ++ ": " ++ why)
     | Ok a -> match ending a with
-      | Answer (PlainNumber k) -> Ok (Number k)
-      | Answer (PlainText words) -> Ok (Words words)
-      | Answer NotPlain -> Err (Refused node "its answer is neither a number nor a text")
-      | Refusal words -> Err (Refused node words)
-      | Dropped -> Err Stopped
-      | Unsure -> Err (Cut node)
+      | Answer (PlainNumber k) -> Happened (Number k)
+      | Answer (PlainText words) -> Happened (Words words)
+      | Answer NotPlain -> failed pure node "its answer is neither a number nor a text"
+      | Refusal words -> NothingHappened (Refused node words)
+      | Faltered words -> failed pure node words
+      | Dropped -> NotKnown (node ++ ": it was cancelled there")
+      | Unsure -> NotKnown (node ++ ": it cannot say whether the call ran")
+
+failed : Bool -> Text -> Text -> Settled
+failed pure node words = if pure then NothingHappened (Refused node words) else NotKnown (node ++ ": " ++ words)
 
 handedTo : Net -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece ->{Net} Slot
 handedTo n me nodes known nonce node piece = match placeOf nodes node with
-  | None -> Ended (Err (Refused node "no agreement with this node"))
+  | None -> Ended (NothingHappened (Refused node "no agreement with this node"))
   | Some (Node name place id key) -> match programOf known piece with
-    | None -> Ended (Err (Refused node "this caller holds no such function"))
-    | Some p -> if bytesLength nonce < 32 then Ended (Err (Refused node "no fresh nonce is left for this piece")) else match netConnectAt n place 5000 with
-      | Err e -> Ended (Err (Cut node))
+    | None -> Ended (NothingHappened (Refused node "this caller holds no such function"))
+    | Some p -> if bytesLength nonce < 32 then Ended (NothingHappened (Refused node "no fresh nonce is left for this piece")) else match netConnectAt n place 5000 with
+      | Err e -> Ended (NothingHappened (Cut node))
       | Ok c -> match dialled (fresh c) me (Peer id key NoPeers) id nonce (textBytes "") 0 with
-        | Err why -> Ended (Err (if lost why then Cut (node ++ ": " ++ why) else Refused node why))
+        | Err why -> Ended (NothingHappened (if lost why then Cut (node ++ ": " ++ why) else Refused node why))
         | Ok l -> match sent l p with
-          | Err why -> Ended (Err (Cut (node ++ ": " ++ why)))
+          | Err (Before why) -> Ended (NothingHappened (Cut (node ++ ": " ++ why)))
+          | Err (Perhaps why) -> Ended (NotKnown (node ++ ": " ++ why))
           | Ok out -> Open node (aside out)
 
 -- Whether a greeting failed because the connection went, not because the node said no: through a relay a node that
@@ -142,12 +167,22 @@ programOf known piece = match piece with
         | Words words -> PlainText words) else programOf rest piece
 
 -- One function handed to every paired receiver, each with its own input: receiver i is node "i" at place i. One line
--- for each piece, in the order given: its answer, or its failure in words.
-handedOut : Net -> Bytes -> Peers -> Bytes -> Text -> Text -> List Text -> Bool -> List Plain ->{Net} Text
-handedOut n me peers nonces entry identity texts numbered inputs =
-  match reaching n (Caller me (nodesOf peers 0) (Cons (Known entry identity texts numbered) Nil) nonces) (spread (pieces entry 0 inputs)) with
+-- for each piece, in the order given: its answer, or its failure in words. steps hands them over as steps, once.
+handedOut : Bool -> Net -> Bytes -> Peers -> Bytes -> Text -> Text -> List Text -> Bool -> List Plain ->{Net} Text
+handedOut steps n me peers nonces entry identity texts numbered inputs =
+  match reaching n (Caller me (nodesOf peers 0) (Cons (Known entry identity texts numbered) Nil) nonces) (lines steps (pieces entry 0 inputs)) with
     | None -> "the run was stopped before its pieces answered"
-    | Some (Reached answers asked) -> told 0 answers asked
+    | Some (Reached answers asked) -> told (if steps then "step " else "piece ") 0 answers asked
+
+lines : Bool -> List To -> Cloud (List Text)
+lines steps tos = if steps then map (map (whether shown)) (stepped tos) else map (map (\answer -> match answer with
+  | Err f -> "failed: " ++ why f
+  | Ok v -> shown v)) (spread tos)
+
+shown : Value -> Text
+shown v = match v with
+  | Number k -> showNat k
+  | Words words -> words
 
 nodesOf : Peers -> Nat -> List Node
 nodesOf peers i = match peers with
@@ -163,16 +198,12 @@ pieces entry i inputs = match inputs with
     | NotPlain -> Words ""))) (pieces entry (i + 1) rest)
 
 -- A piece that was asked more than once says so behind its line.
-told : Nat -> List (Result Failure Value) -> List Nat -> Text
-told i answers asked = match answers with
+told : Text -> Nat -> List Text -> List Nat -> Text
+told name i answers asked = match answers with
   | Nil -> ""
-  | Cons answer rest -> "piece " ++ showNat i ++ ": " ++ (match answer with
-    | Err f -> "failed: " ++ why f
-    | Ok v -> match v with
-      | Number k -> showNat k
-      | Words words -> words) ++ often asked ++ (match rest with
+  | Cons answer rest -> name ++ showNat i ++ ": " ++ answer ++ often asked ++ (match rest with
     | Nil -> ""
-    | _ -> "\n" ++ told (i + 1) rest (later asked))
+    | _ -> "\n" ++ told name (i + 1) rest (later asked))
 
 often : List Nat -> Text
 often asked = match asked with

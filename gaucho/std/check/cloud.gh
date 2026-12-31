@@ -8,9 +8,10 @@
 --   stopping: 2 | failed: the piece was cancelled | 4 | again 2
 --   stray: 2
 --   unknown ticket: failed: no piece was handed out under that ticket
+--   steps: 42 | not known, it may have happened: oeste gave no answer | nothing happened: here refused: no function sing over a text
 import std.fold (Foldable, foldl, length, between)
 import std.list (List(..))
-import std.cloud (Value(..), Piece(..), Failure(..), Handed, Cloud(..), To(..), at, await, cancel, handed, joined, spread, alone, onFibers, why)
+import std.cloud (Value(..), Piece(..), Failure(..), Handed, Cloud(..), To(..), at, await, cancel, handed, joined, spread, stepped, alone, onFibers, why, whether)
 
 -- The sum of the numbers below n, by a loop: work that takes a while and has one answer.
 below : Nat -> Nat -> Nat -> Nat
@@ -28,9 +29,12 @@ cut name = name == "oeste"
 shown : Result Failure Value -> Text
 shown r = match r with
   | Err f -> "failed: " ++ why f
-  | Ok v -> match v with
-    | Number n -> showNat n
-    | Words t -> t
+  | Ok v -> plain v
+
+plain : Value -> Text
+plain v = match v with
+  | Number n -> showNat n
+  | Words t -> t
 
 all3 : List (Result Failure Value) -> Text
 all3 rs = between " | " (map shown rs)
@@ -67,6 +71,10 @@ foreign = bind (at "norte" (Piece "next" (Number 1))) (\a -> at "norte" (Piece "
 unknown : Cloud Text
 unknown = map shown (await (alone cut node foreign))
 
+-- Steps: one that happens, one to the cut node, one the node refuses.
+steps : Cloud Text
+steps = map (\rs -> between " | " (map (whether plain) rs)) (stepped (Cons (To "norte" (Piece "next" (Number 41))) (Cons (To "oeste" (Piece "next" (Number 1))) (Cons (To "sur" (Piece "sing" (Words "che"))) Nil))))
+
 text : Option Text -> Text
 text o = match o with
   | None -> "the run was cancelled"
@@ -89,3 +97,4 @@ main =
   under "stopping" stopping
   under "stray" stray
   under "unknown ticket" unknown
+  under "steps" steps
