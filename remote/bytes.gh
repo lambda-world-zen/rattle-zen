@@ -2,13 +2,8 @@
 -- the HMAC-SHA256 every proof and frame is sealed with (RFC 2104 over gaucho/std/digest).
 export (be8, be4, beNat, sameBytes, hexOf, hmac)
 import std.fold (Semigroup, append)
-import std.bytes (byteAt, byteOf, noBytes)
+import std.bytes (byteAt, byteOf, noBytes, word64)
 import std.digest (sha256Bytes)
-
-word64 : Nat -> U64
-word64 n = match u64FromNat n with
-  | Ok w -> w
-  | Err e -> word64 0
 
 byteOfWord : U64 -> Nat -> Nat
 byteOfWord w shift = match u64ShiftRight w shift with

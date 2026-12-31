@@ -5,7 +5,7 @@
 -- another whose value is still to be read, on any way through the code: worked out backwards, then given forwards.
 export (housed)
 import syntax.tree (List(..))
-import core.versions (places as numbered)
+import core.places (places as numbered)
 import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 

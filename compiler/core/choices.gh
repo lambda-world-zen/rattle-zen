@@ -4,6 +4,7 @@
 -- the type's own compare puts it, found by running that compare on every pair, here, while compiling. A compare that
 -- cannot be run so, or that is no order, leaves both functions as they are written, and the set stays a tree.
 export (choices)
+import core.places (numbered)
 import syntax.token (At(..))
 import syntax.spans (SourceFile(..))
 import types.unify (TypeTerm(..))
@@ -50,11 +51,6 @@ askedOf file (Function name ids (Body ps _ (Core _ (At at _ _) _ node)) _) = (
     | NNat 64 -> if ends name "placeOf" then Some Place else None
     | NCon "None" -> if ends name "choiceOf" then Some Back else None
     | _ -> None) else None)
-
-numbered : List Function -> Nat -> Map Nat Function -> Map Nat Function
-numbered fs i out = match fs with
-  | Nil -> out
-  | Cons f rest -> numbered rest (i + 1) (mapPut out i f)
 
 answered : Nat -> Map Text Family -> List Dictionary -> Map Nat Function -> List Function -> Function -> Function
 answered file table dictionaries numbers fs f = match askedOf file f with

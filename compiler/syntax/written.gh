@@ -5,7 +5,7 @@
 -- What stands in quotes and in a comment is left as it is, and so is where a line ends. A tab is refused.
 export (laid)
 import syntax.tree (List(..))
-import syntax.chars (code, piece)
+import syntax.chars (code, piece, comment)
 import store.text (lines, trimEnd)
 
 laid : Text -> Result Text Text
@@ -25,7 +25,7 @@ rowAt b i rest n levels gap out = rowIn b i (under levels i) rest n levels gap o
 
 -- A comment takes its place among the levels and opens none.
 rowIn : Bytes -> Nat -> List Nat -> List Text -> Nat -> List Nat -> Bool -> Text -> Result Text Text
-rowIn b i now rest n levels gap out = rows rest (n + 1) (if dashes b i then levels else now) False True (out ++ (if gap then "\n" else "") ++ pad now ++ plain b i i "" ++ "\n")
+rowIn b i now rest n levels gap out = rows rest (n + 1) (if comment b i then levels else now) False True (out ++ (if gap then "\n" else "") ++ pad now ++ plain b i i "" ++ "\n")
 
 tabbed : Bytes -> Nat -> Bool
 tabbed b i = if i < bytesLength b then (if code b i == 9 then True else tabbed b (i + 1)) else False
@@ -43,10 +43,6 @@ pad levels = match levels with
   | Nil -> ""
   | Cons top rest -> "  " ++ pad rest
 
--- A comment starts at -- when no > follows.
-dashes : Bytes -> Nat -> Bool
-dashes b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
-
 -- The signs from i on; what stands between `from` and i is not written yet.
 plain : Bytes -> Nat -> Nat -> Text -> Text
 plain b i from out = if i < bytesLength b then sign b i (code b i) from out else out ++ piece b from i
@@ -54,7 +50,7 @@ plain b i from out = if i < bytesLength b then sign b i (code b i) from out else
 sign : Bytes -> Nat -> Nat -> Nat -> Text -> Text
 sign b i c from out = (
   if c == 34 then plain b (quoteEnd b (i + 1)) from out
-  else if dashes b i then out ++ piece b from (bytesLength b)
+  else if comment b i then out ++ piece b from (bytesLength b)
   else if c == 32 then spaces b i (lead b i) (out ++ piece b from i)
   else if c == 44 then comma b (i + 1) (out ++ piece b from (i + 1))
   else plain b (i + 1) from out)

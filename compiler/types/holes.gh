@@ -10,7 +10,7 @@ export (holeReport, holeFills, Probe(..), Term(..), Options(..), Stop(..), Match
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Def(..), Form(..), Arm(..))
 import syntax.spans (SourceFile(..))
-import syntax.chars (code, piece, inName)
+import syntax.chars (code, piece, inName, comment, digitsEnd, isDigit)
 import syntax.program (parseFiles)
 import types.clauses (desugar)
 import types.datatypes (DataTable, loadData)
@@ -40,9 +40,6 @@ findHoles : Bytes -> Nat -> Text -> Nat -> Scan -> Scan
 findHoles b file pre first (Scan i line col inText inComment plus minus found out from) =
   (if i == bytesLength b then Scan i line col inText inComment plus minus found (Cons (piece b from i) out) from
   else scanAt b file pre first (Scan i line col inText inComment plus minus found out from) (code b i))
-
-comment : Bytes -> Nat -> Bool
-comment b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
 
 scanAt : Bytes -> Nat -> Text -> Nat -> Scan -> Nat -> Scan
 scanAt b file pre first (Scan i line col inText inComment plus minus found out from) c =
@@ -312,7 +309,7 @@ lettered t = let b = textBytes t in match letters b 0 0 Nil "" with
   | Letters _ out -> out
 
 letters : Bytes -> Nat -> Nat -> List Text -> Text -> Letters
-letters b i from seenIds out = if i == bytesLength b then Letters seenIds (out ++ piece b from i) else (if (if code b i == 63 then isNum (code b (i + 1)) else False) then unknown b i (digitsEnd b (i + 1)) from seenIds out else letters b (i + 1) from seenIds out)
+letters b i from seenIds out = if i == bytesLength b then Letters seenIds (out ++ piece b from i) else (if (if code b i == 63 then isDigit (code b (i + 1)) else False) then unknown b i (digitsEnd b (i + 1)) from seenIds out else letters b (i + 1) from seenIds out)
 
 unknown : Bytes -> Nat -> Nat -> Nat -> List Text -> Text -> Letters
 unknown b i j from seenIds out =
@@ -320,12 +317,6 @@ unknown b i j from seenIds out =
   let n = position seenIds id 0
   let known = if n < count seenIds then seenIds else appendAll seenIds (Cons id Nil)
   letters b j j known (out ++ piece b from i ++ letter n)
-
-isNum : Nat -> Bool
-isNum c = if c < 48 then False else c < 58
-
-digitsEnd : Bytes -> Nat -> Nat
-digitsEnd b i = if isNum (code b i) then digitsEnd b (i + 1) else i
 
 position : List Text -> Text -> Nat -> Nat
 position Nil id n = n
@@ -814,7 +805,7 @@ replaceMark (Cons (SourceFile path text lib) rest) mark expr =
 spliceMark : Bytes -> Bytes -> Text -> Nat -> Text
 spliceMark b mark expr i =
   let end = i + bytesLength mark
-  if bytesLength b < end then piece b 0 (bytesLength b) else (if (if same b mark i 0 then (if end == bytesLength b then True else if isNum (code b end) then False else True) else False) then piece b 0 i ++ "(" ++ expr ++ ")" ++ piece b end (bytesLength b) else spliceMark b mark expr (i + 1))
+  if bytesLength b < end then piece b 0 (bytesLength b) else (if (if same b mark i 0 then (if end == bytesLength b then True else if isDigit (code b end) then False else True) else False) then piece b 0 i ++ "(" ++ expr ++ ")" ++ piece b end (bytesLength b) else spliceMark b mark expr (i + 1))
 
 -- Reuse the checked program's environment for the many structurally
 -- plausible candidates. A fresh definition checks dictionaries and effects.

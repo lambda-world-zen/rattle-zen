@@ -1,6 +1,6 @@
 -- Characters read straight from a file's bytes. The bytes of a Text are always whole UTF-8 characters, so a
 -- byte from 128 to 191 only ever continues one, and no byte of a longer character looks like an ASCII one.
-export (Two(..), code, piece, isDigit, startsName, inName, nameEnd, isSmall, chars, charEnd, whiteWidth)
+export (Two(..), code, piece, isDigit, startsName, inName, nameEnd, digitsEnd, comment, isSmall, chars, charEnd, whiteWidth)
 
 -- Two bytes, to be matched together.
 data Two = Two Nat Nat
@@ -36,6 +36,14 @@ inName c = if startsName c then True else if isDigit c then True else c == 39
 -- Where the name that goes on at i ends.
 nameEnd : Bytes -> Nat -> Nat
 nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
+
+-- Where the digits that go on at i end.
+digitsEnd : Bytes -> Nat -> Nat
+digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
+
+-- A comment is -- not followed by >.
+comment : Bytes -> Nat -> Bool
+comment b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
 
 -- A letter from a to z.
 isSmall : Nat -> Bool

@@ -1,5 +1,5 @@
 -- Bytes, one at a time and in ranges. Joined with append like any list or text; none is empty.
-export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf, allFrom, textUntil)
+export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf, allFrom, textUntil, word64)
 import std.fold (Semigroup, Monoid, append, empty)
 
 instance Semigroup Bytes
@@ -68,3 +68,9 @@ untilFrom : Nat -> Bytes -> Nat -> Text -> Text
 untilFrom c b i t = if i == bytesLength b then t else if byteAt b i == c then (match textSlice t 0 i with
   | None -> t
   | Some before -> before) else untilFrom c b (i + 1) t
+
+-- A number in 64 bits. Every Nat is a U64, so the other answer never comes.
+word64 : Nat -> U64
+word64 n = match u64FromNat n with
+  | Ok w -> w
+  | Err e -> word64 0

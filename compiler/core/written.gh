@@ -2,7 +2,7 @@
 -- to the written ones, as module.name when two files declare it. As syntax.rs's top_names and modules::shown.
 export (topNames, shown)
 import syntax.tree (List(..), reversed)
-import syntax.chars (code, piece, inName, isDigit, nameEnd)
+import syntax.chars (code, piece, inName, isDigit, nameEnd, digitsEnd)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd, nextLine)
 import syntax.load (folder)
@@ -73,9 +73,6 @@ dotted b start i out = (
   else if i + 3 == bytesLength b then (if starts b i ".gh" then out ++ piece b start i ++ "." else dotted b start (i + 1) out)
   else if code b i == 47 then dotted b (i + 1) (i + 1) (out ++ piece b start i ++ ".")
   else dotted b start (i + 1) out)
-
-digitsEnd : Bytes -> Nat -> Nat
-digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
 
 number : Bytes -> Nat -> Nat -> Nat -> Nat
 number b i e n = if i == e then n else number b (i + 1) e (n * 10 + (code b i - 48))

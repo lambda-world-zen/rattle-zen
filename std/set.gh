@@ -1,5 +1,6 @@
 -- Keys without repeats, in order.
 export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setUnion, setBoth, setMinus, arrayDistinct)
+import std.bytes (word64)
 import std.order (Ordered(..), bitOf, choiceOf)
 import std.array (Array(..), arrayEmpty, arrayAt, arrayPush)
 import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
@@ -8,12 +9,6 @@ import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, m
 -- tree until a key says which it is.
 data Set k = Set (Map k Unit) | Few U64
 
--- Every Nat is a U64, so the other answer never comes.
-word : Nat -> U64
-word n = match u64FromNat n with
-  | Ok w -> w
-  | Err e -> word 0
-
 within : U64 -> U64 -> Bool
 within bits one = u64Same (u64BitAnd bits one) one
 
@@ -21,12 +16,12 @@ within bits one = u64Same (u64BitAnd bits one) one
 bitsOf : Ordered k => Set k -> U64
 bitsOf s = match s with
   | Few b -> b
-  | Set m -> gathered (mapKeys m) 0 (word 0)
+  | Set m -> gathered (mapKeys m) 0 (word64 0)
 
 gathered : Ordered k => Array k -> Nat -> U64 -> U64
 gathered ks i bits = match arrayAt ks i with
   | None -> bits
-  | Some k -> gathered ks (i + 1) (u64BitOr bits (word (bitOf k)))
+  | Some k -> gathered ks (i + 1) (u64BitOr bits (word64 (bitOf k)))
 
 setEmpty : Set k
 setEmpty = Set mapEmpty
@@ -34,7 +29,7 @@ setEmpty = Set mapEmpty
 setLength : Set k -> Nat
 setLength s = match s with
   | Set m -> mapLength m
-  | Few b -> ones b (word 0) (word 1) 0
+  | Few b -> ones b (word64 0) (word64 1) 0
 
 -- Each round takes the lowest bit away.
 ones : U64 -> U64 -> U64 -> Nat -> Nat
@@ -42,19 +37,19 @@ ones b none one n = if u64Same b none then n else ones (u64BitAnd b (u64Wrapping
 
 setHas : Ordered k => Set k -> k -> Bool
 setHas s k = match s with
-  | Few b -> within b (word (bitOf k))
+  | Few b -> within b (word64 (bitOf k))
   | Set m -> match mapGet m k with
     | None -> False
     | Some u -> True
 
 setPut : Ordered k => Set k -> k -> Set k
 setPut s k = let bit = bitOf k in match s with
-  | Few b -> Few (u64BitOr b (word bit))
-  | Set m -> if bit == 0 then Set (mapPut m k ()) else Few (u64BitOr (bitsOf s) (word bit))
+  | Few b -> Few (u64BitOr b (word64 bit))
+  | Set m -> if bit == 0 then Set (mapPut m k ()) else Few (u64BitOr (bitsOf s) (word64 bit))
 
 setCut : Ordered k => Set k -> k -> Set k
 setCut s k = match s with
-  | Few b -> let bit = word (bitOf k) in if within b bit then Few (u64BitXor b bit) else s
+  | Few b -> let bit = word64 (bitOf k) in if within b bit then Few (u64BitXor b bit) else s
   | Set m -> Set (mapCut m k)
 
 setKeys : Ordered k => Set k -> Array k
@@ -65,7 +60,7 @@ setKeys s = match s with
 chosen : Ordered k => U64 -> Nat -> Array k -> Array k
 chosen b i out = match choiceOf i with
   | None -> out
-  | Some k -> chosen b (i + 1) (if within b (word (bitOf k)) then arrayPush out k else out)
+  | Some k -> chosen b (i + 1) (if within b (word64 (bitOf k)) then arrayPush out k else out)
 
 setUnion : Ordered k => Set k -> Set k -> Set k
 setUnion a b = match a with

@@ -4,6 +4,7 @@
 -- definition stays as it was written. One that would stop the program, a sum or product past the largest number, is
 -- refused at its place.
 export (constants)
+import core.places (numbered)
 import syntax.token (At(..), Refusal(..))
 import types.unify (TypeTerm(..), Solution(..), walk)
 import types.check (CheckedUnit(..))
@@ -41,11 +42,6 @@ constants (CheckedUnit _ _ _ (Program _ (Bodies s _))) fs = match fs with
   | Cons main rest -> match settled s (numbered fs 0 mapEmpty) rest with
     | Err r -> Err r
     | Ok (Kept any_ all_) -> Ok (if any_ then Some (Cons main all_) else None)
-
-numbered : List Function -> Nat -> Map Nat Function -> Map Nat Function
-numbered fs i out = match fs with
-  | Nil -> out
-  | Cons f rest -> numbered rest (i + 1) (mapPut out i f)
 
 settled : Solution -> Map Nat Function -> List Function -> Result Refusal Kept
 settled s numbers fs = match fs with
