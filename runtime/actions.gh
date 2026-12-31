@@ -11,33 +11,149 @@ applyAction f x = unbound ()
 sayAction : Text ->{Trusted} Unit
 sayAction text = unbound ()
 
-data Frames = Done | Next Nat Frames | Cleanup Action Frames | Restore Nat Frames
+data Frames = Done | Next Nat Frames | Cleanup Action Frames | Restore Action Frames
+data Ticket = Ticket Atom (Slot (Option (Option Nat))) Atom Nat
+data Waiting = Quiet | Pending (Nat ->{Trusted} Bool) Waiting
+data Engine = Engine Pool Lock (Slot Waiting) Parker
 
--- Bind and release frames are heap values so a long chain has constant
--- machine stack use. The pool owns execution, only the driver blocks.
-advance : Action -> Frames ->{Trusted} Nat
-advance action frames = match action with
-  | Return x -> match frames with
-    | Done -> x
-    | Next f rest -> advance (ioWord (applyAction f x)) rest
-    | Cleanup fin rest -> advance fin (Restore x rest)
-    | Restore saved rest -> advance (Return saved) rest
-  | BindAction body f -> advance body (Next f frames)
-  | Ensure body fin -> advance body (Cleanup fin frames)
-  | Say text -> let sent = sayAction text in advance (Return 0) frames
-  | _ -> unbound ()
+-- A ticket has one runnable continuation or one suspended continuation.
+-- The driver alone tests suspended work and removes it when resubmitted.
+suspend : Engine -> (Nat ->{Trusted} Bool) ->{Trusted} Unit
+suspend (Engine pool lock waiting bell) check =
+  let held = lockTake lock
+  let saved = slotSet waiting (Pending check (slotGet waiting))
+  let free = lockGive lock
+  parkerWake bell
+
+collect : Waiting -> Waiting -> Nat ->{Trusted} Waiting
+collect todo keep now = match todo with
+  | Quiet -> keep
+  | Pending check rest -> if check now then collect rest keep now else collect rest (Pending check keep) now
+
+drive : Engine -> Ticket -> Waiting ->{Trusted} Option Nat
+drive engine root todo = match engine with
+  | Engine pool lock waiting bell -> match root with
+    | Ticket stop result win side -> match slotGet result with
+      | Some x -> x
+      | None ->
+        let held = lockTake lock
+        let fresh = slotSwap waiting Quiet
+        let free = lockGive lock
+        let now = clockNs ()
+        let keep = collect todo (collect fresh Quiet now) now
+        let woke = parkerWait bell (now + 1000000)
+        drive engine root keep
+
+requestStop : Ticket ->{Trusted} Unit
+requestStop (Ticket stop result win side) = atomStore stop 1
+
+answerOf : Ticket ->{Trusted} Option (Option Nat)
+answerOf (Ticket stop result win side) = slotGet result
+
+cancelled : Ticket -> Nat ->{Trusted} Bool
+cancelled (Ticket stop result win side) mask = if mask == 0 then atomLoad stop == 1 else False
+
+complete : Engine -> Ticket -> Option Nat ->{Trusted} Unit
+complete (Engine pool lock waiting bell) (Ticket stop result win side) x =
+  let first = atomCas win 0 side
+  let saved = slotSet result (Some x)
+  parkerWake bell
+
+resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+resume engine h action frames mask = match engine with
+  | Engine pool lock waiting bell -> submit pool 0 (\u -> advance engine h action frames mask 1024)
+
+beginAction : Engine -> Action -> Atom -> Nat ->{Trusted} Ticket
+beginAction engine action win side =
+  let h = Ticket (atomNew 0) (slotNew None) win side
+  let sent = resume engine h action Done 0
+  h
+
+-- Use a distinct completion marker for cancellation. The outer Option
+-- distinguishes a pending ticket from a published answer.
+data PairMode = Combine Nat | Winner | Deadline
+
+pairReady : Engine -> Ticket -> Frames -> Nat -> PairMode -> Atom -> Ticket -> Ticket ->{Trusted} Bool
+pairReady engine h frames mask mode win a b =
+  let picked = atomLoad win
+  let aborting = cancelled h mask
+  let racing = (match mode with
+    | Combine f -> False
+    | _ -> True)
+  let left = if aborting then requestStop a else if racing then (if picked == 2 then requestStop a else ()) else ()
+  let right = if aborting then requestStop b else if racing then (if picked == 1 then requestStop b else ()) else ()
+  match answerOf a with
+    | None -> False
+    | Some x -> match answerOf b with
+      | None -> False
+      | Some y ->
+        let next = (match mode with
+          | Combine f -> (match x with
+            | None -> Forever
+            | Some m -> match y with
+              | None -> Forever
+              | Some n -> Return (applyAction (applyAction f m) n))
+          | Deadline -> Return (ioWord (if picked == 1 then x else None))
+          | Winner -> match (if picked == 1 then x else y) with
+            | Some z -> Return z
+            | None -> Forever)
+        let sent = resume engine h next frames mask
+        True
+
+pairActions : Engine -> Ticket -> Frames -> Nat -> PairMode -> Action -> Action ->{Trusted} Unit
+pairActions engine h frames mask mode left right =
+  let win = atomNew 0
+  let a = beginAction engine left win 1
+  let b = beginAction engine right win 2
+  suspend engine (\now -> pairReady engine h frames mask mode win a b)
+
+awaitAction : Engine -> Ticket -> Frames -> Nat -> Ticket -> Bool ->{Trusted} Unit
+awaitAction engine h frames mask child stopping =
+  let requested = if stopping then requestStop child else ()
+  suspend engine (\now -> match answerOf child with
+    | Some x -> let sent = resume engine h (Return (if stopping then 0 else ioWord x)) frames mask in True
+    | None -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
+
+-- Finalisers are masked, including while suspended. Restore the prior
+-- result or continue unwinding after the innermost finaliser finishes.
+unwindAction : Engine -> Ticket -> Frames ->{Trusted} Unit
+unwindAction engine h frames = match frames with
+  | Done -> complete engine h None
+  | Next f rest -> unwindAction engine h rest
+  | Cleanup fin rest -> advance engine h fin (Restore Forever rest) 1 1024
+  | Restore saved rest -> unwindAction engine h rest
+
+advance : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
+advance engine h action frames mask fuel =
+  if fuel == 0 then resume engine h action frames mask else match action with
+    | Ensure body fin -> advance engine h body (Cleanup fin frames) mask (fuel - 1)
+    | _ -> if cancelled h mask then unwindAction engine h frames else match action with
+      | Return x -> match frames with
+        | Done -> complete engine h (Some x)
+        | Next f rest -> advance engine h (ioWord (applyAction f x)) rest mask (fuel - 1)
+        | Cleanup fin rest -> advance engine h fin (Restore action rest) (mask + 1) (fuel - 1)
+        | Restore saved rest -> advance engine h saved rest (mask - 1) (fuel - 1)
+      | BindAction body f -> advance engine h body (Next f frames) mask (fuel - 1)
+      | Say text -> let sent = sayAction text in advance engine h (Return 0) frames mask (fuel - 1)
+      | Launch body -> let child = beginAction engine body (atomNew 0) 1 in advance engine h (Return (ioWord child)) frames mask (fuel - 1)
+      | Await child -> awaitAction engine h frames mask (ioWord child) False
+      | Stop child -> awaitAction engine h frames mask (ioWord child) True
+      | Together f a b -> pairActions engine h frames mask (Combine f) a b
+      | First a b -> pairActions engine h frames mask Winner a b
+      | Within ms body -> pairActions engine h frames mask Deadline body (Delay ms)
+      | Delay ms -> let start = clockNs () in suspend engine (\now -> if if cancelled h mask then True else if ms < 18446744073710 then (if (now - start) < (ms * 1000000) then False else True) else False then let sent = resume engine h (Return 0) frames mask in True else False)
+      | Forever -> suspend engine (\now -> if cancelled h mask then let sent = resume engine h Forever frames mask in True else False)
+      | Ensure body fin -> unbound ()
 
 runAction : Action ->{Trusted} Option Nat
 runAction action =
   let ws = startWorkers 8
-  let h = spawnFiber (poolOf ws) 0 (\u -> Clear) (\u -> Some (advance action Done))
-  let answer = joinFiber h
+  let engine = Engine (poolOf ws) (lockNew ()) (slotNew Quiet) (parkerNew ())
+  let root = beginAction engine action (atomNew 0) 1
+  let answer = drive engine root Quiet
   let closed = stopWorkers ws
-  match answer with
-    | Finished x -> Some x
-    | Stopped -> None
+  answer
 
--- Keeps the runtime entry reachable during independent compilation.
 main : Unit ->{Console, Trusted} Unit
 main = match runAction (Return 0) with
   | Some x -> print x
