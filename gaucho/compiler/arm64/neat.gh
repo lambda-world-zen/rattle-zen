@@ -1,0 +1,455 @@
+-- Machine code without needless steps. The rest of the back end works out each value in X0 and X9 and copies it to and
+-- from the places of the slots. Here a routine is gone through from its last instruction to its first, knowing at each
+-- one which registers are still read after it, so that
+--   a value nobody reads is not made,
+--   a copy goes when the readers can read where it came from, and a value is made at once where it is copied to,
+--   a small number stands in the instruction that uses it,
+--   a comparison that is only asked for once jumps by itself, with no 1 or 0 made of it.
+-- What is not known here counts as read: a call reads every register that may hold an argument, a jump back every
+-- place of a slot. A routine that jumps over a counted number of bytes, save over one call, is left as it is.
+export (neat)
+import syntax.tree (List(..))
+import arm64.frame (Machine(..))
+import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..), WideMove(..))
+
+-- The code behind the instruction at hand, first to last: one step of Machine with nothing before it, and the registers
+-- read after it.
+data Tail = End | Next Machine Live Tail
+
+-- Registers that are read: x19 and above, and those below. Most steps change neither, and a call reads all it may below,
+-- so that the two are mostly the ones there were.
+data Live = Live (Set Nat) (Set Nat)
+
+nothing : Live
+nothing = Live setEmpty setEmpty
+
+has : Live -> Nat -> Bool
+has (Live high low) n = if n < 19 then setHas low n else setHas high n
+
+plus : Live -> Nat -> Live
+plus (Live high low) n = if n < 19 then (if setHas low n then Live high low else Live high (setPut low n)) else if setHas high n then Live high low else Live (setPut high n) low
+
+less : Live -> Nat -> Live
+less (Live high low) n = if n < 19 then (if setHas low n then Live high (setCut low n) else Live high low) else if setHas high n then Live (setCut high n) low else Live high low
+
+both : Live -> Live -> Live
+both (Live a b) (Live c d) = Live (joined a c) (joined b d)
+
+joined : Set Nat -> Set Nat -> Set Nat
+joined a b = if setLength a == 0 then b else if setLength b == 0 then a else setUnion a b
+
+size : Live -> Nat
+size (Live high low) = setLength high + setLength low
+
+-- What is read before a call: of the registers below x19, all that it may read.
+reached : Live -> Live -> Live
+reached (Live high _) (Live _ low) = Live high low
+
+-- What is read from each label on, and three sets made once: what a jump back to the start needs, what a call may read
+-- (x0 to x18), and every register.
+data Labels = Labels (Map Nat Live) Live Live Live
+
+-- That code, what is read from its beginning on, and the labels.
+data State = State Tail Live Labels
+
+-- What stands in the place of a register: another one, or a small number.
+data Value = From Nat | Small Nat
+
+neat : Machine -> Machine
+neat code = if plain code False then (match gone code places with
+  | State tail live (Labels known kept given all) -> match mapGet known 0 with
+    | None -> turned tail Empty
+    | Some first -> if loops code then again code tail first else turned tail Empty) else code
+
+-- What a jump back to the start needs is at first taken to be every place of a slot. What the first walk found read from
+-- the start on is less; a second walk may count on it when it finds no more than that itself.
+again : Machine -> Tail -> Live -> Machine
+again code tail first = match gone code first with
+  | State better _ (Labels known _ _ _) -> match mapGet known 0 with
+    | Some found -> turned (if size (both first found) == size first then better else tail) Empty
+    | None -> turned tail Empty
+
+gone : Machine -> Live -> State
+gone code start = back code (State End nothing (Labels mapEmpty start (between 0 18 nothing) (between 0 30 nothing)))
+
+-- x19 to x30: the places of slots, and what a caller keeps.
+places : Live
+places = between 19 30 nothing
+
+loops : Machine -> Bool
+loops code = match code with
+  | Go k rest -> if k == 0 then True else loops rest
+  | Ins _ rest -> loops rest
+  | Link _ rest -> loops rest
+  | Address _ _ rest -> loops rest
+  | Mark _ rest -> loops rest
+  | IfZero _ _ rest -> loops rest
+  | When _ _ rest -> loops rest
+  | _ -> False
+
+-- after: whether the step behind is the call that a jump over two words steps over.
+plain : Machine -> Bool -> Bool
+plain code after = match code with
+  | Empty -> True
+  | Invalid _ -> False
+  | Ins i rest -> (match over i with
+    | None -> plain rest False
+    | Some near -> if near then (if after then plain rest False else False) else False)
+  | Link _ rest -> plain rest True
+  | Address _ _ rest -> plain rest False
+  | Mark _ rest -> plain rest False
+  | Go _ rest -> plain rest False
+  | IfZero _ _ rest -> plain rest False
+  | When _ _ rest -> plain rest False
+
+-- A jump by a number of bytes, and whether it is over one instruction.
+over : Instruction -> Option Bool
+over i = match i with
+  | Branch _ -> Some False
+  | Call _ -> Some False
+  | BranchIf _ o -> Some (one o)
+  | Cbz _ o -> Some (one o)
+  | Cbnz _ o -> Some (one o)
+  | _ -> None
+
+one : Offset -> Bool
+one o = match o with
+  | Plus n -> n == 8
+  | Minus _ -> False
+
+turned : Tail -> Machine -> Machine
+turned tail before = match tail with
+  | End -> before
+  | Next step _ rest -> turned rest (behind step before)
+
+behind : Machine -> Machine -> Machine
+behind step before = match step with
+  | Ins i _ -> Ins i before
+  | Link name _ -> Link name before
+  | Address r name _ -> Address r name before
+  | Mark k _ -> Mark k before
+  | Go k _ -> Go k before
+  | IfZero r k _ -> IfZero r k before
+  | When c k _ -> When c k before
+  | _ -> before
+
+back : Machine -> State -> State
+back code (State tail live labels) = match code with
+  | Ins (Csel (X r) (X 9) XZR (Cond c)) (Ins (Shifted Subs XZR a b k n) (Ins (Move Movz (X 9) 1 0) rest)) -> back (Ins (Shifted Subs XZR a b k n) (Ins (Move Movz (X 9) 1 0) rest)) (compared r c (State tail live labels))
+  | Ins i rest -> back rest (put i (State tail live labels))
+  | Link name rest -> back rest (State (Next (Link name Empty) live tail) (called name live labels) labels)
+  | Address (X r) name rest -> back rest (if has live r then State (Next (Address (X r) name Empty) live tail) (less live r) labels else State tail live labels)
+  | Address r name rest -> back rest (State (Next (Address r name Empty) live tail) live labels)
+  | Mark k rest -> back rest (State (Next (Mark k Empty) live tail) live (marked k live labels))
+  | Go k rest -> back rest (State (Next (Go k Empty) live tail) (wanted (Go k Empty) labels) labels)
+  | IfZero r k rest -> back rest (State (Next (IfZero r k Empty) live tail) (both live (wanted (IfZero r k Empty) labels)) labels)
+  | When c k rest -> back rest (State (Next (When c k Empty) live tail) (both live (wanted (When c k Empty) labels)) labels)
+  | _ -> State tail live labels
+
+-- What a jump to a label has read there, and what it reads itself. Label 0 is the only one behind: the start.
+wanted : Machine -> Labels -> Live
+wanted jump labels = match jump with
+  | Go k _ -> there k labels
+  | IfZero r k _ -> also r (there k labels)
+  | When _ k _ -> there k labels
+  | _ -> nothing
+
+there : Nat -> Labels -> Live
+there k (Labels known start _ all) = match mapGet known k with
+  | Some live -> live
+  | None -> if k == 0 then start else all
+
+marked : Nat -> Live -> Labels -> Labels
+marked k live (Labels known start given all) = Labels (mapPut known k live) start given all
+
+called : Text -> Live -> Labels -> Live
+called name live (Labels _ _ given _) = if name == "_abort" then nothing else reached live given
+
+between : Nat -> Nat -> Live -> Live
+between low high s = if high < low then s else between (low + 1) high (plus s low)
+
+also : Reg -> Live -> Live
+also r s = match r with
+  | X n -> plus s n
+  | W n -> plus s n
+  | _ -> s
+
+compared : Nat -> Nat -> State -> State
+compared r c (State tail live labels) = match asked r c tail labels with
+  | Some (Next jump after more) -> State (Next jump after more) (both after (wanted jump labels)) labels
+  | _ -> put (Csel (X r) (X 9) XZR (Cond c)) (State tail live labels)
+
+-- A comparison whose 1 or 0 is only asked for by the jump behind it: the jump taken when it does not hold.
+asked : Nat -> Nat -> Tail -> Labels -> Option Tail
+asked r c tail labels = match tail with
+  | Next (IfZero (X q) k _) after more -> if q == r then (if has after r then None else if has (there k labels) r then None else match opposite c with
+    | Some d -> Some (Next (When (Cond d) k Empty) after more)
+    | None -> None) else None
+  | _ -> None
+
+opposite : Nat -> Option Nat
+opposite c = match c with
+  | 0 -> Some 1
+  | 1 -> Some 0
+  | 2 -> Some 3
+  | 3 -> Some 2
+  | _ -> None
+
+-- One instruction before the code there is.
+put : Instruction -> State -> State
+put i (State tail live labels) = match i with
+  | Shifted Add (X d) XZR (X s) Lsl 0 -> if d == s then State tail live labels else if has live d then (match instead d (From s) tail labels 16 with
+    | Some shorter -> State shorter (plus (less live d) s) labels
+    | None -> made i (State tail live labels)) else State tail live labels
+  | Move Movz (X d) n 0 -> if has live d then (if n < 4096 then (match instead d (Small n) tail labels 16 with
+    | Some shorter -> State shorter (less live d) labels
+    | None -> made i (State tail live labels)) else made i (State tail live labels)) else State tail live labels
+  | _ -> made i (State tail live labels)
+
+made : Instruction -> State -> State
+made i (State tail live labels) = match makes i with
+  | None -> kept i (State tail live labels)
+  | Some d -> if has live d then (match copied d tail with
+    | Some (Copied h shorter) -> kept (aimed h i) (State shorter (plus (less live d) h) labels)
+    | None -> kept i (State tail live labels)) else if flagged i then kept i (State tail live labels) else State tail live labels
+
+kept : Instruction -> State -> State
+kept i (State tail live labels) = let after = past i tail live in State (Next (Ins i Empty) after tail) (before i after labels) labels
+
+-- Behind a jump over the end of the program: what is read after that end, which itself reads nothing.
+past : Instruction -> Tail -> Live -> Live
+past i tail live = match over i with
+  | None -> live
+  | Some _ -> match tail with
+    | Next _ after _ -> after
+    | End -> live
+
+before : Instruction -> Live -> Labels -> Live
+before i live (Labels _ _ given all) = match i with
+  | Ret _ -> plus places 0
+  | Br _ -> all
+  | Blr _ -> reached live given
+  | _ -> reads i (match writes i with
+    | Some d -> less live d
+    | None -> live)
+
+-- An instruction that says more than its answer: a jump behind it may ask.
+flagged : Instruction -> Bool
+flagged i = match i with
+  | Shifted Adds _ _ _ _ _ -> True
+  | Shifted Subs _ _ _ _ _ -> True
+  | Immediate Adds _ _ _ _ -> True
+  | Immediate Subs _ _ _ _ -> True
+  | _ -> False
+
+-- The register an instruction makes anew, so that it may make another.
+makes : Instruction -> Option Nat
+makes i = match i with
+  | Move Movk _ _ _ -> None
+  | Memory Load Full _ SP _ _ -> None
+  | _ -> writes i
+
+writes : Instruction -> Option Nat
+writes i = match i with
+  | Move _ d _ _ -> name d
+  | Immediate _ d _ _ _ -> name d
+  | Shifted _ d _ _ _ _ -> name d
+  | Madd d _ _ _ -> name d
+  | Msub d _ _ _ -> name d
+  | Udiv d _ _ -> name d
+  | Umulh d _ _ -> name d
+  | Sdiv d _ _ -> name d
+  | Csel d _ _ _ -> name d
+  | Memory Load _ d _ Plain _ -> name d
+  | Adrp d _ -> name d
+  | _ -> None
+
+name : Reg -> Option Nat
+name r = match r with
+  | X n -> Some n
+  | W n -> Some n
+  | _ -> None
+
+reads : Instruction -> Live -> Live
+reads i s = match i with
+  | Move Movk d _ _ -> also d s
+  | Move _ _ _ _ -> s
+  | Immediate _ _ a _ _ -> also a s
+  | Shifted _ _ a b _ _ -> also a (also b s)
+  | Madd _ a b c -> also a (also b (also c s))
+  | Msub _ a b c -> also a (also b (also c s))
+  | Udiv _ a b -> also a (also b s)
+  | Umulh _ a b -> also a (also b s)
+  | Sdiv _ a b -> also a (also b s)
+  | Csel _ a b _ -> also a (also b s)
+  | Cbz a _ -> also a s
+  | Cbnz a _ -> also a s
+  | Memory Load _ _ a _ _ -> also a s
+  | Memory Store _ d a _ _ -> also d (also a s)
+  | PairMem _ d e a _ _ -> also d (also e (also a s))
+  | _ -> s
+
+-- Whether an instruction reads register d.
+asks : Nat -> Instruction -> Bool
+asks d i = match i with
+  | Move Movk t _ _ -> is d t
+  | Move _ _ _ _ -> False
+  | Immediate _ _ a _ _ -> is d a
+  | Shifted _ _ a b _ _ -> either d a b
+  | Madd _ a b c -> if is d c then True else either d a b
+  | Msub _ a b c -> if is d c then True else either d a b
+  | Udiv _ a b -> either d a b
+  | Umulh _ a b -> either d a b
+  | Sdiv _ a b -> either d a b
+  | Csel _ a b _ -> either d a b
+  | Cbz a _ -> is d a
+  | Cbnz a _ -> is d a
+  | Memory Load _ _ a _ _ -> is d a
+  | Memory Store _ t a _ _ -> either d t a
+  | PairMem _ t u a _ _ -> if is d a then True else either d t u
+  | _ -> False
+
+either : Nat -> Reg -> Reg -> Bool
+either d a b = if is d a then True else is d b
+
+is : Nat -> Reg -> Bool
+is d r = match r with
+  | X n -> n == d
+  | W n -> n == d
+  | _ -> False
+
+-- The code with the readers of d reading v, up to where d is no more read; None when one of them cannot, when what v
+-- names changes before, or when the end is further than so many steps.
+instead : Nat -> Value -> Tail -> Labels -> Nat -> Option Tail
+instead d v tail labels far = if far == 0 then None else match tail with
+  | Next (Ins i _) after rest -> if control i then None else match read d v i with
+    | None -> None
+    | Some j -> if ends d i after then Some (if idle j then rest else Next (Ins j Empty) after rest) else if spoils v i then None else (match instead d v rest labels (far - 1) with
+      | Some more -> Some (Next (Ins j Empty) (moved d v after) more)
+      | None -> None)
+  | Next (Link "_abort" _) after rest -> (match instead d v rest labels far with
+    | Some more -> Some (Next (Link "_abort" Empty) (moved d v after) more)
+    | None -> None)
+  | Next (IfZero (X r) k _) after rest -> if has (there k labels) d then None else (match v with
+    | From s -> let q = if r == d then s else r in (if has after d then (match instead d v rest labels (far - 1) with
+      | Some more -> Some (Next (IfZero (X q) k Empty) (moved d v after) more)
+      | None -> None) else Some (Next (IfZero (X q) k Empty) after rest))
+    | Small _ -> None)
+  | Next (When c k _) after rest -> if has (there k labels) d then None else (match instead d v rest labels (far - 1) with
+    | Some more -> Some (Next (When c k Empty) (moved d v after) more)
+    | None -> None)
+  | _ -> None
+
+-- A register copied to itself.
+idle : Instruction -> Bool
+idle i = match i with
+  | Shifted Add (X a) XZR (X b) Lsl 0 -> a == b
+  | _ -> False
+
+-- d is not read behind i: nobody reads it after, or i makes it anew.
+ends : Nat -> Instruction -> Live -> Bool
+ends d i after = if has after d then (match writes i with
+  | Some w -> w == d
+  | None -> False) else True
+
+spoils : Value -> Instruction -> Bool
+spoils v i = match v with
+  | Small _ -> False
+  | From s -> match writes i with
+    | Some w -> w == s
+    | None -> False
+
+moved : Nat -> Value -> Live -> Live
+moved d v live = match v with
+  | From s -> plus (less live d) s
+  | Small _ -> less live d
+
+control : Instruction -> Bool
+control i = match i with
+  | Ret _ -> True
+  | Br _ -> True
+  | Blr _ -> True
+  | PairMem _ _ _ _ _ _ -> True
+  | Memory _ _ _ _ Pre _ -> True
+  | Memory _ _ _ _ Post _ -> True
+  | _ -> False
+
+read : Nat -> Value -> Instruction -> Option Instruction
+read d v i = if asks d i then (match v with
+  | From s -> renamed d s i
+  | Small n -> numbered d n i) else Some i
+
+renamed : Nat -> Nat -> Instruction -> Option Instruction
+renamed d s i = match i with
+  | Immediate o t a n k -> Some (Immediate o t (as d s a) n k)
+  | Shifted o t a b k n -> Some (Shifted o t (as d s a) (as d s b) k n)
+  | Madd t a b c -> Some (Madd t (as d s a) (as d s b) (as d s c))
+  | Msub t a b c -> Some (Msub t (as d s a) (as d s b) (as d s c))
+  | Udiv t a b -> Some (Udiv t (as d s a) (as d s b))
+  | Umulh t a b -> Some (Umulh t (as d s a) (as d s b))
+  | Sdiv t a b -> Some (Sdiv t (as d s a) (as d s b))
+  | Csel t a b c -> Some (Csel t (as d s a) (as d s b) c)
+  | Cbz a o -> Some (Cbz (as d s a) o)
+  | Cbnz a o -> Some (Cbnz (as d s a) o)
+  | Memory Load z t a m o -> Some (Memory Load z t (as d s a) m o)
+  | Memory Store z t a m o -> Some (Memory Store z (as d s t) (as d s a) m o)
+  | _ -> None
+
+as : Nat -> Nat -> Reg -> Reg
+as d s r = match r with
+  | X n -> if n == d then X s else r
+  | W n -> if n == d then W s else r
+  | _ -> r
+
+-- A number stands second in a sum, a difference or a comparison. Register 31 would mean the stack there.
+numbered : Nat -> Nat -> Instruction -> Option Instruction
+numbered d n i = match i with
+  | Shifted o t (X a) (X b) Lsl 0 -> if b == d then (if a == d then None else within o t a n) else (match o with
+    | Add -> within o t b n
+    | Adds -> within o t b n
+    | _ -> None)
+  | _ -> None
+
+within : Arithmetic -> Reg -> Nat -> Nat -> Option Instruction
+within o t a n = match o with
+  | Add -> (match t with
+    | X _ -> Some (Immediate o t (X a) n 0)
+    | _ -> None)
+  | Sub -> (match t with
+    | X _ -> Some (Immediate o t (X a) n 0)
+    | _ -> None)
+  | _ -> Some (Immediate o t (X a) n 0)
+
+-- Where the value of d is copied to at once and then no more read, and the code without that copy. Between the two may
+-- stand a jump over the end of the program.
+data Copied = Copied Nat Tail
+
+copied : Nat -> Tail -> Option Copied
+copied d tail = match tail with
+  | Next (Ins (Shifted Add (X h) XZR (X s) Lsl 0) _) after rest -> if s == d then (if has after d then None else Some (Copied h rest)) else None
+  | Next (Ins test _) after (Next (Link "_abort" _) later rest) -> if asks d test then None else (match copied d rest with
+    | Some (Copied h shorter) -> if asks h test then None else (match over test with
+      | Some _ -> Some (Copied h (Next (Ins test Empty) (moved d (From h) after) (Next (Link "_abort" Empty) (moved d (From h) later) shorter)))
+      | None -> None)
+    | None -> None)
+  | _ -> None
+
+aimed : Nat -> Instruction -> Instruction
+aimed h i = match i with
+  | Move o t n k -> Move o (to h t) n k
+  | Immediate o t a n k -> Immediate o (to h t) a n k
+  | Shifted o t a b k n -> Shifted o (to h t) a b k n
+  | Madd t a b c -> Madd (to h t) a b c
+  | Msub t a b c -> Msub (to h t) a b c
+  | Udiv t a b -> Udiv (to h t) a b
+  | Umulh t a b -> Umulh (to h t) a b
+  | Sdiv t a b -> Sdiv (to h t) a b
+  | Csel t a b c -> Csel (to h t) a b c
+  | Memory Load z t a m o -> Memory Load z (to h t) a m o
+  | _ -> i
+
+-- Register h, as wide as r.
+to : Nat -> Reg -> Reg
+to h r = match r with
+  | W _ -> W h
+  | _ -> X h

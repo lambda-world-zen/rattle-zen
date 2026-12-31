@@ -1,12 +1,12 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers, x19 to x27; x28 is the heap's (arm64/memory.gh). FP always points at the previous FP and LR.
 export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
-import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
+import arm64.words (Reg(..), Instruction(..), Condition(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
 -- Keep instructions in reverse order until all branch targets are known.
 data Encoded = Encoded Words Relocs
-data Machine = Empty | Ins Instruction Machine | Link Text Machine | Address Reg Text Machine | Mark Nat Machine | Go Nat Machine | IfZero Reg Nat Machine | Invalid Text
+data Machine = Empty | Ins Instruction Machine | Link Text Machine | Address Reg Text Machine | Mark Nat Machine | Go Nat Machine | IfZero Reg Nat Machine | When Condition Nat Machine | Invalid Text
 data Frame = Frame Nat Nat Nat Nat
 
 emit : Instruction -> Machine -> Machine
@@ -121,18 +121,18 @@ layout whole code n labels = match code with
   | Link _ rest -> layout whole rest (n + 4) labels
   | Go _ rest -> layout whole rest (n + 4) labels
   | IfZero _ _ rest -> layout whole rest (n + 4) labels
+  | When _ _ rest -> layout whole rest (n + 4) labels
 
 data Layout = Layout Nat (Map Nat Nat)
 
 distance : Nat -> Nat -> Offset
 distance pc target = if pc < target then Plus (target - pc) else Minus (pc - target)
 
-resolve : Layout -> Nat -> Nat -> Option Reg -> Machine -> Machine
-resolve (Layout size labels) pos k test rest = match mapGet labels k with
+-- The jump to a label: jump is the instruction once the distance is known.
+resolve : Layout -> Nat -> Nat -> (Offset -> Instruction) -> Machine -> Machine
+resolve (Layout size labels) pos k jump rest = match mapGet labels k with
   | None -> Invalid "unknown branch label"
-  | Some back -> match test with
-    | None -> Ins (Branch (distance (pos - 4) (size - back))) rest
-    | Some r -> Ins (Cbz r (distance (pos - 4) (size - back))) rest
+  | Some back -> Ins (jump (distance (pos - 4) (size - back))) rest
 
 pack : Layout -> Machine -> Nat -> Words -> Relocs -> Result Text Encoded
 pack plan code pos ws rs = match code with
@@ -144,8 +144,9 @@ pack plan code pos ws rs = match code with
   | Link name rest -> pack plan (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
   | Address r name rest -> pack plan (Ins (Immediate Add r r 0 0) (Ins (Adrp r (Plus 0)) rest)) pos ws (RMore (Reloc (pos - 8) page21 name) (RMore (Reloc (pos - 4) pageoff12 name) rs))
   | Mark _ rest -> pack plan rest pos ws rs
-  | Go k rest -> pack plan (resolve plan pos k None rest) pos ws rs
-  | IfZero r k rest -> pack plan (resolve plan pos k (Some r) rest) pos ws rs
+  | Go k rest -> pack plan (resolve plan pos k (\to -> Branch to) rest) pos ws rs
+  | IfZero r k rest -> pack plan (resolve plan pos k (\to -> Cbz r to) rest) pos ws rs
+  | When c k rest -> pack plan (resolve plan pos k (\to -> BranchIf c to) rest) pos ws rs
 
 finish : Machine -> Result Text Encoded
 finish code = layout code code 0 mapEmpty
