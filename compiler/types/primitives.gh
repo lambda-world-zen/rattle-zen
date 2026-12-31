@@ -124,6 +124,12 @@ stdPrims =
   (Cons (Sig "mapPut" "Map k v -> k -> v -> Map k v")
   (Cons (Sig "mapCut" "Map k v -> k -> Map k v")
   (Cons (Sig "mapKeys" "Map k v -> Array k")
+  (Cons (Sig "hsetEmpty" "HashSet k")
+  (Cons (Sig "hsetLength" "HashSet k -> Nat")
+  (Cons (Sig "hsetHas" "HashSet k -> k -> Bool")
+  (Cons (Sig "hsetPut" "HashSet k -> k -> HashSet k")
+  (Cons (Sig "hsetCut" "HashSet k -> k -> HashSet k")
+  (Cons (Sig "hsetKeys" "HashSet k -> Array k")
   (Cons (Sig "hashEmpty" "Hash k v")
   (Cons (Sig "hashLength" "Hash k v -> Nat")
   (Cons (Sig "hashGet" "Hash k v -> k -> Option v")
@@ -143,7 +149,7 @@ stdPrims =
   (Cons (Sig "setUnion" "Set k -> Set k -> Set k")
   (Cons (Sig "setBoth" "Set k -> Set k -> Set k")
   (Cons (Sig "setMinus" "Set k -> Set k -> Set k")
-  Nil)))))))))))))))))))))))))))))))))))))))))))))))))
+  Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 stdSig : Text -> List Sig -> Option Text
 stdSig name sigs = match sigs with
