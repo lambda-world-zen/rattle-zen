@@ -2,7 +2,7 @@
 -- raise skips to the end and recover keeps the innermost handler. As fusion in lang/fork/gaucho/src/optimise.rs
 -- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
 -- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
-export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
+export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise, children)
 import std.derive (isIn)
 import core.places (numbered)
 import std.bytes (textUntil)
