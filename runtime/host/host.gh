@@ -312,6 +312,12 @@ host_writeFile lent path text = match walk lent Output path True with
   | Err e -> Err e
   | Ok (Walked folder name) -> let done = replaced folder name (textBytes text) in let shut = rawClose folder in done
 
+-- The same for bytes as they are: a program that builds an object or an executable writes it whole.
+host_writeBytes : Lent -> Text -> Bytes -> Result HostError Unit
+host_writeBytes lent path b = match walk lent Output path True with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> let done = replaced folder name b in let shut = rawClose folder in done
+
 replaced : Nat -> Text -> Bytes -> Result HostError Unit
 replaced folder name b = match part folder 0 with
   | Err e -> Err e
@@ -374,10 +380,16 @@ exactly room have = if have == bytesLength room then Some room else let r = rawR
   | None -> if r == 0 then None else exactly room (have + r)
 
 host_runProgram : Launcher -> Arguments -> Nat -> Nat -> Result HostError Finished
-host_runProgram l arguments ms most = match spoken arguments 0 (textBytes "") with
+host_runProgram l arguments ms most = host_runProgramAt l 0 arguments ms most
+
+-- The launcher may be lent several programs (--program given more than once); a program asks for one by its place
+-- in that list, carried in the upper half of the request's first word, the count of arguments in the lower half.
+-- A place past the list starts nothing and is answered NotGranted.
+host_runProgramAt : Launcher -> Nat -> Arguments -> Nat -> Nat -> Result HostError Finished
+host_runProgramAt l place arguments ms most = if 65535 < place then Err NotGranted else match spoken arguments 0 (textBytes "") with
   | Unfit -> Err BadPath
   | Request n text -> if 262144 < bytesLength text then Err TooLarge else if 4096 < n then Err TooLarge else (
-    match sent 3 (bytesConcat (bytesConcat (word n) (word (bytesLength text))) (bytesConcat (bytesConcat (word ms) (word most)) text)) 0 with
+    match sent 3 (bytesConcat (bytesConcat (word (place * 65536 + n)) (word (bytesLength text))) (bytesConcat (bytesConcat (word ms) (word most)) text)) 0 with
       | Some _ -> Err NotGranted
       | None -> match exactly (rawSpace 16) 0 with
         | None -> Err NotGranted
@@ -412,7 +424,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) 0)))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) (kept (host_runProgramAt Launcher 0 NoArguments 0 0) 0)))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;
