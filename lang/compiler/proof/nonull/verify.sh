@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$repo"
 kit=/mnt/data/zen-rattle/x86/rattle-x86_64-linux
-source=/mnt/data/zen-rattle/prove
+source=${RATTLE_PROVE:-/mnt/data/zen-rattle/prove}
 base=$source/work
 [[ $rev =~ ^[a-f0-9]{40}$ ]]
 exec 3<"$bundle"

@@ -25,7 +25,7 @@ sys.setrecursionlimit(20000)
 import native as ir  # noqa: E402
 
 KIT = Path('/mnt/data/zen-rattle/x86/rattle-x86_64-linux')
-SOURCE = Path('/mnt/data/zen-rattle/prove')
+SOURCE = Path(os.environ.get('RATTLE_PROVE', '/mnt/data/zen-rattle/prove'))
 BASE = SOURCE / 'work'
 OPS = {name: name for name in ir.PRIMS}
 
