@@ -2,7 +2,7 @@
 -- Each operation is replaced with its native body by arm64.scheduler.
 -- A missed binding must never fabricate a successful result.
 data Atom = AtomicCell
-data Slot a = SlotCell
+data Slot a = SlotCell a
 data Lock = LockCell
 data Thread = ThreadCell
 data Parker = ParkerCell
