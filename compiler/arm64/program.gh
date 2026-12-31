@@ -11,6 +11,7 @@ import arm64.std (rawRoutine)
 import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
+import arm64.many (manyRoutine)
 import macho.pack (Named(..))
 
 prefixes : Text -> Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
@@ -75,7 +76,7 @@ emitProgram : Routines -> Result Text (List Named)
 emitProgram program = assemble 0 program Nil
 
 executable : Routines -> Result Text (List Named)
-executable (Routines n table) = withRuntime (anyRunsIo table (mapKeys table) 0) (Routines n table)
+executable (Routines n table) = withRuntime (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table)
 
 -- For the scheduler, whose objects several threads hold.
 uncounted : Routines -> Result Text (List Named)
@@ -99,55 +100,31 @@ widest table keys i width = match arrayAt keys i with
     | None -> width
     | Some (Routine _ params _) -> widest table keys (i + 1) (if width < countArgs params then countArgs params else width)
 
--- Printing a Bool and its two words go only into programs that print one, so other objects stay as they were.
-printsBool : Code -> Bool
-printsBool c = match c with
-  | Give _ -> False
-  | Do _ (Native "print Bool" _) _ -> True
-  | Do _ _ rest -> printsBool rest
-  | Join _ first rest -> if printsBool first then True else printsBool rest
-  | Jump _ _ -> False
-  | Leap _ _ -> False
-  | Choose _ yes no -> if printsBool yes then True else printsBool no
-  | Switch _ arms other -> armsPrintBool arms other
-
-armsPrintBool : List (Case Code) -> Option Code -> Bool
-armsPrintBool arms other = match arms with
-  | Cons (Case _ _ _ body) rest -> if printsBool body then True else armsPrintBool rest other
-  | Nil -> match other with
-    | None -> False
-    | Some body -> printsBool body
-
-anyPrintsBool : Map Nat Routine -> Array Nat -> Nat -> Bool
-anyPrintsBool table keys i = match arrayAt keys i with
+-- Whether some routine has this step.
+anyDoes : Text -> Map Nat Routine -> Array Nat -> Nat -> Bool
+anyDoes op table keys i = match arrayAt keys i with
   | None -> False
   | Some key -> match mapGet table key with
     | None -> False
-    | Some (Routine _ _ body) -> if printsBool body then True else anyPrintsBool table keys (i + 1)
+    | Some (Routine _ _ body) -> if does op body then True else anyDoes op table keys (i + 1)
 
-runsIo : Code -> Bool
-runsIo c = match c with
-  | Do _ (Native "ioRun" _) _ -> True
-  | Do _ _ rest -> runsIo rest
-  | Join _ first rest -> if runsIo first then True else runsIo rest
-  | Choose _ yes no -> if runsIo yes then True else runsIo no
-  | Switch _ arms other -> armsRunIo arms other
+does : Text -> Code -> Bool
+does op c = match c with
+  | Do _ (Native name _) rest -> if name == op then True else does op rest
+  | Do _ _ rest -> does op rest
+  | Join _ first rest -> if does op first then True else does op rest
+  | Choose _ yes no -> if does op yes then True else does op no
+  | Switch _ arms other -> armsDo op arms other
   | _ -> False
 
-armsRunIo : List (Case Code) -> Option Code -> Bool
-armsRunIo arms other = match arms with
-  | Cons (Case _ _ _ body) rest -> if runsIo body then True else armsRunIo rest other
+armsDo : Text -> List (Case Code) -> Option Code -> Bool
+armsDo op arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if does op body then True else armsDo op rest other
   | Nil -> match other with
     | None -> False
-    | Some body -> runsIo body
+    | Some body -> does op body
 
-anyRunsIo : Map Nat Routine -> Array Nat -> Nat -> Bool
-anyRunsIo table keys i = match arrayAt keys i with
-  | None -> False
-  | Some key -> match mapGet table key with
-    | None -> False
-    | Some (Routine _ _ body) -> if runsIo body then True else anyRunsIo table keys (i + 1)
-
+-- Printing a Bool and its two words go only into programs that print one, so other objects stay as they were.
 boolPrinting : Text -> Bool
 boolPrinting name = match name with
   | "_gtext_say_bool" -> True
@@ -160,9 +137,16 @@ withoutBool xs = match xs with
   | Nil -> Nil
   | Cons (Named name e) rest -> if boolPrinting name then withoutBool rest else Cons (Named name e) (withoutBool rest)
 
+-- With the routine that looks at many bytes at once, when some step asks for it.
+asked : Text -> Map Nat Routine -> List Named -> List Named
+asked op table runtime = match manyRoutine op with
+  | None -> runtime
+  | Some routine -> if anyDoes op table (mapKeys table) 0 then Cons routine runtime else runtime
+
 assemble : Nat -> Routines -> List Named -> Result Text (List Named)
 assemble width (Routines n table) whole =
-  let runtime = if anyPrintsBool table (mapKeys table) 0 then whole else withoutBool whole
+  let bools = if anyDoes "print Bool" table (mapKeys table) 0 then whole else withoutBool whole
+  let runtime = asked "sumOfBytes" table (asked "bytesFrom" table bools)
   match mapGet table 0 with
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with

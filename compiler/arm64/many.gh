@@ -1,0 +1,238 @@
+-- A loop over bytes that adds something for each byte does many at once. A byte is one of 256, so what the loop does with
+-- one is tried here, while compiling, with every value: when each round moves one byte on, leaves the other arguments
+-- alone and makes one of them larger by an amount that depends on the byte alone, the amounts are a table of 256. When the
+-- table says the same amount for the bytes from one value to another and nothing for the rest, or each byte's own number,
+-- the loop is one count or one sum, asked of a routine that takes sixteen bytes at a time. How the person wrote the test
+-- does not matter: ==, <, a match on numbers, a function copied in. Anything not understood leaves the loop as it is.
+-- A total past the largest number ends the program as before: it is still made by + and *, which look.
+-- Runs on counted code. What followed the last byte becomes a routine of its own, given the new total.
+export (manyAtOnce, manyRoutine)
+import syntax.tree (List(..))
+import std.bytes (byteAt, digitOf)
+import std.list (traverse)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.inline (highest, highestOf)
+import arm64.frame (Encoded(..))
+import macho.objects.macho (Words(..), Relocs(..))
+import macho.pack (Named(..))
+
+-- What a slot holds while one byte is tried: a number, a truth, or the argument at a place with so much added.
+data Value = Known Nat | Truly Bool | Grown Nat Nat
+
+data End = Gave Value | Again (List Value)
+
+-- What a round adds for each byte: amount for the bytes from lowest to lowest + span, or each byte's number.
+data Adds = InRange Nat Nat Nat | Itself
+
+manyAtOnce : Routines -> Routines
+manyAtOnce (Routines n table) = each (mapKeys table) 0 (Routines n table)
+
+each : Array Nat -> Nat -> Routines -> Routines
+each keys i (Routines n table) = match arrayAt keys i with
+  | None -> Routines n table
+  | Some f -> each keys (i + 1) (match mapGet table f with
+    | None -> Routines n table
+    | Some r -> match together f n r with
+      | None -> Routines n table
+      | Some (Both loop after) -> Routines (n + 1) (mapPut (mapPut table f loop) n after))
+
+data Both = Both Routine Routine
+
+together : Nat -> Nat -> Routine -> Option Both
+together f n (Routine name params body) = match body with
+  | Do s (Native "byteOrNone" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) yes no) -> if s == t then (match placeOf b params 0 with
+    | None -> None
+    | Some bytes -> match placeOf i params 0 with
+      | None -> None
+      | Some index -> match totalled f s yes params bytes index 0 None arrayEmpty with
+        | None -> None
+        | Some (Total place table) -> match adds table with
+          | None -> None
+          | Some what -> (
+            let free = highest body (highestOf params 0) + 1 in
+            Some (Both (Routine name params (asked n free b i params place what)) (Routine name params (Do s (Same (Number 0)) no))))) else None
+  | _ -> None
+
+placeOf : Nat -> List Nat -> Nat -> Option Nat
+placeOf s params j = match params with
+  | Nil -> None
+  | Cons p rest -> if p == s then Some j else placeOf s rest (j + 1)
+
+-- ---------------------------------------------------------------- one round, tried with every byte
+
+-- Which argument grows, and by how much for each byte.
+data Total = Total Nat (Array Nat)
+
+totalled : Nat -> Nat -> Code -> List Nat -> Nat -> Nat -> Nat -> Option Nat -> Array Nat -> Option Total
+totalled f s yes params bytes index v place table = (
+  if v == 256 then map (\p -> Total p table) place
+  else match tried f (mapPut (arguments params 0 mapEmpty) s (Known (v + 1))) yes with
+    | Some (Again xs) -> (match moved xs 0 bytes index place 0 with
+      | None -> None
+      | Some (Moved now amount) -> totalled f s yes params bytes index (v + 1) now (arrayPush table amount))
+    | _ -> None)
+
+arguments : List Nat -> Nat -> Map Nat Value -> Map Nat Value
+arguments params j known = match params with
+  | Nil -> known
+  | Cons p rest -> arguments rest (j + 1) (mapPut known p (Grown j 0))
+
+-- The argument that has grown so far, if any, and what this byte adds to it.
+data Moved = Moved (Option Nat) Nat
+
+moved : List Value -> Nat -> Nat -> Nat -> Option Nat -> Nat -> Option Moved
+moved xs j bytes index place amount = match xs with
+  | Nil -> Some (Moved place amount)
+  | Cons (Grown from more) rest -> (
+    if from == j then (
+      if j == index then (if more == 1 then moved rest (j + 1) bytes index place amount else None)
+      else if more == 0 then moved rest (j + 1) bytes index place amount
+      else if j == bytes then None
+      else match place with
+        | None -> moved rest (j + 1) bytes index (Some j) more
+        | Some p -> if p == j then moved rest (j + 1) bytes index place more else None)
+    else None)
+  | _ -> None
+
+tried : Nat -> Map Nat Value -> Code -> Option End
+tried f known c = match c with
+  | Give a -> map (\v -> Gave v) (held known a)
+  | Do s step rest -> bind (worked known step) (\v -> tried f (mapPut known s v) rest)
+  | Join s first rest -> bind (tried f known first) (\end -> match end with
+    | Gave v -> tried f (mapPut known s v) rest
+    | Again _ -> None)
+  | Jump g xs -> if g == f then map (\vs -> Again vs) (heldAll known xs) else None
+  | Choose a yes no -> bind (held known a) (\v -> match v with
+    | Truly t -> tried f known (if t then yes else no)
+    | Known n -> tried f known (if n == 0 then no else yes)
+    | _ -> None)
+  | Switch a arms other -> bind (held known a) (\v -> match v with
+    | Truly t -> among f known (if t then "True" else "False") arms other
+    | _ -> None)
+  | _ -> None
+
+among : Nat -> Map Nat Value -> Text -> List (Case Code) -> Option Code -> Option End
+among f known name arms other = match arms with
+  | Nil -> bind other (\c -> tried f known c)
+  | Cons (Case _ called _ body) rest -> if called == name then tried f known body else among f known name rest other
+
+held : Map Nat Value -> Atom -> Option Value
+held known a = match a with
+  | Slot s -> mapGet known s
+  | Number n -> Some (Known n)
+  | Truth b -> Some (Truly b)
+  | _ -> None
+
+heldAll : Map Nat Value -> List Atom -> Option (List Value)
+heldAll known xs = traverse (\a -> held known a) xs
+
+worked : Map Nat Value -> Step -> Option Value
+worked known step = match step with
+  | Same a -> held known a
+  | Native op (Cons x (Cons y Nil)) -> bind (held known x) (\v -> bind (held known y) (\w -> counted op v w))
+  | _ -> None
+
+counted : Text -> Value -> Value -> Option Value
+counted op v w = match v with
+  | Known n -> (match w with
+    | Known m -> (match op with
+      | "+" -> Some (Known (n + m))
+      | "-" -> Some (Known (n - m))
+      | "== Nat" -> Some (Truly (n == m))
+      | "< Nat" -> Some (Truly (n < m))
+      | _ -> None)
+    | Grown j k -> if op == "+" then Some (Grown j (k + n)) else None
+    | _ -> None)
+  | Grown j k -> (match w with
+    | Known m -> if op == "+" then Some (Grown j (k + m)) else None
+    | _ -> None)
+  | Truly t -> match w with
+    | Truly u -> if op == "== Bool" then Some (Truly (t == u)) else None
+    | _ -> None
+
+-- ---------------------------------------------------------------- what the table says
+
+adds : Array Nat -> Option Adds
+adds table = if every (\v amount -> amount == v) table 0 then Some Itself else match first table 0 with
+  | None -> None
+  | Some lowest -> (
+    let amount = at table lowest in
+    let past = runEnd table amount lowest in
+    if every (\v more -> if v < past then True else more == 0) table 0 then Some (InRange amount lowest (past - 1 - lowest)) else None)
+
+every : (Nat -> Nat -> Bool) -> Array Nat -> Nat -> Bool
+every fits table v = match arrayAt table v with
+  | None -> True
+  | Some amount -> if fits v amount then every fits table (v + 1) else False
+
+first : Array Nat -> Nat -> Option Nat
+first table v = match arrayAt table v with
+  | None -> None
+  | Some amount -> if amount == 0 then first table (v + 1) else Some v
+
+runEnd : Array Nat -> Nat -> Nat -> Nat
+runEnd table amount v = match arrayAt table v with
+  | None -> v
+  | Some more -> if more == amount then runEnd table amount (v + 1) else v
+
+at : Array Nat -> Nat -> Nat
+at table v = match arrayAt table v with
+  | None -> 0
+  | Some amount -> amount
+
+-- ---------------------------------------------------------------- the loop as one question
+
+-- free: the first of six slots nothing uses. What came after the last byte goes on with the index past the end, where the
+-- loop would have left it, and with the new total.
+asked : Nat -> Nat -> Nat -> Nat -> List Nat -> Nat -> Adds -> Code
+asked n free b i params place what =
+  let length = Do free (Native "bytesLength" (Cons (Slot b) Nil))
+  let short = Do (free + 1) (Native "< Nat" (Cons (Slot i) (Cons (Slot free) Nil)))
+  let end = Join (free + 2) (Choose (Slot (free + 1)) (Give (Slot free)) (Give (Slot i)))
+  length (short (end (match what with
+    | Itself -> Do (free + 3) (Native "sumOfBytes" (Cons (Slot b) (Cons (Slot i) Nil))) (Do (free + 5) (plus params place (free + 3)) (Jump n (after params 0 i place free)))
+    | InRange amount lowest span -> Do (free + 3) (Native "bytesFrom" (Cons (Slot b) (Cons (Slot i) (Cons (Number lowest) (Cons (Number span) Nil))))) (
+      Do (free + 4) (Native "*" (Cons (Slot (free + 3)) (Cons (Number amount) Nil))) (Do (free + 5) (plus params place (free + 4)) (Jump n (after params 0 i place free)))))))
+
+plus : List Nat -> Nat -> Nat -> Step
+plus params place more = Native "+" (Cons (Slot (slotAt params place)) (Cons (Slot more) Nil))
+
+slotAt : List Nat -> Nat -> Nat
+slotAt params j = match params with
+  | Nil -> 0
+  | Cons p rest -> if j == 0 then p else slotAt rest (j - 1)
+
+after : List Nat -> Nat -> Nat -> Nat -> Nat -> List Atom
+after params j i place free = match params with
+  | Nil -> Nil
+  | Cons p rest -> Cons (Slot (if p == i then free + 2 else if j == place then free + 5 else p)) (after rest (j + 1) i place free)
+
+-- ---------------------------------------------------------------- the two routines
+
+-- The machine's words for a step of this file, None for any other. They are tools/gaucho-many/many.s, assembled; its
+-- check.sh compares them. Only a program that asks gets them.
+manyRoutine : Text -> Option Named
+manyRoutine op = match op with
+  | "bytesFrom" -> Some (Named "_gtext_from" (Encoded (spelt (textBytes from) 0) REnd))
+  | "sumOfBytes" -> Some (Named "_gtext_sum" (Encoded (spelt (textBytes sum) 0) REnd))
+  | _ -> None
+
+-- Eight digits a word.
+spelt : Bytes -> Nat -> Words
+spelt b i = if i == bytesLength b then WEnd else Word (word b i 8 0) (spelt b (i + 8))
+
+word : Bytes -> Nat -> Nat -> Nat -> Nat
+word b i left n = if left == 0 then n else word b (i + 1) (left - 1) (n * 16 + digitOf (byteAt b i))
+
+from : Text
+from = (
+  "f8408409d280000aeb010129540005e98b0100004e010c504e010c71d346fd2bb400044bd2801feceb0c017f9a8c316bcb0b19296f00e400" ++
+  "6f00e4016f00e4026f00e403ad401404ad411c06910100006e3084846e3084a56e3084c66e3084e76e243e246e253e256e263e266e273e27" ++
+  "6e2484006e2584216e2684426e278463f100056b54fffe016e2028006e2068206e2068406e2068606e7038001e26000c8b0c014a17ffffde" ++
+  "b40001093840140c4b02018c12001d8c6b03019f9a8a854ad100052917fffff9aa0a03e0d65f03c0")
+
+sum : Text
+sum = (
+  "f8408409d280000aeb010129540004098b010000d346fd2bb400030bd29fffeceb0c017f9a8c316bcb0b19296f00e4006f00e401ad401404" ++
+  "ad411c06910100006e2028846e2068a46e2028c66e2068e66e6068806e6068c1f100056b54fffec16ea028006ea068205ef1b8009e66000c" ++
+  "8b0c014a17ffffe8b40000a93840140c8b0c014ad100052917fffffcaa0a03e0d65f03c0")
