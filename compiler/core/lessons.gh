@@ -135,6 +135,11 @@ hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signa
   Cons (Lesson ", which is used once" "Such a value goes from hand to hand. Give it to one function and go on with what that one gives back." "lent") (
   Cons (Lesson ", which holds a " "Such a value goes from hand to hand. Give it to one function and go on with what that one gives back." "lent") (
   Cons (Lesson " needs all its arguments at once" "Give it everything it takes here." "lent") (
+  Cons (Lesson "this case cannot happen" "Take the line out: a value of this type is never made by that constructor." "match") (
+  Cons (Lesson "what this case gives has to be known" "Give the function a signature, and let the match be its whole answer. A step before it can go in a function of its own." "match") (
+  Cons (Lesson "the type of what is matched has to be known" "Write the signature of the function: what each case says of the type is read against it." "match") (
+  Cons (Lesson "so it cannot make a " "What stands after the : of a case is its own type with the kind filled in, such as Term Nat." "match") (
+  Cons (Lesson "what a constructor makes is written without a variable" "Fill the kind in, such as Term Nat. A case that fits every kind says nothing after its fields." "match") (
   Cons (Lesson "this alternative can never match" "Take it out, or move it before the one that takes it." "match") (
   Cons (Lesson "both sides of | must name the same values" "Whichever side fits, the line after it uses the same names." "match") (
   Cons (Lesson "one column mixes " "All the lines of a match look at one value, and so at one type." "match") (
@@ -192,7 +197,7 @@ hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signa
   Cons (Lesson ": write a signature for " "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " needs a signature" "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " ability, which its signature does not give" "Name it on the arrow, beside the others:\n\n    greet : Text ->{Console} Unit" "abilities") (
-  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 -- The text between two others, the first of each.
 between : Text -> Text -> Text -> Option Text

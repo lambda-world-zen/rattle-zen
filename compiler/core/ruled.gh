@@ -12,6 +12,7 @@ import types.schemes (Poly(..))
 import types.signed (Bodies(..), Checked(..))
 import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
+import types.cases (remade)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
 import core.linked (Function(..))
 import std.list (List(..))
@@ -125,7 +126,7 @@ unwrapped (Rules rules (Gone types places)) (CheckedUnit table dicts polys (Prog
     let gone = Gone types places in
     let before = Solution n sub in
     let bodies = Bodies (Solution n (foldEntries (\out k t -> mapPut out k (plain gone before t)) sub sub)) (map (\c -> signature gone before c) checked) in
-    Unwrapped (CheckedUnit table dicts polys (Program globals bodies)) (map (\f -> function (Rules rules gone) before f) fs)))
+    Unwrapped (CheckedUnit (remade (\t -> plain gone before t) table) dicts polys (Program globals bodies)) (map (\f -> function (Rules rules gone) before f) fs)))
 
 plain : Gone -> Solution -> TypeTerm -> TypeTerm
 plain (Gone types places) s t = match t with

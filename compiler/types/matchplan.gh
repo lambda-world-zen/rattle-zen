@@ -1,7 +1,7 @@
 export (matchPlan, simpleFields, Parameters(..), parameters)
 import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
 import syntax.token (At(..), Refusal(..))
-import types.patterns (Index(..))
+import types.patterns (Index(..), saysMade)
 import types.rows (rowsOf)
 import types.decision (decisionTree, Action(..), Emitted(..))
 
@@ -37,7 +37,7 @@ collect (Cons (Arm p guard body) rest) (Cases ps gs acts flat) =
 matchPlan : Index -> At -> Expr -> List (Arm Expr) -> Nat -> Result Refusal Emitted
 matchPlan ix at subject arms n = match collect arms (Cases Nil Nil Nil True) with
   | Cases pats flags actions flat -> match rowsOf ix pats flags at "this match does" None with
-    | Err e -> Err e
+    | Err e -> if (if flat then saysMade ix arms else False) then Ok (Emitted (Expr at (EMatch subject arms)) n) else Err e
     | Ok rows -> if flat then Ok (Emitted (Expr at (EMatch subject arms)) n) else richMatch ix at subject rows actions n
 
 richMatch ix at subject rows actions n =

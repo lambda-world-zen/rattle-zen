@@ -1,7 +1,7 @@
 -- Function types are applications of (->) to a row, an input and an output.
 -- Using that representation throughout lets a higher-kinded variable unify
 -- with a partially applied arrow in exactly the same way as with Result e.
-export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve, sized, simplest)
+export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve, sized, simplest, factKey)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.kinds (numeral)
@@ -21,8 +21,17 @@ newMeta (Solution n sub) = Fresh (Solution (n + 1) sub) (Meta n)
 functionType : TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm
 functionType a b row = Apply (Apply (Apply (Con "->") row) a) b
 
+-- Where a solution keeps what one arm of a match says of a variable of the signature (types/cases.gh). Far above any
+-- number an unknown gets.
+factKey : Nat -> Nat
+factKey r = 4611686018427387904 + r
+
 walk : Solution -> TypeTerm -> TypeTerm
 walk state t = match t with
+  | Rigid r _ -> (match state with
+    | Solution _ sub -> match mapGet sub (factKey r) with
+      | None -> t
+      | Some found -> walk state found)
   | Meta n -> match state with
     | Solution _ sub -> match mapGet sub n with
       | None -> t

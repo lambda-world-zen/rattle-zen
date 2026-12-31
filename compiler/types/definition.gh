@@ -4,8 +4,9 @@ import syntax.token (At(..), Refusal(..))
 import types.unify (TypeTerm(..), Solution(..), walk)
 import types.diagnostics (showType, unify)
 import types.typed (Work(..), Pending(..), Test(..), Inferred(..), begin, typeOf, placeOf)
-import types.infer (Context(..), Scope(..), emptyScope, bindLocal, infer)
+import types.infer (Context(..), Scope(..), emptyScope, bindLocal, infer, answering)
 import types.blame (blamed, blames)
+import types.cases (saysCases)
 import types.globals (Globals(..))
 import types.instances (Instances(..))
 import types.schemes (Poly(..), Predicate(..))
@@ -57,7 +58,7 @@ complete (Context table (Globals classes _ _) _ _ _) dictionaries label given re
 checkDefinition : Context -> Instances -> Solution -> Text -> Def -> Poly -> Result Refusal Inferred
 checkDefinition ctx dictionaries s label (Def _ args body at) (Poly _ given t _) = match parametersFor label s t args at with
   | Err e -> Err e
-  | Ok (Bound scope result row) -> match (match infer ctx scope row (begin s) body with
+  | Ok (Bound scope result row) -> match (match (match ctx with | Context table _ _ _ _ -> if saysCases table then answering ctx scope row (begin s) body result (label ++ ": ") else infer ctx scope row (begin s) body) with
     | Err e -> Err e
     | Ok inferred -> complete ctx dictionaries label given result inferred) with
       | Err e -> Err (if blames ctx then blamed ctx scope row (begin s) body result (label ++ ": ") e else e)

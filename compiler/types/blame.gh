@@ -10,6 +10,7 @@ import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType
 import types.diagnostics (unify)
 import types.typed (Work(..), Inferred(..), changeSolution, typeOf, placeOf)
 import types.datatypes (DataTable(..))
+import types.cases (forgotten)
 import types.named (making)
 import types.schemes (Poly(..))
 import types.locals (closedLambda)
@@ -125,16 +126,20 @@ others (Work s _ _) (Asked t reason) between = match walk s t with
 named : Scope -> Text -> Expr -> TypeTerm -> Scope
 named (Scope mono copies names) name value t = if closedLambda names name value then Scope (mapCut mono name) (mapPut copies name value) (setPut names name) else bindLocal (Scope mono copies names) name t
 
+-- What a case says of its type holds in its arm only. An arm that settled more than that blames nothing: the refusal
+-- stays as it was.
 branches : Context -> Scope -> TypeTerm -> Work -> TypeTerm -> Coverage -> List (Arm Expr) -> Asked -> Asked -> Result Refusal Work
 branches ctx scope row work t covered arms asked next = match arms with
   | Nil -> Ok work
-  | Cons (Arm pat _ body) rest -> match ctx with
+  | Cons (Arm (Pat at form) _ body) rest -> match ctx with
     | Context table _ _ _ _ -> match work with
-      | Work state _ _ -> match patternScope table scope state t covered pat with
+      | Work state _ _ -> match patternScope table scope state t covered (Pat at form) with
         | Err e -> Err e
-        | Ok (Branch inner s more) -> match part ctx inner row (changeSolution work s) body asked with
+        | Ok (Branch inner s more facts) -> match part ctx inner row (changeSolution work s) body asked with
           | Err e -> Err e
-          | Ok done -> branches ctx scope row done t more rest next next
+          | Ok (Work after n pending) -> match (match facts with | Nil -> Some after | _ -> forgotten s after facts) with
+            | None -> Err (Refusal at "")
+            | Some left -> branches ctx scope row (Work left n pending) t more rest next next
 
 function : Context -> Scope -> Work -> At -> Text -> Expr -> Asked -> Result Refusal Work
 function ctx scope work at name body asked = match fresh work with

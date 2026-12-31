@@ -27,3 +27,7 @@ free
 
 A case that takes everything else is written `| _ ->`. Use it when you mean it: with it, a day added later is not
 pointed out to you.
+
+A case may also say what it makes. In `data Term a = Number Nat : Term Nat | Yes Bool : Term Bool`, a `Number` is always
+a `Term Nat`. A function that takes a `Term Nat` then has no line for `Yes`, since none can come, and a function
+`Term a -> a` gives a number for the one and yes or no for the other. Such a function needs its signature.

@@ -54,7 +54,7 @@ collect ds out = match ds with
     | DRule n c low high a -> collect rest out
     | DLabels n p ls a -> collect rest (onto (map (\l -> Binding l Nil) ls) out)
     | DOnce n a -> collect rest out
-    | DFields _ _ _ | DSees _ _ -> collect rest out
+    | DFields _ _ _ | DSees _ _ | DMakes _ _ _ -> collect rest out
 
 ctorNames : List Ctor -> List Text -> List Text
 ctorNames cs out = match cs with

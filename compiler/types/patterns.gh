@@ -1,5 +1,7 @@
-export (Index(..), Entry(..), patternIndex)
-import syntax.tree (List(..), reversed, Decl(..))
+export (Index(..), Entry(..), patternIndex, saysMade)
+import syntax.tree (List(..), reversed, Decl(..), Arm(..), Pat(..), PatForm(..), Expr)
+import std.fold (Foldable, foldl, any)
+import types.marks (madeKey)
 import types.families (Family(..), Variant(..), families)
 import types.matrix (Ctor(..), Sigs(..))
 
@@ -23,4 +25,15 @@ build (Cons (Family name vs) rest) ty types b = match add ty name vs Nil b with
   | Added ids next -> build rest (ty + 1) (Cons ids types) next
 
 patternIndex : List Decl -> Index
-patternIndex ds = build (families ds) 0 Nil (Building 0 Nil mapEmpty mapEmpty)
+patternIndex ds = match build (families ds) 0 Nil (Building 0 Nil mapEmpty mapEmpty) with
+  | Index sigs names entries -> Index sigs names (foldl (\all d -> match d with
+    | DMakes c _ _ -> mapPut all (madeKey c) (Entry 0 "" 0)
+    | _ -> all) entries ds)
+
+-- Whether one of these says what it makes. Which cases can happen is then a question for the types.
+saysMade : Index -> List (Arm Expr) -> Bool
+saysMade (Index _ _ entries) arms = any (\a -> match a with
+  | Arm (Pat _ (PCon c _)) _ _ -> (match mapGet entries (madeKey c) with
+    | Some _ -> True
+    | None -> False)
+  | _ -> False) arms

@@ -18,6 +18,7 @@ import types.bodies (Program(..))
 import types.globals (Globals(..))
 import types.check (CheckedUnit(..))
 import types.primitives (libraryPrimitive)
+import types.marks (madeKey)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
 import std.fold (length, Semigroup, append)
@@ -179,6 +180,11 @@ variants (Ctx (Facts _ _ _ _ families _) _ _ _ _ _ _) d = match mapGet families 
   | None -> Nil
   | Some (Family _ vs) -> vs
 
+saysMade : Ctx -> Text -> Bool
+saysMade (Ctx (Facts _ _ _ _ families _) _ _ _ _ _ _) c = match mapGet families (madeKey c) with
+  | Some _ -> True
+  | None -> False
+
 arity : List Variant -> Text -> Nat
 arity vs k = match vs with
   | Nil -> 0
@@ -197,7 +203,8 @@ arms cx at scope bs (Arms seen owner total) = match bs with
       | None -> bad cx at "a match has no arm"
       | Some d -> match missing (variants cx d) seen with
         | None -> Ok ()
-        | Some v -> bad cx at ("the match misses " ++ v))
+        -- Such a case may be left out where it cannot happen, which the types have settled.
+        | Some v -> if saysMade cx v then arms cx at scope Nil (Arms (Cons v seen) owner total) else bad cx at ("the match misses " ++ v))
   | Cons (Branch shape body) rest -> (
     if total then bad cx at "an arm after a catch-all can never run"
     else match shape with

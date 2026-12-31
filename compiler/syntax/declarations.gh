@@ -5,7 +5,7 @@ import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
 import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
-import syntax.types (atype, atypes, beforeTypes, atType, scheme, kind)
+import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
@@ -180,12 +180,18 @@ deriving ts = match ts with
 data Ctors = Ctors (List Ctor) (List Decl)
 
 constructors : Tokens -> List Ctor -> List Decl -> Result Refusal (Parsed Ctors)
-constructors ts done named = match (if braced ts then withNames ts else map (\(Parsed c rest) -> Parsed (Ctors (Cons c Nil) Nil) rest) (constructor ts)) with
+constructors ts done named = match (if braced ts then withNames ts else bind (constructor ts) making) with
   | Err r -> Err r
   | Ok (Parsed (Ctors c names) rest) -> (
     let all = onto c done in
     let known = onto names named in
     if sees "|" rest then constructors (beyond rest) all known else Ok (Parsed (Ctors (reversed all) known) rest))
+
+-- Number Nat : Term Nat. What stands after the colon is the type that this constructor makes.
+making : Parsed Ctor -> Result Refusal (Parsed Ctors)
+making (Parsed (Ctor s types at) rest) = (
+  if sees ":" rest then bind (type (beyond rest)) (\(Parsed t more) -> Ok (Parsed (Ctors (Cons (Ctor s types at) Nil) (Cons (DMakes s t at) Nil)) more))
+  else Ok (Parsed (Ctors (Cons (Ctor s types at) Nil) Nil) rest))
 
 braced : Tokens -> Bool
 braced ts = match ts with
