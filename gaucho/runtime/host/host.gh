@@ -301,12 +301,12 @@ sent fd b from = if from == bytesLength b then None else let r = rawWriteFrom fd
   | None -> sent fd b (from + r)
 
 -- A new file beside the place it will take, under a name no one has.
-part : Nat -> Nat -> Result HostError Walked
-part folder n =
+part : Nat -> Nat -> Nat -> Result HostError Walked
+part folder mode n =
   let name = ".zen-part-" ++ showNat (rawGetpid 0) ++ "-" ++ showNat n
-  let r = rawOpenat folder (ended name) (always + noLink + 2561) 438
+  let r = rawOpenat folder (ended name) (always + noLink + 2561) mode
   match failed r with
-    | Some 17 -> part folder (n + 1)
+    | Some 17 -> part folder mode (n + 1)
     | Some e -> Err (because e)
     | None -> Ok (Walked r name)
 
@@ -314,16 +314,22 @@ part folder n =
 host_writeFile : Lent -> Text -> Text -> Result HostError Unit
 host_writeFile lent path text = match walk lent Output path True with
   | Err e -> Err e
-  | Ok (Walked folder name) -> let done = replaced folder name (textBytes text) in let shut = rawClose folder in done
+  | Ok (Walked folder name) -> let done = replaced folder name (textBytes text) 438 in let shut = rawClose folder in done
 
 -- The same for bytes as they are: a program that builds an object or an executable writes it whole.
 host_writeBytes : Lent -> Text -> Bytes -> Result HostError Unit
 host_writeBytes lent path b = match walk lent Output path True with
   | Err e -> Err e
-  | Ok (Walked folder name) -> let done = replaced folder name b in let shut = rawClose folder in done
+  | Ok (Walked folder name) -> let done = replaced folder name b 438 in let shut = rawClose folder in done
 
-replaced : Nat -> Text -> Bytes -> Result HostError Unit
-replaced folder name b = match part folder 0 with
+-- And for a program: the file may be run by who may read it. Nothing here can start it.
+host_writeProgram : Lent -> Text -> Bytes -> Result HostError Unit
+host_writeProgram lent path b = match walk lent Output path True with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> let done = replaced folder name b 493 in let shut = rawClose folder in done
+
+replaced : Nat -> Text -> Bytes -> Nat -> Result HostError Unit
+replaced folder name b mode = match part folder mode 0 with
   | Err e -> Err e
   | Ok (Walked fd temporary) -> let bad = sent fd b 0 in let shut = rawClose fd in match (match bad with
     | Some n -> Some n
@@ -428,7 +434,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) (kept (host_runProgramAt Launcher 0 NoArguments 0 0) 0)))))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withProcess (\p -> 0)) (kept (host_runProgram Launcher NoArguments 0 0) (kept (host_runProgramAt Launcher 0 NoArguments 0 0) 0))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

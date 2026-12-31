@@ -1,0 +1,141 @@
+-- gaucho build as one program: it carries the library and the runtime's pieces (kit.gh, written by kit.sh), checks and
+-- compiles in memory, joins, signs, and writes the finished program whole. It starts nothing and leaves nothing.
+-- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with the source's path and the program's name, a line each, on
+-- standard input. The first line it says is built when the program is there; else it says why not.
+import kit (library, standard, grants, scheduling)
+import link.join (Loose(..), join)
+import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
+import macho.objects.macho (Written(..), write)
+import macho.pack (pack)
+import macho.read (Facts(..), Names(..), facts)
+import sign.sign (signed)
+import store.bytes (unhex)
+import syntax.load (Load(..), load, supply)
+import syntax.spans (SourceFile(..))
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..))
+import core.report (report)
+import core.stage (Ready(..), Failure(..), libraryOf, compile)
+import arm64.flatten (flatten)
+import arm64.program (executable)
+
+data Request = Request Text Text
+
+most : Nat
+most = 200000000
+
+onward : Result Text a -> (a -> Result Text b) -> Result Text b
+onward r next = match r with
+  | Err e -> Err e
+  | Ok x -> next x
+
+before : List a -> List a -> List a
+before xs ys = match xs with
+  | Nil -> ys
+  | Cons x rest -> Cons x (before rest ys)
+
+count : List a -> Nat -> Nat
+count xs n = match xs with
+  | Nil -> n
+  | Cons x rest -> count rest (n + 1)
+
+-- Imports are read from the source folder only.
+gathered : Files -> Load ->{Files} Load
+gathered files step = match step with
+  | Need path pending -> gathered files (supply pending (match readFile files Source path most with
+    | Ok t -> Some t
+    | Err e -> None))
+  | other -> other
+
+sources : Files -> Text ->{Files} Result Text (List SourceFile)
+sources files path = match readFile files Source path most with
+  | Err e -> Err ("error: cannot read " ++ path)
+  | Ok text -> match gathered files (load path text 0) with
+    | Need missing pending -> Err ("error: cannot read " ++ missing)
+    | Stopped (Refusal (At file line col) message) own -> (
+      let pre = libraryOf library text own in
+      Err (report (before pre own) (Refusal (At (file + count pre 0) line col) message)))
+    | Loaded own -> Ok (before (libraryOf library text own) own)
+
+object : List SourceFile -> Result Text Bytes
+object all = match compile all with
+  | Err (Mistake r) -> Err (report all r)
+  | Err (Unlinked why) -> Err ("error: " ++ why)
+  | Ok (Ready definitions unit linkedCore functions fused) -> onward (flatten unit functions fused) (\flat -> onward (executable flat) (\routines -> onward (pack routines) (\obj -> match write obj with
+    | Refused e -> Err ("error: " ++ e)
+    | Done hex -> Ok (unhex hex))))
+
+bytesOf : List Text -> Bytes -> Bytes
+bytesOf parts out = match parts with
+  | Nil -> out
+  | Cons p rest -> bytesOf rest (bytesConcat out (unhex p))
+
+pieceOf : Text -> Bytes
+pieceOf name = bytesOf (if name == "std" then standard else if name == "host" then grants else scheduling) (textBytes "")
+
+pieces : List Text -> Result Text Pieces
+pieces names = match names with
+  | Nil -> Ok NoPiece
+  | Cons n rest -> onward (facts (pieceOf n)) (\f -> onward (pieces rest) (\more -> Ok (Some1 (Piece n f) more)))
+
+loose : Names -> Loose
+loose names = match names with
+  | NoName -> NoLoose
+  | Name n more -> Loose (n ++ ".o") (pieceOf n) (loose more)
+
+-- The program's object joined with the pieces it asks for, signed, and looked at once more as macOS will find it.
+finished : Bytes -> Result Text Bytes
+finished b = onward (facts b) (\program -> onward (pieces (Cons "std" (Cons "host" (Cons "scheduler" Nil)))) (\all -> (
+  let names = chosen program all in
+  match twice program all names with
+    | Name n rest -> Err ("defined twice: " ++ joined (Name n rest))
+    | NoName -> onward (join (Loose "program.o" b (loose names)) 983296) (\whole -> onward (signed "program" whole) (\image -> onward (facts image) (\seen -> match audit program seen all names with
+      | NoName -> Ok image
+      | Name n rest -> Err ("the program must not be used: " ++ joined (Name n rest))))))))
+
+built : Files -> Request ->{Files} Text
+built files (Request path out) = match sources files path with
+  | Err e -> trimmed e
+  | Ok all -> match onward (object all) finished with
+    | Err e -> trimmed e
+    | Ok image -> match writeProgram files out image with
+      | Err e -> "error: cannot write " ++ out ++ " in the output folder"
+      | Ok u -> "built"
+
+trimmed : Text -> Text
+trimmed t = let n = textByteLength t in if n == 0 then t else match textSlice t (n - 1) n with
+  | Some "\n" -> (match textSlice t 0 (n - 1) with
+    | Some s -> s
+    | None -> t)
+  | _ -> t
+
+heard : Input -> Bytes ->{Input} Bytes
+heard i got = match readInput i 4096 5000 with
+  | Err e -> got
+  | Ok b -> if bytesLength b == 0 then got else heard i (bytesConcat got b)
+
+requested : Bytes -> Option Request
+requested b = match textFromBytes b with
+  | Err e -> None
+  | Ok t -> match lineEnd t 0 with
+    | None -> None
+    | Some i -> match lineEnd t (i + 1) with
+      | None -> None
+      | Some j -> match textSlice t 0 i with
+        | None -> None
+        | Some path -> match textSlice t (i + 1) j with
+          | None -> None
+          | Some out -> Some (Request path out)
+
+lineEnd : Text -> Nat -> Option Nat
+lineEnd t i = if i < textByteLength t then (match textSlice t i (i + 1) with
+  | Some "\n" -> Some i
+  | _ -> lineEnd t (i + 1)) else None
+
+main : Unit ->{Grant, Console} Unit
+main = match withInput (\i -> requested (heard i (textBytes ""))) with
+  | Err e -> print "error: start it with --input after the two folders"
+  | Ok None -> print "error: a request is the source's path and the program's name, a line each"
+  | Ok (Some r) -> match withFiles (\files -> built files r) with
+    | Err e -> print "error: start it with the source folder and the output folder"
+    | Ok said -> print said
