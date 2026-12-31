@@ -1,4 +1,5 @@
 export (Specialization(..), Test(..), Typed(..), Pending(..), Work(..), Inferred(..), begin, finish, recordUse, changeSolution, typeOf, placeOf)
+import std.fold (foldEntries)
 import syntax.tree (Form(..), List(..))
 import syntax.token (At(..))
 import types.unify (Solution(..), TypeTerm(..))
@@ -37,15 +38,8 @@ needs n ps acc = match ps with
   | Nil -> acc
   | Cons p rest -> needs n rest (Cons (Wanted n p None) acc)
 
-keep : At -> Map Nat TypeTerm -> Array Nat -> Nat -> List Kept -> List Kept
-keep at bindings keys i acc = match arrayAt keys i with
-  | None -> acc
-  | Some key -> match mapGet bindings key with
-    | None -> keep at bindings keys (i + 1) acc
-    | Some t -> keep at bindings keys (i + 1) (Cons (Kept t at) acc)
-
 recordUse : Work -> At -> Form Typed -> Bool -> Use -> Inferred
 recordUse (Work _ n (Pending calls loans kept wanted tests specs)) at form named (Use state t ps bindings) =
   let used = if named then mapPut specs n (Specialization at bindings) else specs
-  let saved = keep at bindings (mapKeys bindings) 0 kept
+  let saved = foldEntries (\held _ t -> Cons (Kept t at) held) kept bindings
   finish (Work state n (Pending calls loans saved (needs n ps wanted) tests used)) at t form

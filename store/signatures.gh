@@ -1,6 +1,7 @@
 -- Index written signatures, including the dictionary implicit in each method.
 -- Variable numbers are local to a signature, in first occurrence order.
 export (Signatures, signatures, query, exact, candidates)
+import std.fold (foldl, foldEntries)
 import syntax.tree (List(..), Decl(..), Method(..), Param(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
 import syntax.declarations (parseFile)
 import syntax.token (At(..), Refusal(..))
@@ -81,18 +82,6 @@ exact (Signatures table) input = match query input with
     | None -> Ok arrayEmpty
     | Some (Bucket _ names) -> Ok (setKeys names)
 
-unionNames : Array Text -> Nat -> Set Text -> Set Text
-unionNames names i acc = match arrayAt names i with
-  | None -> acc
-  | Some n -> unionNames names (i + 1) (setPut acc n)
-
-matching : Map Text Bucket -> Array Text -> Nat -> Ty -> Set Text -> Array Text
-matching table keys i goal acc = match arrayAt keys i with
-  | None -> setKeys acc
-  | Some id -> match mapGet table id with
-    | None -> matching table keys (i + 1) goal acc
-    | Some (Bucket ty names) -> matching table keys (i + 1) goal (if fits ty goal then unionNames (setKeys names) 0 acc else acc)
-
 multiline : Bytes -> Nat -> Bool
 multiline b i = if i < bytesLength b then (if code b i == 10 then True else if code b i == 13 then True else multiline b (i + 1)) else False
 
@@ -103,5 +92,5 @@ candidates (Signatures table) input =
   let bad = Err "expected one concrete type without constraints"
   match query input with
     | Err why -> Err why
-    | Ok (Scheme Nil ty) -> if ground ty then (if multiline (textBytes input) 0 then bad else Ok (matching table (mapKeys table) 0 ty setEmpty)) else bad
+    | Ok (Scheme Nil ty) -> if ground ty then (if multiline (textBytes input) 0 then bad else Ok (setKeys (foldEntries (\out _ (Bucket had names) -> if fits had ty then foldl setPut out (setKeys names) else out) setEmpty table))) else bad
     | Ok _ -> bad

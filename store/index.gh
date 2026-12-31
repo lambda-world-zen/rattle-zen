@@ -4,6 +4,7 @@
 --
 -- All of it is worked out before anything is written, so a refused package leaves nothing behind.
 export (Index(..), indexOf, writeIndex, importsOf)
+import std.fold (foldEntries)
 import std.digest (sha256)
 import store.data (Types, typesOf, typeNames, constructorNames, dataObject)
 import store.objects (putObject, troubled)
@@ -51,7 +52,7 @@ writeIndex files folder index = match listFolder files Output folder with
   | _ -> match index with
     | Index rows objects -> match putAll files (folder ++ "/objects") objects (mapKeys objects) 0 with
       | Err e -> Err e
-      | Ok u -> match writeFile files (folder ++ "/names.tsv") (table rows (mapKeys rows) 0 "") with
+      | Ok u -> match writeFile files (folder ++ "/names.tsv") (foldEntries (\out key row -> out ++ key ++ "\t" ++ row ++ "\n") "" rows) with
         | Err e -> Err ("cannot write " ++ folder ++ "/names.tsv")
         | Ok v -> Ok ()
 
@@ -64,28 +65,16 @@ putAll files folder objects ids i = match arrayAt ids i with
       | Err t -> Err (troubled t)
       | Ok done -> putAll files folder objects ids (i + 1)
 
-table : Map Text Text -> Array Text -> Nat -> Text -> Text
-table rows keys i out = match arrayAt keys i with
-  | None -> out
-  | Some key -> match mapGet rows key with
-    | None -> out
-    | Some row -> table rows keys (i + 1) (out ++ key ++ "\t" ++ row ++ "\n")
-
 -- The imports by hash a program of the package sees, and the names of their constructors: dependency old's type
 -- Account is imported as old_Account.
 importsOf : Index -> Halves
 importsOf index = match index with
-  | Index rows objects -> importsFrom rows (mapKeys rows) 0 (Halves "" "")
+  | Index rows objects -> foldEntries importsFrom (Halves "" "") rows
 
-importsFrom : Map Text Text -> Array Text -> Nat -> Halves -> Halves
-importsFrom rows keys i out = match arrayAt keys i with
-  | None -> out
-  | Some key -> match out with
-    | Halves imports names -> match mapGet rows key with
-      | None -> out
-      | Some row -> let name = under key in match halves row "\t" with
-        | None -> importsFrom rows keys (i + 1) (Halves (imports ++ "import " ++ name ++ " = #" ++ row ++ "\n") (names ++ "names " ++ name ++ " #" ++ row ++ " \n"))
-        | Some (Halves id ctors) -> importsFrom rows keys (i + 1) (Halves (imports ++ "import " ++ name ++ " = #" ++ id ++ "\n") (names ++ "names " ++ name ++ " #" ++ id ++ " " ++ swapped ctors "\t" " " ++ "\n"))
+importsFrom : Halves -> Text -> Text -> Halves
+importsFrom (Halves imports names) key row = let name = under key in match halves row "\t" with
+  | None -> Halves (imports ++ "import " ++ name ++ " = #" ++ row ++ "\n") (names ++ "names " ++ name ++ " #" ++ row ++ " \n")
+  | Some (Halves id ctors) -> Halves (imports ++ "import " ++ name ++ " = #" ++ id ++ "\n") (names ++ "names " ++ name ++ " #" ++ id ++ " " ++ swapped ctors "\t" " " ++ "\n")
 
 under : Text -> Text
 under key = match halves key "\t" with

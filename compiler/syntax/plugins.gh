@@ -9,19 +9,14 @@ import syntax.header (header, body)
 import syntax.lexer (lexFile)
 import syntax.declarations (declarations)
 import syntax.spans (SourceFile(..))
-import std.fold (Foldable, Monoid, foldl, concat)
+import std.fold (Foldable, Monoid, foldl, concat, foldr)
 import std.list (List(..), firstAt)
 
 -- The program's own files, as they are read, to the lines. A file that cannot be read adds nothing: the checker says why.
 pluginsOf : List SourceFile -> List Text
 pluginsOf files =
   let said = foldl fromFile mapEmpty files
-  sentences said (mapKeys said) 0
-
-sentences : Map Text Text -> Array Text -> Nat -> List Text
-sentences said names i = match arrayAt names i with
-  | None -> Nil
-  | Some name -> Cons (name ++ ": " ++ concat (mapGet said name)) (sentences said names (i + 1))
+  foldr (\name rest -> Cons (name ++ ": " ++ concat (mapGet said name)) rest) Nil (mapKeys said)
 
 fromFile : Map Text Text -> SourceFile -> Map Text Text
 fromFile said (SourceFile path source _) = match firstAt "extend " source 0 with

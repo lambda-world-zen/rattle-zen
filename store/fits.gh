@@ -1,6 +1,7 @@
 -- Structural filter for concrete lookups. The checker resolves the class
 -- constraints of surviving definitions in their original environment.
 export (ground, fits, abilityKey)
+import std.fold (foldl)
 import syntax.tree (Ty(..), TyForm(..))
 import store.text (Halves(..), halves, trim)
 
@@ -9,15 +10,10 @@ labels text seen = match halves text "," with
   | None -> setPut seen (trim text)
   | Some (Halves first rest) -> labels rest (setPut seen (trim first))
 
-rowKey : Array Text -> Nat -> Text -> Text
-rowKey names i acc = match arrayAt names i with
-  | None -> acc
-  | Some name -> rowKey names (i + 1) (acc ++ showNat (bytesLength (textBytes name)) ++ ":" ++ name)
-
 abilityKey : Option Text -> Text
 abilityKey abilities = match abilities with
   | None -> ""
-  | Some text -> rowKey (setKeys (labels text setEmpty)) 0 ""
+  | Some text -> foldl (\out name -> out ++ showNat (bytesLength (textBytes name)) ++ ":" ++ name) "" (setKeys (labels text setEmpty))
 
 ground : Ty -> Bool
 ground ty = match ty with

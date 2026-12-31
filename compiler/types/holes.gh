@@ -7,6 +7,7 @@
 -- does, the holes reached before the refusal: the token the refusal points at is set aside as an unknown of its
 -- own and checking runs again, and a hole met after that unknown is not reached.
 export (holeReport, holeFills, Probe(..), Term(..), Options(..), Stop(..), Matches(..), searchTerms, atom, Hole(..))
+import std.fold (between, any, foldl, foldEntries)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Def(..), Form(..), Arm(..))
 import syntax.spans (SourceFile(..))
@@ -281,13 +282,8 @@ tailOf r = match r with
   | Apply (Con n) rest -> tailOf rest
   | other -> other
 
-commas : Array Text -> Nat -> Text -> Text
-commas xs i acc = match arrayAt xs i with
-  | None -> acc
-  | Some x -> commas xs (i + 1) (if i == 0 then x else acc ++ ", " ++ x)
-
 arrow : TypeTerm -> Text
-arrow r = let ls = setKeys (labelsOf r setEmpty) in if arrayLength ls == 0 then "->" else "->{" ++ commas ls 0 "" ++ "}"
+arrow r = let ls = setKeys (labelsOf r setEmpty) in if arrayLength ls == 0 then "->" else "->{" ++ between ", " ls ++ "}"
 
 -- A resolved type as the seed writes it: unknowns as ?n, lettered afterwards.
 shown : TypeTerm -> Bool -> Text
@@ -482,13 +478,6 @@ padNat n = if n < 10 then "00" ++ showNat n else if n < 100 then "0" ++ showNat 
 padded : Text -> Nat -> Text
 padded s width = if width < textLength s + 1 then s else padded (s ++ " ") width
 
-fitLines : Map Text Fit -> Array Text -> Nat -> Text -> Text
-fitLines fits keys i out = match arrayAt keys i with
-  | None -> out
-  | Some k -> match mapGet fits k with
-    | None -> fitLines fits keys (i + 1) out
-    | Some f -> fitLines fits keys (i + 1) (out ++ fitLine f)
-
 fitLine : Fit -> Text
 fitLine (Fit name more origin _ ty refused) =
   let m = if more == 0 then "exact" else "needs " ++ showNat more ++ " more"
@@ -511,16 +500,11 @@ bearing : Solution -> Set Nat -> List Predicate -> Text -> Text
 bearing s rigids ps out = match ps with
   | Nil -> out
   | Cons (Predicate cls args _) rest -> match freeAll s args (Free False setEmpty) with
-    | Free _ rs -> if meets rs rigids (setKeys rs) 0 then bearing s rigids rest (if out == "" then cls ++ " " ++ argsShown s args "" else out ++ ", " ++ cls ++ " " ++ argsShown s args "") else bearing s rigids rest out
+    | Free _ rs -> if any (\r -> setHas rigids r) (setKeys rs) then bearing s rigids rest (if out == "" then cls ++ " " ++ argsShown s args "" else out ++ ", " ++ cls ++ " " ++ argsShown s args "") else bearing s rigids rest out
 
 freeAll : Solution -> List TypeTerm -> Free -> Free
 freeAll s Nil acc = acc
 freeAll s (Cons a rest) acc = freeAll s rest (free (resolve s a) acc)
-
-meets : Set Nat -> Set Nat -> Array Nat -> Nat -> Bool
-meets rs rigids keys i = match arrayAt keys i with
-  | None -> False
-  | Some r -> if setHas rigids r then True else meets rs rigids keys (i + 1)
 
 argsShown : Solution -> List TypeTerm -> Text -> Text
 argsShown s Nil out = out
@@ -536,13 +520,6 @@ shadowOf Nil acc = acc
 shadowOf (Cons (Typed _ _ _ (EVar name)) rest) acc = shadowOf rest (setPut acc name)
 shadowOf (Cons _ rest) acc = shadowOf rest acc
 
-listed : Map Text Text -> Array Text -> Nat -> Text -> Text
-listed m keys i out = match arrayAt keys i with
-  | None -> out
-  | Some k -> match mapGet m k with
-    | None -> listed m keys (i + 1) out
-    | Some t -> listed m keys (i + 1) (out ++ "\n  local      " ++ k ++ " : " ++ t)
-
 report : Unit2 -> Set Text -> Set Nat -> Sight -> Text
 report (Unit2 classes (Instances kk nn index ordered) _ (Program (Globals cs defs polys) (Bodies s checked))) keys std (Sight k label (Poly own given t console) ls) =
   let whole = resolve s (Meta k)
@@ -550,7 +527,7 @@ report (Unit2 classes (Instances kk nn index ordered) _ (Program (Globals cs def
   let site = Site classes keys (givensOf s given Nil) s (Meta k) (shadowOf ls setEmpty) inside console defs std
   let ranked = rank (fromShowNat site (fromMethods site (ownersOf classes) 0 (fromSigs site polys (mapKeys polys) 0 (fromLocals site ls Nil)))) mapEmpty
   let locals = localLines s ls mapEmpty
-  headLine s given whole ++ "\n  abilities  " ++ (if console then "{Console}" else "none") ++ (if inside == "" then "" else "\n  inside     " ++ inside) ++ listed locals (mapKeys locals) 0 "" ++ fitLines ranked (mapKeys ranked) 0 "" ++ openNote whole
+  headLine s given whole ++ "\n  abilities  " ++ (if console then "{Console}" else "none") ++ (if inside == "" then "" else "\n  inside     " ++ inside) ++ foldEntries (\out k t -> out ++ "\n  local      " ++ k ++ " : " ++ t) "" locals ++ foldEntries (\out _ f -> out ++ fitLine f) "" ranked ++ openNote whole
 
 insideOf : Map Text Poly -> Text -> Text
 insideOf polys label = match mapGet polys label with
@@ -608,12 +585,7 @@ lineEnd : Bytes -> Nat -> Nat
 lineEnd b i = if i == bytesLength b then i else if code b i == 10 then i else lineEnd b (i + 1)
 
 dictionaries : Map Text a -> Set Text
-dictionaries m = setFrom (mapKeys m) 0 setEmpty
-
-setFrom : Array Text -> Nat -> Set Text -> Set Text
-setFrom xs i acc = match arrayAt xs i with
-  | None -> acc
-  | Some x -> setFrom xs (i + 1) (setPut acc x)
+dictionaries m = foldl setPut setEmpty (mapKeys m)
 
 -- The report of every hole, as the seed's holes_message writes it; None when no own file holds a hole.
 holeReport : Set Nat -> Set Nat -> List SourceFile -> Option Text
@@ -851,11 +823,6 @@ addPoly name own None acc = acc
 addPoly name own (Some poly) acc = match instantiate (Solution 0 mapEmpty) Nil poly (At 0 0 0) with
   | Use _ ty _ _ -> Cons (atom name name ty False own) acc
 
-methodsIn : ClassTable -> Array Text -> Nat -> List Term -> List Term
-methodsIn classes names i acc = match arrayAt names i with
-  | None -> acc
-  | Some name -> methodsIn classes names (i + 1) (methodAtom classes name acc)
-
 methodAtom : ClassTable -> Text -> List Term -> List Term
 methodAtom (ClassTable _ _ _ infos owners) name acc = match mapGet owners name with
   | None -> acc
@@ -912,7 +879,7 @@ atHole (Unit2 classes dicts (Context table _ host _ lib) (Program (Globals cs de
   let whole = resolve s (Meta k)
   let site = Site classes keys (givensOf s given Nil) s (Meta k) (shadowOf ls setEmpty) (insideOf polys label) console defs std
   let allowed = allowedFits (fromMethods site (ownersOf classes) 0 (fromSigs site polys (mapKeys polys) 0 Nil)) setEmpty
-  let globals = indexed site polys allowed (mapKeys polys) 0 (methodsIn classes (setKeys allowed) 0 (builtins pre console))
+  let globals = indexed site polys allowed (mapKeys polys) 0 (foldl (\terms name -> methodAtom classes name terms) (builtins pre console) (setKeys allowed))
   let locals = localAtoms s ls mapEmpty
   let atoms = addLocals mark locals (mapKeys locals) 0 globals
   let ctx = Context table (Globals cs defs (localTypes atoms polys)) host console lib

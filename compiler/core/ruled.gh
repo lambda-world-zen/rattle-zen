@@ -3,6 +3,7 @@
 -- numbers are checked where they are written, and once every check has passed the constructor is taken away: from
 -- there on a Month is the number itself, so it costs nothing when the program runs.
 export (Unwrapped(..), rulesOf, lawful, unwrapped)
+import std.fold (foldEntries)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..), Given(..))
 import syntax.rename (lookupName)
@@ -123,7 +124,7 @@ unwrapped (Rules rules (Gone types places)) (CheckedUnit table dicts polys (Prog
   else (
     let gone = Gone types places in
     let before = Solution n sub in
-    let bodies = Bodies (Solution n (solved gone before (mapKeys sub) 0 sub)) (map (\c -> signature gone before c) checked) in
+    let bodies = Bodies (Solution n (foldEntries (\out k t -> mapPut out k (plain gone before t)) sub sub)) (map (\c -> signature gone before c) checked) in
     Unwrapped (CheckedUnit table dicts polys (Program globals bodies)) (map (\f -> function (Rules rules gone) before f) fs)))
 
 plain : Gone -> Solution -> TypeTerm -> TypeTerm
@@ -140,13 +141,6 @@ labelAt places s f n = match walk s f with
     | Some at -> setHas at n)
   | Apply g _ -> labelAt places s g (n + 1)
   | _ -> False
-
-solved : Gone -> Solution -> Array Nat -> Nat -> Map Nat TypeTerm -> Map Nat TypeTerm
-solved gone s keys i sub = match arrayAt keys i with
-  | None -> sub
-  | Some k -> solved gone s keys (i + 1) (match mapGet sub k with
-    | None -> sub
-    | Some t -> mapPut sub k (plain gone s t))
 
 signature : Gone -> Solution -> Checked -> Checked
 signature gone s (Checked name d (Poly vars given t console) tree pending) = Checked name d (Poly vars given (plain gone s t) console) tree pending

@@ -16,7 +16,7 @@ import types.primitives (libraryPrimitive)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
 import core.verify (signatures)
-import std.fold (any)
+import std.fold (any, foldEntries, isSome)
 
 -- The solution, the types used once, signatures by name, methods with their class, the classes, this body's slots.
 data Scene = Scene Solution (Set Text) (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (List Slot)
@@ -166,16 +166,7 @@ opened seen slots = match slots with
   | Cons (Some k) rest -> opened (bound seen k) rest
 
 together : Seen -> Seen -> Seen
-together (Seen own a) (Seen more b) = Seen (setUnion own more) (added b (mapKeys b) 0 a)
-
-added : Map Nat At -> Array Nat -> Nat -> Map Nat At -> Map Nat At
-added from keys i out = match arrayAt keys i with
-  | None -> out
-  | Some k -> added from keys (i + 1) (match mapGet out k with
-    | Some _ -> out
-    | None -> match mapGet from k with
-      | None -> out
-      | Some at -> mapPut out k at)
+together (Seen own a) (Seen more b) = Seen (setUnion own more) (foldEntries (\out k at -> if isSome (mapGet out k) then out else mapPut out k at) a b)
 
 kept : Scene -> List Core -> Option Text
 kept scene xs = match xs with
