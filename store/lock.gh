@@ -2,6 +2,7 @@
 -- two versions of one definition side by side. The lock is `gaucho-lock 1`, then `ALIAS ID` for each import in the
 -- order of the aliases, so the same imports in any order give the same bytes.
 export (imports, lockOf, verified)
+import std.fold (Foldable, length)
 import std.digest (isHex)
 import store.objects (Trouble(..), matching, readObject, troubled)
 import store.text (Halves(..), lines, trim, starts, dropped, halves)
@@ -73,17 +74,12 @@ lockFrom files place store wanted aliases i out = match arrayAt aliases i with
     | Ok (Cons id Nil) -> (match readObject files place store id with
       | Err t -> Err (unread t)
       | Ok bytes -> lockFrom files place store wanted aliases (i + 1) (out ++ alias ++ " " ++ id ++ "\n"))
-    | Ok ids -> Err (alias ++ ": #" ++ prefix ++ " is ambiguous, " ++ showNat (count ids 0) ++ " objects match")
+    | Ok ids -> Err (alias ++ ": #" ++ prefix ++ " is ambiguous, " ++ showNat (length ids) ++ " objects match")
 
 prefixOf : Map Text Text -> Text -> Text
 prefixOf wanted alias = match mapGet wanted alias with
   | Some prefix -> prefix
   | None -> ""
-
-count : List Text -> Nat -> Nat
-count ts n = match ts with
-  | Nil -> n
-  | Cons t rest -> count rest (n + 1)
 
 unread : Trouble -> Text
 unread t = match t with

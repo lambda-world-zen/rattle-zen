@@ -5,10 +5,10 @@
 -- an object only when its bytes give its name, and builds only once its own compiler gives the entry the
 -- identity the root claims.
 export (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint, rechecked)
-import std.fold (Semigroup, append)
+import std.fold (Semigroup, append, Foldable, length)
 import std.bytes (byteAt, byteOf, noBytes, slice)
 import std.digest (sha256Bytes)
-import syntax.tree (List(..))
+import syntax.tree (List(..), reversed)
 import remote.bytes (sameBytes, hexOf)
 
 data Root = Root Text Text (List Bytes)
@@ -56,15 +56,10 @@ sourceLines ss = match ss with
 rustLines : Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 rustLines b start i out = (
   if i < bytesLength b then (if byteAt b i == 10 then rustLines b (i + 1) (i + 1) (Cons (lineOf b start i) out) else rustLines b start (i + 1) out)
-  else if start < bytesLength b then reversed (Cons (slice b start i) out) Nil else reversed out Nil)
+  else if start < bytesLength b then reversed (Cons (slice b start i) out) else reversed out)
 
 lineOf : Bytes -> Nat -> Nat -> Bytes
 lineOf b start end = if start < end then (if byteAt b (end - 1) == 13 then slice b start (end - 1) else slice b start end) else noBytes
-
-reversed : List a -> List a -> List a
-reversed xs out = match xs with
-  | Nil -> out
-  | Cons x rest -> reversed rest (Cons x out)
 
 -- A remote entry's name: a lower-case letter, then letters, digits or _; never main.
 isName : Bytes -> Bool
@@ -121,11 +116,6 @@ contains xs h = match xs with
   | Nil -> False
   | Cons x rest -> if sameBytes x h then True else contains rest h
 
-count : List a -> Nat -> Nat
-count xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> count rest (n + 1)
-
 parseRoot : Bytes -> Nat -> Result Text Root
 parseRoot object most = if startsWith object rootHead then rooted object most (past object rootHead) else Err "not a Gaucho Remote root object"
 
@@ -149,7 +139,7 @@ claimed object most entry identity rest = if bytesLength identity == 64 then (if
 
 sourced : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> List Bytes -> Result Text Root
 sourced object most entry identity ls got = match ls with
-  | Nil -> listed object most entry identity (reversed got Nil)
+  | Nil -> listed object most entry identity (reversed got)
   | Cons l rest -> if startsWith l (textBytes "source ") then sourceLine object most entry identity rest got (unhex (past l (textBytes "source "))) else Err "root object: malformed source line"
 
 sourceLine : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> List Bytes -> Option Bytes -> Result Text Root
@@ -159,8 +149,8 @@ sourceLine object most entry identity rest got found = match found with
 
 listed : Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> Result Text Root
 listed object most entry identity sources = (
-  if count sources 0 == 0 then Err "root object: no sources, or more than this receiver takes"
-  else if most < count sources 0 then Err "root object: no sources, or more than this receiver takes"
+  if length sources == 0 then Err "root object: no sources, or more than this receiver takes"
+  else if most < length sources then Err "root object: no sources, or more than this receiver takes"
   else match textFromBytes entry with
     | Err e -> Err "root object: no entry"
     | Ok e -> match textFromBytes identity with

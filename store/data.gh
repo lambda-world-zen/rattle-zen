@@ -3,7 +3,8 @@
 -- constructors does. The object's SHA-256 is the type's identity.
 --
 -- An object reads back as declarations named by its identity, which lets two versions stand side by side.
-export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, length, abilityNames, inOrder)
+export (DataIds(..), dataIds, header, Types, typesOf, typeNames, constructorNames, dataObject, constructorObject, declarations, merged, Writing(..), put, counted, slotted, allCounted, eight, abilityNames, inOrder)
+import std.fold (Foldable, length)
 import std.bytes (byteOf)
 import std.digest (sha256, sha256Bytes)
 import store.text (joinedWith, lines)
@@ -97,14 +98,6 @@ written shapes next w = match w with
     | Some name -> match mapGet shapes name with
       | None -> Err "invalid data reference"
       | Some (Shape params ctors) -> bind (constructors shapes params ctors (put (put w (eight (length params))) (eight (length ctors)))) (\done -> written shapes (next + 1) done)
-
-length : List a -> Nat
-length xs = lengthFrom xs 0
-
-lengthFrom : List a -> Nat -> Nat
-lengthFrom xs n = match xs with
-  | Nil -> n
-  | Cons x rest -> lengthFrom rest (n + 1)
 
 constructors : Map Text Shape -> List Text -> List Ctor -> Writing -> Result Text Writing
 constructors shapes params ctors w = match ctors with
