@@ -3,7 +3,7 @@
 -- it is given exactly once on every path: a further use is preceded by a keep, a slot a path does not use is dropped
 -- where that is known, so the last act of a routine can still be a jump. keep, drop and mask are steps without an
 -- answer: they are written into slot 0, which stands for none. mask says which fields of a new object are boxed.
-export (counted, silent)
+export (counted, silent, countAll)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.text (textRoutine)
@@ -259,3 +259,31 @@ paramsOf : Know -> List Nat -> Set Nat -> Set Nat
 paramsOf k xs out = match xs with
   | Nil -> out
   | Cons s rest -> paramsOf k rest (if boxed k s then setPut out s else out)
+
+-- Every routine of the program counted, its slots' kinds by its number. An argument its body never reads has no kind of
+-- its own there: its callers say what it holds, and then it is given back like any other.
+countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
+countAll all callers names made = countFrom all callers names (mapKeys all) 0 made
+
+countFrom : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Array Nat -> Nat -> Map Nat Routine -> Map Nat Routine
+countFrom all callers names keys i made = match arrayAt keys i with
+  | None -> made
+  | Some n -> match mapGet all n with
+    | None -> countFrom all callers names keys (i + 1) made
+    | Some kinds -> match mapGet made n with
+      | None -> countFrom all callers names keys (i + 1) made
+      | Some (Routine name params body) -> (
+        let whole = (match mapGet callers n with
+          | None -> kinds
+          | Some ks -> completed params ks 0 kinds) in
+        countFrom all callers names keys (i + 1) (mapPut made n (counted whole names (Routine name params body))))
+
+completed : List Nat -> Text -> Nat -> Map Nat Text -> Map Nat Text
+completed params ks i kinds = match params with
+  | Nil -> kinds
+  | Cons s rest -> completed rest ks (i + 1) (match mapGet kinds s with
+    | Some _ -> kinds
+    | None -> match textSlice ks i (i + 1) with
+      | None -> kinds
+      | Some "v" -> kinds
+      | Some k -> mapPut kinds s k)
