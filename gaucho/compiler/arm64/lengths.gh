@@ -2,7 +2,7 @@
 --   if held == arrayLength block then arrayPush block x
 -- the push is told held, and does not read the length back from the memory that the push before it has just written: in
 -- a loop each push would wait for the one before, five cycles and more. The length is still written. Only on the way of
--- yes, right behind the question, and only while neither the array nor the number is written anew.
+-- yes, and only while neither the array nor the number nor the answer is written anew; the ways may meet again behind it.
 export (lengthsKnown)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -11,26 +11,25 @@ import arm64.apart (numbers, filledIn)
 import arm64.tailcons (isSlot)
 import std.fold (foldl, foldEntries)
 
--- Of which array a slot is the length; and what the length of an array is.
-data Lengths = Lengths (Map Nat Nat) (Map Nat Atom)
+-- Of which array a slot is the length; what the length of an array is; and the last question, by the slot of its answer.
+data Lengths = Lengths (Map Nat Nat) (Map Nat Atom) (Option Alike)
+
+data Alike = Alike Nat Atom Atom
 
 lengthsKnown : Code -> Code
-lengthsKnown c = pushes (Lengths mapEmpty mapEmpty) c
+lengthsKnown c = pushes (Lengths mapEmpty mapEmpty None) c
 
 pushes : Lengths -> Code -> Code
 pushes k c = match c with
-  | Do s step (Choose a yes no) -> (
-    let past = measured (rewritten k s) s step in
-    Do s (told k step) (Choose a (pushes (if isSlot s a then agreed past step else past) yes) (pushes past no)))
   | Do s step rest -> Do s (told k step) (pushes (measured (rewritten k s) s step) rest)
   | Join s first rest -> Join s (pushes k first) (pushes (foldl rewritten k (numbers (setKeys (filledIn first (setPut setEmpty s))) 0)) rest)
-  | Choose a yes no -> Choose a (pushes k yes) (pushes k no)
+  | Choose a yes no -> Choose a (pushes (agreed k a) yes) (pushes k no)
   | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (pushes (foldl (\z f -> foldl rewritten z f) k fields) body)) arms) (map (pushes k) other)
   | _ -> c
 
 -- The push with the length behind its two values, when it is known.
 told : Lengths -> Step -> Step
-told (Lengths _ known) step = match step with
+told (Lengths _ known _) step = match step with
   | Native "arrayPush/u" (Cons (Slot q) (Cons x Nil)) -> (match mapGet known q with
     | Some n -> Native "arrayPushAt/u" (Cons (Slot q) (Cons x (Cons n Nil)))
     | None -> step)
@@ -40,23 +39,27 @@ told (Lengths _ known) step = match step with
   | _ -> step
 
 measured : Lengths -> Nat -> Step -> Lengths
-measured (Lengths of known) s step = match step with
-  | Native "arrayLength/u" (Cons (Slot q) Nil) | Native "arrayLength/b" (Cons (Slot q) Nil) -> if q == s then Lengths of known else Lengths (mapPut of s q) known
-  | _ -> Lengths of known
+measured (Lengths of known last) s step = match step with
+  | Native "arrayLength/u" (Cons (Slot q) Nil) | Native "arrayLength/b" (Cons (Slot q) Nil) -> if q == s then Lengths of known last else Lengths (mapPut of s q) known last
+  | Native op (Cons a (Cons b Nil)) -> if operation op == "== Nat" then Lengths of known (if (if isSlot s a then True else isSlot s b) then None else Some (Alike s a b)) else Lengths of known last
+  | _ -> Lengths of known last
 
--- Behind a question that found two values the same, one of them a length.
-agreed : Lengths -> Step -> Lengths
-agreed k step = match step with
-  | Native op (Cons a (Cons b Nil)) -> if operation op == "== Nat" then lengthIs (lengthIs k a b) b a else k
-  | _ -> k
+-- On the way of yes the two values of the question are the same; one of them may be a length.
+agreed : Lengths -> Atom -> Lengths
+agreed (Lengths of known last) answer = match last with
+  | Some (Alike s a b) -> if isSlot s answer then lengthIs (lengthIs (Lengths of known last) a b) b a else Lengths of known last
+  | None -> Lengths of known last
 
 lengthIs : Lengths -> Atom -> Atom -> Lengths
-lengthIs (Lengths of known) a n = match a with
+lengthIs (Lengths of known last) a n = match a with
   | Slot l -> (match mapGet of l with
-    | Some q -> Lengths of (mapPut known q n)
-    | None -> Lengths of known)
-  | _ -> Lengths of known
+    | Some q -> Lengths of (mapPut known q n) last
+    | None -> Lengths of known last)
+  | _ -> Lengths of known last
 
--- The slot is written: it is no length any more, nor an array whose length is known, nor such a length itself.
+-- The slot is written: it is no length any more, nor an array whose length is known, nor such a length itself, nor
+-- the answer of a question or a value it was about.
 rewritten : Lengths -> Nat -> Lengths
-rewritten (Lengths of known) s = Lengths (foldEntries (\out l q -> if (if l == s then True else q == s) then out else mapPut out l q) mapEmpty of) (foldEntries (\out q n -> if (if q == s then True else isSlot s n) then out else mapPut out q n) mapEmpty known)
+rewritten (Lengths of known last) s = Lengths (foldEntries (\out l q -> if (if l == s then True else q == s) then out else mapPut out l q) mapEmpty of) (foldEntries (\out q n -> if (if q == s then True else isSlot s n) then out else mapPut out q n) mapEmpty known) (match last with
+  | Some (Alike t a b) -> if (if t == s then True else if isSlot s a then True else isSlot s b) then None else last
+  | None -> None)
