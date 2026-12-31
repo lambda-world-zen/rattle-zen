@@ -17,9 +17,10 @@ fifoEmpty = Fifo arrayEmpty 0 0
 fifoPush : Fifo a -> a -> Fifo a
 fifoPush (Fifo block front held) x =
   let room = arrayLength block
-  (if held < room then Fifo (put block (wrapped (front + held) room) x) front (held + 1)
-  else if front == 0 then Fifo (arrayPush block x) 0 (held + 1)
-  else Fifo (unwrapped block 0 front x) front (held + 1))
+  Fifo (if held < room then put block (wrapped (front + held) room) x else grown block front x) front (held + 1)
+
+grown : Array a -> Nat -> a -> Array a
+grown block front x = if front == 0 then arrayPush block x else unwrapped block 0 front x
 
 fifoFront : Fifo a -> Option a
 fifoFront (Fifo block front _) = arrayAt block front
@@ -28,13 +29,16 @@ fifoFront (Fifo block front _) = arrayAt block front
 -- and is the filler. Two steps, look and then take, so that a loop which answers with the queue when nothing is left does
 -- not hold it while it is changed.
 fifoRest : Fifo a -> Fifo a
-fifoRest (Fifo block front held) = if held < 2 then fifoEmpty else (
-  let room = arrayLength block in
-  let next = wrapped (front + 1) room in
-  if held == room then Fifo block next (held - 1)
-  else match arrayAt block (if front == 0 then room - 1 else front - 1) with
-    | None -> fifoEmpty
-    | Some filler -> Fifo (put block front filler) next (held - 1))
+fifoRest (Fifo block front held) =
+  let room = arrayLength block
+  let next = if held < 2 then 0 else wrapped (front + 1) room
+  Fifo (if held < 2 then arrayEmpty else if held == room then block else filled block front room) next (held - 1)
+
+-- The front's place with the filler from the place before it.
+filled : Array a -> Nat -> Nat -> Array a
+filled block front room = match arrayAt block (if front == 0 then room - 1 else front - 1) with
+  | None -> block
+  | Some filler -> put block front filler
 
 -- The item so many behind the front, which is at 0. Past the last the array is asked for a place it has not, so that there
 -- is one way through and a loop makes no Some.
