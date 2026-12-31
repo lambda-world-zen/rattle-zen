@@ -69,8 +69,9 @@ for name, p in (("first", call), ("second", call), ("cheated", other), ("asked",
 open("cut.in", "wb").write(b"p" + C + one + R + K + n(1) + call[:-1])
 P
 port=$(( 43000 + RANDOM % 2000 )); bad=0
+up() { local n=0; until lsof -nP -iTCP:$port -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens"; exit 1; }; sleep 0.1; done; }
 perl -e 'alarm 120; exec @ARGV' ./peer --input --listen $port < receiver.in > receiver.out 2>&1 & r=$!
-sleep 1
+up
 call() { perl -e 'alarm 60; exec @ARGV' "./$1" --input --connect 127.0.0.1:$port < "$2.in" 2>&1; }
 expect() { if [[ $2 == "$3" ]]; then echo "ok    $1: $3"; else echo "WRONG $1: $3 (wanted $2)"; bad=1; fi; }
 root=$(cat root); closed='no answer: connection: the other side closed'; session='session with 4343434343434343:'
@@ -91,15 +92,15 @@ expect "receiver, second call" "$session fourth of root $root: 2 sources here, 0
 expect "receiver, altered object" "$session call ended: frame refused: object ROOT does not match its bytes" "$(sed 's/object [0-9a-f]\{64\} does/object ROOT does/' <<< "${said[5]:-}")"
 expect "receiver ends" "served 6 connections" "${said[6]:-}"
 perl -e 'alarm 120; exec @ARGV' ./cheat --input --listen $port < single.in > cheat.out 2>&1 & r=$!
-sleep 1
+up
 expect "need outside the call" "refused the receiver's request: mismatch: need outside the call's graph" "$(call peer asked)"
 wait $r || true
 expect "cheating receiver" "$session call ended: connection: the other side closed" "$(head -1 cheat.out)"
 perl -e 'alarm 120; exec @ARGV' ./peer --input --listen $port < single.in > cut.out 2>&1 & r=$!
-sleep 1
+up
 expect "program cut short" "the program on standard input is cut short or malformed" "$(call peer cut)"
 wait $r || true
-lent() { perl -e 'alarm 200; exec @ARGV' "$work/folder/launch" "$work/folder/builder" "$work/folder" "$work/folder/peer" --input --listen $port < "$1.in" > "$1.out" 2>&1 & r=$!; sleep 1; }
+lent() { perl -e 'alarm 200; exec @ARGV' "$work/folder/launch" "$work/folder/builder" "$work/folder" "$work/folder/peer" --input --listen $port < "$1.in" > "$1.out" 2>&1 & r=$!; up; }
 timed() { local s=$(perl -MTime::HiRes=time -e 'print time') v; v=$(call peer "$2"); echo "      $2 in $(perl -MTime::HiRes=time -e "printf '%.2f', time - $s") s"; expect "$1" "$3" "$v"; }
 lent nine
 timed "cold call answered" cold "sent 3 objects; answered 20"

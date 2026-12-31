@@ -60,13 +60,17 @@ shaped entry t params = match t with
       | Cons a (Cons b Nil) -> Ok (Shape (reversed params) output)
       | _ -> Err (entry ++ " must take one or two parameters")
 
-shapeOf : Text -> List Decl -> Result Text Shape
-shapeOf entry ds = match ds with
-  | Nil -> Err ("no signature for " ++ entry)
-  | Cons (DSig name (Scheme given t) at) rest -> (if name == entry then (match given with
+-- The program's files come after the library's, so its own signature is the last; the check that follows refuses a
+-- program that names again what the library has.
+shapeOf : Text -> List Decl -> Option Scheme -> Result Text Shape
+shapeOf entry ds found = match ds with
+  | Cons (DSig name scheme at) rest -> shapeOf entry rest (if name == entry then Some scheme else found)
+  | Cons other rest -> shapeOf entry rest found
+  | Nil -> match found with
+    | None -> Err ("no signature for " ++ entry)
+    | Some (Scheme given t) -> match given with
       | Nil -> shaped entry t Nil
-      | _ -> Err (entry ++ " needs class evidence; a remote entry must be monomorphic")) else shapeOf entry rest)
-  | Cons other rest -> shapeOf entry rest
+      | _ -> Err (entry ++ " needs class evidence; a remote entry must be monomorphic")
 
 why : List SourceFile -> Failure -> Text
 why all f = match f with
@@ -110,7 +114,7 @@ verified lent = match read lent "entry" with
         | Err e -> Err e
         | Ok all -> match parseFiles all with
           | Err (Refusal at message) -> Err message
-          | Ok ds -> match shapeOf entry ds with
+          | Ok ds -> match shapeOf entry ds None with
             | Err e -> Err e
             | Ok shape -> judged offered entry text shape
 

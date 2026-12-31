@@ -50,7 +50,7 @@ perform : Process -> Job ->{Process} Answer
 perform p job = match job with
   | Look root -> looked (runProgram p (Argument "kept" (Argument (hexOf root) NoArguments)) 10000 4096)
   | Make root entry claimed text signature -> (match verdict entry claimed signature (runProgram p (Argument "verify" (Argument entry (Argument text NoArguments))) 60000 65536) with
-    | Known (Facts name params output) -> built (Facts name params output) (runProgram p (Argument "build" (Argument (hexOf root) (Argument (factText entry params output) (Argument (text ++ runner entry params output) NoArguments)))) 120000 65536)
+    | Known (Facts name params output) -> built (Facts name params output) (runProgram p (Argument "build" (Argument (hexOf root) (Argument (factText entry params output) (Argument (text ++ runner (hexOf (slice root 0 16)) entry params output) NoArguments)))) 120000 65536)
     | other -> other)
   | Run root facts value ms -> ranTo (runProgram p (Argument "run" (Argument (hexOf root) (Argument (hexOf (inputBytes value)) NoArguments))) ms 900000)
 

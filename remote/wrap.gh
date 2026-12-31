@@ -1,6 +1,7 @@
 -- The main a receiver writes round a remote entry. The program is built once and its inputs come on standard input,
 -- each a length in four bytes and its bytes: a Nat as its decimal digits, a Text as it is. What it prints is the
--- answer and one newline. The entry is pure, so this main alone holds the grants.
+-- answer and one newline. The entry is pure, so this main alone holds the grants. Its own functions end in a tag taken
+-- from the program's fingerprint, which the program cannot hold, so its sources may use any name but main.
 export (standIn, runner)
 import syntax.tree (List(..))
 
@@ -13,13 +14,13 @@ placeholders ps = match ps with
   | Nil -> ""
   | Cons p rest -> (if p == "Text" then " \"\"" else " 0") ++ placeholders rest
 
-runner : Text -> List Text -> Text -> Text
-runner entry params output = helpers ++ "main : Unit ->{Grant, Console} Unit\nmain = match withInput (\\i -> remoteAll i (textBytes \"\")) with\n  | Err e -> print \"\"\n  | Ok b -> print (" ++ (if output == "Text" then "" else "showNat ") ++ "(" ++ entry ++ taken params 0 ++ "))\n"
+runner : Text -> Text -> List Text -> Text -> Text
+runner tag entry params output = helpers tag ++ "main : Unit ->{Grant, Console} Unit\nmain = match withInput (\\i -> remoteAll" ++ tag ++ " i (textBytes \"\")) with\n  | Err e -> print \"\"\n  | Ok b -> print (" ++ (if output == "Text" then "" else "showNat ") ++ "(" ++ entry ++ taken tag params 0 ++ "))\n"
 
-taken : List Text -> Nat -> Text
-taken ps k = match ps with
+taken : Text -> List Text -> Nat -> Text
+taken tag ps k = match ps with
   | Nil -> ""
-  | Cons p rest -> (if p == "Text" then " (remoteText (remoteField b " else " (remoteNumber (remoteField b ") ++ showNat k ++ (if p == "Text" then "))" else ") 0 0)") ++ taken rest (k + 1)
+  | Cons p rest -> (if p == "Text" then " (remoteText" ++ tag ++ " (remoteField" ++ tag ++ " b " else " (remoteNumber" ++ tag ++ " (remoteField" ++ tag ++ " b ") ++ showNat k ++ (if p == "Text" then "))" else ") 0 0)") ++ taken tag rest (k + 1)
 
-helpers : Text
-helpers = "\nremoteAll : Input -> Bytes ->{Input} Bytes\nremoteAll i have = match readInput i 65536 5000 with\n  | Err e -> have\n  | Ok b -> if bytesLength b == 0 then have else remoteAll i (bytesConcat have b)\n\nremoteAt : Bytes -> Nat -> Nat\nremoteAt b i = match bytesAt b i with\n  | None -> 0\n  | Some v -> match u8ToNat v with\n    | Ok n -> n\n    | Err e -> 0\n\nremoteNumber : Bytes -> Nat -> Nat -> Nat\nremoteNumber b i n = if i < bytesLength b then remoteNumber b (i + 1) (n * 10 + (remoteAt b i - 48)) else n\n\nremoteCut : Bytes -> Nat -> Nat -> Bytes\nremoteCut b from to = match bytesSlice b from to with\n  | None -> textBytes \"\"\n  | Some s -> s\n\nremoteField : Bytes -> Nat -> Bytes\nremoteField b k =\n  let end = 4 + ((remoteAt b 0 * 256 + remoteAt b 1) * 256 + remoteAt b 2) * 256 + remoteAt b 3\n  if k == 0 then remoteCut b 4 end else remoteField (remoteCut b end (bytesLength b)) (k - 1)\n\nremoteText : Bytes -> Text\nremoteText b = match textFromBytes b with\n  | Ok t -> t\n  | Err e -> \"\"\n\n"
+helpers : Text -> Text
+helpers tag = "\nremoteAll" ++ tag ++ " : Input -> Bytes ->{Input} Bytes\nremoteAll" ++ tag ++ " i have = match readInput i 65536 5000 with\n  | Err e -> have\n  | Ok b -> if bytesLength b == 0 then have else remoteAll" ++ tag ++ " i (bytesConcat have b)\n\nremoteAt" ++ tag ++ " : Bytes -> Nat -> Nat\nremoteAt" ++ tag ++ " b i = match bytesAt b i with\n  | None -> 0\n  | Some v -> match u8ToNat v with\n    | Ok n -> n\n    | Err e -> 0\n\nremoteNumber" ++ tag ++ " : Bytes -> Nat -> Nat -> Nat\nremoteNumber" ++ tag ++ " b i n = if i < bytesLength b then remoteNumber" ++ tag ++ " b (i + 1) (n * 10 + (remoteAt" ++ tag ++ " b i - 48)) else n\n\nremoteCut" ++ tag ++ " : Bytes -> Nat -> Nat -> Bytes\nremoteCut" ++ tag ++ " b from to = match bytesSlice b from to with\n  | None -> textBytes \"\"\n  | Some s -> s\n\nremoteField" ++ tag ++ " : Bytes -> Nat -> Bytes\nremoteField" ++ tag ++ " b k =\n  let end = 4 + ((remoteAt" ++ tag ++ " b 0 * 256 + remoteAt" ++ tag ++ " b 1) * 256 + remoteAt" ++ tag ++ " b 2) * 256 + remoteAt" ++ tag ++ " b 3\n  if k == 0 then remoteCut" ++ tag ++ " b 4 end else remoteField" ++ tag ++ " (remoteCut" ++ tag ++ " b end (bytesLength b)) (k - 1)\n\nremoteText" ++ tag ++ " : Bytes -> Text\nremoteText" ++ tag ++ " b = match textFromBytes b with\n  | Ok t -> t\n  | Err e -> \"\"\n\n"
