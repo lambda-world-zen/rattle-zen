@@ -3,6 +3,7 @@
 # script only reads the command line, in bash's own words. The others make a work folder and start driver.gh, a Gaucho
 # program too, and the program built. No Python, no Rust.
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
+#   gaucho structures FILE.gh     which structure the build picks for each map and set, and why; nothing is written
 #   gaucho explain WORD     the lesson an error names
 #   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
 #   gaucho add FILE.gh [as MODULE]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
@@ -23,6 +24,7 @@ beside() { # FILE.gh: a plugin, named beside the program; it stands in the progr
 usage() {
   echo 'gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST' >&2
   echo 'gaucho test [LIST|FILE.gh]        gaucho test --replay FILE.gh LINE CHOICES' >&2
+  echo 'gaucho structures FILE.gh        which structure the build picks for each map and set, and why' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho add FILE.gh [as MODULE]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
@@ -74,12 +76,12 @@ if [[ $1 == add || $1 == view || $1 == rename || ( $1 == build && -d .gaucho/sto
   printf '%s\n' "$said" > "$work/$1.gh"; "$kit/gaucho" build "$work/$1.gh" -o "$out"; exit
 fi
 verb=$1; file=$2; shift 2
-case $verb in check|emit|build|run|test) ;; *) usage ;; esac
+case $verb in check|emit|build|structures|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
 parted "$file"; [[ $file != */* ]] || given=${dir%/}/; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=()
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
-  check:*.gh|emit:*.gh|build:*.gh|run:*.gh) beside "$1"; shift ;;
+  check:*.gh|emit:*.gh|build:*.gh|structures:*.gh|run:*.gh) beside "$1"; shift ;;
   run:--files) files=("$(cd "${2:?}" && pwd -P)" "$(cd "${3:?}" && pwd -P)"); shift 3 ;;
   run:--program) echo 'gaucho: --program is gone: a Gaucho program starts no other program' >&2; exit 64 ;;
   run:--input) lent+=(--input); shift ;;
@@ -92,6 +94,12 @@ if [[ $verb == build ]]; then
   parted "$out"; [[ -d $dir ]] || { echo "gaucho: there is no folder $dir" >&2; exit 66; }
   real "$dir"; said=$(printf '%s\n%s%s\n' "${#name}" "$name" "$base" | "$kit/build" "$folder" "$at" --input) || : # a pipe: bash keeps a here-string in a file of the system's
   case $said in built) ;; built$'\n'*) printf '%s\n' "${said#*$'\n'}" ;; *) printf '%s\n' "$said" | placed >&2; exit 1 ;; esac # which plugins are in
+  exit 0
+fi
+if [[ $verb == structures ]]; then # the build's own request with no name to write to: it says what it would pick and writes nothing
+  work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
+  said=$(printf '%s\n%s\n' "${#name}" "$name" | "$kit/build" "$folder" "$work" --input) || :
+  case $said in structures) ;; structures$'\n'*) printf '%s\n' "${said#*$'\n'}" ;; *) printf '%s\n' "$said" | placed >&2; exit 1 ;; esac
   exit 0
 fi
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
