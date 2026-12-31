@@ -125,7 +125,7 @@ lentAt() { perl -e 'alarm 200; exec @ARGV' "$work/$1/launch" "$work/$1/builder" 
 lentAt folder $((port + 1)) north; a=$!; lentAt folder2 $((port + 2)) south; b=$!
 for p in $((port + 1)) $((port + 2)); do n=0; until lsof -nP -iTCP:$p -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens at $p"; exit 1; }; sleep 0.1; done; done
 got=$(perl -e 'alarm 90; exec @ARGV' ./peer --input --connect 127.0.0.1:$((port + 1)) --connect 127.0.0.1:$((port + 2)) --connect 127.0.0.1:$((port + 3)) < spread.in 2>&1)
-expect "three pieces, nobody at the third place" $'piece 0: 20\npiece 1: 24\npiece 2: failed: 2 gave no answer' "$got"
+expect "three pieces, nobody at the third place" $'piece 0: 20\npiece 1: 24\npiece 2: failed: 2 gave no answer (asked 4 times)' "$got"
 wait $a || true; wait $b || true
 expect "the first receiver" "served 1 connections" "$(tail -1 north.out)"
 expect "the second receiver" "served 1 connections" "$(tail -1 south.out)"
