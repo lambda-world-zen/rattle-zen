@@ -1,0 +1,69 @@
+-- Check the final model terms, before adding commentary or proof text.
+-- Literal strings have already become indices. No user text is a token.
+export (coverage)
+import syntax.chars (code, piece, startsName, inName)
+import values (primitive)
+
+data Seen = Empty | Seen Text Seen
+
+insert : Text -> Seen -> Seen
+insert key seen = match seen with
+  | Empty -> Seen key Empty
+  | Seen x rest -> if key == x then seen else Seen x (insert key rest)
+
+report : Seen -> Text
+report seen = match seen with
+  | Empty -> ""
+  | Seen x rest -> x ++ "\n" ++ report rest
+
+endOf : Bytes -> Nat -> Nat
+endOf bytes i = if inName (code bytes i) then endOf bytes (i + 1) else i
+
+-- All term constructors, plus their type, list and case-arm syntax.
+form : Text -> Result Text Text
+form name = match name with
+  | "var" -> Ok "Local"
+  | "glob" -> Ok "Global"
+  | "unit" -> Ok "Lit"
+  | "lit" -> Ok "Lit"
+  | "text" -> Ok "Lit"
+  | "yes" -> Ok "Make"
+  | "no" -> Ok "Make"
+  | "lam" -> Ok "Lam"
+  | "app" -> Ok "Call"
+  | "tlet" -> Ok "Let"
+  | "make" -> Ok "Make"
+  | "tcase" -> Ok "Case"
+  | "tif" -> Ok "Case"
+  | "prim" -> Ok "Prim"
+  | "tfn" -> Ok ""
+  | "tunit" -> Ok ""
+  | "tnat" -> Ok ""
+  | "ttext" -> Ok ""
+  | "tbool" -> Ok ""
+  | "tdat" -> Ok ""
+  | "tnil" -> Ok ""
+  | "tcons" -> Ok ""
+  | "adflt" -> Ok ""
+  | "anil" -> Ok ""
+  | "arm" -> Ok ""
+  | "skip" -> Ok ""
+  | _ -> Err ("outside the model: " ++ name)
+
+scan : Bytes -> Nat -> Bool -> Seen -> Result Text Text
+scan bytes i needOp seen = (
+  let c = code bytes i in
+  if c == 0 then (if needOp then Err "missing primitive" else Ok (report seen))
+  else if startsName c then (
+    let end = endOf bytes (i + 1) in
+    let name = piece bytes i end in
+    if needOp then (match primitive name with
+      | Err e -> Err e
+      | Ok _ -> scan bytes end False (insert ("primitive " ++ name) seen))
+    else (match form name with
+      | Err e -> Err e
+      | Ok kind -> scan bytes end (name == "prim") (if kind == "" then seen else insert ("form " ++ kind) seen)))
+  else scan bytes (i + 1) needOp seen)
+
+coverage : Text -> Result Text Text
+coverage body = scan (textBytes body) 0 False Empty

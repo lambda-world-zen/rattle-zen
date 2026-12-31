@@ -23,6 +23,8 @@ emit() {
   [[ $result == "$expected" ]] || { echo "$name: unexpected translation: $result" >&2; exit 1; }
   hash=$(shasum -a 256 "$tmp/in/core.json" | cut -d' ' -f1)
   if [[ $expected == translated ]]; then
+    [[ -s $tmp/$name/scope ]]
+    if [[ $name != missing-field ]]; then cat "$tmp/$name/scope" >>"$tmp/seen"; fi
     [[ -s $tmp/$name/Program.antt ]]
     payload=$(base64 <"$tmp/$name/Program.antt" | tr -d '\r\n')
   else
@@ -32,7 +34,7 @@ emit() {
   printf '%s\t%s\t%s\n' "$name" "$hash" "$payload"
 }
 
-printf 'nonull-v1\t%s\n' "$rev"
+printf 'nonull-v2\t%s\n' "$rev"
 std=lang/std/typeclass
 for file in lang/examples/hello.rz "$std"/examples/*.rz lang/compiler/core/examples/*.rz "$here"/programs/*.rz; do
   "$tmp/export" "$std/prelude.rz" "$std/concurrent.rz" "$file" >"$tmp/in/core.json"
@@ -47,4 +49,5 @@ for name in missing-field null-literal null-operation; do
     null-operation) emit "$name" "definition 0: the operation nullPointer is not in the model" ;;
   esac
 done
+sort -u "$tmp/seen" | while read -r kind name; do printf "seen\t%s\t%s\n" "$kind" "$name"; done
 echo complete

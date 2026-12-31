@@ -1,13 +1,15 @@
 -- Emit the proof module in the same order as discovery. Signatures
 -- register data before any body can introduce a local data type.
-export (render)
+export (render, Document(..))
+import scope (coverage)
 import editor.json (Json(..), field)
 import linked (Globals(..), linked)
 import model (Entries(..), Table(..), Printed(..), modelType, signaturesOf, declarations)
 import values (Term(..), Numbering(..), Texts(..), textNames)
 import terms (bodyOf)
 
-data Section = Section Text Text Text Numbering
+data Document = Document Text Text
+data Section = Section Text Text Text Text Numbering
 
 typeName : Json -> Text
 typeName ty = match ty with
@@ -32,10 +34,10 @@ chain defs tail = match defs with
 
 sections : Globals -> Globals -> Numbering -> Result Text Section
 sections allDefs defs start = match defs with
-  | NoGlobals -> Ok (Section "" "" "" start)
+  | NoGlobals -> Ok (Section "" "" "" "" start)
   | Definition i target ty bindings params body rest -> match sections allDefs rest start with
     | Err e -> Err e
-    | Ok (Section names bodies proofs state) -> match bodyOf allDefs bindings target ty params body state with
+    | Ok (Section names bodies proofs used state) -> match bodyOf allDefs bindings target ty params body state with
       | Err e -> Err ("definition " ++ showNat i ++ ": " ++ e)
       | Ok (Term _ x h (Numbering table texts)) -> match modelType ty table with
         | Err e -> Err e
@@ -45,7 +47,9 @@ sections allDefs defs start = match defs with
           let label = (if i == 0 then "" else ", ") ++ n ++ " " ++ name in
           let def = "-- " ++ name ++ "\nabbrev pub g" ++ n ++ " : Tm\ng" ++ n ++ " = " ++ x ++ "\n\n" in
           let witness = "has" ++ n ++ " : Has decls sigs [] g" ++ n ++ " " ++ sig ++ "\nhas" ++ n ++ " = " ++ h ++ "\n\n" in
-          Ok (Section (names ++ label) (bodies ++ def) (proofs ++ witness) (Numbering next texts)))
+          match coverage x with
+            | Err e -> Err e
+            | Ok facts -> Ok (Section (names ++ label) (bodies ++ def) (proofs ++ witness) (used ++ facts) (Numbering next texts)))
 
 textComment : Texts -> Text
 textComment texts = match texts with
@@ -54,7 +58,7 @@ textComment texts = match texts with
 
 document : Globals -> Text -> Section -> Text
 document defs sigs section = match section with
-  | Section names bodies proofs (Numbering (Table _ entries) texts) -> (
+  | Section names bodies proofs _ (Numbering (Table _ entries) texts) -> (
     header ++ "\n-- Data types, numbered as `tdat` counts them:\n" ++ dataNames entries ++
     "abbrev pub decls : Decls\ndecls = " ++ declarations entries "[]" ++
     "\n\n-- Definitions, numbered as `glob` counts them: " ++ names ++
@@ -66,7 +70,7 @@ document defs sigs section = match section with
     "pub main-never-null : (n : ℕ) → eval n prog vnil (app (glob 0) unit) ≡ Some vnull → ⊥\n" ++
     "main-never-null n q = never-null n prog program-ok vnil [] (app (glob 0) unit) tunit tt (tunit, refl, refl) q\n")
 
-render : Json -> Result Text Text
+render : Json -> Result Text Document
 render doc = match field doc "data" with
   | Some (JArr ds) -> match linked doc with
     | Err e -> Err e
@@ -74,7 +78,8 @@ render doc = match field doc "data" with
       | Err e -> Err e
       | Ok (Printed sigs table) -> match sections defs defs (Numbering table NoTexts) with
         | Err e -> Err e
-        | Ok section -> Ok (document defs sigs section)
+        | Ok section -> match section with
+          | Section _ _ _ facts _ -> Ok (Document (document defs sigs section) facts)
   | _ -> Err "missing data declarations"
 
 -- Preserve the original provenance line for byte-for-byte comparison.

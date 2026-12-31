@@ -1,7 +1,7 @@
 -- Read the linked final core. The caller supplies an empty output
 -- directory and accepts only a newly written proof module.
 import editor.json (parseText)
-import render (render)
+import render (render, Document(..))
 
 translate : Files ->{Files} Text
 translate files = match readFile files Source "core.json" 8000000 with
@@ -10,9 +10,11 @@ translate files = match readFile files Source "core.json" 8000000 with
     | Err e -> e
     | Ok doc -> match render doc with
       | Err e -> e
-      | Ok proof -> match writeFile files "Program.antt" proof with
-        | Err _ -> "cannot write proof"
-        | Ok _ -> "translated"
+      | Ok (Document proof facts) -> match writeFile files "scope" facts with
+        | Err _ -> "cannot write scope"
+        | Ok _ -> match writeFile files "Program.antt" proof with
+          | Err _ -> "cannot write proof"
+          | Ok _ -> "translated"
 
 main : Unit ->{Grant, Console} Unit
 main = match withFiles translate with

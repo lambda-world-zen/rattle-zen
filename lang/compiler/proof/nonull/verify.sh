@@ -16,7 +16,7 @@ base=$source/work
 [[ $rev =~ ^[a-f0-9]{40}$ ]]
 exec 3<"$bundle"
 IFS= read -r header <&3
-[[ $header == $'nonull-v1\t'"$rev" ]] || { echo "wrong proof revision" >&2; exit 1; }
+[[ $header == $'nonull-v2\t'"$rev" ]] || { echo "wrong proof revision" >&2; exit 1; }
 
 eval "$(sed -n '/^libraries=(/,/)$/p' "$repo/core-rattle/prove.sh")"
 logic=()
@@ -26,7 +26,7 @@ for it in "${libraries[@]}"; do
 done
 r() {
   local step=$1; shift
-  "$kit/rattle" "$step" --crate-name nonull_core --threads 2 --logic-hashes "$base/hashes" "${logic[@]}" \
+  timeout 120 "$kit/rattle" "$step" --crate-name nonull_core --threads 1 --logic-hashes "$base/hashes" "${logic[@]}" \
     --checked-logic "$base/logic" --contracts "$base/core.contracts" "$@"
 }
 named() { (cd "$3" && find "$2" -name '*.antt' | sort) | while read -r f; do echo "$1"; echo "${f#"$2"/}=$3/$f"; done; }
@@ -52,7 +52,7 @@ check_module() {
   cp -R "$here"/{src,specs,proofs} "$crate/"
   cp "$work/module" "$crate/proofs/Program.antt"
   printf '\npub mod Program\n' >>"$crate/proofs/Lib.antt"
-  if prove "$crate" "$crate/out" >"$crate/log" 2>&1 && [[ -s $crate/out.theorem ]]; then
+  if prove "$crate" "$crate/out" 3<&- >"$crate/log" 2>&1 && [[ -s $crate/out.theorem ]]; then
     [[ $name != missing-field ]] || { echo "accepted missing field" >&2; exit 1; }
     echo "pass  $name: program-ok and main-never-null"
   elif [[ $name == missing-field && ! -e $crate/out.theorem ]] &&
@@ -84,6 +84,12 @@ for name in null-literal null-operation; do
   printf 'definition 0: %s' "$reason" | cmp - "$work/module"
   echo "pass  refused by the translator: $name: $reason"
 done
-IFS= read -r footer <&3
+while IFS=$'\t' read -r kind category item <&3; do
+  [[ $kind == seen ]] || break
+  [[ $category == form || $category == primitive ]] && [[ $item =~ ^[a-zA-Z]+$ ]] || exit 1
+  printf "%s %s\n" "$category" "$item" >>"$work/seen"
+done
+[[ -s $work/seen ]]
+footer=$kind
 [[ $footer == complete && $(wc -c <&3) == 0 ]]
 echo "all as expected"
