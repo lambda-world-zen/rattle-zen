@@ -1,0 +1,139 @@
+-- Judges what check.sh saved of each case: NAME.code, NAME.out, NAME.err, NAME.made, against NAME.want and the kind
+-- in `plan`. Prints a FAIL line for each case that is not as it must be, one JSON line for each suite whose cases all
+-- are, and last `verdict ok` or `verdict bad`.
+--   gaucho run judge.gh --files SAVED OUTPUT
+data Lines = Nil | Cons Text Lines
+
+-- How many cases of a suite were seen, how many were as they must be.
+data Count = Count Nat Nat
+
+read : Files -> Text ->{Files} Option Text
+read files path = match readFile files Source path 1000000 with
+  | Err e -> None
+  | Ok t -> Some t
+
+piece : Text -> Nat -> Nat -> Text
+piece t i j = match textSlice t i j with
+  | Some s -> s
+  | None -> ""
+
+-- Whether these bytes stand in t at i.
+at : Text -> Text -> Nat -> Bool
+at t part i = match textSlice t i (i + textByteLength part) with
+  | None -> False
+  | Some s -> same s part
+
+same : Text -> Text -> Bool
+same a b = match textCompare a b with
+  | Equal -> True
+  | _ -> False
+
+contains : Text -> Text -> Nat -> Bool
+contains t part i = if textByteLength t < i + textByteLength part then False else if at t part i then True else contains t part (i + 1)
+
+split : Text -> Text -> Nat -> Nat -> Lines
+split t mark from i =
+  if textByteLength t < i + 1 then (if from < i then Cons (piece t from i) Nil else Nil)
+  else if at t mark i then Cons (piece t from i) (split t mark (i + 1) (i + 1))
+  else split t mark from (i + 1)
+
+nth : Lines -> Nat -> Text
+nth ls n = match ls with
+  | Nil -> ""
+  | Cons l rest -> if n == 0 then l else nth rest (n - 1)
+
+-- "" when the case is as its kind says, else why not.
+wrong : Text -> Text -> Text -> Text -> Text -> Text -> Text -> Text
+wrong name kind want code out err made = (
+  if same kind "accepted" then (if same code "0" then (if same out want then "" else "wrongly refused: it printed " ++ out) else "wrongly refused, exit " ++ code ++ ": " ++ err)
+  else if same kind "exact" then (if same code "0" then (if same out want then "" else "another output: " ++ out) else "exit " ++ code ++ ": " ++ err)
+  else if same kind "code" then (if same code want then "" else "exit " ++ code ++ ", not " ++ want)
+  else if same code "1" then (
+    if same kind "not-built" then (if same made "no" then said want err else "an output was built")
+    else if same out "" then (
+      if same kind "refused-line-2" then (if contains err (name ++ ".gh:2:") 0 then said want err else "no place " ++ name ++ ".gh:2: in: " ++ err)
+      else if same kind "refused-here" then (if at err (name ++ ".gh:") 0 then said want err else "does not begin with " ++ name ++ ".gh: " ++ err)
+      else if same kind "refused-file" then (if contains err (name ++ ".gh") 0 then said want err else "does not name its file: " ++ err)
+      else "no such kind: " ++ kind)
+    else "printed on standard output: " ++ out)
+  else "exit " ++ code ++ ", not 1: " ++ err)
+
+said : Text -> Text -> Text
+said want err = if contains err want 0 then "" else "without the words '" ++ want ++ "': " ++ err
+
+-- The first line of a saved exit code.
+line : Text -> Text
+line t = nth (split t "\n" 0 0) 0
+
+judged : Files -> Text -> Text -> Text ->{Files} Text
+judged files name verb kind = match read files (name ++ ".want") with
+  | None -> "no file " ++ name ++ ".want"
+  | Some want -> match read files (name ++ ".code") with
+    | None -> "no file " ++ name ++ ".code"
+    | Some code -> match read files (name ++ ".out") with
+      | None -> "no file " ++ name ++ ".out"
+      | Some out -> match read files (name ++ ".err") with
+        | None -> "no file " ++ name ++ ".err"
+        | Some err -> if same kind "not-built" then (match read files (name ++ ".made") with
+            | None -> "no file " ++ name ++ ".made"
+            | Some made -> wrong name kind want (line code) out err (line made))
+          else wrong name kind want (line code) out err ""
+
+data Tally = Tally Count Count Count Count Text Nat
+
+-- Count of cases and of good ones for nounsafe, nonull, noenv, core; the FAIL lines; nounsafe's accepted ones.
+add : Count -> Bool -> Count
+add c good = match c with
+  | Count n g -> Count (n + 1) (if good then g + 1 else g)
+
+counted : Tally -> Text -> Text -> Bool -> Text -> Tally
+counted t suite kind good failed = match t with
+  | Tally a b c d fails accepted ->
+    if same suite "nounsafe" then Tally (add a good) b c d (fails ++ failed) (if same kind "accepted" then accepted + 1 else accepted)
+    else if same suite "nonull" then Tally a (add b good) c d (fails ++ failed) accepted
+    else if same suite "noenv" then Tally a b (add c good) d (fails ++ failed) accepted
+    else Tally a b c (add d good) (fails ++ failed) accepted
+
+each : Files -> Lines -> Tally ->{Files} Tally
+each files ls t = match ls with
+  | Nil -> t
+  | Cons l rest ->
+    let words = split l " " 0 0
+    let name = nth words 0
+    let kind = nth words 2
+    let why = judged files name (nth words 1) kind
+    let good = same why ""
+    each files rest (counted t (nth words 3) kind good (if good then "" else "FAIL " ++ name ++ ": " ++ why ++ "\n"))
+
+all : Count -> Bool
+all c = match c with
+  | Count n g -> if n == 0 then False else n == g
+
+seen : Count -> Nat
+seen c = match c with
+  | Count n g -> n
+
+json : Count -> Count -> Count -> Nat -> Text -> Text
+json a b c accepted kits =
+  let rejections = seen a - accepted
+  let one = if all a then "nounsafe {\"rejections\": " ++ showNat rejections ++ ", \"acceptances\": " ++ showNat accepted ++ ", \"throughDriver\": " ++ showNat rejections ++ ", \"unsafeRejected\": true}\n" else ""
+  -- The last nonull case in the plan is absence.rz, which is not a refusal.
+  let two = if all b then "nonull {\"rejections\": " ++ showNat (seen b - 1) ++ ", \"safeNullRejected\": true, \"implicitNullRejected\": true, \"explicitAbsenceAccepted\": true}\n" else ""
+  -- Five of noenv's cases are controls, not refused programs.
+  let three = if all c then "noenv {\"refused\": " ++ showNat (seen c - 5) ++ ", \"driverIntegrated\": true, \"driversProbed\": " ++ kits ++ ", \"emptyChild\": true, \"controlDetected\": true, \"typedSettings\": true}\n" else ""
+  one ++ two ++ three
+
+judging : Files ->{Files} Text
+judging files = match read files "plan" with
+  | None -> "FAIL no plan\nverdict bad"
+  | Some plan -> match read files "kits" with
+    | None -> "FAIL no file kits\nverdict bad"
+    | Some kits -> match each files (split plan "\n" 0 0) (Tally (Count 0 0) (Count 0 0) (Count 0 0) (Count 0 0) "" 0) with
+      | Tally a b c d fails accepted ->
+        let good = if same fails "" then (if all a then (if all b then (if all c then all d else False) else False) else False) else False
+        fails ++ json a b c accepted (line kits) ++ (if all d then "core: " ++ showNat (seen d) ++ " as expected\n" else "") ++ (if good then "verdict ok" else "verdict bad")
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles judging with
+  | Err e -> print "FAIL lent no folders\nverdict bad"
+  | Ok said -> print said
