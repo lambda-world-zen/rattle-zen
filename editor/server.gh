@@ -205,22 +205,51 @@ uriOf path = "file:///" ++ escaped (textBytes path) 0 0 ""
 escaped : Bytes -> Nat -> Nat -> Text -> Text
 escaped b i start out = if i == bytesLength b then out ++ piece b start i else if code b i == 32 then escaped b (i + 1) (i + 1) (out ++ piece b start i ++ "%20") else escaped b (i + 1) start out
 
--- A file of the program: as the editor holds it when it is open there, from the disk otherwise.
-wanted : Files -> Coordinator -> Text ->{Files} Option Text
-wanted files docs path = match documentOf docs (uriOf path) with
-  | Some d -> Some (documentText d)
+-- A file of the program: as the editor holds it when it is open there, from the disk otherwise. The disk is read
+-- without following any link. A Mac keeps /tmp, /var and /etc as links into /private, so those are read there; any
+-- other path through a link is said to be one.
+data Read = Had Text | Absent | ThroughLink
+
+fetched : Files -> Coordinator -> Text ->{Files} Read
+fetched files docs path = match documentOf docs (uriOf path) with
+  | Some d -> Had (documentText d)
   | None -> match readFile files Source path 100000000 with
-    | Ok t -> Some t
-    | Err e -> None
+    | Ok t -> Had t
+    | Err IsLink -> elsewhere files path
+    | Err NotAFolder -> elsewhere files path
+    | Err e -> Absent
+
+-- A folder that is a link is refused as not a folder, a file that is one as a link.
+elsewhere : Files -> Text ->{Files} Read
+elsewhere files path = if aliased (textBytes path) then onDisk files ("private/" ++ path) else ThroughLink
+
+onDisk : Files -> Text ->{Files} Read
+onDisk files path = match readFile files Source path 100000000 with
+  | Ok t -> Had t
+  | Err IsLink -> ThroughLink
+  | Err NotAFolder -> ThroughLink
+  | Err e -> Absent
+
+aliased : Bytes -> Bool
+aliased b = if tagged b (textBytes "tmp/") then True else if tagged b (textBytes "var/") then True else tagged b (textBytes "etc/")
 
 -- One try at a program's folder: the files read from there, and the mistake that stopped the reading.
 data Tried = Tried Text (List SourceFile) (Option Refusal)
 
 gathered : Files -> Coordinator -> Text -> Load ->{Files} Tried
 gathered files docs root step = match step with
-  | Need p pending -> gathered files docs root (supply pending (wanted files docs (root ++ p)))
+  | Need p pending -> (match fetched files docs (root ++ p) with
+    | Had t -> gathered files docs root (supply pending (Some t))
+    | Absent -> gathered files docs root (supply pending None)
+    | ThroughLink -> linked root (supply pending None))
   | Loaded own -> Tried root own None
   | Stopped r own -> Tried root own (Some r)
+
+linked : Text -> Load -> Tried
+linked root step = match step with
+  | Stopped (Refusal at words) own -> Tried root own (Some (Refusal at (words ++ "; its path goes through a link or a file where a folder is expected, and the server follows no link: open the project by its real path")))
+  | Loaded own -> Tried root own None
+  | Need p pending -> Tried root Nil None
 
 tried : Files -> Coordinator -> Text -> Text -> Text ->{Files} Tried
 tried files docs root path text = gathered files docs root (loadFrom "" (piece (textBytes path) (textByteLength root) (textByteLength path)) text 0)
