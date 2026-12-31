@@ -3,6 +3,7 @@
 # script only reads the command line, in bash's own words. The others make a work folder and start driver.gh, a Gaucho
 # program too, and the program built. No Python, no Rust.
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
+#   gaucho explain WORD     the lesson an error names
 #   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name. The kit is this file's folder, made by install.sh.
 set -euo pipefail
@@ -21,6 +22,10 @@ usage() {
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 [[ $# -ge 2 ]] || usage
+if [[ $1 == explain ]]; then
+  [[ $2 != *[!a-z-]* && -f $kit/learn/$2.md ]] || { echo "gaucho: there is no lesson called $2. There are:" >&2; (cd "$kit/learn" && for f in *.md; do echo "  ${f%.md}"; done) >&2; exit 66; }
+  exec /bin/cat "$kit/learn/$2.md"
+fi
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
@@ -39,7 +44,7 @@ if [[ $verb == build ]]; then
   [[ ! $out -ef $file ]] || { echo "gaucho: $out is the source itself" >&2; exit 64; }
   parted "$out"; [[ -d $dir ]] || { echo "gaucho: there is no folder $dir" >&2; exit 66; }
   real "$dir"; said=$(printf '%s\n%s%s\n' "${#name}" "$name" "$base" | "$kit/build" "$folder" "$at" --input) || : # a pipe: bash keeps a here-string in a file of the system's
-  [[ $said == built ]] || { printf '%s\n' "$said" >&2; exit 1; }
+  case $said in built) ;; built$'\n'*) printf '%s\n' "${said#*$'\n'}" ;; *) printf '%s\n' "$said" >&2; exit 1 ;; esac # which plugins are in
   exit 0
 fi
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT

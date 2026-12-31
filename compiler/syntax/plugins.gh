@@ -1,0 +1,48 @@
+-- What the files of a program add to its open lists (syntax/open.gh), in words, for gaucho build to say. A line for each
+-- list that something is added to, by name:
+--   commands: greet.gh adds Command "greet"; shout.gh adds Command "shout"
+-- Only a source with the word extend in it is read again, so any other program pays one look through its text.
+export (pluginsOf)
+import syntax.token (At(..))
+import syntax.tree (Expr(..), Form(..), Def(..), Decl(..))
+import syntax.header (header, body)
+import syntax.lexer (lexFile)
+import syntax.declarations (declarations)
+import syntax.spans (SourceFile(..))
+import std.fold (Foldable, Monoid, foldl, concat)
+import std.list (List(..), firstAt)
+
+-- The program's own files, as they are read, to the lines. A file that cannot be read adds nothing: the checker says why.
+pluginsOf : List SourceFile -> List Text
+pluginsOf files =
+  let said = foldl fromFile mapEmpty files
+  sentences said (mapKeys said) 0
+
+sentences : Map Text Text -> Array Text -> Nat -> List Text
+sentences said names i = match arrayAt names i with
+  | None -> Nil
+  | Some name -> Cons (name ++ ": " ++ concat (mapGet said name)) (sentences said names (i + 1))
+
+fromFile : Map Text Text -> SourceFile -> Map Text Text
+fromFile said (SourceFile path source _) = match firstAt "extend " source 0 with
+  | None -> said
+  | Some _ -> match bind (header 0 source) (\h -> bind (lexFile 0 (body h source)) declarations) with
+    | Err _ -> said
+    | Ok ds -> foldl (\out d -> addition path out d) said ds
+
+addition : Text -> Map Text Text -> Decl -> Map Text Text
+addition path said d = match d with
+  | DDef (Def name Nil (Expr _ (EApp (Expr _ (EVar to)) (Cons x Nil))) (At _ line _)) -> (match firstAt "extend " name 0 with
+    | Some 0 -> mapPut said to (concat (map (\t -> t ++ "; ") (mapGet said to)) ++ path ++ " adds " ++ called line x)
+    | _ -> said)
+  | _ -> said
+
+-- What is added, by its constructor and the text it begins with, or by its line when it is anything else.
+called : Nat -> Expr -> Text
+called line (Expr _ form) = match form with
+  | ELet _ _ e -> called line e
+  | EPLet _ _ e -> called line e
+  | ECon c -> c
+  | EApp (Expr _ (ECon c)) (Cons (Expr _ (EText t)) _) -> c ++ " \"" ++ t ++ "\""
+  | EApp (Expr _ (ECon c)) _ -> c ++ " of line " ++ showNat line
+  | _ -> "what stands at line " ++ showNat line
