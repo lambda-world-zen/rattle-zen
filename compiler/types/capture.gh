@@ -237,7 +237,7 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "withNet" -> grant ctx state at builtin "Net" "" args
   | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
   | "netAccept" | "netConnect" -> arguments ctx state (Operation "Net" 2) args setEmpty
-  | "netSend" | "netReceive" -> arguments ctx state (Operation "Net" 3) args setEmpty
+  | "netSend" | "netReceive" | "netConnectAt" -> arguments ctx state (Operation "Net" 3) args setEmpty
   | "netClose" -> arguments ctx state (Operation "Net" 1) args setEmpty
   | "status" -> arguments ctx state (Operation "Network" 2) args setEmpty
   | "setting" -> arguments ctx state (Operation "Config" 2) args setEmpty
@@ -311,7 +311,7 @@ declare own n = match n with
   | "readPart" | "fileSize" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeProgram" -> setPut own n
-  | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netSend" | "netReceive" | "netClose" -> setPut own n
+  | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" -> setPut own n
   | _ -> own
 
 methods : Set Text -> List Method -> Set Text

@@ -39,6 +39,7 @@ hostOperation s at name = match name with
   | "readInput" -> Some (operation s "Input" (Cons "Nat" (Cons "Nat" (Cons "Input" Nil))) (hostResult (Con "Bytes")))
   | "netAccept" -> Some (operation s "Net" (Cons "Nat" (Cons "Net" Nil)) (hostResult (Con "Connection")))
   | "netConnect" -> Some (operation s "Net" (Cons "Nat" (Cons "Net" Nil)) (hostResult (Con "Connection")))
+  | "netConnectAt" -> Some (operation s "Net" (Cons "Nat" (Cons "Nat" (Cons "Net" Nil))) (hostResult (Con "Connection")))
   | "netSend" -> Some (operation s "Net" (Cons "Nat" (Cons "Bytes" (Cons "Connection" Nil))) (hostResult (Con "Unit")))
   | "netReceive" -> Some (operation s "Net" (Cons "Nat" (Cons "Nat" (Cons "Connection" Nil))) (hostResult (Con "Bytes")))
   | "netClose" -> Some (operation s "Net" (Cons "Connection" Nil) (hostResult (Con "Unit")))

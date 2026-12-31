@@ -370,7 +370,7 @@ main =
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;
--- withNet lends one loopback port to listen on (--listen PORT) and one place to connect to (--connect A.B.C.D:PORT).
+-- withNet lends one loopback port to listen on (--listen PORT) and places to connect to (--connect A.B.C.D:PORT, once for each).
 -- Every wait is one poll bounded by the deadline the call names, in milliseconds; every failure is a HostError.
 
 rawSocket : Nat -> Nat -> Nat -> Nat
@@ -553,15 +553,36 @@ wireJoined fd r ms = match failed r with
     | Ok _ -> let room = rawSpace 4 in let got = rawGetsockopt fd 65535 4103 room (word 4) in let e = little room 0 in if e == 0 then Ok (Line fd) else (let gone = rawClose fd in Err (wireBecause e)))
   | Some n -> let gone = rawClose fd in Err (wireBecause n)
 
+wireDialled : Bytes -> Nat -> Result HostError Line
+wireDialled place ms = match wireAnswer (rawSocket 2 1 0) with
+  | Err e -> Err e
+  | Ok fd -> match wireOpened fd with
+    | Err e -> Err e
+    | Ok _ -> wireJoined fd (rawConnect fd place 16) ms
+
 host_netConnect : Wire -> Nat -> Result HostError Line
 host_netConnect w ms = match w with
   | Wire _ target -> match target with
     | None -> Err NotGranted
-    | Some place -> match wireAnswer (rawSocket 2 1 0) with
-      | Err e -> Err e
-      | Ok fd -> match wireOpened fd with
-        | Err e -> Err e
-        | Ok _ -> wireJoined fd (rawConnect fd place 16) ms
+    | Some place -> wireDialled place ms
+
+-- What follows the flag the k-th time it is given, the first at 0, looked for from argument i on.
+wireAfterAt : Text -> Nat -> Nat -> Option Text
+wireAfterAt flag k i = let n = rawArguments 0 in match wireFlag flag i n with
+  | None -> None
+  | Some j -> if k == 0 then (if j + 1 < n then Some (wireArgument (j + 1)) else None) else wireAfterAt flag (k - 1) (j + 2)
+
+-- --connect may be given several times: the place of that number, the first at 0. One that was not lent is not
+-- granted, and nothing is dialled for it.
+host_netConnectAt : Wire -> Nat -> Nat -> Result HostError Line
+host_netConnectAt w k ms = match w with
+  | Wire _ target -> match target with
+    | None -> Err NotGranted
+    | Some _ -> match wireAfterAt "--connect" k 1 with
+      | None -> Err NotGranted
+      | Some t -> match wirePlace t with
+        | None -> Err BadPath
+        | Some place -> wireDialled place ms
 
 host_netSend : Line -> Bytes -> Nat -> Result HostError Unit
 host_netSend c b ms = match c with
@@ -582,4 +603,4 @@ wireKept : (Reader -> Nat) -> (Wire -> Nat) -> Nat -> Nat
 wireKept reading wiring n =
   let w = Wire None None
   let c = Line 0
-  kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n)))))))
+  kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netConnectAt w 0 0) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n))))))))
