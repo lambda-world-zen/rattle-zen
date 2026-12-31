@@ -92,16 +92,17 @@ observe s step u = match step with
   | Same _ -> u
   | Native name args -> (match args with
     | Nil -> (match preference name with
-      | Both Infer _ -> (match operation name with
-        | Starts _ -> (match u with | Uses roots plans hints -> Uses (mapPut roots s (Both s 0)) plans hints)
-        | _ -> u)
       | Both need plain -> (match u with
         | Uses roots plans hints -> (
-          let next = match plain with
-            | "setEmpty/u" | "setEmpty/b" -> Tree "the set uses its standard ordering"
-            | "mapEmpty/uu" | "mapEmpty/ub" -> storage need False False False False
-            | _ -> Tree "keys need their original ordering" in
-          Uses (mapPut roots s (Both s 0)) (mapPut plans s next) (mapPut hints s (Both need plain)))))
+          let start = mapPut roots s (Both s 0) in
+          let noted = mapPut hints s (Both need plain) in
+          match plain with
+            | "setEmpty/u" | "setEmpty/b" -> Uses roots (mapPut plans s (Tree "the set uses its standard ordering")) noted
+            | "mapEmpty/bu" | "mapEmpty/bb" -> Uses roots (mapPut plans s (Tree "keys need their original ordering")) noted
+            | "mapEmpty/uu" | "mapEmpty/ub" -> (match need with
+              | Infer -> Uses start plans hints
+              | _ -> Uses start (mapPut plans s (storage need False False False False)) noted)
+            | _ -> u)))
     | Cons (Slot x) rest -> (
       let use = operation name in
       let others = foldl escape u rest in
