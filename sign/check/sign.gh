@@ -26,9 +26,18 @@ signing files name = match readAll files name with
       | Err e -> print (name ++ ": not written")))
   | _ -> print (name ++ ": not read")
 
+tried : Files -> Text ->{Files, Console} Unit
+tried files list =
+  let named = each files list 0 0
+  match readAll files "hello" with
+    | Ok (Some b) -> (match signed "" b with
+      | Err e -> print ("unnamed: " ++ e)
+      | Ok s -> print "unnamed: signed")
+    | _ -> print "unnamed: not read"
+
 main : Unit ->{Grant, Console} Unit
 main = match withFiles (\f -> match readFile f Source "cases" 10000 with
-  | Ok list -> each f list 0 0
+  | Ok list -> tried f list
   | Err e -> print "no cases") with
   | Ok u -> u
   | Err e -> print "not lent"
