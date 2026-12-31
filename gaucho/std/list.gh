@@ -1,5 +1,5 @@
 -- The list, and what only a list can do. What holds for any container (length, find, any, concat...) is in fold.gh.
-export (List(..), filter, takeWhile, reversed, toList, item, sorted, split, lines, firstAt, cut, traverse)
+export (List(..), filter, takeWhile, reversed, onto, toList, item, sorted, split, lines, firstAt, cut, traverse)
 import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find)
 
 data List a = Nil | Cons a (List a)
@@ -40,7 +40,11 @@ toList : Foldable t => t a -> List a
 toList xs = foldr (\x rest -> Cons x rest) Nil xs
 
 reversed : Foldable t => t a -> List a
-reversed xs = foldl (\done x -> Cons x done) Nil xs
+reversed xs = onto xs Nil
+
+-- The first turned round and put in front of the second.
+onto : Foldable t => t a -> List a -> List a
+onto xs rest = foldl (\done x -> Cons x done) rest xs
 
 filter : (a -> Bool) -> List a -> List a
 filter p xs = foldr (\x rest -> if p x then Cons x rest else rest) Nil xs
