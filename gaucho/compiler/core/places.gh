@@ -1,0 +1,13 @@
+-- The items of a list by their place, and the places by their item.
+export (numbered, places)
+import std.list (List(..))
+
+numbered : List a -> Nat -> Map Nat a -> Map Nat a
+numbered xs i out = match xs with
+  | Nil -> out
+  | Cons x rest -> numbered rest (i + 1) (mapPut out i x)
+
+places : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
+places xs i out = match xs with
+  | Nil -> out
+  | Cons x rest -> places rest (i + 1) (mapPut out x i)

@@ -3,6 +3,7 @@
 -- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
 -- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
 export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
+import core.places (numbered)
 import std.bytes (textUntil)
 import syntax.token (At(..))
 import syntax.tree (List(..), reversed, Def(..))
@@ -428,11 +429,6 @@ suspended bs = match bs with
 stored : Text -> Text
 stored name = name ++ " leaves an Effect that is not run where it is made"
 
-table : List (Result Text Optimised) -> Nat -> Map Nat (Result Text Optimised) -> Map Nat (Result Text Optimised)
-table xs i out = match xs with
-  | Nil -> out
-  | Cons x rest -> table rest (i + 1) (mapPut out i x)
-
 -- Only what main still reaches has to fuse. run is left as a mark: its argument is already the Result.
 reach : Scene -> Map Nat (Result Text Optimised) -> List Nat -> Map Nat Optimised -> Result Text (Map Nat Optimised)
 reach (Scene s roles none) all todo out = match todo with
@@ -457,4 +453,4 @@ optimise : Facts -> List Function -> Result Text (Map Nat Optimised)
 optimise (Facts s types prelude) fs =
   let facts = Facts s types prelude
   let roles = rolesOf facts fs 0 mapEmpty
-  reach (Scene s roles mapEmpty) (table (each facts roles fs Nil) 0 mapEmpty) (Cons 0 Nil) mapEmpty
+  reach (Scene s roles mapEmpty) (numbered (each facts roles fs Nil) 0 mapEmpty) (Cons 0 Nil) mapEmpty

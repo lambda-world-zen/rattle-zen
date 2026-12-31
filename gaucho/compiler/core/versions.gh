@@ -1,6 +1,7 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
-export (Versions(..), concrete, everywhere, nodeType, nodes, places, standing)
+export (Versions(..), concrete, everywhere, nodeType, nodes, standing)
+import core.places (places)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.unify (TypeTerm(..), Solution(..), functionType, resolve)
@@ -245,11 +246,6 @@ visit (Table facts src) todo (Work made (Queue seen fresh) graph) =
 
 order : Nat -> Nat -> Set Nat -> Map Nat (List Nat) -> List Nat -> List Nat
 order i n seen groups out = if i == n then reversed out else let acc = if setHas seen i then Cons i out else out in order (i + 1) n seen groups (match mapGet groups i with | None -> acc | Some xs -> onto (reversed xs) acc)
-
-places : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
-places xs n out = match xs with
-  | Nil -> out
-  | Cons i rest -> places rest (n + 1) (mapPut out i n)
 
 redirect : Map Nat Nat -> Array Nat -> Nat -> Map Nat Nat -> Result Text (Map Nat Nat)
 redirect index keys i calls = match arrayAt keys i with

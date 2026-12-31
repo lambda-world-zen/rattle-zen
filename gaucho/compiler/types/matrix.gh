@@ -6,7 +6,7 @@
 export (Ctor(..), Sigs(..), Lit(..), Pattern(..), Row(..), MatchError(..), Test(..), Bind(..), Case(..), Node(..), Decision(..), Step(..), Bound(..), Selected(..), Ran(..), useful, plain, check, same, select, compile, run, valueAt)
 import syntax.tree (List(..), reversed)
 import std.fold (append, Foldable, any)
-import std.list (item)
+import std.list (item, itemOr, others)
 
 -- A constructor's type and its number of fields.
 data Ctor = Ctor Nat Nat
@@ -410,11 +410,6 @@ allMatch ps vs = match ps with
     | Nil -> False
     | Cons v rest -> if matches p v then allMatch more rest else False
 
-guardAt : List Bool -> Nat -> Bool
-guardAt guards i = match item i guards with
-  | Some g -> g
-  | None -> False
-
 -- The arm a value runs: the first whose patterns match and whose guard, if any, holds. A checked match always
 -- selects one.
 select : List Row -> List Pattern -> List Bool -> Option Nat
@@ -423,7 +418,7 @@ select rows values guards = selectFrom rows values guards 0
 selectFrom : List Row -> List Pattern -> List Bool -> Nat -> Option Nat
 selectFrom rows values guards i = match rows with
   | Nil -> None
-  | Cons (Row pats g) rest -> if allMatch pats values then (if g then (if guardAt guards i then Some i else selectFrom rest values guards (i + 1)) else Some i) else selectFrom rest values guards (i + 1)
+  | Cons (Row pats g) rest -> if allMatch pats values then (if g then (if itemOr False i guards then Some i else selectFrom rest values guards (i + 1)) else Some i) else selectFrom rest values guards (i + 1)
 
 -- ---------------------------------------------------------------- decision trees
 -- A checked match becomes a tree whose every path tests each scrutinee and each sub-value at most once. An
@@ -475,7 +470,7 @@ peel occs l = match l with
 peelCols : List Pattern -> List (List Nat) -> Nat -> Bool -> List Bind -> List Pattern -> Line
 peelCols ps occs row g binds done = match ps with
   | Nil -> Line (reversed done) row g binds
-  | Cons p rest -> peelOne rest (restOccs occs) row g done (strip p (firstOcc occs) binds)
+  | Cons p rest -> peelOne rest (others occs) row g done (strip p (firstOcc occs) binds)
 
 peelOne : List Pattern -> List (List Nat) -> Nat -> Bool -> List Pattern -> Stripped -> Line
 peelOne rest occs row g done s = match s with
@@ -484,11 +479,6 @@ peelOne rest occs row g done s = match s with
 firstOcc : List (List Nat) -> List Nat
 firstOcc occs = match occs with
   | Cons o rest -> o
-  | Nil -> Nil
-
-restOccs : List (List Nat) -> List (List Nat)
-restOccs occs = match occs with
-  | Cons o rest -> rest
   | Nil -> Nil
 
 strip : Pattern -> List Nat -> List Bind -> Stripped
@@ -501,17 +491,12 @@ peelAll occs lines = match lines with
   | Nil -> Nil
   | Cons l rest -> Cons (peel occs l) (peelAll occs rest)
 
-patAt : List Pattern -> Nat -> Pattern
-patAt ps i = match item i ps with
-  | Some p -> p
-  | None -> Wild
-
 -- Alternatives in column i become one line each, keeping the arm and what it bound so far.
 expandAt : List Line -> Nat -> List (List Nat) -> List Line
 expandAt lines i occs = match lines with
   | Nil -> Nil
   | Cons l rest -> match l with
-    | Line pats row g binds -> match patAt pats i with
+    | Line pats row g binds -> match itemOr Wild i pats with
       | Or alts -> append (expandAt (altLines alts l i occs) i occs) (expandAt rest i occs)
       | _ -> Cons l (expandAt rest i occs)
 
@@ -549,12 +534,12 @@ armNext sigs occs lines row g st = if g then tree sigs occs (dropRow lines row) 
 treeAt : Sigs -> List (List Nat) -> List Line -> Nat -> Nodes -> Result MatchError Built
 treeAt sigs occs lines col st = match lines with
   | Nil -> Ok (add st Fail)
-  | Cons (Line pats r g b) more -> if isWild (patAt pats col) then tree sigs occs lines st else bind (columnHeads sigs lines col Nil Nil) (\(Columns cons lits) -> switchAt sigs occs lines col cons lits st)
+  | Cons (Line pats r g b) more -> if isWild (itemOr Wild col pats) then tree sigs occs lines st else bind (columnHeads sigs lines col Nil Nil) (\(Columns cons lits) -> switchAt sigs occs lines col cons lits st)
 
 columnHeads : Sigs -> List Line -> Nat -> List Nat -> List Lit -> Result MatchError Columns
 columnHeads sigs lines col cons lits = match lines with
   | Nil -> Ok (Columns (reversed cons) (reversed lits))
-  | Cons (Line pats r g b) rest -> match patAt pats col with
+  | Cons (Line pats r g b) rest -> match itemOr Wild col pats with
     | Con c fields -> bind (ctorOf sigs c) (\(Ctor t want) ->
       if count fields == want then columnHeads sigs rest col (if hasNat c cons then cons else Cons c cons) lits
       else Err (Arity c (count fields) want))
@@ -565,14 +550,9 @@ switchAt : Sigs -> List (List Nat) -> List Line -> Nat -> List Nat -> List Lit -
 switchAt sigs occs lines col cons lits st = match cons with
   | Cons first others -> match lits with
     | Cons l more -> Err Mixed
-    | Nil -> conSwitch sigs (nthOcc occs col) (without col occs) lines col cons (typeCtors sigs (tyOf sigs first)) st
-  | Nil -> bind (litCases sigs (nthOcc occs col) (without col occs) lines col lits Nil st) (\(Many st2 cases) ->
-    finish sigs (nthOcc occs col) (without col occs) lines col False cases st2)
-
-nthOcc : List (List Nat) -> Nat -> List Nat
-nthOcc occs i = match item i occs with
-  | Some o -> o
-  | None -> Nil
+    | Nil -> conSwitch sigs (itemOr Nil col occs) (without col occs) lines col cons (typeCtors sigs (tyOf sigs first)) st
+  | Nil -> bind (litCases sigs (itemOr Nil col occs) (without col occs) lines col lits Nil st) (\(Many st2 cases) ->
+    finish sigs (itemOr Nil col occs) (without col occs) lines col False cases st2)
 
 -- Cases in declaration order, so the tree does not depend on the order arms were written.
 conSwitch : Sigs -> List Nat -> List (List Nat) -> List Line -> Nat -> List Nat -> List Nat -> Nodes -> Result MatchError Built
@@ -600,7 +580,7 @@ conCase sigs at rest lines col more cons done st c a = bind (tree sigs (append (
 conLines : List Line -> Nat -> Nat -> Nat -> List Line
 conLines lines col c a = match lines with
   | Nil -> Nil
-  | Cons (Line pats r g b) rest -> match patAt pats col with
+  | Cons (Line pats r g b) rest -> match itemOr Wild col pats with
     | Con d fs -> if d == c then Cons (Line (append fs (without col pats)) r g b) (conLines rest col c a) else conLines rest col c a
     | Wild -> Cons (Line (append (wilds a) (without col pats)) r g b) (conLines rest col c a)
     | _ -> conLines rest col c a
@@ -614,7 +594,7 @@ litCases sigs at rest lines col lits done st = match lits with
 litLines : List Line -> Nat -> Lit -> List Line
 litLines lines col v = match lines with
   | Nil -> Nil
-  | Cons (Line pats r g b) rest -> match patAt pats col with
+  | Cons (Line pats r g b) rest -> match itemOr Wild col pats with
     | Lit w -> if litSame w v then Cons (Line (without col pats) r g b) (litLines rest col v) else litLines rest col v
     | Wild -> Cons (Line (without col pats) r g b) (litLines rest col v)
     | _ -> litLines rest col v
@@ -622,7 +602,7 @@ litLines lines col v = match lines with
 wildLines : List Line -> Nat -> List Line
 wildLines lines col = match lines with
   | Nil -> Nil
-  | Cons (Line pats r g b) rest -> if isWild (patAt pats col) then Cons (Line (without col pats) r g b) (wildLines rest col) else wildLines rest col
+  | Cons (Line pats r g b) rest -> if isWild (itemOr Wild col pats) then Cons (Line (without col pats) r g b) (wildLines rest col) else wildLines rest col
 
 -- The decision tree of rows already accepted by check. Each scrutinee is column i, occurrence [i].
 compile : Sigs -> List Row -> Result MatchError Decision
@@ -679,7 +659,7 @@ walk : List Node -> List Pattern -> List Bool -> Nat -> List Step -> Ran
 walk nodes values guards n steps = match item n nodes with
   | None -> Ran None (reversed steps)
   | Some Fail -> Ran None (reversed steps)
-  | Some (ArmAt row binds g next) -> if g then (if guardAt guards row then body values row binds (Cons (Guard row) steps) else walk nodes values guards next (Cons (Guard row) steps)) else body values row binds steps
+  | Some (ArmAt row binds g next) -> if g then (if itemOr False row guards then body values row binds (Cons (Guard row) steps) else walk nodes values guards next (Cons (Guard row) steps)) else body values row binds steps
   | Some (Switch at cases d) -> follow nodes values guards (testAt cases (valueAt values at) d) (Cons (Look at) steps)
 
 follow : List Node -> List Pattern -> List Bool -> Option Nat -> List Step -> Ran

@@ -2,6 +2,7 @@
 -- When comparing candidate orders the entire group shares one pair of
 -- tables, with slots assigned in first-use order across all its bodies.
 export (Context(..), MemberId(..), identifyGroup)
+import core.places (places)
 import std.list (onto)
 import std.fold (Foldable, length)
 import syntax.tree (List(..), reversed, Decl(..), Ty)
@@ -185,11 +186,6 @@ each o ps out = match ps with
   | Nil -> out
   | Cons p rest -> each o rest (Cons (onto (reversed o) p) out)
 
-positions : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
-positions order i out = match order with
-  | Nil -> out
-  | Cons m rest -> positions rest (i + 1) (mapPut out m i)
-
 lowest : List Nat -> Nat -> Map Nat Nat -> Map Nat Nat
 lowest order i out = match order with
   | Nil -> out
@@ -203,7 +199,7 @@ least out m i = match mapGet out m with
 tried : Group -> List (List Nat) -> Best -> Result Text Best
 tried table os best = match os with
   | Nil -> Ok best
-  | Cons o rest -> match nodes table (positions o 0 mapEmpty) "g" o (start (length o)) with
+  | Cons o rest -> match nodes table (places o 0 mapEmpty) "g" o (start (length o)) with
     | Err e -> Err e
     | Ok bytes -> tried table rest (kept bytes o best)
 
@@ -231,7 +227,7 @@ ordered g ts = if tooMany ts 1 then Err "recursion group too symmetric to order"
 identifyGroup : Context -> Map Nat MemberId -> Array Nat -> Result Text (Map Nat MemberId)
 identifyGroup ctx done members =
   let n = arrayLength members
-  let g = Group ctx done members (positions (listed members) 0 mapEmpty)
+  let g = Group ctx done members (places (listed members) 0 mapEmpty)
   match refined g (allZero 0 n mapEmpty) 1 with
     | Err e -> Err e
     | Ok (Classes ranks count) -> ordered g (ties ranks 0 count n Nil)

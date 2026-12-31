@@ -4,7 +4,7 @@
 -- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
 export (told, sentences)
 import syntax.token (Refusal(..))
-import syntax.chars (code, isDigit)
+import syntax.chars (code, isDigit, digitsEnd)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd)
 import syntax.inside (textEnd, closing)
@@ -180,10 +180,7 @@ begins a t = match firstAt a t 0 with
 plainType : Text -> Nat -> Nat -> Text -> Text
 plainType t from i out = match firstAt "?" t i with
   | None -> out ++ cut t from (textByteLength t)
-  | Some at -> let end = digitsAfter (textBytes t) (at + 1) in plainType t end end (out ++ cut t from at ++ "something")
-
-digitsAfter : Bytes -> Nat -> Nat
-digitsAfter b i = if isDigit (code b i) then digitsAfter b (i + 1) else i
+  | Some at -> let end = digitsEnd (textBytes t) (at + 1) in plainType t end end (out ++ cut t from at ++ "something")
 
 upTo : Text -> Text -> Text
 upTo a t = match firstAt a t 0 with
