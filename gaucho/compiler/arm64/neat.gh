@@ -4,11 +4,12 @@
 --   a value nobody reads is not made,
 --   a copy goes when the readers can read where it came from, and a value is made at once where it is copied to,
 --   a small number stands in the instruction that uses it,
+--   where two ways meet, a copy of what both worked out is made on each way, where it mostly goes,
 --   a comparison that is only asked for once jumps by itself, with no 1 or 0 made of it.
 -- What is not known here counts as read: a call reads every register that may hold an argument, a jump back every
 -- place of a slot. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
 -- where that cannot be done is left as it is.
-export (neat)
+export (neat, plain, loops, highestMark, earlier, behind, turnedBack, opposite)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
 import arm64.stops (ending)
@@ -58,9 +59,13 @@ data State = State Tail Live Labels
 data Value = From Nat | Small Nat
 
 neat : Machine -> Machine
-neat code = if refused code then code else if plain code False then tidied code else (
+neat code = if refused code then code else if plain code False then met code else (
   let named = turnedBack (labelled (1 + highestMark code 0) code Empty) Empty in
-  if plain named False then tidied named else code)
+  if plain named False then met named else code)
+
+-- With the copies behind each meeting of two ways made on the ways themselves.
+met : Machine -> Machine
+met code = tidied (turnedBack (raised (carried (landed code setEmpty) code mapEmpty) code Empty) Empty)
 
 -- Whether the code holds a refusal: such code is left as it is, so that the refusal is told and not walked past.
 refused : Machine -> Bool
@@ -125,6 +130,51 @@ planted bytes k code = if bytes == 0 then Some (Mark k code) else match code wit
   | When c j rest -> map (\more -> When c j more) (planted (bytes - 4) k rest)
   | Go j rest -> map (\more -> Go j more) (planted (bytes - 4) k rest)
   | _ -> None
+
+-- The labels that a jump with a question goes to: a step cannot stand on that way alone.
+landed : Machine -> Set Nat -> Set Nat
+landed code found = match code with
+  | Empty -> found
+  | IfZero _ k rest -> landed rest (setPut found k)
+  | When _ k rest -> landed rest (setPut found k)
+  | _ -> landed (earlier code) found
+
+-- The copy right behind each label that only plain jumps and the step before it reach. The start is label 0.
+carried : Set Nat -> Machine -> Map Nat Instruction -> Map Nat Instruction
+carried asked code found = match code with
+  | Empty -> found
+  | Ins i (Mark k rest) -> carried asked rest (if (if k == 0 then False else if setHas asked k then False else copies i) then mapPut found k i else found)
+  | _ -> carried asked (earlier code) found
+
+copies : Instruction -> Bool
+copies i = match i with
+  | Shifted Add (X _) XZR (X _) Lsl 0 -> True
+  | _ -> False
+
+-- The code first to last with those copies made before each jump to the label and before the label itself. A jump to
+-- the step behind it goes.
+raised : Map Nat Instruction -> Machine -> Machine -> Machine
+raised found code after = match code with
+  | Empty -> after
+  | Ins i (Mark k rest) -> (match mapGet found k with
+    | None -> raised found (Mark k rest) (Ins i after)
+    | Some copy -> let before = falling k rest in raised found before (if comes before then Ins copy (Mark k after) else Mark k after))
+  | Mark k rest -> raised found (falling k rest) (Mark k after)
+  | Go k rest -> raised found rest (match mapGet found k with
+    | Some copy -> Ins copy (Go k after)
+    | None -> Go k after)
+  | _ -> raised found (earlier code) (behind code after)
+
+falling : Nat -> Machine -> Machine
+falling k code = match code with
+  | Go j rest -> if j == k then rest else code
+  | _ -> code
+
+-- Whether the code goes on behind its last step.
+comes : Machine -> Bool
+comes code = match code with
+  | Go _ _ -> False
+  | _ -> True
 
 turnedBack : Machine -> Machine -> Machine
 turnedBack code before = match code with
