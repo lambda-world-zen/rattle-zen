@@ -1,4 +1,4 @@
-export (checkCaptures)
+export (checkCaptures, place)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), Ty(..), TyForm(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Decl(..), Def(..), Scheme(..), Method(..), Given(..))
 
