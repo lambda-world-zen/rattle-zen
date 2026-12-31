@@ -11,15 +11,14 @@ work=$(mktemp -d "$kit/.work.XXXXXX"); work=$(cd "$work" && pwd -P); ready=0; tr
 mkdir "$kit/library" "$kit/pieces"; cp "$one" "$kit/compiler"; cp "$gaucho"/std/{prelude,concurrent,host,integers,text}.gh "$kit/library/"
 launch=$gaucho/runtime/host/launch.c; [[ -e $launch ]] || launch=$gaucho/../lang/runtime/host/launch.c
 cc -O2 -Wall -Werror -o "$kit/launch" "$launch"
-xcrun --sdk macosx --find ld > "$kit/ld"; { xcrun --sdk macosx --show-sdk-path; xcrun --sdk macosx --show-sdk-version; } > "$kit/sdk"
-mkdir "$work/src"; cp -R "$gaucho/compiler/syntax" "$gaucho/store" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools/driver.gh" "$work/src/"
+mkdir "$work/src"; cp -R "$gaucho/compiler"/{syntax,core,types,arm64,macho} "$gaucho/store" "$gaucho/sign" "$gaucho/std" "$tools/macho" "$tools/link" "$work/src/"; cp "$tools/driver.gh" "$work/src/"
 cp -R "$kit/library" "$work/src/library"; echo 'object driver.gh' > "$work/src/job"
 bash "$gaucho/compiler/macho/build.sh" "$kit/compiler" "$work/src" "$work/driver" > "$work/log" 2>&1 || { tail -c 3000 "$work/log" >&2; exit 1; }
 rm -rf "$kit/compiler.objects"
 drive() { # VERB FOLDER FILE: runs the driver in a work folder of its own, $work/at
-  rm -rf "$work/at"; mkdir "$work/at" "$work/at/in" "$work/at/out" "$work/at/pieces"; cp -R "$kit/library" "$work/at/in/library"; cp "$kit/sdk" "$work/at/sdk"
+  rm -rf "$work/at"; mkdir "$work/at" "$work/at/in" "$work/at/out" "$work/at/pieces"; cp -R "$kit/library" "$work/at/in/library"
   cp "$kit"/pieces/*.o "$work/at/pieces/" 2>/dev/null || true; echo "$1 $3" > "$work/at/request"
-  "$kit/launch" --program "$kit/compiler" --program "$(cat "$kit/ld")" --program /usr/bin/codesign "$work/at" "$work/driver" "$2" "$work/at" > "$work/said" || true
+  "$work/driver" "$2" "$work/at" > "$work/said"
   [[ -e $work/at/done ]] || { echo "install: $1 $3 failed" >&2; cat "$work/said" >&2; exit 1; }
 }
 mkdir "$work/runtime"; cp "$gaucho/runtime/library.gh" "$work/runtime/std.gh"; cp "$gaucho/runtime/host/host.gh" "$work/runtime/host.gh"
@@ -27,7 +26,7 @@ mkdir "$work/runtime"; cp "$gaucho/runtime/library.gh" "$work/runtime/std.gh"; c
 for f in private workers fibers actions; do grep -Ev '^(export|import) ' "$gaucho/runtime/$f.gh"; echo; done > "$work/runtime/scheduler.gh"
 for p in library:std library:host scheduler:scheduler; do drive "${p%%:*}" "$work/runtime" "${p#*:}.gh"; cp "$work/at/program.o" "$kit/pieces/${p#*:}.o"; done
 # ld makes a program's number (LC_UUID) from its files' paths, so the shell-built driver differs in it: compare the next two.
-drive build "$work/src" driver.gh; mv -f "$work/at/program" "$work/driver"; drive build "$work/src" driver.gh
+drive build "$work/src" driver.gh; chmod 755 "$work/at/program"; mv -f "$work/at/program" "$work/driver"; drive build "$work/src" driver.gh
 cmp "$work/driver" "$work/at/program" || { echo 'install: the driver does not build itself to the same bytes' >&2; exit 1; }
-cp "$work/at/program" "$kit/driver"; cp "$tools/gaucho.sh" "$kit/gaucho"; chmod 755 "$kit/gaucho"
+cp "$work/at/program" "$kit/driver"; cp "$tools/gaucho.sh" "$kit/gaucho"; chmod 755 "$kit/driver" "$kit/gaucho"
 ready=1

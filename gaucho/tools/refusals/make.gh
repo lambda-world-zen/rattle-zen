@@ -1,0 +1,206 @@
+-- The case tables of the refusal checks. Writes each case as NAME.gh, what it must say as NAME.want, and `plan`,
+-- one line a case: NAME VERB KIND SUITE. check.sh runs the verbs; judge.gh judges.
+--   gaucho run make.gh --files SOURCE OUTPUT
+data Case = Case Text Text Text Text Text Text
+
+data Cases = Nil | Cons Case Cases
+
+cases : Cases
+cases =
+  Cons (Case "nounsafe-reject-1" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nunsafe { print 1 }\nprint 1\n"
+    "unsafe is not part") (
+  Cons (Case "nounsafe-reject-2" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet x = unsafe(1)\nprint 1\n"
+    "unsafe is not part") (
+  Cons (Case "nounsafe-reject-3" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet p = *const 0\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-4" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet p = *mut x\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-5" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet p = ptr.null()\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-6" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet p = null_mut()\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-7" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet p = &raw x\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-8" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet a = x.as_ptr()\nprint 1\n"
+    "raw pointers") (
+  Cons (Case "nounsafe-reject-9" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet z = zeroed()\nprint 1\n"
+    "zero-filled") (
+  Cons (Case "nounsafe-reject-10" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet z = MaybeUninit.uninit()\nprint 1\n"
+    "zero-filled") (
+  Cons (Case "nounsafe-reject-11" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet z = z.assume_init()\nprint 1\n"
+    "zero-filled") (
+  Cons (Case "nounsafe-reject-12" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet t = transmute(0)\nprint 1\n"
+    "zero-filled") (
+  Cons (Case "nounsafe-reject-13" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nextern \"C\" fn puts()\nprint 1\n"
+    "foreign code") (
+  Cons (Case "nounsafe-reject-14" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet f = ffi.puts\nprint 1\n"
+    "foreign code") (
+  Cons (Case "nounsafe-reject-15" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\n#[no_mangle]\nprint 1\n"
+    "foreign code") (
+  Cons (Case "nounsafe-reject-16" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\n#![allow(unsafe_code)]\nprint 1\n"
+    "compiler attributes") (
+  Cons (Case "nounsafe-reject-17" "check" "refused-line-2" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet a = asm(\"nop\")\nprint 1\n"
+    "inline assembly") (
+  Cons (Case "nounsafe-accept-1" "check" "accepted" "nounsafe"
+    "main : Unit ->{Console} Unit\nprint \"unsafe, raw pointers and zeroed memory are only words here\"\nprint 1\n"
+    "ok\n") (
+  Cons (Case "nounsafe-accept-2" "check" "accepted" "nounsafe"
+    "main : Unit ->{Console} Unit\nprint \"extern \\\"C\\\" in a text is just text\"\nprint 1\n"
+    "ok\n") (
+  Cons (Case "nounsafe-accept-3" "check" "accepted" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet pointers = 3\nprint 1\n"
+    "ok\n") (
+  Cons (Case "nounsafe-accept-4" "check" "accepted" "nounsafe"
+    "main : Unit ->{Console} Unit\nlet unsafely = 1\nprint 1\n"
+    "ok\n") (
+  Cons (Case "nounsafe-accept-5" "check" "accepted" "nounsafe"
+    "main : Unit ->{Console} Unit\nprint 1 -- unsafe in a comment is fine\nprint 1\n"
+    "ok\n") (
+  Cons (Case "nonull-reject-1" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint null\n"
+    "reserved") (
+  Cons (Case "nonull-reject-2" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nlet null = 1\n"
+    "reserved") (
+  Cons (Case "nonull-reject-3" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint None\n"
+    "explicit absence") (
+  Cons (Case "nonull-reject-4" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nlet x\n"
+    "expected let") (
+  Cons (Case "nonull-reject-5" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nlet x = x\n"
+    "unknown binding") (
+  Cons (Case "nonull-reject-6" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint Nothing()\n"
+    "fold(") (
+  Cons (Case "nonull-reject-7" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint Nothing(0)\n"
+    "explicit Nat") (
+  Cons (Case "nonull-reject-8" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint Some(null)\n"
+    "reserved") (
+  Cons (Case "nonull-reject-9" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint Some(0)\n"
+    "handle both") (
+  Cons (Case "nonull-reject-10" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint Nothing(Nat) + 1\n"
+    "two Nat") (
+  Cons (Case "nonull-reject-11" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(Some(1), lambda n: n)\n"
+    "fold(") (
+  Cons (Case "nonull-reject-12" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(0, 2, lambda n: n)\n"
+    "requires an Option") (
+  Cons (Case "nonull-reject-13" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(Some(1), \"missing\", lambda n: n)\n"
+    "same type") (
+  Cons (Case "nonull-reject-14" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(Some(1), n, lambda n: n)\n"
+    "unknown binding") (
+  Cons (Case "nonull-reject-15" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(Nothing(Nat), 1, lambda n=0: n)\n"
+    "one payload") (
+  Cons (Case "nonull-reject-16" "emit" "refused-here" "nonull"
+    "main : Unit ->{Console} Unit\nprint fold(Some(1), 0, lambda n: n)\nprint n\n"
+    "unknown binding") (
+  Cons (Case "noenv-reject-1" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint getenv(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-2" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint setenv(\"X\", \"Y\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-3" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint unsetenv(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-4" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint putenv(\"X=Y\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-5" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint std::env::var_os(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-6" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint std :: env :: vars()\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-7" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint process.env.X\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-8" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint os.environ\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-9" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint System.getenv(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-10" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint environment\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-11" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint env!(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-12" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint option_env!(\"X\")\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-13" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint Env.get \"X\"\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-14" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint dotenv()\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-15" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint getEnv \"X\"\n"
+    "no ambient environment") (
+  Cons (Case "noenv-reject-16" "build" "not-built" "noenv"
+    "main : Unit ->{Console} Unit\nprint set_var \"X\"\n"
+    "no ambient environment") (
+  Cons (Case "core-hidden-1" "check" "refused-file" "core"
+    "call : (Unit -> Unit) -> Unit\ncall f = f ()\nmain : Unit ->{Console} Unit\nmain = call (\\u -> print \"x\")\n"
+    "uses Console") (
+  Cons (Case "core-hidden-2" "check" "refused-file" "core"
+    "main : Unit ->{Console} Unit\nmain = print (match Some (\\u -> print \"x\") with | None -> 1 | Some f -> 2)\n"
+    "uses Console") (
+  Cons (Case "core-hidden-3" "check" "refused-file" "core"
+    "later : Unit ->{Console} Unit -> Unit\nlater u = \\v -> print \"x\"\nmain : Unit ->{Console} Unit\nmain = later () ()\n"
+    "uses Console") (
+  Cons (Case "core-hidden-4" "check" "refused-file" "core"
+    "data Pair a = Pair a a\ngrow : Nat -> a -> Nat\ngrow n x = if n < 1 then 0 else grow (n - 1) (Pair x x)\nmain : Unit ->{Console} Unit\nmain = print (grow 3 1)\n"
+    "ever larger types") (
+  Cons (Case "core-allowed" "run" "exact" "core"
+    "each : (Nat ->{Console} Unit) -> Nat ->{Console} Unit\neach f n = f n\nmain : Unit ->{Console} Unit\nmain = each (\\n -> print n) 7\n"
+    "7\n") (
+  Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+put : Files -> Text -> Text ->{Files} Text
+put files path text = match writeFile files path text with
+  | Err e -> "FAIL cannot write " ++ path ++ "\n"
+  | Ok u -> ""
+
+written : Files -> Cases -> Text -> Text ->{Files} Text
+written files all plan failed = match all with
+  | Nil -> failed ++ put files "plan" plan
+  | Cons c rest -> match c with
+    | Case name verb kind suite source want -> written files rest (plan ++ name ++ " " ++ verb ++ " " ++ kind ++ " " ++ suite ++ "\n") (failed ++ put files (name ++ ".gh") source ++ put files (name ++ ".want") want)
+
+making : Files ->{Files} Text
+making files = written files cases "" ""
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles making with
+  | Err e -> print "FAIL lent no folders"
+  | Ok said -> print said
