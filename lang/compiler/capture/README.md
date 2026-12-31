@@ -1,5 +1,5 @@
 Run `lang/compiler/capture/check.sh` to compare the proposed rules with
-`./lang/rz check`. Only a refusal containing the expected diagnostic counts.
+`./lang/gaucho check`. Only a refusal containing the expected diagnostic counts.
 The first line of each program states its expected outcome. The ordinary
 pure program must always work. Add `--strict` to require every case.
 No example runs or contacts a network. Check every declaration, including

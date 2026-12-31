@@ -12,7 +12,8 @@ for name in pure inside local joined capability impure closure detached; do
   expected=$(sed -n '1s/^-- expect: //p' "$file")
   [[ -n $expected ]] || exit 2
   rc=0
-  ./lang/rz check "$file" >"$tmp/out" 2>"$tmp/err" || rc=$?
+  cp "$file" "$tmp/$name.gh"
+  ./lang/gaucho check "$tmp/$name.gh" >"$tmp/out" 2>"$tmp/err" || rc=$?
   printf '%-12s ' "$name"
   if [[ $rc == 0 && $(cat "$tmp/out") == ok && ! -s $tmp/err ]]; then
     if [[ $expected == accept ]]; then
@@ -21,7 +22,7 @@ for name in pure inside local joined capability impure closure detached; do
       continue
     fi
     echo "LEAK accepted, expected $expected"
-  elif [[ $rc == 1 && ! -s $tmp/out ]] && grep -q '^refused:' "$tmp/err"; then
+  elif [[ $rc == 1 && ! -s $tmp/out ]] && grep -Eq '\.gh:[0-9]+: |native Gaucho refused this program' "$tmp/err"; then
     if [[ $expected != accept ]] && grep -Fq -- "$expected" "$tmp/err"; then
       echo "refused as expected: $expected"
       refused=$((refused+1))
