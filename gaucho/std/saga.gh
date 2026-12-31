@@ -1,0 +1,53 @@
+-- Work in steps that belong together, each with what takes it back. When a step fails, the ones done before it are taken
+-- back, the last one first, once each, and the answer says so. A booking of a flight, a hotel and a car is one: no car,
+-- then no hotel and no flight either.
+--   Step { name = "flight", act = \before -> book .., undo = \ticket -> free .. }
+--   saga [flight, hotel, car]
+-- A step without its undo is refused when the program is checked: the field is asked for by name. The steps run in any
+-- monad: Cloud, for pieces at several nodes (std.cloud), or Io. An undo that fails is told and stops none of the others.
+-- The step that failed is not undone itself: it must be one that did nothing when it says no.
+-- Neither act nor undo may print by itself, since their types do not say so: make the ioPrint outside and hand it in.
+export (Step(..), Failed(..), Ended(..), saga, told)
+import std.fold (Foldable, between, length)
+import std.list (List(..), reversed)
+
+-- work is f (Result e a) for the monad f the steps run in. act is handed the answers of the steps before it, the first
+-- one first; undo is handed the answer of its own step, and what it answers itself is not kept.
+data Step a work = Step { name : Text, act : List a -> work, undo : a -> work }
+
+-- A step or an undo that said no, by the step's name.
+data Failed e = Failed Text e
+
+-- Every answer in order; or the step that failed, the names taken back in the order it was done, and the undos that failed.
+data Ended e a = Finished (List a) | TakenBack (Failed e) (List Text) (List (Failed e))
+
+-- A step that is done, with its answer.
+data Behind a work = Behind (Step a work) a
+
+saga : Monad f => List (Step a (f (Result e a))) -> f (Ended e a)
+saga steps = onward steps Nil Nil
+
+-- What is done stands newest first, the steps for the way back and the answers for the next step.
+onward : Monad f => List (Step a (f (Result e a))) -> List (Behind a (f (Result e a))) -> List a -> f (Ended e a)
+onward steps done answers = match steps with
+  | Nil -> pure (Finished (reversed answers))
+  | Cons step rest -> match step with
+    | Step name act _ -> bind (act (reversed answers)) (\r -> match r with
+      | Ok a -> onward rest (Cons (Behind step a) done) (Cons a answers)
+      | Err e -> back (Failed name e) done Nil Nil)
+
+back : Monad f => Failed e -> List (Behind a (f (Result e a))) -> List Text -> List (Failed e) -> f (Ended e a)
+back failed done undone stuck = match done with
+  | Nil -> pure (TakenBack failed (reversed undone) (reversed stuck))
+  | Cons (Behind (Step name _ undo) a) rest -> bind (undo a) (\r -> match r with
+    | Ok _ -> back failed rest (Cons name undone) stuck
+    | Err e -> back failed rest undone (Cons (Failed name e) stuck))
+
+-- How it ended, in words, given how to say an answer and a failure.
+told : (a -> Text) -> (e -> Text) -> Ended e a -> Text
+told answer why ended = match ended with
+  | Finished answers -> "done: " ++ between ", " (map answer answers)
+  | TakenBack failed undone stuck -> said why failed ++ (if length undone == 0 then "" else "; taken back: " ++ between ", " undone) ++ (if length stuck == 0 then "" else "; not taken back: " ++ between ", " (map (said why) stuck))
+
+said : (e -> Text) -> Failed e -> Text
+said why (Failed name e) = name ++ " failed: " ++ why e
