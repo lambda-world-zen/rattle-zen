@@ -1,6 +1,6 @@
 -- The shared library travels with the gaucho command: std.list and the others of gaucho/std are there for every program,
 -- also when no folder std stands beside it.
-export (carried)
+export (carried, takenIn)
 import std.list (cut)
 import syntax.load (folder)
 
@@ -9,3 +9,12 @@ carried : Text -> Text -> Option Text
 carried program wanted = (
   let name = cut wanted (textByteLength (folder program)) (textByteLength wanted) in
   if textByteLength name < 5 then None else if cut name 0 4 == "std/" then Some name else None)
+
+-- The bytes of a file that a program takes in with import "page.html" as page : Text, or why there are none.
+takenIn : Files -> Text -> Nat ->{Files} Result Text Bytes
+takenIn files path most = match readPart files Source path 0 most with
+  | Ok b -> if bytesLength b < most then Ok b else Err (path ++ " is too large to be taken in")
+  | Err Missing -> Err ("there is no file " ++ path ++ " to take in")
+  | Err IsLink -> Err (path ++ " is a link: name the file it leads to")
+  | Err NotAFile -> Err (path ++ " is not a file")
+  | Err e -> Err (path ++ " cannot be read")

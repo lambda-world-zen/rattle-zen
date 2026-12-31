@@ -5,6 +5,7 @@ import syntax.token (At(..), Refusal(..))
 import syntax.items (Item(..), Part(..), items)
 import syntax.chars (code, piece, charEnd, inName, whiteWidth)
 import syntax.lexer (lineEnd, nextLine)
+import syntax.embedded (Taken(..), taken, asModule)
 
 data Import = Import At Text (List Item)
 data Header = Header (Option (List Item)) (List Import) Nat Nat
@@ -74,7 +75,17 @@ readTop file b line i h = match h with
     else let e = lineEnd b (bytesLength b) i in
       let first = piece b i (nameEnd b i) in
       if emptyLine b i e then readTop file b (line + 1) (nextLine b e) h
-      else if (if first == "import" then True else first == "export") then (match scan file b line i e 1 0 0 Nil with
+      else match (if first == "import" then taken file line b i e else None) with
+        | Some (Err r) -> Err r
+        | Some (Ok (Taken at path name kind)) -> readTop file b (line + 1) (nextLine b e) (Header exports (Cons (Import at (asModule path kind) (Cons (Item at "content" False (Some name)) Nil)) imports) line (if e == bytesLength b then e else nextLine b e))
+        | None -> readClause file b line i e first h)
+
+-- An import or export list, which may run over several lines; anything else ends the header.
+readClause : Nat -> Bytes -> Nat -> Nat -> Nat -> Text -> Header -> Result Refusal Header
+readClause file b line i e first h = match h with
+  | Header exports imports count start -> (
+    let finished = Ok (Header exports (reversed imports) count start) in
+    if (if first == "import" then True else first == "export") then (match scan file b line i e 1 0 0 Nil with
         | Definition -> finished
         | Clause last next balanced parts -> (
           let at = At file line 1 in
@@ -85,7 +96,7 @@ readTop file b line i h = match h with
               else match exports with
                 | None -> readTop file b (last + 1) next (Header (Some names) imports last next)
                 | Some old -> Err (Refusal at "a file has one export list"))))
-      else finished)
+    else finished)
 
 decode : At -> Text -> Bool -> List Part -> Result Refusal Import
 decode at first balanced parts = match parts with

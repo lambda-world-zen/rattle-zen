@@ -1,11 +1,12 @@
 -- The caller supplies each requested file from a granted folder or an editor buffer.
 -- Errors keep discovery order for provisional file numbers. Success returns dependencies first.
-export (Load(..), Pending, load, loadFrom, supply, folder, pathOf)
+export (Load(..), Pending, load, loadFrom, supply, takes, give, folder, pathOf)
 import syntax.chars (code, piece)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.spans (SourceFile(..))
 import syntax.header (Import(..), Header(..), header)
+import syntax.embedded (isTaken, takenPath, contentOf)
 
 data Frame = Frame Text SourceFile (List Import)
 data State = State Text Nat (List SourceFile) (List SourceFile) (Map Text Bool)
@@ -19,7 +20,7 @@ directory : Bytes -> Nat -> Text
 directory b i = if i == 0 then "" else if code b (i - 1) == 47 then piece b 0 i else directory b (i - 1)
 
 pathOf : Text -> Text -> Text
-pathOf root name = segments (textBytes name) 0 0 root
+pathOf root name = if isTaken name then root ++ name else segments (textBytes name) 0 0 root
 
 segments : Bytes -> Nat -> Nat -> Text -> Text
 segments b i start out = (
@@ -33,8 +34,22 @@ load path source first = loadFrom (folder path) path source first
 loadFrom : Text -> Text -> Text -> Nat -> Load
 loadFrom root path source first = enter "" path source (State root first Nil Nil mapEmpty) Nil
 
+-- Whether what is asked for is a file whose content is taken in: its bytes go to give, or why there are none.
+takes : Pending -> Bool
+takes request = match request with
+  | Pending at name path state stack -> isTaken name
+
+give : Pending -> Result Text Bytes -> Load
+give request answer = match request with
+  | Pending at name path state stack -> match bind answer (contentOf name) with
+    | Ok source -> enter name path source state stack
+    | Err why -> match state with
+      | State root next files done seen -> Stopped (Refusal at why) (reversed files)
+
 supply : Pending -> Option Text -> Load
-supply request answer = match request with
+supply request answer = if takes request then give request (match answer with
+  | Some t -> Ok (textBytes t)
+  | None -> Err "this file cannot be read as text") else match request with
   | Pending at name path state stack -> match answer with
     | Some source -> enter name path source state stack
     | None -> match state with
@@ -60,7 +75,7 @@ advance state stack = match state with
         let wanted = pathOf root target in
         let later = Cons (Frame name file more) rest in
         match mapGet seen wanted with
-          | None -> Need wanted (Pending at target wanted state later)
+          | None -> Need (if isTaken target then root ++ takenPath target else wanted) (Pending at target wanted state later)
           | Some False -> advance state later
           | Some True -> Stopped (Refusal at ("files import each other in a circle: " ++ circle stack wanted target target)) (reversed files))
 

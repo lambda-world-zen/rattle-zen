@@ -10,8 +10,8 @@ import macho.read (Facts(..), facts)
 import sign.sign (signed)
 import store.bytes (unhex)
 import std.fold (Semigroup, Foldable, append, length, find)
-import syntax.load (Load(..), load, supply)
-import carried (carried)
+import syntax.load (Load(..), load, supply, takes, give)
+import carried (carried, takenIn)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
@@ -35,7 +35,7 @@ module name = match find (\file -> match file with
 -- Imports are read from the source folder; a module of std that is not there is the one carried.
 gathered : Files -> Text -> Load ->{Files} Load
 gathered files program step = match step with
-  | Need path pending -> gathered files program (supply pending (match readFile files Source path most with
+  | Need path pending -> gathered files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
     | Ok t -> Some t
     | Err Missing -> bind (carried program path) module
     | Err e -> None))
