@@ -12,9 +12,9 @@ import types.typed (Pending(..))
 import types.signed (Bodies(..), Checked(..))
 import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
-import core.tree (Core(..), Node(..), Branch(..), Body(..), andThen)
+import core.tree (results, Core(..), Node(..), Branch(..), Body(..))
 import core.bindings (resolveBody)
-import std.list (onto)
+import std.list (onto, item)
 
 -- Its name (a method is Class Head.member), its instances by number, its body, and the entry each global calls,
 -- by node.
@@ -45,11 +45,6 @@ sites todo out = match todo with
     | NMatch x bs -> sites (Cons x (onto (results bs Nil) rest)) out
     | _ -> sites rest out
 
-results : List (Branch Core) -> List Core -> List Core
-results bs out = match bs with
-  | Nil -> out
-  | Cons (Branch _ b) rest -> results rest (Cons b out)
-
 -- Class choices by node. The checker lists them in order, so each node's come out last first.
 proofsOf : List Wanted -> Map Nat (List Evidence) -> Map Nat (List Evidence)
 proofsOf wanted out = match wanted with
@@ -60,18 +55,13 @@ proofsOf wanted out = match wanted with
       | None -> proofsOf rest (mapPut out node (Cons e Nil))
       | Some es -> proofsOf rest (mapPut out node (Cons e es))
 
-nth : List a -> Nat -> Option a
-nth xs i = match xs with
-  | Nil -> None
-  | Cons x rest -> if i == 0 then Some x else nth rest (i - 1)
-
 -- The instance saved evidence stands for, given the instances of the body it sits in.
 dictionary : Table -> List Predicate -> List Nat -> Evidence -> Result Text Nat
 dictionary table given caller e = match e with
   | Instance id -> Ok id
-  | Given argument path -> match nth caller argument with
+  | Given argument path -> match item argument caller with
     | None -> Err ("no dictionary " ++ showNat (argument + 1))
-    | Some id -> match nth given argument with
+    | Some id -> match item argument given with
       | None -> Err ("no dictionary " ++ showNat (argument + 1))
       | Some (Predicate cls _ _) -> project table id cls path
 
@@ -82,7 +72,7 @@ project (Table checked byId byKey classes methods) id cls path = match path with
     | None -> Err ("no instance " ++ showNat id)
     | Some (Dictionary _ _ head _ _ _ _) -> match mapGet classes cls with
       | None -> Err ("unknown cls " ++ cls)
-      | Some (ClassInfo _ supers _) -> match nth supers slot with
+      | Some (ClassInfo _ supers _) -> match item slot supers with
         | None -> Err (cls ++ " has no superclass " ++ showNat slot)
         | Some super -> match mapGet byKey (dictionaryKey super head) with
           | None -> Err ("no instance " ++ dictionaryKey super head ++ " under " ++ dictionaryKey cls head)
@@ -126,7 +116,7 @@ calls (Table checked byId byKey classes methods) given caller proofs todo found 
   match todo with
     | Nil -> Ok found
     | Cons (Site node name) rest -> match mapGet proofs node with
-      | Some es -> match andThen (choices table given caller es Nil) (\ids -> target table name ids) with
+      | Some es -> match bind (choices table given caller es Nil) (\ids -> target table name ids) with
         | Err why -> Err why
         | Ok want -> calls table given caller proofs rest (enter node want found)
       | None -> match mapGet checked name with

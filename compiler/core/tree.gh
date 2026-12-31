@@ -1,10 +1,11 @@
 -- A checked body with every name resolved, the form the later passes rewrite. A local is the number of the
 -- binder that introduces it, so shadowing needs no renaming; any other name stays global. The node numbers are
 -- the checker's own: its class choices and types are filed under them.
-export (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+export (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), results)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import types.unify (TypeTerm(..))
+import std.fold (Foldable, foldl)
 
 data Core = Core Nat At TypeTerm (Node Core)
 
@@ -24,7 +25,6 @@ data Slot = Slot Text At Binder (Option Nat)
 -- Parameters, slots by number, the body.
 data Body = Body (List Nat) (List Slot) Core
 
-andThen : Result Text a -> (a -> Result Text b) -> Result Text b
-andThen r next = match r with
-  | Err e -> Err e
-  | Ok x -> next x
+-- What the branches of a match answer with, in front of the rest, the last branch first.
+results : List (Branch Core) -> List Core -> List Core
+results bs rest = foldl (\done (Branch _ b) -> Cons b done) rest bs

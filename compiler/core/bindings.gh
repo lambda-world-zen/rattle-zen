@@ -6,7 +6,7 @@ import syntax.tree (List(..), reversed, Def(..), Pat(..), PatForm(..), Form(..),
 import types.unify (TypeTerm(..))
 import types.typed (Typed(..))
 import types.signed (Checked(..))
-import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
 import std.list (onto)
 
 -- An open lambda: its own slot, the outer slots found so far, and the same in reverse order of first use.
@@ -21,8 +21,8 @@ data Branches = Branches Walk (List (Branch Core))
 data Bound = Bound (Map Text Nat) Walk Nat
 data Opened = Opened (Map Text Nat) Walk (List (Option Nat))
 
-bind : Map Text Nat -> Text -> At -> Binder -> Option Nat -> Walk -> Bound
-bind scope name at binder node (Walk n slots frames seen) =
+bindName : Map Text Nat -> Text -> At -> Binder -> Option Nat -> Walk -> Bound
+bindName scope name at binder node (Walk n slots frames seen) =
   Bound (mapPut scope name n) (Walk (n + 1) (Cons (Slot name at binder node) slots) frames seen) n
 
 -- Every open lambda whose own slot came after this one captures it.
@@ -57,13 +57,13 @@ resolved scope p form w = match form with
   | EVar name -> match mapGet scope name with
     | Some slot -> done p (use slot w) (NLocal slot)
     | None -> done p w (NGlobal name)
-  | EApp h args -> andThen (expr scope h w) (\(Step v f) -> andThen (many scope args v Nil) (\(Steps u xs) -> done p u (NApp f xs)))
+  | EApp h args -> bind (expr scope h w) (\(Step v f) -> bind (many scope args v Nil) (\(Steps u xs) -> done p u (NApp f xs)))
   | ELam name b -> lambda scope p name b w
-  | ELet name a b -> andThen (expr scope a w) (\(Step v x) -> letBody scope p name x b v)
-  | ESeq a b -> andThen (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NSeq x y))
-  | EOp op a b -> andThen (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NOp op x y))
-  | EIf c a b -> andThen (expr scope c w) (\(Step v x) -> andThen (two scope a b v) (\(Pair u (Pair y z)) -> done p u (NIf x y z)))
-  | EMatch x arms -> andThen (expr scope x w) (\(Step v s) -> andThen (branches scope p arms v Nil) (\(Branches u bs) -> done p u (NMatch s bs)))
+  | ELet name a b -> bind (expr scope a w) (\(Step v x) -> letBody scope p name x b v)
+  | ESeq a b -> bind (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NSeq x y))
+  | EOp op a b -> bind (two scope a b w) (\(Pair v (Pair x y)) -> done p v (NOp op x y))
+  | EIf c a b -> bind (expr scope c w) (\(Step v x) -> bind (two scope a b v) (\(Pair u (Pair y z)) -> done p u (NIf x y z)))
+  | EMatch x arms -> bind (expr scope x w) (\(Step v s) -> bind (branches scope p arms v Nil) (\(Branches u bs) -> done p u (NMatch s bs)))
   | EStep _ _ _ -> Err "a step is neither a match nor a bind yet"
   | EPLam _ _ -> Err "a lambda still holds a pattern"
   | EPLet _ _ _ -> Err "a let still holds a pattern"
@@ -71,7 +71,7 @@ resolved scope p form w = match form with
 data Pair a b = Pair a b
 
 two : Map Text Nat -> Typed -> Typed -> Walk -> Result Text (Pair Walk (Pair Core Core))
-two scope a b w = andThen (expr scope a w) (\(Step v x) -> andThen (expr scope b v) (\(Step u y) -> Ok (Pair u (Pair x y))))
+two scope a b w = bind (expr scope a w) (\(Step v x) -> bind (expr scope b v) (\(Step u y) -> Ok (Pair u (Pair x y))))
 
 many : Map Text Nat -> List Typed -> Walk -> List Core -> Result Text Steps
 many scope xs w out = match xs with
@@ -82,7 +82,7 @@ many scope xs w out = match xs with
 
 lambda : Map Text Nat -> Place -> Text -> Typed -> Walk -> Result Text Step
 lambda scope (Place i at t) name b (Walk n slots frames seen) =
-  match bind scope name at OfLambda (Some i) (Walk n slots (Cons (Frame n setEmpty Nil) frames) seen) with
+  match bindName scope name at OfLambda (Some i) (Walk n slots (Cons (Frame n setEmpty Nil) frames) seen) with
     | Bound inner w slot -> match expr inner b w with
       | Err e -> Err e
       | Ok (Step (Walk next more open met) body) -> match open with
@@ -91,8 +91,8 @@ lambda scope (Place i at t) name b (Walk n slots frames seen) =
 
 -- Not recursive: the value was resolved before its name exists.
 letBody : Map Text Nat -> Place -> Text -> Core -> Typed -> Walk -> Result Text Step
-letBody scope (Place i at t) name value b w = match bind scope name at OfLet (Some i) w with
-  | Bound inner v slot -> andThen (expr inner b v) (\(Step u body) -> done (Place i at t) u (NLet slot value body))
+letBody scope (Place i at t) name value b w = match bindName scope name at OfLet (Some i) w with
+  | Bound inner v slot -> bind (expr inner b v) (\(Step u body) -> done (Place i at t) u (NLet slot value body))
 
 branches : Map Text Nat -> Place -> List (Arm Typed) -> Walk -> List (Branch Core) -> Result Text Branches
 branches scope (Place i at t) arms w out = match arms with
@@ -123,7 +123,7 @@ opened scope node fields w out = match fields with
   | Nil -> Opened scope w (reversed out)
   | Cons (Pat at form) rest -> match form with
     | PVar "_" -> opened scope node rest w (Cons None out)
-    | PVar name -> match bind scope name at OfArm (Some node) w with
+    | PVar name -> match bindName scope name at OfArm (Some node) w with
       | Bound inner v slot -> opened inner node rest v (Cons (Some slot) out)
     | _ -> opened scope node rest w (Cons None out)
 
@@ -131,9 +131,9 @@ parameters : List Pat -> Map Text Nat -> Walk -> List Nat -> Result Text (Pair (
 parameters ps scope w out = match ps with
   | Nil -> Ok (Pair (Pair scope w) (reversed out))
   | Cons (Pat at form) rest -> match form with
-    | PVar name -> match bind scope name at OfParameter None w with
+    | PVar name -> match bindName scope name at OfParameter None w with
       | Bound inner v slot -> parameters rest inner v (Cons slot out)
-    | PWild -> match bind scope "_" at OfParameter None w with
+    | PWild -> match bindName scope "_" at OfParameter None w with
       | Bound inner v slot -> parameters rest inner v (Cons slot out)
     | _ -> Err "a parameter still holds a pattern"
 

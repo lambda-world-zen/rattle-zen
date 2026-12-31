@@ -3,7 +3,7 @@
 -- mutual::edges of the seed. Take them after fusion: it brings calls into last place.
 export (Jump(..), jumps, arities)
 import syntax.tree (List(..))
-import core.tree (Core(..), Node(..), Branch(..), Body(..))
+import core.tree (results, Core(..), Node(..), Branch(..), Body(..))
 import core.linked (Function(..))
 import std.fold (length, append)
 
@@ -35,15 +35,10 @@ last known found todo out = match todo with
     | NLet _ _ b -> last known found (Cons b rest) out
     | NSeq _ b -> last known found (Cons b rest) out
     | NIf _ a b -> last known found (Cons a (Cons b rest)) out
-    | NMatch _ bs -> last known found (arms bs rest) out
+    | NMatch _ bs -> last known found (results bs rest) out
     | NApp h xs -> match spread h xs with
       | Call head args -> last known found rest (jump known i (mapGet found head) args out)
     | _ -> last known found rest out
-
-arms : List (Branch Core) -> List Core -> List Core
-arms bs rest = match bs with
-  | Nil -> rest
-  | Cons (Branch _ b) more -> arms more (Cons b rest)
 
 jump : Map Nat Nat -> Nat -> Option Nat -> List Core -> List Jump -> List Jump
 jump known i target args out = match target with

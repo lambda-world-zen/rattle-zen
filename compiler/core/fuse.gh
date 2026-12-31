@@ -11,10 +11,10 @@ import types.schemes (Poly(..))
 import types.signed (Bodies(..), Checked(..))
 import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
-import core.tree (Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..), andThen)
+import core.tree (results, Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
 import core.linked (Function(..))
 import std.list (onto)
-import std.fold (length)
+import std.fold (length, Semigroup, append, Foldable, any)
 
 -- Heads by node: a pure that is now Ok, a raise that is now Err, and a call whose answer is already the Result.
 -- Then, by match, the constructor that passes through a bind or a recover unchanged.
@@ -146,20 +146,20 @@ passes i tag (Work n k slots (Plan oks errs calls pass)) = Work n k slots (Plan 
 plain : Scene -> Work -> Core -> Result Text Out
 plain scene w (Core i at t node) = match node with
   | NApp h args -> application scene w (Place i at t) h args
-  | NLam slot caps b -> andThen (plain scene w b) (\(Out v x) -> Ok (Out v (Core i at t (NLam slot caps x))))
-  | NLet slot a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
-  | NSeq a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
-  | NOp op a b -> andThen (plain scene w a) (\(Out v x) -> andThen (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
-  | NIf c a b -> andThen (plain scene w c) (\(Out v x) -> andThen (plain scene v a) (\(Out u y) -> andThen (plain scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
-  | NMatch x bs -> andThen (plain scene w x) (\(Out v s) -> andThen (branches scene v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NLam slot caps b -> bind (plain scene w b) (\(Out v x) -> Ok (Out v (Core i at t (NLam slot caps x))))
+  | NLet slot a b -> bind (plain scene w a) (\(Out v x) -> bind (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NSeq a b -> bind (plain scene w a) (\(Out v x) -> bind (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NOp op a b -> bind (plain scene w a) (\(Out v x) -> bind (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
+  | NIf c a b -> bind (plain scene w c) (\(Out v x) -> bind (plain scene v a) (\(Out u y) -> bind (plain scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
   | _ -> Ok (Out w (Core i at t node))
 
 application : Scene -> Work -> Place -> Core -> List Core -> Result Text Out
 application scene w (Place i at t) h args =
   (if observes scene h then (match args with
-    | Cons x Nil -> andThen (made scene w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
+    | Cons x Nil -> bind (made scene w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
     | _ -> Err (nameOf h ++ " called with " ++ showNat (length args) ++ " arguments"))
-  else andThen (plain scene w h) (\(Out v f) -> andThen (many scene v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs))))))
+  else bind (plain scene w h) (\(Out v f) -> bind (many scene v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs))))))
 
 nameOf : Core -> Text
 nameOf (Core _ _ _ node) = match node with
@@ -184,10 +184,10 @@ branches scene w bs making out = match bs with
 
 made : Scene -> Work -> Core -> Result Text Out
 made scene w (Core i at t node) = match node with
-  | NIf c a b -> andThen (plain scene w c) (\(Out v x) -> andThen (made scene v a) (\(Out u y) -> andThen (made scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
-  | NSeq a b -> andThen (plain scene w a) (\(Out v x) -> andThen (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
-  | NLet slot a b -> andThen (plain scene w a) (\(Out v x) -> andThen (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
-  | NMatch x bs -> andThen (plain scene w x) (\(Out v s) -> andThen (branches scene v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NIf c a b -> bind (plain scene w c) (\(Out v x) -> bind (made scene v a) (\(Out u y) -> bind (made scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
+  | NSeq a b -> bind (plain scene w a) (\(Out v x) -> bind (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
+  | NLet slot a b -> bind (plain scene w a) (\(Out v x) -> bind (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
   | NApp (Core hi ha ht hn) args -> effect scene w (Place i at t) (called scene (Core hi ha ht hn)) (Core hi ha ht hn) hi args
   | NGlobal _ -> match scene with
     | Scene _ _ found -> match mapGet found i with
@@ -270,14 +270,14 @@ skipped : Scene -> Work -> Place -> Core -> Result Text Out
 skipped scene w (Place i at t) (Core _ _ _ node) = made scene w (Core i at t node)
 
 bound : Scene -> Work -> Place -> Nat -> Core -> Core -> Result Text Out
-bound scene w (Place i at t) slot value body = andThen (plain scene w value) (\(Out v x) -> andThen (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
+bound scene w (Place i at t) slot value body = bind (plain scene w value) (\(Out v x) -> bind (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
 
 -- Only one constructor goes on to the continuation; the other passes through.
 handled : Scene -> Work -> Place -> Bool -> Nat -> Core -> Core -> Result Text Out
 handled scene w (Place i at t) recovering slot m body =
   let tag = if recovering then "Err" else "Ok"
   let other = if recovering then "Ok" else "Err"
-  andThen (made scene (passes i other w) m) (\(Out v x) -> andThen (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NMatch x (Cons (Branch (Fields tag (Cons (Some slot) Nil)) y) Nil))))))
+  bind (made scene (passes i other w) m) (\(Out v x) -> bind (made scene v body) (\(Out u y) -> Ok (Out u (Core i at t (NMatch x (Cons (Branch (Fields tag (Cons (Some slot) Nil)) y) Nil))))))
 
 -- bind (map g x) k: g first when x is pure, else x runs, then g, then k, as before.
 mapped : Scene -> Work -> Place -> Core -> Core -> Core -> Nat -> List Nat -> Core -> Core -> Core -> Result Text Out
@@ -286,7 +286,7 @@ mapped scene w (Place i at t) h m k slot caps body g x =
     | Out v l -> mapped scene v (Place i at t) h m k slot caps body l x)
   else match g with
     | Core gi ga gt (NLam param held inner) -> (match inputOf scene x with
-      | Pure value -> andThen (plain scene w value) (\(Out v y) -> andThen (plain scene v inner) (\(Out u z) -> andThen (made scene u body) (\(Out q r) -> Ok (Out q (Core i at t (NLet slot (nested m param y z) r))))))
+      | Pure value -> bind (plain scene w value) (\(Out v y) -> bind (plain scene v inner) (\(Out u z) -> bind (made scene u body) (\(Out q r) -> Ok (Out q (Core i at t (NLet slot (nested m param y z) r))))))
       | _ -> later scene w (Place i at t) h slot body param (function scene gt t) (heldBy param caps held) inner x)
     | _ -> application scene w (Place i at t) h (Cons m (Cons k Nil)))
 
@@ -308,17 +308,7 @@ function (Scene s _ _) g answer = match arrow s g with
 heldBy : Nat -> List Nat -> List Nat -> List Nat
 heldBy param more held = match more with
   | Nil -> held
-  | Cons s rest -> heldBy param rest (if s == param then held else if has s held then held else append held s)
-
-has : Nat -> List Nat -> Bool
-has s xs = match xs with
-  | Nil -> False
-  | Cons x rest -> if x == s then True else has s rest
-
-append : List Nat -> Nat -> List Nat
-append xs s = match xs with
-  | Nil -> Cons s Nil
-  | Cons x rest -> Cons x (append rest s)
+  | Cons s rest -> heldBy param rest (if s == param then held else if any (\x -> x == s) held then held else append held (Cons s Nil))
 
 -- ---------------------------------------------------------------- one body
 
@@ -332,11 +322,6 @@ children node rest = match node with
   | NIf c a b -> Cons c (Cons a (Cons b rest))
   | NMatch x bs -> Cons x (results bs rest)
   | _ -> rest
-
-results : List (Branch Core) -> List Core -> List Core
-results bs rest = match bs with
-  | Nil -> rest
-  | Cons (Branch _ b) more -> results more (Cons b rest)
 
 highest : List Core -> Nat -> Nat
 highest todo n = match todo with
@@ -372,7 +357,7 @@ emptyPlan u = Plan setEmpty setEmpty setEmpty mapEmpty
 rewritten : Scene -> Function -> Bool -> Result Text Optimised
 rewritten scene (Function name ids (Body params slots core) found) making =
   let start = Work (highest (Cons core Nil) 0 + 1) (length slots) (reversed slots) (emptyPlan ())
-  andThen (if making then made scene start core else plain scene start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
+  bind (if making then made scene start core else plain scene start core) (\(Out (Work _ _ more plan) body) -> Ok (Optimised (Function name ids (Body params (reversed more) body) found) plan))
 
 fuseOne : Facts -> Map Nat Role -> Function -> Result Text Optimised
 fuseOne (Facts s types prelude) roles (Function name ids (Body params slots core) found) =
@@ -384,8 +369,8 @@ fuseOne (Facts s types prelude) roles (Function name ids (Body params slots core
     | Nil -> match roleOf (Facts s types prelude) name with
       | Some Runs -> Ok (Optimised f (emptyPlan ()))
       | Some Makes -> rewritten scene f True
-      | Some Takes -> andThen (strict scene name (Body params slots core)) (\_ -> rewritten scene f False)
-      | Some Both -> andThen (strict scene name (Body params slots core)) (\_ -> rewritten scene f True)
+      | Some Takes -> bind (strict scene name (Body params slots core)) (\_ -> rewritten scene f False)
+      | Some Both -> bind (strict scene name (Body params slots core)) (\_ -> rewritten scene f True)
       | _ -> rewritten scene f False)
 
 each : Facts -> Map Nat Role -> List Function -> List (Result Text Optimised) -> List (Result Text Optimised)

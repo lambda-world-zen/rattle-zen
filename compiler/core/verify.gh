@@ -20,7 +20,8 @@ import types.check (CheckedUnit(..))
 import types.primitives (libraryPrimitive)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
-import std.fold (length)
+import std.fold (length, Semigroup, append)
+import std.list (item)
 
 -- Signatures by name, methods with their class, classes, constructors with their type, types, how many instances.
 data Facts = Facts (Map Text Poly) (Map Text Text) (Map Text ClassInfo) (Map Text Text) (Map Text Family) Nat
@@ -49,23 +50,13 @@ proofsOf wanted out = match wanted with
     | None -> proofsOf rest out
     | Some e -> match mapGet out node with
       | None -> proofsOf rest (mapPut out node (Cons e Nil))
-      | Some es -> proofsOf rest (mapPut out node (appended es e))
-
-appended : List a -> a -> List a
-appended xs x = match xs with
-  | Nil -> Cons x Nil
-  | Cons y rest -> Cons y (appended rest x)
+      | Some es -> proofsOf rest (mapPut out node (append es (Cons e Nil)))
 
 bad : Ctx -> At -> Text -> Result Refusal Unit
 bad (Ctx _ pass label _ _ _ _) at what = Err (Refusal at ("compiler check after " ++ pass ++ " failed in " ++ label ++ ": " ++ what))
 
-nth : List a -> Nat -> Option a
-nth xs i = match xs with
-  | Nil -> None
-  | Cons x rest -> if i == 0 then Some x else nth rest (i - 1)
-
 slotName : List Slot -> Nat -> Text
-slotName slots s = match nth slots s with
+slotName slots s = match item s slots with
   | None -> "slot " ++ showNat s
   | Some (Slot name _ _ _) -> name
 

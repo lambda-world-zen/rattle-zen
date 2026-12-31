@@ -8,7 +8,7 @@ import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.check (CheckedUnit(..))
 import types.bodies (Program(..))
 import types.signed (Bodies(..), Checked(..))
-import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..), andThen)
+import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
 import core.linked (Function(..))
 import core.fuse (Plan(..), Optimised(..), factsOf, optimise)
 import core.versions (Versions(..), everywhere)
@@ -346,20 +346,20 @@ calleeName callee = match callee with
 call : Scene -> Work -> Core -> List Core -> Result Text Last
 call scene w h args =
   (if isRun scene h then (match args with
-    | Cons x Nil -> andThen (value scene w None x) (\(Got v a) -> Ok (Last v (Same a)))
-    | Cons x rest -> andThen (value scene w None x) (\(Got v f) -> andThen (atoms scene v rest Nil) (\(Atoms u ys) -> Ok (Last u (Enter f ys))))
+    | Cons x Nil -> bind (value scene w None x) (\(Got v a) -> Ok (Last v (Same a)))
+    | Cons x rest -> bind (value scene w None x) (\(Got v f) -> bind (atoms scene v rest Nil) (\(Atoms u ys) -> Ok (Last u (Enter f ys))))
     | Nil -> Err "run is left as a value in fused code")
-  else andThen (calleeOf scene h) (\(Called callee needs) -> applied scene w callee needs (inputsIn scene h needs) args))
+  else bind (calleeOf scene h) (\(Called callee needs) -> applied scene w callee needs (inputsIn scene h needs) args))
 
 applied : Scene -> Work -> Callee -> Nat -> Text -> List Core -> Result Text Last
 applied scene w callee needs ks args = match callee with
-  | Value f -> andThen (value scene w None f) (\(Got v a) -> andThen (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter a xs))))
+  | Value f -> bind (value scene w None f) (\(Got v a) -> bind (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter a xs))))
   | _ -> (
     if needs == 0 then (match args with
       | Nil -> Ok (Last w (full callee Nil))
       | _ -> match put w None "b" (full callee Nil) with
-        | Got v f -> andThen (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
-    else andThen (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given (match callee with
+        | Got v f -> bind (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
+    else bind (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given (match callee with
       | Known f -> told v f ks
       | _ -> v) callee needs ks xs)))
 
@@ -395,7 +395,7 @@ merged params (Core i at t node) = match node with
 
 lambda : Scene -> Work -> Nat -> List Nat -> Core -> Result Text Last
 lambda (Scene p here found plan) w slot caps b = match merged (Cons slot Nil) b with
-  | Merged params inner -> andThen (tail (Scene p here found plan) True w inner) (\(Ended (Work next n steps made wraps) code) -> Ok (Last (Work next (n + 1) steps (mapPut made n (Routine (here ++ " \\" ++ showNat slot) (onto (reversed caps) params) code)) (keptKinds n wraps)) (Close n (slots caps Nil))))
+  | Merged params inner -> bind (tail (Scene p here found plan) True w inner) (\(Ended (Work next n steps made wraps) code) -> Ok (Last (Work next (n + 1) steps (mapPut made n (Routine (here ++ " \\" ++ showNat slot) (onto (reversed caps) params) code)) (keptKinds n wraps)) (Close n (slots caps Nil))))
 
 -- ---------------------------------------------------------------- expressions
 
@@ -415,7 +415,7 @@ last (Scene (Facts s builds known texts fused) here found plan) w (Core i at t n
     | NUnit -> Ok (Last w (Same Nothing))
     | NLocal k -> Ok (Last (note w k (kindIn scene t)) (Same (Slot k)))
     | NLam slot caps b -> lambda scene (noteLambdas scene w (Core i at t node)) slot caps b
-    | NOp op a b -> andThen (value scene w None a) (\(Got v x) -> andThen (value scene v None b) (\(Got u y) -> Ok (Last u (Native (opName s op a) (Cons x (Cons y Nil))))))
+    | NOp op a b -> bind (value scene w None a) (\(Got v x) -> bind (value scene v None b) (\(Got u y) -> Ok (Last u (Native (opName s op a) (Cons x (Cons y Nil))))))
     | NCon "()" -> Ok (Last w (Same Nothing))
     | NCon "True" -> Ok (Last w (Same (Truth True)))
     | NCon "False" -> Ok (Last w (Same (Truth False)))
@@ -424,11 +424,11 @@ last (Scene (Facts s builds known texts fused) here found plan) w (Core i at t n
 
 value : Scene -> Work -> Option Nat -> Core -> Result Text Got
 value scene w target (Core i at t node) = match node with
-  | NLet slot a b -> andThen (value scene w (Some slot) a) (\(Got v _) -> value scene v target b)
-  | NSeq a b -> andThen (value scene w None a) (\(Got v _) -> value scene v target b)
-  | NIf c a b -> andThen (chosen scene False w c a b) (\(Ended v code) -> Ok (join v target (kindIn scene t) code))
-  | NMatch x bs -> andThen (matched scene False w i x bs) (\(Ended v code) -> Ok (join v target (kindIn scene t) code))
-  | _ -> andThen (last scene w (Core i at t node)) (\(Last v step) -> Ok (put v target (kindIn scene t) step))
+  | NLet slot a b -> bind (value scene w (Some slot) a) (\(Got v _) -> value scene v target b)
+  | NSeq a b -> bind (value scene w None a) (\(Got v _) -> value scene v target b)
+  | NIf c a b -> bind (chosen scene False w c a b) (\(Ended v code) -> Ok (join v target (kindIn scene t) code))
+  | NMatch x bs -> bind (matched scene False w i x bs) (\(Ended v code) -> Ok (join v target (kindIn scene t) code))
+  | _ -> bind (last scene w (Core i at t node)) (\(Last v step) -> Ok (put v target (kindIn scene t) step))
 
 -- Code of its own: steps before it stay where they were.
 tail : Scene -> Bool -> Work -> Core -> Result Text Ended
@@ -439,11 +439,11 @@ tail scene leaves (Work slot n steps made wraps) core = match ending scene leave
 -- leaves says whether this is the routine's last act, or only the first part of a Join.
 ending : Scene -> Bool -> Work -> Core -> Result Text Ended
 ending scene leaves w (Core i at t node) = match node with
-  | NLet slot a b -> andThen (value scene w (Some slot) a) (\(Got v _) -> ending scene leaves v b)
-  | NSeq a b -> andThen (value scene w None a) (\(Got v _) -> ending scene leaves v b)
+  | NLet slot a b -> bind (value scene w (Some slot) a) (\(Got v _) -> ending scene leaves v b)
+  | NSeq a b -> bind (value scene w None a) (\(Got v _) -> ending scene leaves v b)
   | NIf c a b -> chosen scene leaves w c a b
   | NMatch x bs -> matched scene leaves w i x bs
-  | _ -> andThen (last scene w (Core i at t node)) (\(Last v step) -> Ok (left (if machine scene step then False else leaves) (kindIn scene t) v step))
+  | _ -> bind (last scene w (Core i at t node)) (\(Last v step) -> Ok (left (if machine scene step then False else leaves) (kindIn scene t) v step))
 
 left : Bool -> Text -> Work -> Step -> Ended
 left leaves kind w step = match (if leaves then step else Same Nothing) with
@@ -453,13 +453,13 @@ left leaves kind w step = match (if leaves then step else Same Nothing) with
     | Got v a -> Ended v (Give a)
 
 chosen : Scene -> Bool -> Work -> Core -> Core -> Core -> Result Text Ended
-chosen scene leaves w c a b = andThen (value scene w None c) (\(Got v x) -> andThen (tail scene leaves v a) (\(Ended u yes) -> andThen (tail scene leaves u b) (\(Ended z no) -> Ok (Ended z (Choose x yes no)))))
+chosen scene leaves w c a b = bind (value scene w None c) (\(Got v x) -> bind (tail scene leaves v a) (\(Ended u yes) -> bind (tail scene leaves u b) (\(Ended z no) -> Ok (Ended z (Choose x yes no)))))
 
 -- A constructor fusion passes through is the matched value itself.
 matched : Scene -> Bool -> Work -> Nat -> Core -> List (Branch Core) -> Result Text Ended
 matched (Scene p here found (Plan oks errs calls pass)) leaves w i x bs =
   let scene = Scene p here found (Plan oks errs calls pass)
-  andThen (value scene w None x) (\(Got v a) -> andThen (cases scene leaves (noteWhole v (wholeKind scene x) bs) a bs Nil) (\(Cases u cs other) -> Ok (Ended u (Switch a cs (match mapGet pass i with
+  bind (value scene w None x) (\(Got v a) -> bind (cases scene leaves (noteWhole v (wholeKind scene x) bs) a bs Nil) (\(Cases u cs other) -> Ok (Ended u (Switch a cs (match mapGet pass i with
     | Some _ -> Some (Give a)
     | None -> other)))))
 
