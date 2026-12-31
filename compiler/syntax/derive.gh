@@ -100,8 +100,8 @@ methodsFor cls = match cls with
   | "Foldable" -> Cons "foldl" (Cons "foldr" (Cons "length" (Cons "find" Nil)))
   | _ -> Nil
 
-instances : At -> Text -> List Text -> List Ctor -> List Text -> Result Refusal (List Decl)
-instances at name ps cs classes = match classes with
+instances : At -> Text -> List Text -> List Ctor -> List Decl -> List Text -> Result Refusal (List Decl)
+instances at name ps cs named classes = match classes with
   | Nil -> Ok Nil
   | Cons cls rest -> (
     let higher = if cls == "Functor" then True else cls == "Foldable" in
@@ -117,15 +117,16 @@ instances at name ps cs classes = match classes with
         else match ps with
           | Cons _ _ -> Err (Refusal at (error ++ "a user class needs a type without parameters"))
           | Nil -> (
-            let def = shapeDef at cls cs in
-            map (\more -> Cons (DInstance cls (Cons head Nil) (Cons def Nil) at) more) (instances at name ps cs rest)))
+            let def = shapeDef at cls named cs in
+            map (\more -> Cons (DInstance cls (Cons head Nil) (Cons def Nil) at) more) (instances at name ps cs named rest)))
       | Cons m ms -> (
         if (if higher then param == "" else False) then Err (Refusal at (error ++ "a type parameter is needed"))
         else if any (\(Ctor _ ts _) -> any (unsupported param) ts) cs then Err (Refusal at (error ++ (if higher then "use the last parameter directly in a field" else "each field needs a concrete type without functions")))
         else let defs = map (methodDef at param cs) (Cons m ms) in
-          map (\more -> Cons (DInstance cls (Cons head Nil) defs at) more) (instances at name ps cs rest)))
+          map (\more -> Cons (DInstance cls (Cons head Nil) defs at) more) (instances at name ps cs named rest)))
 
-derive : Decl -> List Text -> Result Refusal (List Decl)
-derive d classes = match d with
-  | DData n ps cs at -> instances at n ps cs classes
+-- named: the field names of each constructor that has them.
+derive : Decl -> List Decl -> List Text -> Result Refusal (List Decl)
+derive d named classes = match d with
+  | DData n ps cs at -> instances at n ps cs named classes
   | _ -> Err (Refusal (At 0 0 0) "deriving follows a data declaration")
