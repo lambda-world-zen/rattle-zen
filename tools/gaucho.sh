@@ -25,11 +25,46 @@ if [[ $verb == build ]]; then
   [[ ! -d $out ]] || { echo "gaucho: $out is a folder" >&2; exit 64; }
 fi
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT
-mkdir "$work/in" "$work/out" "$work/pieces" "$work/empty" "$work/written"; cp -R "$kit/library" "$work/in/library"; cp "$kit"/pieces/*.o "$work/pieces/"; cp "$kit/sdk" "$work/sdk"
+mkdir "$work/in" "$work/out" "$work/pieces" "$work/empty" "$work/written"; cp -R "$kit/library" "$work/in/library"; cp "$kit"/pieces/*.o "$work/pieces/"
+drive() {
+  printf '%s %s\n' "$1" "$2" > "$work/request"
+  "$kit/driver" "$folder" "$work" && [[ -f $work/done ]]
+}
+test_case() {
+  local row=$1 status=0 pid timer
+  local args=()
+  rm -rf "$work"/{case,written,program,done,actual}
+  mkdir -p "$work/case/lent" "$work/written"
+  drive test "$row" || return 1
+  [[ $row != *" "*" "* ]] || args=(case/lent written)
+  chmod 755 "$work/program"
+  (cd "$work" && ulimit -f 31250 && exec env -i ./program ${args[@]+"${args[@]}"}) </dev/null >"$work/actual" 2>"$work/errors" &
+  pid=$!
+  (sleep 120 & alarm=$!; trap 'kill "$alarm" 2>/dev/null; exit' TERM; wait "$alarm"; kill -KILL "$pid" 2>/dev/null) &
+  timer=$!
+  wait "$pid" 2>/dev/null || status=$?
+  kill "$timer" 2>/dev/null || :
+  wait "$timer" 2>/dev/null || :
+  if ((status > 128)); then echo "the program: it was stopped by signal $((status-128))"; return 1; fi
+  if ((status)); then echo "the program ended with $status"; return 1; fi
+  rm "$work/done"
+  drive compare "$row"
+}
+if [[ $verb == test ]]; then
+  exact=0 total=0
+  while IFS= read -r row || [[ -n $row ]]; do
+    total=$((total+1))
+    if reason=$(test_case "$row"); then
+      echo "exact ${row%% *}"; exact=$((exact+1))
+    else echo "failed ${row%% *}: $reason"; fi
+  done < "$file"
+  echo "$exact/$total exact"
+  ((total && exact == total))
+  exit
+fi
 [[ $verb == run ]] && asked=build || asked=$verb
-printf '%s %s\n' "$asked" "$name" > "$work/request"
-"$kit/launch" --program "$(cat "$kit/ld")" --program /usr/bin/codesign --program "$work/program" "$work" "$kit/driver" "$folder" "$work" > "$work/said" || true
-if [[ ! -e $work/done ]]; then cat "$work/said" >&2; exit 1; fi
+if ! drive "$asked" "$name" > "$work/said"; then cat "$work/said" >&2; exit 1; fi
+if [[ $asked == build ]]; then chmod 755 "$work/program"; fi
 cat "$work/said"
 case $verb in
 build) cp "$work/program" "$out.part.$$"; mv -f "$out.part.$$" "$out" ;;
