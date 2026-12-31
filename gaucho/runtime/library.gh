@@ -77,12 +77,19 @@ rawSeek b w = rawSeek b w
 rawLeaf : a -> Nat -> a
 rawLeaf t w = rawLeaf t w
 -- What may be written where it stands at the end of that way: 0 nothing, since somebody else holds a piece of it or the
--- first key of a branch must go down for w; 1 a value of the leaf; 2 a new key too, nobody else has the keys and there is room.
+-- first key of a branch must go down for w; else the leaf's address and 1 when a value of it may be, 2 when a new key may be
+-- too, since nobody else has the keys and there is room.
 rawOwned : a -> Nat -> Nat
 rawOwned t w = rawOwned t w
+-- The object at such an address, whatever its last two bits.
+rawHeld : Nat -> a
+rawHeld n = rawHeld n
 -- Counts one key more in every branch on that way; answers 1.
 rawMore : a -> Nat -> Nat
 rawMore t w = rawMore t w
+-- All that the second has written behind what the first has, which has room for it; answers with the first.
+rawTail : Buffer a -> Buffer a -> Buffer a
+rawTail out b = rawTail out b
 -- Whether nobody else holds the buffer.
 rawSole : Buffer a -> Bool
 rawSole b = rawSole b
@@ -406,7 +413,7 @@ middle t k = match t with
   | Branch _ ks _ -> rawRead ks 16
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
-mapPutOf t k v kind = if kind == 0 then (let may = rawOwned t (rawWord k) in if may == 0 then slow t k v kind else quick may t (rawLeaf t (rawWord k)) k v) else slow t k v kind
+mapPutOf t k v kind = if kind == 0 then (let may = rawOwned t (rawWord k) in if may == 0 then slow t k v kind else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
 
 -- Nobody else holds the way down to the leaf: only the leaf is written, and for a new key the counts on the way.
 quick : Nat -> Tree k v -> Tree k v -> k -> v -> Tree k v
@@ -483,7 +490,7 @@ roomy : Buffer a -> Buffer a
 roomy b = rawCopy (rawBuffer 32) b 0 (rawTaken b)
 
 joinedTo : Buffer a -> Buffer a -> Buffer a
-joinedTo a b = behind b 0 (rawTaken b) (roomy a)
+joinedTo a b = rawTail (roomy a) b
 
 mapKeysOf : Tree k v -> Vec k
 mapKeysOf t = let n = mapLengthOf t in Vec n (keys t (rawBuffer n))
@@ -491,7 +498,7 @@ mapKeysOf t = let n = mapLengthOf t in Vec n (keys t (rawBuffer n))
 keys : Tree k v -> Buffer k -> Buffer k
 keys t out = match t with
   | Bare -> out
-  | Leaf ks _ -> behind ks 0 (rawTaken ks) out
+  | Leaf ks _ -> rawTail out ks
   | Branch _ _ ts -> keysFrom ts 0 out
 
 keysFrom : Buffer (Tree k v) -> Nat -> Buffer k -> Buffer k
