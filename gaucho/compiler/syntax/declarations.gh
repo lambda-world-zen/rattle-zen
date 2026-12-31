@@ -144,7 +144,8 @@ small s =
   let i = code b 0 - 65
   piece (textBytes "abcdefghijklmnopqrstuvwxyz") i (i + 1) ++ piece b 1 (bytesLength b)
 
--- A parameter is a name, or (name : Label | Label), a parameter that stands for one of these labels.
+-- A parameter is a name, or (name : Label | Label), a parameter that stands for one of these labels, or (name : Size),
+-- one that stands for a number. A size is written down as a parameter with no labels.
 variables : Text -> Tokens -> List Text -> List Decl -> Result Refusal (Parsed Params)
 variables type ts done labels = (
   if atName ts then (match lower ts with
@@ -160,7 +161,9 @@ labelled : Text -> Tokens -> Result Refusal (Parsed Decl)
 labelled type ts = bind (lower ts) (\(Parsed (Word at p) a) ->
   bind (take ":" a) (\(Parsed _ b) ->
   bind (labelNames b Nil) (\(Parsed ls c) ->
-  bind (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (DLabels type p ls at) rest)))))
+  bind (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (DLabels type p (match ls with
+    | Cons "Size" Nil -> Nil
+    | _ -> ls) at) rest)))))
 
 labelNames : Tokens -> List Text -> Result Refusal (Parsed (List Text))
 labelNames ts done = match upper ts with
