@@ -1,5 +1,5 @@
 -- The linker: the compiler's ARM64 object files joined into one macOS program, unsigned.
---   join : Loose -> Nat -> Result Text Bytes      the objects, the program's own first, and the SDK's version as macOS
+--   join : List Loose -> Nat -> Result Text Bytes      the objects, the program's own first, and the SDK's version as macOS
 --                                                 writes it (major * 65536 + minor * 256)
 -- It knows what the compiler's writer makes (compiler/macho/objects) and refuses the rest in words: one section of code
 -- per object, global names, and three kinds of place to fill: a branch, the page of an address, its place in the page.
@@ -9,11 +9,12 @@
 -- twelve bytes of code per macOS call, which jump through a table the loader fills; that table, on pages of its own;
 -- then what the loader reads: how to fill the table, and the names.
 export (Loose(..), join)
-import syntax.tree (List(..))
+import std.fold (Foldable, foldl, foldr, length)
+import std.list (List(..))
 import syntax.chars (code)
 import store.buffer (Buffer(..), emptyBuffer, grown, held, whole, noBytes, byteOf, half)
 
-data Loose = NoLoose | Loose Text Bytes Loose
+data Loose = Loose Text Bytes
 
 -- ---------------------------------------------------------------- numbers and bytes
 
@@ -48,9 +49,7 @@ eight : Nat -> Bytes
 eight n = put n 8
 
 fours : List Nat -> Bytes
-fours ns = match ns with
-  | Nil -> noBytes
-  | Cons n more -> bytesConcat (four n) (fours more)
+fours ns = foldr (\n more -> bytesConcat (four n) more) noBytes ns
 
 zeros : Nat -> Bytes
 zeros n = if n == 0 then noBytes else if n == 1 then byteOf 0 else (let h = half n in let some = zeros h in let twice = bytesConcat some some in if n == h + h then twice else bytesConcat twice (byteOf 0))
@@ -59,10 +58,9 @@ zeros n = if n == 0 then noBytes else if n == 1 then byteOf 0 else (let h = half
 padded : Text -> Nat -> Bytes
 padded t size = bytesConcat (textBytes t) (zeros (size - textByteLength t))
 
-all : List Bytes -> Bytes
-all pieces = match pieces with
-  | Nil -> noBytes
-  | Cons b more -> bytesConcat b (all more)
+-- From the last to the first: the first piece is the longest, and it is copied once.
+glued : List Bytes -> Bytes
+glued pieces = foldr (\b more -> bytesConcat b more) noBytes pieces
 
 cut : Bytes -> Nat -> Nat -> Bytes
 cut b from to = match bytesSlice b from to with
@@ -83,7 +81,6 @@ nameEnd b at stop = if at < stop then (if code b at == 0 then at else nameEnd b 
 -- Its name and bytes; where its code stands in the file and how long it is; its places to fill and how many; its
 -- symbols and how many; its strings and their end; and the address its code gets.
 data Part = Part Text Bytes Nat Nat Nat Nat Nat Nat Nat Nat Nat
-data Parts = NoPart | More Part Parts
 
 -- Where the one section's and the symbol table's descriptions stand; 0 when not met.
 data Met = Met Nat Nat | Wrong Text
@@ -128,35 +125,29 @@ described name b address section table = (
   else Err ("a section it does not know, " ++ nameAt b section (section + 16)))
 
 -- The objects one after the other, each at a multiple of 16.
-laid : Loose -> Nat -> Result Text Parts
+laid : List Loose -> Nat -> Result Text (List Part)
 laid objects address = match objects with
-  | NoLoose -> Ok NoPart
-  | Loose name b more -> match opened name b address with
+  | Nil -> Ok Nil
+  | Cons (Loose name b) more -> match opened name b address with
     | Err e -> Err (name ++ ": " ++ e)
     | Ok p -> match laid more (up (address + sizeOf p) 16) with
       | Err e -> Err e
-      | Ok others -> Ok (More p others)
+      | Ok others -> Ok (Cons p others)
 
 sizeOf : Part -> Nat
 sizeOf p = match p with
   | Part name b from size places count symbols names strings stop address -> size
 
-codeEnd : Parts -> Nat -> Nat
-codeEnd parts address = match parts with
-  | NoPart -> address
-  | More p more -> codeEnd more (up (address + sizeOf p) 16)
+codeEnd : List Part -> Nat -> Nat
+codeEnd parts address = foldl (\at p -> up (at + sizeOf p) 16) address parts
 
 -- ---------------------------------------------------------------- names
 
 -- Where each name stands, the defined names newest first, and the names asked for.
 data Known = Known (Map Text Nat) (List Text) (Map Text Nat)
 
-defining : Parts -> Known -> Result Text Known
-defining parts known = match parts with
-  | NoPart -> Ok known
-  | More p more -> match definingIn p 0 known with
-    | Err e -> Err e
-    | Ok next -> defining more next
+defining : List Part -> Known -> Result Text Known
+defining parts known = foldl (\met p -> bind met (\k -> definingIn p 0 k)) (Ok known) parts
 
 definingIn : Part -> Nat -> Known -> Result Text Known
 definingIn p i known = match p with
@@ -182,11 +173,6 @@ foreign asked i where = match arrayAt asked i with
   | Some n -> match mapGet where n with
     | Some at -> foreign asked (i + 1) where
     | None -> Cons n (foreign asked (i + 1) where)
-
-counted : List Text -> Nat -> Nat
-counted ns n = match ns with
-  | Nil -> n
-  | Cons x more -> counted more (n + 1)
 
 -- Each foreign name stands at its twelve bytes of code.
 jumping : List Text -> Nat -> Map Text Nat -> Map Text Nat
@@ -269,10 +255,10 @@ pages from to = (
 inPage : Nat -> Nat -> Result Text Nat
 inPage w target = if w < 2432696320 then Err "not an empty addition" else if 2432697343 < w then Err "not an empty addition" else Ok (w + 1024 * rest target 4096)
 
-codes : Parts -> Map Text Nat -> Nat -> Result Text Bytes
+codes : List Part -> Map Text Nat -> Nat -> Result Text Bytes
 codes parts where jumps = match parts with
-  | NoPart -> Ok noBytes
-  | More p more -> match filled p where jumps with
+  | Nil -> Ok noBytes
+  | Cons p more -> match filled p where jumps with
     | Err e -> Err e
     | Ok first -> match codes more where jumps with
       | Err e -> Err e
@@ -299,9 +285,9 @@ asking ns at numbers texts = match ns with
 
 fixups : List Text -> Nat -> Nat -> Bytes
 fixups ns n table = match asking ns 1 noBytes (byteOf 0) with
-  | Asking numbers texts -> let body = all (Cons (fours (Cons 0 (Cons 32 (Cons 80 (Cons (80 + 4 * n) (Cons n (Cons 1 (Cons 0 (Cons 0 Nil)))))))))
+  | Asking numbers texts -> let body = glued (Cons (fours (Cons 0 (Cons 32 (Cons 80 (Cons (80 + 4 * n) (Cons n (Cons 1 (Cons 0 (Cons 0 Nil)))))))))
       (Cons (fours (Cons 4 (Cons 0 (Cons 0 (Cons 24 (Cons 0 (Cons 0 Nil)))))))
-      (Cons (all (Cons (four 24) (Cons (put 16384 2) (Cons (put 6 2) (Cons (eight table) (Cons (four 0) (Cons (put 1 2) (Cons (put 0 2) Nil))))))))
+      (Cons (glued (Cons (four 24) (Cons (put 16384 2) (Cons (put 6 2) (Cons (eight table) (Cons (four 0) (Cons (put 1 2) (Cons (put 0 2) Nil))))))))
       (Cons numbers (Cons texts Nil))))) in filledUp body 8
 
 filledUp : Bytes -> Nat -> Bytes
@@ -312,17 +298,13 @@ filledUp b to = bytesConcat b (zeros (up (bytesLength b) to - bytesLength b))
 data Listing = Listing Buffer Buffer
 
 own : List Text -> Map Text Nat -> Listing -> Listing
-own ns where l = match ns with
-  | Nil -> l
-  | Cons n more -> own more where (listed n (bytesConcat (four 271) (eight (match mapGet where n with
-    | Some at -> at
-    | None -> 0))) l)
+own ns where l = foldl (\done n -> listed n (bytesConcat (four 271) (eight (match mapGet where n with
+  | Some at -> at
+  | None -> 0))) done) l ns
 
 -- 1: asked for outside; 256 in the last two bytes: of the first library.
 theirs : List Text -> Listing -> Listing
-theirs ns l = match ns with
-  | Nil -> l
-  | Cons n more -> theirs more (listed n (bytesConcat (four 16777217) (eight 0)) l)
+theirs ns l = foldl (\done n -> listed n (bytesConcat (four 16777217) (eight 0)) done) l ns
 
 listed : Text -> Bytes -> Listing -> Listing
 listed n how l = match l with
@@ -334,7 +316,7 @@ through i stop = if i < stop then bytesConcat (four i) (through (i + 1) stop) el
 -- The program's number (LC_UUID), which crash reports and the firewall tell programs apart by: four remainders of its
 -- code, so the same code has the same number wherever it was built.
 stamp : Bytes -> Bytes
-stamp b = all (Cons (four (remaining b 0 65599 7)) (Cons (four (remaining b 0 69069 11)) (Cons (four (remaining b 0 92821 13)) (Cons (four (remaining b 0 99991 17)) Nil))))
+stamp b = glued (Cons (four (remaining b 0 65599 7)) (Cons (four (remaining b 0 69069 11)) (Cons (four (remaining b 0 92821 13)) (Cons (four (remaining b 0 99991 17)) Nil))))
 
 remaining : Bytes -> Nat -> Nat -> Nat -> Nat
 remaining b at times sum = if at < bytesLength b then remaining b (at + 4) times (rest (sum * times + number b at 4) 4294967291) else sum
@@ -345,27 +327,27 @@ start : Nat
 start = 4294967296
 
 segment : Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes
-segment name at size from long may sections flags body = all (Cons (fours (Cons 25 (Cons (72 + 80 * sections) Nil))) (Cons (padded name 16) (Cons (eight at) (Cons (eight size) (Cons (eight from) (Cons (eight long)
+segment name at size from long may sections flags body = glued (Cons (fours (Cons 25 (Cons (72 + 80 * sections) Nil))) (Cons (padded name 16) (Cons (eight at) (Cons (eight size) (Cons (eight from) (Cons (eight long)
   (Cons (fours (Cons may (Cons may (Cons sections (Cons flags Nil))))) (Cons body Nil))))))))
 
 section : Text -> Text -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
-section name inside from size align flags first each = all (Cons (padded name 16) (Cons (padded inside 16) (Cons (eight (start + from)) (Cons (eight size) (Cons (fours (Cons from (Cons align (Cons 0 (Cons 0 (Cons flags (Cons first (Cons each (Cons 0 Nil))))))))) Nil)))))
+section name inside from size align flags first each = glued (Cons (padded name 16) (Cons (padded inside 16) (Cons (eight (start + from)) (Cons (eight size) (Cons (fours (Cons from (Cons align (Cons 0 (Cons 0 (Cons flags (Cons first (Cons each (Cons 0 Nil))))))))) Nil)))))
 
-join : Loose -> Nat -> Result Text Bytes
+join : List Loose -> Nat -> Result Text Bytes
 join objects sdk = match laid objects (start + 4096) with
   | Err e -> Err e
   | Ok parts -> match defining parts (Known mapEmpty Nil mapEmpty) with
     | Err e -> Err e
     | Ok (Known where order asked) -> (
       let calls = foreign (mapKeys asked) 0 where in
-      let n = counted calls 0 in
+      let n = length calls in
       match mapGet where "_main" with
         | None -> Err "no _main"
         | Some main -> if n == 0 then Err "it asks nothing of macOS" else if 2048 < n then Err "too many macOS calls" else (
           let jumps = codeEnd parts (start + 4096) in
           match codes parts (jumping calls jumps where) jumps with
             | Err e -> Err e
-            | Ok text -> Ok (written text (jumps - start) (main - start) calls n sdk (own order where (Listing emptyBuffer (grown emptyBuffer (byteOf 0)))) (counted order 0))))
+            | Ok text -> Ok (written text (jumps - start) (main - start) calls n sdk (own order where (Listing emptyBuffer (grown emptyBuffer (byteOf 0)))) (length order))))
 
 written : Bytes -> Nat -> Nat -> List Text -> Nat -> Nat -> Listing -> Nat -> Bytes
 written text jumps main calls n sdk names defined = match theirs calls names with
@@ -380,7 +362,7 @@ written text jumps main calls n sdk names defined = match theirs calls names wit
     let indirectAt = symbolsAt + bytesLength symbols in
     let stringsAt = indirectAt + 8 * n in
     let end = stringsAt + bytesLength strings in
-    let body = all (Cons (segment "__PAGEZERO" 0 start 0 0 0 0 0 noBytes)
+    let body = glued (Cons (segment "__PAGEZERO" 0 start 0 0 0 0 0 noBytes)
       (Cons (segment "__TEXT" start table 0 table 5 2 0 (bytesConcat (section "__text" "__TEXT" 4096 (jumps - 4096) 4 2147484672 0 0) (section "__stubs" "__TEXT" jumps (12 * n) 2 2147484680 0 12)))
       (Cons (segment "__DATA_CONST" (start + table) 16384 table 16384 3 1 16 (section "__got" "__DATA_CONST" table (8 * n) 3 6 n 0))
       (Cons (segment "__LINKEDIT" (start + last) (up (end - last) 16384) last (end - last) 1 0 0 noBytes)
@@ -397,4 +379,4 @@ written text jumps main calls n sdk names defined = match theirs calls names wit
     let code_ = bytesConcat text (stubs n (start + jumps) (start + table)) in
     let front = bytesConcat (bytesConcat head (zeros (4096 - bytesLength head))) code_ in
     let table_ = entries 0 n in
-    all (Cons front (Cons (zeros (table - bytesLength front)) (Cons table_ (Cons (zeros (16384 - 8 * n)) (Cons fix (Cons symbols (Cons indirect (Cons indirect (Cons strings Nil))))))))))
+    glued (Cons front (Cons (zeros (table - bytesLength front)) (Cons table_ (Cons (zeros (16384 - 8 * n)) (Cons fix (Cons symbols (Cons indirect (Cons indirect (Cons strings Nil))))))))))

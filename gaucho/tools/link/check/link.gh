@@ -1,8 +1,9 @@
 -- For each case named in the lent folder's file `cases` (NAME.o the program's own object, NAME.bin it linked by the
 -- shell driver), says which of std.o, host.o and scheduler.o the Gaucho rule links it with, which names are defined
 -- twice and what the audit finds in the linked program; then two made-up faults the audit must name.
-import macho.read (Facts(..), Names(..), facts)
-import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
+import std.list (List(..))
+import macho.read (Facts(..), facts)
+import link.link (Piece(..), chosen, twice, audit, joined)
 import store.bytes (readAll)
 
 read : Files -> Text ->{Files} Option Facts
@@ -12,9 +13,9 @@ read files name = match readAll files name with
     | Err e -> None)
   | _ -> None
 
-pieceOf : Files -> Text -> Pieces -> Pieces ->{Files} Pieces
+pieceOf : Files -> Text -> List Piece -> List Piece ->{Files} List Piece
 pieceOf files name rest none = match read files (name ++ ".o") with
-  | Some f -> Some1 (Piece name f) rest
+  | Some f -> Cons (Piece name f) rest
   | None -> rest
 
 line : Text -> Nat -> Nat -> Text
@@ -22,56 +23,56 @@ line t from at = match textSlice t from at with
   | Some s -> s
   | None -> ""
 
-each : Files -> Pieces -> Text -> Nat -> Nat ->{Files, Console} Unit
+each : Files -> List Piece -> Text -> Nat -> Nat ->{Files, Console} Unit
 each files pieces list from at = if at < textByteLength list then (
   if line list at (at + 1) == "\n" then next files pieces list from at
   else each files pieces list from (at + 1)) else print "done"
 
-next : Files -> Pieces -> Text -> Nat -> Nat ->{Files, Console} Unit
+next : Files -> List Piece -> Text -> Nat -> Nat ->{Files, Console} Unit
 next files pieces list from at =
   one files pieces (line list from at)
   each files pieces list (at + 1) (at + 1)
 
-one : Files -> Pieces -> Text ->{Files, Console} Unit
+one : Files -> List Piece -> Text ->{Files, Console} Unit
 one files pieces name = match read files (name ++ ".o") with
   | None -> print ("case " ++ name ++ " unreadable object")
   | Some program -> match read files (name ++ ".bin") with
     | None -> print ("case " ++ name ++ " unreadable program")
     | Some linked -> report name program linked pieces (chosen program pieces)
 
-report : Text -> Facts -> Facts -> Pieces -> Names ->{Console} Unit
+report : Text -> Facts -> Facts -> List Piece -> List Text ->{Console} Unit
 report name program linked pieces names = print ("case " ++ name ++ "\nchosen " ++ joined names ++ "\ntwice " ++ joined (twice program pieces names) ++ "\nbad " ++ joined (audit program linked pieces names))
 
 -- The linked hello with a foreign import and a stray definition added, and the grants tour audited as if the grants
 -- object were not linked: each must be named.
-faults : Files -> Pieces ->{Files, Console} Unit
+faults : Files -> List Piece ->{Files, Console} Unit
 faults files pieces = match read files "hello.o" with
   | None -> print "fault cases unreadable"
   | Some program -> match read files "hello.bin" with
     | None -> print "fault cases unreadable"
-    | Some (Facts a l d n) -> withFault files pieces program (Facts a l (Name "_evil" d) (Name "_system" n))
+    | Some (Facts a l d n) -> withFault files pieces program (Facts a l (Cons "_evil" d) (Cons "_system" n))
 
-withFault : Files -> Pieces -> Facts -> Facts ->{Files, Console} Unit
+withFault : Files -> List Piece -> Facts -> Facts ->{Files, Console} Unit
 withFault files pieces program spoiled =
-  print ("fault foreign " ++ joined (audit program spoiled pieces NoName))
+  print ("fault foreign " ++ joined (audit program spoiled pieces Nil))
   tourFault files pieces
 
-tourFault : Files -> Pieces ->{Files, Console} Unit
+tourFault : Files -> List Piece ->{Files, Console} Unit
 tourFault files pieces = match read files "tour.o" with
   | None -> print "fault tour unreadable"
   | Some program -> match read files "tour.bin" with
     | None -> print "fault tour unreadable"
-    | Some linked -> print ("fault nohost " ++ joined (audit program linked pieces (Name "std" NoName)))
+    | Some linked -> print ("fault nohost " ++ joined (audit program linked pieces (Cons "std" Nil)))
 
 tour : Files ->{Files, Console} Unit
-tour files = withPieces files (pieceOf files "std" (pieceOf files "host" (pieceOf files "scheduler" NoPiece NoPiece) NoPiece) NoPiece)
+tour files = withPieces files (pieceOf files "std" (pieceOf files "host" (pieceOf files "scheduler" Nil Nil) Nil) Nil)
 
-withPieces : Files -> Pieces ->{Files, Console} Unit
+withPieces : Files -> List Piece ->{Files, Console} Unit
 withPieces files pieces = match readFile files Source "cases" 10000 with
   | Ok list -> body files pieces list
   | Err e -> print "no cases"
 
-body : Files -> Pieces -> Text ->{Files, Console} Unit
+body : Files -> List Piece -> Text ->{Files, Console} Unit
 body files pieces list =
   each files pieces list 0 0
   faults files pieces

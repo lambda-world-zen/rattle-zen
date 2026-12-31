@@ -7,10 +7,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P); gaucho=$(cd "$here/../../.." && pwd -P); root=$(cd "$gaucho/.." && pwd -P); export LC_ALL=C
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho-join.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT; export TMPDIR=$work; bad=0
 kit=${2:-$work/kit}; [[ -n ${2:-} ]] || bash "$gaucho/tools/install.sh" "$1" "$kit"
-mkdir -p "$work/src/store"; cp -R "$gaucho/compiler/syntax" "$gaucho/tools/macho" "$gaucho/tools/link" "$work/src/"; cp "$gaucho/store/buffer.gh" "$work/src/store/"; cp "$here/try.gh" "$work/src/"
+mkdir -p "$work/src/store"; cp -R "$gaucho/compiler/syntax" "$gaucho/std" "$gaucho/tools/macho" "$gaucho/tools/link" "$work/src/"; cp "$gaucho/store/buffer.gh" "$work/src/store/"; cp "$here/try.gh" "$work/src/"
 "$kit/gaucho" build "$work/src/try.gh" -o "$work/try"; echo "linker built at $SECONDS s"
 object() { # FOLDER SOURCE_FOLDER FILE: the compiler's object of a program, in FOLDER/o beside the pieces
-  mkdir -p "$1/o" "$1/hex" "$1/out"; cp -R "$2/." "$1/in"; rm -rf "$1/in/library"; cp -R "$kit/library" "$1/in/library"; echo "object $3" > "$1/in/job"
+  mkdir -p "$1/o" "$1/hex" "$1/out"; cp -R "$2/." "$1/in"; rm -rf "$1/in/library"; cp -R "$kit/library" "$1/in/library"; [[ ! -e $1/in/syntax || -e $1/in/std ]] || cp -R "$gaucho/std" "$1/in/std"; echo "object $3" > "$1/in/job"
   env -i "$kit/compiler" "$1/in" "$1/hex" > "$1/said" 2>&1 || true; xxd -r -p "$1/hex/object.hex" > "$1/o/program.o"; cp "$kit"/pieces/*.o "$1/o/"; }
 joined() { [[ $(env -i "$work/try" "$1/o" "$1/out") == joined ]] && cp "$1/out/unsigned" "$1/program" && chmod +x "$1/program" && codesign --sign - --timestamp=none "$1/program" 2> /dev/null && codesign --verify --strict "$1/program"; }
 reference() { # NUMBER PROGRAM SAVED [LENT]

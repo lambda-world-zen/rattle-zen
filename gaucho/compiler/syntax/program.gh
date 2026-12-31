@@ -1,6 +1,6 @@
 -- Files arrive in dependency order from syntax.load, following any standard library files.
 export (parseFiles)
-import syntax.tree (List(..), reversed, Decl(..))
+import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Def(..))
 import syntax.token (At(..), Token(..), Tokens(..), Placed(..), Refusal(..))
 import syntax.lexer (lexFile, inOrder)
 import syntax.declarations (declarations)
@@ -8,12 +8,12 @@ import syntax.spans (SourceFile(..))
 import syntax.header (header, body, Header(..), Import(..))
 import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
-import syntax.rename (rename, ctorKey)
+import syntax.rename (rename, ctorKey, lookupName)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
-import std.list (onto)
+import std.list (onto, filter)
 
 data Module = Module Nat Text Bool Header (List Decl)
-data Index = Index Text (Map Text Nat) Nat Bool
+data Index = Index Text (Map Text Nat) Nat (Set Text)
 data Context = Context Text Text (Set Nat) Nat
 data Local = Local Module (Map Text Text)
 
@@ -51,12 +51,12 @@ closeBlock at ts prev = match ts with
   | Next t rest -> closeBlock at rest (Next t prev)
 
 parseFiles : List SourceFile -> Result Refusal (List Decl)
-parseFiles files = readAll files files (Index "" mapEmpty 0 False) Nil
+parseFiles files = readAll files files (Index "" mapEmpty 0 setEmpty) Nil
 
 readAll : List SourceFile -> List SourceFile -> Index -> List Module -> Result Refusal (List Decl)
 readAll files remaining index done = match index with
-  | Index root paths i active -> match remaining with
-    | Nil -> if active then dependencies files root paths i (reversed done) else Ok (flatten done Nil)
+  | Index root paths i taken -> match remaining with
+    | Nil -> dependencies files root paths i (reversed done) taken
     | Cons (SourceFile path source lib) rest -> match (if lib then Ok (Header None Nil 0 0) else header i source) with
       | Err e -> Err e
       | Ok (Header exports imports lines start) -> (
@@ -67,13 +67,45 @@ readAll files remaining index done = match index with
             | Err e -> Err e
             | Ok ds -> (
               let dir = if standIn path then root else folder path in
-              let next = Index dir (if lib then paths else remember paths path i) (i + 1) (if active then True else 0 < lines) in
+              let reserved = if lib then reserveCtors ds (libraryWords ts taken) else taken in
+              let next = Index dir (if lib then paths else remember paths path i) (i + 1) reserved in
               readAll files rest next (Cons (Module i path lib h ds) done)))
 
-flatten : List Module -> List Decl -> List Decl
-flatten modules out = match modules with
-  | Nil -> out
-  | Cons (Module i path lib h ds) rest -> flatten rest (onto (reversed ds) out)
+-- Keep library calls bound to their original names, including primitives used
+-- without a signature. Tokens exclude quoted text and comments.
+libraryWords : Tokens -> Set Text -> Set Text
+libraryWords ts acc = match ts with
+  | Done -> acc
+  | Next (Placed _ (Name n)) rest -> libraryWords rest (setPut acc n)
+  | Next _ rest -> libraryWords rest acc
+
+-- Check constructors before clause expansion looks up their field counts.
+checkCtors : List Ctor -> Set Text -> Result Refusal Unit
+checkCtors cs taken = match cs with
+  | Nil -> Ok ()
+  | Cons (Ctor n _ at) rest -> if setHas taken (ctorKey n) then Err (Refusal at ("constructor " ++ n ++ " is defined twice")) else checkCtors rest taken
+
+libraryCtors : List Ctor -> Set Text -> Set Text
+libraryCtors cs names = match cs with
+  | Nil -> names
+  | Cons (Ctor n _ _) rest -> libraryCtors rest (setPut names (ctorKey n))
+
+reserveCtors : List Decl -> Set Text -> Set Text
+reserveCtors ds names = match ds with
+  | Nil -> names
+  | Cons (DData _ _ cs _) rest -> reserveCtors rest (libraryCtors cs names)
+  | Cons _ rest -> reserveCtors rest names
+
+separate : List Decl -> Set Text -> Text -> Nat -> Map Text Text -> Result Refusal (Map Text Text)
+separate ds taken pre i ns = match ds with
+  | Nil -> Ok ns
+  | Cons (DData _ _ cs _) rest -> match checkCtors cs taken with
+    | Err e -> Err e
+    | Ok _ -> separate rest taken pre i ns
+  | Cons (DDef (Def n _ _ _)) rest -> (
+    let next = if n == "main" then ns else if setHas taken n then mapPut ns n (generated pre i n) else ns in
+    separate rest taken pre i next)
+  | Cons _ rest -> separate rest taken pre i ns
 
 -- A caller supplying buffers directly may repeat a path. Imports refer to its first file.
 remember : Map Text Nat -> Text -> Nat -> Map Text Nat
@@ -81,10 +113,10 @@ remember paths path index = match mapGet paths path with
   | None -> mapPut paths path index
   | Some earlier -> paths
 
-dependencies : List SourceFile -> Text -> Map Text Nat -> Nat -> List Module -> Result Refusal (List Decl)
-dependencies files root paths count modules = match required root paths modules Nil setEmpty with
+dependencies : List SourceFile -> Text -> Map Text Nat -> Nat -> List Module -> Set Text -> Result Refusal (List Decl)
+dependencies files root paths count modules taken = match required root paths modules Nil setEmpty with
   | Err e -> Err e
-  | Ok used -> locals (Context root (prefix files) used count) modules (Members mapEmpty) Nil Nil
+  | Ok used -> locals (Context root (prefix files) used count) taken modules (Members mapEmpty) Nil Nil
 
 required : Text -> Map Text Nat -> List Module -> List Import -> Set Nat -> Result Refusal (Set Nat)
 required root paths modules imports used = match imports with
@@ -97,8 +129,8 @@ required root paths modules imports used = match imports with
     | Nil -> Ok used
     | Cons (Module i path lib (Header ex ims lines start) ds) rest -> required root paths rest ims used
 
-locals : Context -> List Module -> Members -> List Text -> List Local -> Result Refusal (List Decl)
-locals ctx modules ms opened done = match ctx with
+locals : Context -> Set Text -> List Module -> Members -> List Text -> List Local -> Result Refusal (List Decl)
+locals ctx taken modules ms opened done = match ctx with
   | Context root pre used count -> match modules with
     | Nil -> resolve ctx ms opened (reversed done) mapEmpty Nil
     | Cons (Module i path lib h ds) rest -> (
@@ -106,7 +138,13 @@ locals ctx modules ms opened done = match ctx with
       let expose = if imported then False else standIn path == False in
       let own = Own mapEmpty ms opened in
       match (if lib then own else addOwn (declared ds) (if imported then Some i else None) pre expose own) with
-        | Own ns members names -> locals ctx rest members names (Cons (Local (Module i path lib h ds) ns) done))
+        | Own ns members names -> match (if lib then Ok ns else if imported then Ok ns else separate ds taken pre i ns) with
+          | Err e -> Err e
+          | Ok ownNames -> (
+            -- An imported module can still use the library spelling after
+            -- the entry file's own definition has received a fresh name.
+            let visible = if expose then filter (\n -> lookupName ownNames n == n) names else names in
+            locals ctx taken rest members visible (Cons (Local (Module i path lib h ds) ownNames) done)))
 
 resolve : Context -> Members -> List Text -> List Local -> Map Text Scope -> List Decl -> Result Refusal (List Decl)
 resolve ctx ms opened todo scopes out = match ctx with

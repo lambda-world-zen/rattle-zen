@@ -48,21 +48,11 @@ anyHost files = match files with
   | Nil -> False
   | Cons (SourceFile _ source _) rest -> if wantsHost source then True else anyHost rest
 
-meets : Set Text -> Array Text -> Nat -> Bool
-meets ours names i = match arrayAt names i with
-  | None -> False
-  | Some n -> if setHas ours n then True else meets ours names (i + 1)
-
-unlessOwn : Set Text -> SourceFile -> List SourceFile -> List SourceFile
-unlessOwn ours (SourceFile path source lib) rest = if meets ours (setKeys (topNames source)) 0 then rest else Cons (SourceFile path source lib) rest
-
--- The library files a program is checked with, in their order. The machine only for a program that asks for it;
--- numbers and text only for one that declares none of their names itself. At is the program's first file.
+-- Only the host library is optional. A local name cannot remove a dependency.
 libraryOf : List SourceFile -> Text -> List SourceFile -> List SourceFile
 libraryOf offered text own = match offered with
   | Cons prelude (Cons concurrent (Cons host (Cons integers (Cons texts Nil)))) -> (
-    let ours = topNames text in
-    let last = unlessOwn ours integers (unlessOwn ours texts Nil) in
+    let last = Cons integers (Cons texts Nil) in
     Cons prelude (Cons concurrent (if anyHost own then Cons host last else last)))
   | other -> other
 

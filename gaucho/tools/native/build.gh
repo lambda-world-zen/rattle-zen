@@ -3,10 +3,10 @@
 -- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there; else it says why not.
 import kit (library, standard, grants, scheduling)
 import link.join (Loose(..), join)
-import link.link (Piece(..), Pieces(..), chosen, twice, audit, joined)
+import link.link (Piece(..), chosen, twice, audit, joined)
 import macho.objects.macho (Written(..), write)
 import macho.pack (pack)
-import macho.read (Facts(..), Names(..), facts)
+import macho.read (Facts(..), facts)
 import sign.sign (signed)
 import store.bytes (unhex)
 import syntax.load (Load(..), load, supply)
@@ -73,25 +73,25 @@ bytesOf parts out = match parts with
 pieceOf : Text -> Bytes
 pieceOf name = bytesOf (if name == "std" then standard else if name == "host" then grants else scheduling) (textBytes "")
 
-pieces : List Text -> Result Text Pieces
+pieces : List Text -> Result Text (List Piece)
 pieces names = match names with
-  | Nil -> Ok NoPiece
-  | Cons n rest -> onward (facts (pieceOf n)) (\f -> onward (pieces rest) (\more -> Ok (Some1 (Piece n f) more)))
+  | Nil -> Ok Nil
+  | Cons n rest -> onward (facts (pieceOf n)) (\f -> onward (pieces rest) (\more -> Ok (Cons (Piece n f) more)))
 
-loose : Names -> Loose
+loose : List Text -> List Loose
 loose names = match names with
-  | NoName -> NoLoose
-  | Name n more -> Loose (n ++ ".o") (pieceOf n) (loose more)
+  | Nil -> Nil
+  | Cons n more -> Cons (Loose (n ++ ".o") (pieceOf n)) (loose more)
 
 -- The program's object joined with the pieces it asks for, signed, and looked at once more as macOS will find it.
 finished : Bytes -> Result Text Bytes
 finished b = onward (facts b) (\program -> onward (pieces (Cons "std" (Cons "host" (Cons "scheduler" Nil)))) (\all -> (
   let names = chosen program all in
   match twice program all names with
-    | Name n rest -> Err ("defined twice: " ++ joined (Name n rest))
-    | NoName -> onward (join (Loose "program.o" b (loose names)) 983296) (\whole -> onward (signed "program" whole) (\image -> onward (facts image) (\seen -> match audit program seen all names with
-      | NoName -> Ok image
-      | Name n rest -> Err ("the program must not be used: " ++ joined (Name n rest))))))))
+    | Cons n rest -> Err ("defined twice: " ++ joined (Cons n rest))
+    | Nil -> onward (join (Cons (Loose "program.o" b) (loose names)) 983296) (\whole -> onward (signed "program" whole) (\image -> onward (facts image) (\seen -> match audit program seen all names with
+      | Nil -> Ok image
+      | Cons n rest -> Err ("the program must not be used: " ++ joined (Cons n rest))))))))
 
 built : Files -> Request ->{Files} Text
 built files (Request path out) = match sources files path with

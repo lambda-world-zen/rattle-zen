@@ -1,11 +1,12 @@
 -- What the signed driver asks of an ARM64 Mach-O file, read in Gaucho instead of with nm, otool and lipo: the
 -- architecture, the libraries it links, and the names it defines and the names it needs.
 --   facts : Bytes -> Result Text Facts
-export (Facts(..), Names(..), facts, listed)
+export (Facts(..), facts, listed)
+import std.fold (Foldable, foldMap)
+import std.list (List(..))
 import syntax.chars (code)
 
-data Names = NoName | Name Text Names
-data Facts = Facts Text Names Names Names
+data Facts = Facts Text (List Text) (List Text) (List Text)
 
 -- `count` bytes from `at`, lowest first.
 little : Bytes -> Nat -> Nat -> Nat
@@ -36,12 +37,12 @@ arch : Nat -> Text
 arch cpu = if cpu == 16777228 then "arm64" else if cpu == 16777223 then "x86_64" else "cpu " ++ showNat cpu
 
 -- The libraries named by the load commands (LC_LOAD_DYLIB 12, weak 24 + 0x80000000, reexport 31 + 0x80000000).
-libraries : Bytes -> Nat -> Nat -> Names -> Names
+libraries : Bytes -> Nat -> Nat -> List Text -> List Text
 libraries b at left found = if left == 0 then found else (
   let cmd = little b at 4 in
   let size = little b (at + 4) 4 in
   if size == 0 then found
-  else if linking cmd then libraries b (at + size) (left - 1) (Name (nameAt b (at + little b (at + 8) 4) (at + size)) found)
+  else if linking cmd then libraries b (at + size) (left - 1) (Cons (nameAt b (at + little b (at + 8) 4) (at + size)) found)
   else libraries b (at + size) (left - 1) found)
 
 linking : Nat -> Bool
@@ -59,26 +60,24 @@ table b at left = if left == 0 then NoTable else (
 
 -- Each symbol is 16 bytes: name offset, type, section, description, value. Debugging entries (type & 0xe0) are left
 -- out, as nm does; type & 0x0e zero is undefined.
-symbols : Bytes -> Nat -> Nat -> Nat -> Nat -> Names -> Names -> Facts -> Facts
+symbols : Bytes -> Nat -> Nat -> Nat -> Nat -> List Text -> List Text -> Facts -> Facts
 symbols b at left strings stop defined needed done = if left == 0 then (match done with
   | Facts a libs d n -> Facts a libs defined needed) else (
   let kind = code b (at + 4) in
   let name = nameAt b (strings + little b at 4) stop in
   if 0 < masked kind 224 then symbols b (at + 16) (left - 1) strings stop defined needed done
-  else if masked kind 14 == 0 then symbols b (at + 16) (left - 1) strings stop defined (Name name needed) done
-  else symbols b (at + 16) (left - 1) strings stop (Name name defined) needed done)
+  else if masked kind 14 == 0 then symbols b (at + 16) (left - 1) strings stop defined (Cons name needed) done
+  else symbols b (at + 16) (left - 1) strings stop (Cons name defined) needed done)
 
 facts : Bytes -> Result Text Facts
 facts b = if bytesLength b < 32 then Err "too short for Mach-O" else if little b 0 4 == 4277009103 then (
   let count = little b 16 4 in
-  let start = Facts (arch (little b 4 4)) (libraries b 32 count NoName) NoName NoName in
+  let start = Facts (arch (little b 4 4)) (libraries b 32 count Nil) Nil Nil in
   match table b 32 count with
     | NoTable -> Ok start
     | Table at n strings size -> if bytesLength b < at + 16 * n then Err "the symbol table runs past the file"
-      else if bytesLength b < strings + size then Err "the symbol table runs past the file" else Ok (symbols b at n strings (strings + size) NoName NoName start)) else Err "not a 64-bit Mach-O file"
+      else if bytesLength b < strings + size then Err "the symbol table runs past the file" else Ok (symbols b at n strings (strings + size) Nil Nil start)) else Err "not a 64-bit Mach-O file"
 
 -- One line per name, with its word in front.
-listed : Text -> Names -> Text
-listed word names = match names with
-  | NoName -> ""
-  | Name n rest -> word ++ " " ++ n ++ "\n" ++ listed word rest
+listed : Text -> List Text -> Text
+listed word names = foldMap (\n -> word ++ " " ++ n ++ "\n") names
