@@ -8,14 +8,16 @@
 --   entry, its identity, the output type (n or t), one byte counting inputs (1 or 2), each input (n and eight
 --   bytes, or t and text), then one byte counting sources and each source's text.
 -- The handshake and the sealing are remote.auth's, the messages remote.protocol's, and the call remote.calls':
--- the receiver fetches the program's objects it lacks and keeps them. Started by the launcher with builder.sh it
--- checks, builds, runs and answers too (see receiver.sh); started alone it says that it has no builder.
+-- the receiver fetches the program's objects it lacks and keeps them. Started by its outer layer, launch.sh, it has
+-- programs checked, built and run and answers too (see remote.build); started alone it says that it has no builder.
+-- The outer layer keeps standard input open, so it gives a b, eight digits and that many hexadecimal digits of the
+-- above, and the receiver's own lines come after a line `said`. No grant here can start a program.
 import remote.bytes (byteAt, one, noBytes, cat, slice, sameBytes, hexOf, beNat)
 import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey, seal)
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
 import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
 import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program)
-import remote.build (Answer(..), perform)
+import remote.build (Answer(..), perform, exactly, decimal)
 import syntax.tree (List(..))
 
 data Setup = Setup Nat Bytes Peers Bytes
@@ -43,9 +45,6 @@ gathered : Input -> Bytes ->{Input} Bytes
 gathered i have = match readInput i 4096 5000 with
   | Err e -> have
   | Ok b -> if bytesLength b == 0 then have else gathered i (cat have b)
-
-whole : Input ->{Input} Text
-whole i = hexOf (gathered i noBytes)
 
 nibble : Nat -> Nat
 nibble d = if d < 58 then d - 48 else d - 87
@@ -107,21 +106,16 @@ alone step = match step with
   | Over session -> session
   | Wanting job pause -> alone (resume pause NotLent)
 
-building : Process -> Net -> Setup -> Nat -> Store ->{Net, Process} Text
-building p n s k store = match accepted n s k store with
+building : Input -> Net -> Setup -> Nat -> Store ->{Net, Input, Console} Text
+building i n s k store = match accepted n s k store with
   | Closing line -> line
-  | Open c (Served who step) -> match helped p step with
-    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ building p n s (k + 1) after
+  | Open c (Served who step) -> match helped i step with
+    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ building i n s (k + 1) after
 
-helped : Process -> Step ->{Net, Process} Session
-helped p step = match step with
+helped : Input -> Step ->{Net, Input, Console} Session
+helped i step = match step with
   | Over session -> session
-  | Wanting job pause -> helped p (resume pause (perform p job))
-
-receiving : Net -> Setup ->{Net, Grant} Text
-receiving n s = match withProcess (\p -> building p n s 0 empty) with
-  | Ok t -> t
-  | Err e -> listening n s 0 empty
+  | Wanting job pause -> helped i (resume pause (perform i job))
 
 -- The caller's side: the handshake, then a hello or a call.
 altered : Bytes -> Bytes
@@ -240,11 +234,23 @@ dial n s = match s with
       | Err e -> "connect: " ++ why e
       | Ok c -> let line = dialled c s receiver noBytes 0 in let gone = netClose c in line
 
-role : Net -> Setup ->{Net, Grant} Text
-role n s = match s with
-  | Setup r me peers nonces -> if r == 114 then receiving n s else dial n s
+role : Input -> Bool -> Net -> Setup ->{Net, Input, Console} Text
+role i outer n s = match s with
+  | Setup r me peers nonces -> if r == 114 then (if outer then building i n s 0 empty else listening n s 0 empty) else dial n s
+
+started : Input ->{Input, Grant, Console} Text
+started i = match exactly i noBytes 1 with
+  | None -> "refused: nothing on standard input"
+  | Some b -> if byteAt b 0 == 98 then outside i else let s = setup (gathered i b) in said (withNet (\n -> role i False n s))
+
+outside : Input ->{Input, Grant, Console} Text
+outside i = match exactly i noBytes 8 with
+  | None -> "said\nrefused: standard input is cut short"
+  | Some size -> match exactly i noBytes (decimal size 0 8 0) with
+    | None -> "said\nrefused: standard input is cut short"
+    | Some hex -> let s = setup (unhex hex 0 noBytes) in "said\n" ++ said (withNet (\n -> role i True n s))
 
 main : Unit ->{Grant, Console} Unit
-main = match withInput whole with
+main = match withInput started with
   | Err e -> print ("refused: " ++ why e)
-  | Ok hex -> let s = setup (unhex (textBytes hex) 0 noBytes) in print (said (withNet (\n -> role n s)))
+  | Ok line -> print line

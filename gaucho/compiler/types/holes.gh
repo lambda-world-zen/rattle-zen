@@ -25,6 +25,7 @@ import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType
 import types.instantiate (Use(..), instantiate)
 import types.typed (Typed(..), typeOf)
 import types.signed (checkOne, Bodies(..), Checked(..))
+import core.written (shown as restored)
 
 -- ---------------------------------------------------------------- holes in the text
 
@@ -831,7 +832,7 @@ localTypes _ polys = polys
 
 verifies : Probe -> Term -> Bool
 verifies Unchecked term = True
-verifies (InPlace trial pre n std infer files name) (Term _ expr _ _ _ _ _ _) = if trialPass trial expr then inPlace pre n std infer files name expr else False
+verifies (InPlace trial pre n std infer files name) (Term _ expr _ _ _ _ _ _) = if trialPass trial expr then inPlace pre n std infer files name (restored files expr) else False
 
 inPlace : Text -> Nat -> Set Nat -> Set Nat -> List SourceFile -> Text -> Text -> Bool
 inPlace pre n std infer files name expr = match run pre n std infer (replaceMark files (textBytes name) expr) with

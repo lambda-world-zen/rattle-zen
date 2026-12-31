@@ -1,6 +1,6 @@
 #!/bin/bash
-# The one program a receiver is lent; receiver.sh lays it in the receiver's folder, where the launcher starts it with an
-# empty environment. It decides nothing: gaucho/remote/build.gh asks for a job and judges what comes back.
+# Does a receiver's jobs; receiver.sh lays it in the receiver's folder, where the outer layer, launch.sh, starts it with
+# an empty environment, a deadline and a limit on what it prints. No Gaucho program starts it. It decides nothing: gaucho/remote/build.gh asks for a job and judges what comes back.
 #   kept ROOT             the facts of the build kept under ROOT, or exit 3
 #   verify ENTRY PROGRAM  what verify.gh prints of the program's text
 #   build ROOT FACTS TEXT builds TEXT with this folder's compiler and keeps it with FACTS under ROOT
