@@ -4,7 +4,7 @@
 export (memoryRoutines)
 import syntax.tree (List(..))
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
-import arm64.frame (Machine(..), Frame, Encoded(..), frame, enter, leave, release, emit, invoke, literal, address, finish)
+import arm64.frame (Machine(..), Frame, Encoded(..), frame, enter, enterAfter, leave, release, emit, invoke, literal, address, finish)
 import macho.objects.macho (Words(..), Relocs(..))
 import macho.pack (Named(..))
 
@@ -70,8 +70,23 @@ chunk f =
 
 -- One that malloc makes: every object of 2 KiB and more.
 large : Frame -> Machine
-large f =
-  let c0 = emit (Immediate Add (X 0) (X 0) 31 0) (invoke "_gh_round" (enter f 1))
+large f = whole f (invoke "_gh_round" (enter f 1))
+
+-- An object that never grows where it stands, a buffer with its room written in it: the same but for its size when it is
+-- large, which is what was asked for and no more.
+block : Frame -> Machine
+block f =
+  let c0 = emit (Immediate Add (X 9) (X 0) 31 0) Empty
+  let c1 = emit (Shifted Add (X 9) XZR (X 9) Lsr 4) c0
+  let c2 = emit (Immediate Subs XZR (X 9) 128 0) c1
+  let c3 = emit (BranchIf (Cond 3) (Plus 8)) c2
+  let c4 = jump "_gh_new" (Go 1 c3)
+  whole f (enterAfter (Mark 1 c4) f 1)
+
+-- X0 bytes from malloc, with count 1 and no field boxed.
+whole : Frame -> Machine -> Machine
+whole f code =
+  let c0 = emit (Immediate Add (X 0) (X 0) 31 0) code
   let c1 = emit (Shifted Add (X 0) XZR (X 0) Lsr 4) c0
   let c2 = emit (Shifted Add (X 0) XZR (X 0) Lsl 4) c1
   let c3 = invoke "_malloc" c2
@@ -433,7 +448,8 @@ memoryRoutines io rest =
   let r14 = named "retake" (framed 2 (\f -> retaken f)) r13
   let r15 = named "reclaim" (reclaimed io) r14
   let r16 = named "round" (rounded ()) r15
-  named "space" (space ()) r16
+  let r17 = named "space" (space ()) r16
+  named "block" (framed 1 (\f -> block f)) r17
 
 -- ---------------------------------------------------------------- a program that runs an Io
 -- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in

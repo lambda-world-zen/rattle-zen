@@ -251,7 +251,7 @@ matching f =
   emit (Csel (X 0) XZR (X 9) (Cond 11)) (emit (Csel (X 9) (X 9) (X 10) (Cond 12)) test)
 
 buffer : Frame -> Machine
-buffer f = store 19 0 8 (emit (Memory Store Full XZR (X 0) Plain (Plus 0)) (memory (plus 0 9 16 (emit (Shifted Add (X 9) XZR (X 19) Lsl 3) (enter f 1)))))
+buffer f = store 19 0 8 (emit (Memory Store Full XZR (X 0) Plain (Plus 0)) (invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_gh_block" (plus 0 9 16 (emit (Shifted Add (X 9) XZR (X 19) Lsl 3) (enter f 1)))))))
 
 -- X19 where to, X20 from which, X21 its first place, X22 how many.
 copied : Frame -> Machine
