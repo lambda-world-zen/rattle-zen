@@ -133,10 +133,10 @@ queueOperation s name = match name with
   | "ioHeld" -> Some (about s (\t a -> of1 t (Apply (Con "Channel") a) (Apply (Con "Io") (Con "Nat"))))
   | _ -> None
 
-callbackType : Solution -> Text -> Builtin
-callbackType state name = match newMeta state with
+forkType : Solution -> Builtin
+forkType state = match newMeta state with
   | Fresh s a -> match newMeta s with
-    | Fresh next r -> let cap = if name == "withNetwork" then "Network" else "Config" in let callback = functionType (Con cap) a r in Builtin next (if name == "fork" then functionType (functionType (Con "Unit") a r) (Apply (Con "Fiber") a) r else functionType (Con "Text") (functionType callback a r) (Con "pure")) None
+    | Fresh next r -> Builtin next (functionType (functionType (Con "Unit") a r) (Apply (Con "Fiber") a) r) None
 
 builtin : Solution -> Bool -> At -> Text -> Option Builtin
 builtin state host at name = match name with
@@ -144,8 +144,7 @@ builtin state host at name = match name with
     | Fresh next r -> Some (Builtin next (functionType (Con "Nat") (Con "Text") r) None)
   | "await" -> match newMeta state with
     | Fresh next a -> Some (Builtin next (functionType (Apply (Con "Fiber") a) a (Con "pure")) None)
-  | "fork" | "withConfig" | "withNetwork" -> Some (callbackType state name)
-  | "status" | "setting" -> let cap = if name == "status" then "Network" else "Config" in let pureRow = Con "pure" in Some (Builtin state (functionType (Con cap) (functionType (Con "Text") (Con "Nat") pureRow) pureRow) None)
+  | "fork" -> Some (forkType state)
   | _ -> match queueOperation state name with
     | Some b -> Some b
     | None -> if host then hostOperation state at name else None

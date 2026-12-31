@@ -77,8 +77,6 @@ argument (Ty at form) app =
 
 isCap : Text -> Bool
 isCap n = match n with
-  | "Network" -> True
-  | "Config" -> True
   | "Files" -> True
   | "Input" -> True
   | "Net" -> True
@@ -175,16 +173,10 @@ callback (Context (Globals sigs own) locals depth) state opener cap (Expr at for
         | Some _ -> Failed (Refusal at (name ++ " is not a function of the " ++ cap ++ " capability"))
     | _ -> bad
 
-grant : Context -> State -> At -> Text -> Text -> Text -> List Expr -> Outcome
-grant ctx state at opener cap before args =
-  let next = need state (one "Grant")
-  let bad = Failed (Refusal at (opener ++ " takes " ++ before ++ "a callback"))
-  match args with
-    | Cons cb Nil -> if before == "" then callback ctx next opener cap cb else bad
-    | Cons a (Cons cb Nil) -> if before == "" then bad else match visit ctx next a with
-      | Failed e -> Failed e
-      | Done s _ -> callback ctx s opener cap cb
-    | _ -> bad
+grant : Context -> State -> At -> Text -> Text -> List Expr -> Outcome
+grant ctx state at opener cap args = match args with
+  | Cons cb Nil -> callback ctx (need state (one "Grant")) opener cap cb
+  | _ -> Failed (Refusal at (opener ++ " takes a callback"))
 
 -- A file lent open: the folders and the name first, then what it is lent to.
 behind : Context -> State -> At -> List Expr -> Outcome
@@ -239,19 +231,15 @@ ordinary ctx state head args = match visit ctx state head with
 
 namedCall : Context -> State -> At -> Expr -> List Expr -> Text -> Option Ty -> Outcome
 namedCall ctx state at head args builtin sig = match builtin with
-  | "withNetwork" -> grant ctx state at builtin "Network" "a host and " args
-  | "withConfig" -> grant ctx state at builtin "Config" "a name and " args
-  | "withFiles" -> grant ctx state at builtin "Files" "" args
+  | "withFiles" -> grant ctx state at builtin "Files" args
   | "withBehind" -> behind ctx state at args
   | "writeOn" -> arguments ctx state (Operation "Files" 2) args setEmpty
-  | "withInput" -> grant ctx state at builtin "Input" "" args
-  | "withNet" -> grant ctx state at builtin "Net" "" args
+  | "withInput" -> grant ctx state at builtin "Input" args
+  | "withNet" -> grant ctx state at builtin "Net" args
   | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
   | "netAccept" | "netConnect" -> arguments ctx state (Operation "Net" 2) args setEmpty
   | "netSend" | "netReceive" | "netConnectAt" -> arguments ctx state (Operation "Net" 3) args setEmpty
   | "netClose" -> arguments ctx state (Operation "Net" 1) args setEmpty
-  | "status" -> arguments ctx state (Operation "Network" 2) args setEmpty
-  | "setting" -> arguments ctx state (Operation "Config" 2) args setEmpty
   | "readFile" -> arguments ctx state (Operation "Files" 4) args setEmpty
   | "readPart" -> arguments ctx state (Operation "Files" 5) args setEmpty
   | "ioRunFiles" -> arguments ctx state (Operation "Files" 2) args setEmpty
