@@ -10,6 +10,8 @@ import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
+import arm64.known (known)
+import arm64.reached (reached)
 import arm64.reuse (reused, refilled)
 import syntax.chars (code, piece)
 
@@ -141,7 +143,7 @@ cleared k step c = match step with
 
 arithmetic : Text -> Bool
 arithmetic name = match name with
-  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" -> True
+  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" | "bytesLength" | "textByteLength" -> True
   | _ -> False
 
 borrows : Know -> Step -> Bool
@@ -312,8 +314,9 @@ data Ready = Ready (Map Nat (Map Nat Text)) (Map Nat Routine)
 -- Every routine of the program counted, its slots' kinds by its number. An argument its body never reads has no kind of
 -- its own there: its callers say what it holds, and then it is given back like any other.
 countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
-countAll all callers names whole = match inlined names callers all whole with
-  | Whole kinds made -> countCopied callers names kinds made
+countAll all callers names whole = match known callers (Whole all whole) with
+  | Whole told copies -> match inlined names callers told copies with
+    | Whole kinds made -> countCopied callers names kinds (reached made)
 
 countCopied : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Map Nat Routine
 countCopied callers names all whole = match readied callers (mapKeys all) 0 (Ready all whole) with

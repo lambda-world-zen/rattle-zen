@@ -1,0 +1,253 @@
+-- A function given to a routine that only calls it, as foldl calls the one in foldl (\n x -> n + x) 0 xs. The routine gets
+-- a copy with that function in it: what the function captured becomes arguments of the copy, its calls become direct, and no
+-- closure is made when nothing else needs one. A small function is then copied into the loop (arm64/inline.gh). Any routine
+-- will do, of the library or a person's own, as long as it calls the argument with all it waits for, or hands it to another
+-- routine that does. One copy for each routine, place and function. Runs before anything is counted.
+export (known)
+import syntax.tree (List(..))
+import std.fold (append, length)
+import std.list (item)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+import arm64.inline (Whole(..), entry, filled, highest, highestOf)
+import arm64.direct (inCode)
+
+-- A slot that holds a function: its routine, what it captured, and whether there is no closure behind it, in a copy.
+data Fun = Fun Nat (List Atom) Bool
+
+-- A copy whose code has still to be turned, with what its slots are known to hold.
+data Task = Task Nat (Map Nat Fun)
+
+-- The next number, the routines, the copies by what they are of, the copies still to turn, and how many more may be begun.
+data Hand = Hand Nat Whole (Map Text Nat) (List Task) Nat
+
+data Turned = Turned Code Hand
+data Arms = Arms (List (Case Code)) Hand
+
+-- An argument that is a known function: its place, and the function.
+data Spot = Spot Nat Fun
+
+known : Map Nat Text -> Whole -> Whole
+known callers (Whole all made) = match filled callers (mapKeys made) 0 (Whole all made) with
+  | Whole kinds whole -> (
+    let keys = mapKeys whole in
+    let start = Hand (highestKey keys 0 0) (Whole kinds whole) mapEmpty Nil 256 in
+    copies (Whole kinds whole) (originals (Whole kinds whole) keys 0 start))
+
+highestKey : Array Nat -> Nat -> Nat -> Nat
+highestKey keys i n = match arrayAt keys i with
+  | None -> n
+  | Some k -> highestKey keys (i + 1) (if k < n then n else k + 1)
+
+originals : Whole -> Array Nat -> Nat -> Hand -> Hand
+originals whole keys i hand = match arrayAt keys i with
+  | None -> hand
+  | Some n -> originals whole keys (i + 1) (one whole (Task n mapEmpty) hand)
+
+copies : Whole -> Hand -> Whole
+copies whole (Hand next made done tasks left) = match tasks with
+  | Nil -> made
+  | Cons task rest -> copies whole (one whole task (Hand next made done rest left))
+
+one : Whole -> Task -> Hand -> Hand
+one whole (Task n env) (Hand next (Whole all made) done tasks left) = match mapGet made n with
+  | None -> Hand next (Whole all made) done tasks left
+  | Some (Routine name params body) -> match turned whole env body (Hand next (Whole all made) done tasks left) with
+    | Turned code (Hand next2 (Whole kinds after) done2 tasks2 left2) -> Hand next2 (Whole kinds (mapPut after n (Routine name params code))) done2 tasks2 left2
+
+-- ---------------------------------------------------------------- the code
+
+turned : Whole -> Map Nat Fun -> Code -> Hand -> Turned
+turned whole env c hand = match c with
+  | Do s step rest -> (match turnedStep whole env step hand with
+    | Turned now after -> match turned whole (learnt whole env s step) rest after with
+      | Turned more last -> Turned (match now with
+        | Jump f xs -> Do s (Call f xs) more
+        | _ -> if idle step then (if inCode s more then Do s step more else more) else Do s step more) last)
+  | Join s first rest -> (match turned whole env first hand with
+    | Turned f after -> match turned whole env rest after with
+      | Turned r last -> Turned (Join s f r) last)
+  | Jump f xs -> turnedStep whole env (Call f xs) hand
+  | Leap a xs -> (match turnedStep whole env (Enter a xs) hand with
+    | Turned (Jump f ys) after -> Turned (Jump f ys) after
+    | _ -> Turned c hand)
+  | Choose a yes no -> (match turned whole env yes hand with
+    | Turned y after -> match turned whole env no after with
+      | Turned n last -> Turned (Choose a y n) last)
+  | Switch a arms other -> (match turnedArms whole env arms hand with
+    | Arms made after -> match other with
+      | None -> Turned (Switch a made None) after
+      | Some o -> match turned whole env o after with
+        | Turned r last -> Turned (Switch a made (Some r)) last)
+  | Give _ -> Turned c hand
+
+turnedArms : Whole -> Map Nat Fun -> List (Case Code) -> Hand -> Arms
+turnedArms whole env arms hand = match arms with
+  | Nil -> Arms Nil hand
+  | Cons (Case tag name xs body) rest -> match turned whole env body hand with
+    | Turned b after -> match turnedArms whole env rest after with
+      | Arms made last -> Arms (Cons (Case tag name xs b) made) last
+
+-- A step that only names a function or gives it another name: not needed once every use of it is a direct call.
+idle : Step -> Bool
+idle step = match step with
+  | Close _ _ -> True
+  | Same (Slot _) -> True
+  | _ -> False
+
+learnt : Whole -> Map Nat Fun -> Nat -> Step -> Map Nat Fun
+learnt whole env s step = match step with
+  | Close f xs -> if ready whole f (length xs) then mapPut env s (Fun f xs False) else env
+  | Same (Slot x) -> (match mapGet env x with
+    | Some fun -> mapPut env s fun
+    | None -> env)
+  | _ -> env
+
+-- A function of the program whose captured arguments are of a known kind: a copy's own arguments must be counted right.
+ready : Whole -> Nat -> Nat -> Bool
+ready (Whole all made) f held = match mapGet made f with
+  | None -> False
+  | Some (Routine name params _) -> if entry name then False else match mapGet all f with
+    | None -> False
+    | Some kinds -> allKnown kinds params held
+
+allKnown : Map Nat Text -> List Nat -> Nat -> Bool
+allKnown kinds params n = if n == 0 then True else match params with
+  | Nil -> False
+  | Cons p rest -> match mapGet kinds p with
+    | None -> False
+    | Some _ -> allKnown kinds rest (n - 1)
+
+-- A call as a jump, whichever it was: a direct call for one of a known function, a call of the copy for one that is given
+-- a known function. Give when it stays what it was.
+turnedStep : Whole -> Map Nat Fun -> Step -> Hand -> Turned
+turnedStep whole env step hand = match step with
+  | Enter (Slot s) xs -> (match mapGet env s with
+    | None -> Turned (Give Nothing) hand
+    | Some (Fun f held _) -> if waits whole f held == length xs then Turned (Jump f (append held xs)) hand else Turned (Give Nothing) hand)
+  | Call g xs -> (match spotted whole env g xs xs 0 None with
+    | None -> Turned (Jump g xs) hand
+    | Some (Spot i (Fun f held must)) -> match copyOf whole g i f held must hand with
+      | None -> Turned (Jump g xs) hand
+      | Some (Turned (Jump copy _) after) -> Turned (Jump copy (replaced i held xs)) after
+      | Some _ -> Turned (Jump g xs) hand)
+  | _ -> Turned (Give Nothing) hand
+
+waits : Whole -> Nat -> List Atom -> Nat
+waits (Whole _ made) f held = match mapGet made f with
+  | Some (Routine _ params _) -> length params - length held
+  | None -> 0
+
+-- The argument to build in: one with no closure behind it before any other, since it has to be.
+spotted : Whole -> Map Nat Fun -> Nat -> List Atom -> List Atom -> Nat -> Option Spot -> Option Spot
+spotted whole env g every xs i found = match xs with
+  | Nil -> found
+  | Cons (Slot s) rest -> (match mapGet env s with
+    | None -> spotted whole env g every rest (i + 1) found
+    | Some (Fun f held must) -> (
+      if must then Some (Spot i (Fun f held must)) else match found with
+        | Some _ -> spotted whole env g every rest (i + 1) found
+        | None -> spotted whole env g every rest (i + 1) (if onlyCalled whole g i (waits whole f held) 4 then Some (Spot i (Fun f held must)) else None)))
+  | Cons _ rest -> spotted whole env g every rest (i + 1) found
+
+replaced : Nat -> List a -> List a -> List a
+replaced i new xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> if i == 0 then append new rest else Cons x (replaced (i - 1) new rest)
+
+-- ---------------------------------------------------------------- the copies
+
+copyOf : Whole -> Nat -> Nat -> Nat -> List Atom -> Bool -> Hand -> Option Turned
+copyOf (Whole all0 whole) g i f held must (Hand next (Whole all made) done tasks left) =
+  let key = showNat g ++ " " ++ showNat i ++ " " ++ showNat f ++ " " ++ showNat (length held)
+  match mapGet done key with
+    | Some n -> Some (Turned (Jump n Nil) (Hand next (Whole all made) done tasks left))
+    | None -> if (if must then False else left == 0) then None else match mapGet whole g with
+      | None -> None
+      | Some (Routine name params body) -> match mapGet whole f with
+        | None -> None
+        | Some (Routine inner fparams _) -> match item i params with
+          | None -> None
+          | Some p -> (
+            let top = 1 + highest body (highestOf params 0) in
+            let own = row top (length held) in
+            let kinds = kindsOf all0 fparams f own (match mapGet all0 g with
+              | Some ks -> ks
+              | None -> mapEmpty) in
+            let copy = Routine (name ++ " with " ++ inner) (replaced i own params) body in
+            let env = mapPut mapEmpty p (Fun f (map (\s -> Slot s) own) True) in
+            Some (Turned (Jump next Nil) (Hand (next + 1) (Whole (mapPut all next kinds) (mapPut made next copy)) (mapPut done key next) (Cons (Task next env) tasks) (if must then left else left - 1))))
+
+row : Nat -> Nat -> List Nat
+row from n = if n == 0 then Nil else Cons from (row (from + 1) (n - 1))
+
+kindsOf : Map Nat (Map Nat Text) -> List Nat -> Nat -> List Nat -> Map Nat Text -> Map Nat Text
+kindsOf all fparams f own kinds = match mapGet all f with
+  | None -> kinds
+  | Some fkinds -> matched fkinds fparams own kinds
+
+matched : Map Nat Text -> List Nat -> List Nat -> Map Nat Text -> Map Nat Text
+matched fkinds ps own kinds = match own with
+  | Nil -> kinds
+  | Cons s more -> match ps with
+    | Nil -> kinds
+    | Cons p rest -> matched fkinds rest more (match mapGet fkinds p with
+      | Some k -> mapPut kinds s k
+      | None -> kinds)
+
+-- ---------------------------------------------------------------- what only calls its argument
+
+-- Whether routine g does nothing with its argument i but call it with so many arguments, all it waits for, or hand it on,
+-- once in a call, to itself or to a routine that does the same.
+onlyCalled : Whole -> Nat -> Nat -> Nat -> Nat -> Bool
+onlyCalled (Whole all made) g i wants depth = match mapGet made g with
+  | None -> False
+  | Some (Routine name params body) -> if entry name then False else match mapGet all g with
+    | None -> False
+    | Some _ -> match item i params with
+      | None -> False
+      | Some p -> calledIn (Use (Whole all made) g i p wants depth) body
+
+data Use = Use Whole Nat Nat Nat Nat Nat
+
+calledIn : Use -> Code -> Bool
+calledIn use c = match c with
+  | Give a -> free use (Cons a Nil)
+  | Do _ step rest -> if calledStep use step then calledIn use rest else False
+  | Join _ first rest -> if calledIn use first then calledIn use rest else False
+  | Jump f xs -> calledStep use (Call f xs)
+  | Leap a xs -> calledStep use (Enter a xs)
+  | Choose a yes no -> if free use (Cons a Nil) then (if calledIn use yes then calledIn use no else False) else False
+  | Switch a arms other -> if free use (Cons a Nil) then (if calledArms use arms then (match other with
+    | None -> True
+    | Some o -> calledIn use o) else False) else False
+
+calledArms : Use -> List (Case Code) -> Bool
+calledArms use arms = match arms with
+  | Nil -> True
+  | Cons (Case _ _ _ body) rest -> if calledIn use body then calledArms use rest else False
+
+calledStep : Use -> Step -> Bool
+calledStep use step = match step with
+  | Same a -> free use (Cons a Nil)
+  | Make _ _ xs -> free use xs
+  | Native _ xs -> free use xs
+  | Close _ xs -> free use xs
+  | Enter a xs -> if free use xs then (if free use (Cons a Nil) then True else (match use with
+    | Use _ _ _ _ wants _ -> length xs == wants)) else False
+  | Call f xs -> handedOn use f xs 0 False
+
+-- free: the argument is not among these.
+free : Use -> List Atom -> Bool
+free use xs = match xs with
+  | Nil -> True
+  | Cons (Slot s) rest -> (match use with
+    | Use _ _ _ p _ _ -> if s == p then False else free use rest)
+  | Cons _ rest -> free use rest
+
+handedOn : Use -> Nat -> List Atom -> Nat -> Bool -> Bool
+handedOn use f xs j seen = match xs with
+  | Nil -> True
+  | Cons x rest -> if free use (Cons x Nil) then handedOn use f rest (j + 1) seen else if seen then False else match use with
+    | Use whole g i _ wants depth -> (
+      let fits = if f == g then j == i else if depth == 0 then False else onlyCalled whole f j wants (depth - 1) in
+      if fits then handedOn use f rest (j + 1) True else False)
