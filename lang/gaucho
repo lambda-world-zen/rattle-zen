@@ -90,7 +90,7 @@ tools=(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work" TMPDIR="$work" LC_
 key=$(cd "$here" && {
   printf '%s\n' fork/PIN fork/adapter.rt fork/dispatch.patch fork/mac.sh mac-cache/main.rs \
     std/typeclass/prelude.rz std/typeclass/concurrent.rz runtime/fiber/fiber.rt runtime/fiber/io.rt \
-    std/host/host.gh runtime/host/host.rt runtime/host/glue.rt runtime/host/launch.c \
+    std/host/host.gh runtime/host/host.rt runtime/host/glue.rt \
     std/integers/integers.gh std/text/text.gh std/runtime/std.rt
   find fork/gaucho -type f ! -path '*/__pycache__/*'
 } | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; done | shasum -a 256 | cut -c1-16)
@@ -152,6 +152,8 @@ if grep -q '^import ' "$source"; then
   for f in "$(cd "$folder" && pwd -P)"/*; do
     [[ ( $f = *.gh || -d $f ) && ${f##*/} != main.gh ]] && ln -s "$f" "$work/src/"
   done
+  # The compiler's own modules take their list from the shared library.
+  [[ -f $work/src/syntax/tree.gh && ! -e $work/src/std ]] && ln -s "$(cd "$here/../gaucho/std" && pwd -P)" "$work/src/std"
 fi
 cd "$work/src"
 # Rattle's diagnostics, given back as SOURCE:LINE: MESSAGE, every one, a module by its path from where the
