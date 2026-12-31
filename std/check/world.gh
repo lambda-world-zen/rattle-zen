@@ -1,0 +1,44 @@
+import std.list (List(..), traverse)
+import std.world (World(..), File(..), Outcome(..), reading, writing, timeNow, onDisk, inMemory)
+import record (Answer(..), names, making, readAll)
+import editor.json (written)
+
+fetchAnswer : Text -> World Answer
+fetchAnswer name = map (\r -> Answer name (match r with | Ok t -> Some t | Err e -> None)) (reading Source name 50000000)
+
+recording : World Text
+recording = bind (traverse fetchAnswer names) (\answers -> match making answers with
+  | Err why -> Finished ("stopped: " ++ why)
+  | Ok record -> map (\r -> match r with
+    | Err e -> "stopped: cannot write evidence.json"
+    | Ok u -> "recorded") (writing "evidence.json" (written record ++ "\n")))
+
+fixture : List Answer -> List File
+fixture answers = match answers with
+  | Nil -> Nil
+  | Cons (Answer name t) rest -> (match t with
+    | None -> fixture rest
+    | Some body -> Cons (File name body) (fixture rest))
+
+compareRuns : Files ->{Files} Text
+compareRuns files = (
+  let inputs = fixture (readAll files names) in
+  let status = onDisk files (\u -> 0) recording in
+  match inMemory inputs Nil 0 recording with
+    | Outcome result (Cons (File name body) Nil) -> (match readFile files Output name 50000000 with
+      | Err e -> "missing output"
+      | Ok actual -> if actual == body then (if status == result then result else "different replies") else "different evidence")
+    | _ -> "missing memory write")
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\files -> (
+  let good = compareRuns files in
+  let inputs = fixture (readAll files names) in
+  let bad = match inMemory inputs Nil 3 recording with
+    | Outcome reason Nil -> reason
+    | _ -> "wrote despite failure" in
+  let elapsed = bind timeNow (\a -> map (\b -> b - a) timeNow) in
+  match inMemory Nil (Cons 12 (Cons 19 Nil)) 0 elapsed with
+    | Outcome n writes -> good ++ "\n" ++ bad ++ "\nelapsed " ++ showNat n)) with
+  | Ok t -> print t
+  | Err e -> print "need both folders"
