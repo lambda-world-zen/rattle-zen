@@ -5,10 +5,11 @@ import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
 import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
-import syntax.types (atype, atypes, atType, scheme, kind)
+import syntax.types (atype, atypes, beforeTypes, atType, scheme, kind)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
+import syntax.derive (derive)
 
 -- What a file declares, in order, or its first mistake.
 parseFile : Nat -> Text -> Result Refusal (List Decl)
@@ -25,14 +26,19 @@ declared ts done = (
   else if ranged ts then (match ruled (beyond ts) with
     | Err r -> Err r
     | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
+  else if singly ts then (match dataType (here ts) (beyond (beyond ts)) with
+    | Err r -> Err r
+    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds (Cons (DOnce (typeName ts) (here ts)) done)))
+  else if sees "data" ts then (match dataType (here ts) (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
   else match declaration ts with
     | Err r -> Err r
     | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
 
 declaration : Tokens -> Result Refusal (Parsed Decl)
 declaration ts = (
-  if sees "data" ts then dataType (here ts) (beyond ts)
-  else if sees "class" ts then classType (here ts) (beyond ts)
+  if sees "class" ts then classType (here ts) (beyond ts)
   else if sees "instance" ts then instanceOf (here ts) (beyond ts)
   else if (if atName ts then sees ":" (beyond ts) else False) then bind (signature ts) (\(Parsed (Method s t at) rest) -> Ok (Parsed (DSig s t at) rest))
   else bind (definition ts) (\(Parsed d rest) -> Ok (Parsed (DDef d) rest)))
@@ -44,12 +50,32 @@ signature ts = bind (lower ts) (\(Parsed (Word at s) a) ->
   bind (scheme b) (\(Parsed t c) ->
   bind (newline c) (\(Parsed _ rest) -> Ok (Parsed (Method s t at) rest)))))
 
-dataType : At -> Tokens -> Result Refusal (Parsed Decl)
+-- once data: a value of the type is used once.
+singly : Tokens -> Bool
+singly ts = match ts with
+  | Next (Placed _ (Name "once")) (Next (Placed _ (Keyword "data")) _) -> True
+  | _ -> False
+
+-- The word after once data.
+typeName : Tokens -> Text
+typeName ts = match ts with
+  | Next _ (Next _ (Next (Placed _ (Name s)) _)) -> s
+  | _ -> ""
+
+-- The labels of its parameters come before the type itself.
+dataType : At -> Tokens -> Result Refusal (Parsed (List Decl))
 dataType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
-  bind (variables a Nil) (\(Parsed params b) ->
+  bind (variables s a Nil Nil) (\(Parsed (Params params labels) b) ->
   bind (take "=" b) (\(Parsed _ c) ->
   bind (constructors c Nil) (\(Parsed all d) ->
-  bind (newline d) (\(Parsed _ rest) -> Ok (Parsed (DData s params all at) rest))))))
+  let decl = DData s params all at in
+  let ds = onto labels (Cons decl Nil) in
+  if deriving d then bind (parent (beyond d) Nil) (\(Parsed classes end) ->
+    bind (newline end) (\(Parsed _ rest) ->
+    bind (derive decl classes) (\instances -> Ok (Parsed (onto (reversed ds) instances) rest))))
+  else bind (newline d) (\(Parsed _ rest) -> Ok (Parsed ds rest))))))
+
+data Params = Params (List Text) (List Decl)
 
 -- data Month = Month (1 to 12): a whole number with a lowest and a highest value.
 ranged : Tokens -> Bool
@@ -104,12 +130,33 @@ small s =
   let i = code b 0 - 65
   piece (textBytes "abcdefghijklmnopqrstuvwxyz") i (i + 1) ++ piece b 1 (bytesLength b)
 
-variables : Tokens -> List Text -> Result Refusal (Parsed (List Text))
-variables ts done = (
+-- A parameter is a name, or (name : Label | Label), a parameter that stands for one of these labels.
+variables : Text -> Tokens -> List Text -> List Decl -> Result Refusal (Parsed Params)
+variables type ts done labels = (
   if atName ts then (match lower ts with
     | Err r -> Err r
-    | Ok (Parsed (Word at s) rest) -> variables rest (Cons s done))
-  else Ok (Parsed (reversed done) ts))
+    | Ok (Parsed (Word at s) rest) -> variables type rest (Cons s done) labels)
+  else if sees "(" ts then (match labelled type (beyond ts) with
+    | Err r -> Err r
+    | Ok (Parsed (DLabels t p ls at) rest) -> variables type rest (Cons p done) (Cons (DLabels t p ls at) labels)
+    | Ok (Parsed _ rest) -> variables type rest done labels)
+  else Ok (Parsed (Params (reversed done) labels) ts))
+
+labelled : Text -> Tokens -> Result Refusal (Parsed Decl)
+labelled type ts = bind (lower ts) (\(Parsed (Word at p) a) ->
+  bind (take ":" a) (\(Parsed _ b) ->
+  bind (labelNames b Nil) (\(Parsed ls c) ->
+  bind (take ")" c) (\(Parsed _ rest) -> Ok (Parsed (DLabels type p ls at) rest)))))
+
+labelNames : Tokens -> List Text -> Result Refusal (Parsed (List Text))
+labelNames ts done = match upper ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at s) rest) -> if sees "|" rest then labelNames (beyond rest) (Cons s done) else Ok (Parsed (reversed (Cons s done)) rest)
+
+deriving : Tokens -> Bool
+deriving ts = match ts with
+  | Next (Placed _ (Name "deriving")) (Next (Placed _ (Name _)) _) -> True
+  | _ -> False
 
 constructors : Tokens -> List Ctor -> Result Refusal (Parsed (List Ctor))
 constructors ts done = match constructor ts with
@@ -117,7 +164,7 @@ constructors ts done = match constructor ts with
   | Ok (Parsed c rest) -> if sees "|" rest then constructors (beyond rest) (Cons c done) else Ok (Parsed (reversed (Cons c done)) rest)
 
 constructor : Tokens -> Result Refusal (Parsed Ctor)
-constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else bind (atypes a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
+constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else bind (beforeTypes deriving a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
 
 classType : At -> Tokens -> Result Refusal (Parsed Decl)
 classType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->

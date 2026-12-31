@@ -1,5 +1,5 @@
 -- Types, their constraints and kinds.
-export (type, atype, atypes, atType, scheme, kind)
+export (type, atype, atypes, beforeTypes, atType, scheme, kind)
 import syntax.token (At(..), Refusal(..), Tokens(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, isUpper)
@@ -57,10 +57,13 @@ atype ts = (
 
 -- As many as there are, after those already read, which come last first.
 atypes : Tokens -> List Ty -> Result Refusal (Parsed (List Ty))
-atypes ts done = (
-  if atType ts then (match atype ts with
+atypes ts done = beforeTypes (\_ -> False) ts done
+
+beforeTypes : (Tokens -> Bool) -> Tokens -> List Ty -> Result Refusal (Parsed (List Ty))
+beforeTypes stop ts done = (
+  if stop ts then Ok (Parsed (reversed done) ts) else if atType ts then (match atype ts with
     | Err r -> Err r
-    | Ok (Parsed t rest) -> atypes rest (Cons t done))
+    | Ok (Parsed t rest) -> beforeTypes stop rest (Cons t done))
   else Ok (Parsed (reversed done) ts))
 
 -- What stands before => are constraints. When it does not read as such, all of it is the type.
