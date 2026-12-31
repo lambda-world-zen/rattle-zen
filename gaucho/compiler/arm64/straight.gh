@@ -72,10 +72,11 @@ cut k left code block = match code with
 onto : Machine -> Machine -> Machine
 onto block before = turnedBack (turnedBack block Empty) before
 
--- Whether a block, last to first, ends the routine or the program.
+-- Whether a block, last to first, ends the routine or the program, or goes on in another routine.
 leaves : Machine -> Bool
 leaves block = match block with
   | Ins (Ret _) _ -> True
+  | Ins (Br _) _ -> True
   | Link name _ -> ending name
   | _ -> False
 

@@ -4,6 +4,9 @@
 -- stops where it stopped before and nowhere else. The same for one value kept or replaced, as the greatest so far.
 -- Only in a routine that calls itself, where both sides either go round at once or meet again in one value, work out
 -- nothing else, and hand on the same but for one value. Yes and no stay a question: the next step asks it again.
+-- A difference stops no program, it is 0 at the least. So if i < room then i else i - room, the next place in a ring, works
+-- it out before the question, needed or not. Not when the next round is handed the answer and a round
+-- does little: it would wait for this one, where a guess that is mostly right lets it begin. A long round has no wait.
 export (selected)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
@@ -24,7 +27,7 @@ data Pair = Pair Atom Atom
 
 selected : Routines -> Routines
 selected (Routines n table) = Routines n (foldl (\out f -> match mapGet out f with
-  | Some (Routine name params body) -> if goesRound f body then mapPut out f (Routine name params (asked f (highest body (highestOf params 0) + 1) body)) else out
+  | Some (Routine name params body) -> if goesRound f body then mapPut out f (Routine name params (asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body)) else out
   | None -> out) table (numbers (mapKeys table) 0))
 
 goesRound : Nat -> Code -> Bool
@@ -36,18 +39,53 @@ goesRound own c = match c with
   | Jump f _ -> f == own
   | _ -> False
 
--- own: the routine's number; free: a slot that nothing in it has.
-asked : Nat -> Nat -> Code -> Code
-asked own free c = match c with
-  | Do s step rest -> compared s step (asked own free rest)
-  | Join s first rest -> Join s (asked own free first) (asked own free rest)
-  | Choose a yes no -> (match meet (Some own) (\xs -> Jump own xs) free a yes no with
+-- own: the routine's number; long: whether a round does much; here: whether a difference may be chosen; free: a slot that nothing in it has.
+asked : Nat -> Bool -> Bool -> Nat -> Code -> Code
+asked own long here free c = match c with
+  | Do s step rest -> compared s step (asked own long here free rest)
+  | Join s first rest -> Join s (asked own long (if long then here else if handedOn own (setPut setEmpty s) rest then False else here) free first) (asked own long here free rest)
+  | Choose a yes no -> (match meet (Some own) long (\xs -> Jump own xs) free a yes no with
     | Some better -> better
-    | None -> match meet None answered free a yes no with
+    | None -> match meet None here answered free a yes no with
       | Some better -> better
-      | None -> Choose a (asked own free yes) (asked own free no))
-  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (asked own free body)) arms) (map (asked own free) other)
+      | None -> Choose a (asked own long here free yes) (asked own long here free no))
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (asked own long here free body)) arms) (map (asked own long here free) other)
   | _ -> c
+
+-- The steps of the code, all its ways together.
+steps : Code -> Nat
+steps c = match c with
+  | Do _ _ rest -> 1 + steps rest
+  | Join _ first rest -> steps first + steps rest
+  | Choose _ yes no -> steps yes + steps no
+  | Switch _ arms other -> foldl (\n o -> n + steps o) (foldl (\n (Case _ _ _ body) -> n + steps body) 0 arms) other
+  | _ -> 0
+
+-- Whether a jump back hands on one of these slots, or a copy of one.
+handedOn : Nat -> Set Nat -> Code -> Bool
+handedOn own these c = match c with
+  | Do t (Same a) rest -> handedOn own (if isOne these a then setPut these t else these) rest
+  | Do _ _ rest -> handedOn own these rest
+  | Join t first rest -> if handedOn own these first then True else handedOn own (if givesOne these first then setPut these t else these) rest
+  | Choose _ yes no -> if handedOn own these yes then True else handedOn own these no
+  | Switch _ arms other -> if any (\(Case _ _ _ body) -> handedOn own these body) arms then True else any (handedOn own these) other
+  | Jump f xs -> if f == own then any (isOne these) xs else False
+  | _ -> False
+
+isOne : Set Nat -> Atom -> Bool
+isOne these a = match a with
+  | Slot s -> setHas these s
+  | _ -> False
+
+-- Whether the code may answer with one of these slots as it is.
+givesOne : Set Nat -> Code -> Bool
+givesOne these c = match c with
+  | Give a -> isOne these a
+  | Do _ _ rest -> givesOne these rest
+  | Join _ _ rest -> givesOne these rest
+  | Choose _ yes no -> if givesOne these yes then True else givesOne these no
+  | Switch _ arms other -> if any (\(Case _ _ _ body) -> givesOne these body) arms then True else any (givesOne these) other
+  | _ -> False
 
 -- A comparison that only the choice right after it reads is made by the choice itself.
 compared : Nat -> Step -> Code -> Code
@@ -55,11 +93,15 @@ compared s step rest = match rest with
   | Do t (Native "select" (Cons (Slot a) which)) after -> (match step with
     | Native op (Cons x (Cons y Nil)) -> if (if a == s then (if op == "< Nat" then True else op == "== Nat") else False) then (if (if any (alike (Slot s)) which then True else inCode s after) then Do s step rest else Do t (Native ("select " ++ op) (Cons x (Cons y which))) after) else Do s step rest
     | _ -> Do s step rest)
+  | Do t (Native op (Cons a (Cons b Nil))) (Do u (Native "select" which) after) -> (
+    let least = Native op (Cons a (Cons b Nil)) in
+    if (if operation op == "-" then (if inCode s (Do 0 least (Give Nothing)) then True else inCode t (Do 0 step (Give Nothing))) else True) then Do s step rest
+    else Do t least (compared s step (Do u (Native "select" which) after)))
   | _ -> Do s step rest
 
 -- The question without its jump, when both sides end alike and differ in one value only.
-meet : Option Nat -> (List Atom -> Code) -> Nat -> Atom -> Code -> Code -> Option Code
-meet own end free a yes no = bind (side own mapEmpty None yes) (\one -> bind (side own mapEmpty None no) (chosen end free a one))
+meet : Option Nat -> Bool -> (List Atom -> Code) -> Nat -> Atom -> Code -> Code -> Option Code
+meet own here end free a yes no = bind (side own here mapEmpty None yes) (\one -> bind (side own here mapEmpty None no) (chosen end free a one))
 
 -- The value that both sides hand on.
 answered : List Atom -> Code
@@ -67,12 +109,12 @@ answered xs = match xs with
   | Cons a _ -> Give a
   | Nil -> Give Nothing
 
--- None when a side does anything else than one sum. It ends by going round to the routine given, or with a value.
-side : Option Nat -> Map Nat Atom -> Option Sum -> Code -> Option Side
-side own names made c = match c with
-  | Do s (Same a) rest -> side own (mapPut names s (meant names a)) made rest
-  | Do s (Native op (Cons a (Cons b Nil))) rest -> if operation op == "+" then (match made with
-    | None -> side own names (Some (Sum s op (meant names a) (meant names b))) rest
+-- None when a side does anything else than one sum, or one difference when that is wanted here. It ends by going round to the routine given, or with a value.
+side : Option Nat -> Bool -> Map Nat Atom -> Option Sum -> Code -> Option Side
+side own here names made c = match c with
+  | Do s (Same a) rest -> side own here (mapPut names s (meant names a)) made rest
+  | Do s (Native op (Cons a (Cons b Nil))) rest -> if (if operation op == "+" then True else if here then operation op == "-" else False) then (match made with
+    | None -> side own here names (Some (Sum s op (meant names a) (meant names b))) rest
     | Some _ -> None) else None
   | Jump f xs -> (match own with
     | Some n -> if f == n then Some (Side names made (map (meant names) xs)) else None
@@ -100,9 +142,15 @@ chosen end free a (Side _ one xs) (Side _ two ys) = match one with
 
 -- The side with the sum hands it on in one place, where the other hands on one of its two values.
 added : (List Atom -> Code) -> Nat -> Sum -> List Atom -> List Atom -> (Atom -> List Atom) -> Option Code
-added end free (Sum s op a b) xs ys which = match differing xs ys Nil with
+added end free (Sum s op a b) xs ys which = if operation op == "-" then map (Do s (Native op (Cons a (Cons b Nil)))) (ahead end free s xs ys which) else match differing xs ys Nil with
   | Cons (Pair (Slot t) old) Nil -> if t == s then map (\more ->
       Do free (Native "select" (which more)) (Do s (Native op (Cons old (Cons (Slot free) Nil))) (end xs))) (other old a b) else None
+  | _ -> None
+
+-- The side with the difference s hands it on in one place, whatever the other hands on there.
+ahead : (List Atom -> Code) -> Nat -> Nat -> List Atom -> List Atom -> (Atom -> List Atom) -> Option Code
+ahead end free s xs ys which = match differing xs ys Nil with
+  | Cons (Pair (Slot t) y) Nil -> if (if t == s then worded y else True) then None else Some (Do free (Native "select" (map (\a -> if alike a (Number 0) then y else a) (which (Slot s)))) (end (taking xs ys free)))
   | _ -> None
 
 -- The value of the sum that is not the old total.
