@@ -1,0 +1,40 @@
+-- Writes the programs the instance-index check runs (bash check.sh): 512 data types, a class Child that needs Parent,
+-- every Child instance first and the Parent instances after them, in reverse; the same with the first two Parent
+-- instances missing; and with one Parent instance written twice. Run with lang/gaucho run make.gh --files SOURCE OUTPUT.
+
+classes : Text
+classes = "class Parent (f : Type -> Type)\n  parent : f Nat -> Nat\n\nclass Child (f : Type -> Type) extends Parent\n  child : f Nat -> Nat\n\n"
+
+each : Nat -> Nat -> (Text -> Text) -> Text
+each i n line = if i == n then "" else line (showNat i) ++ each (i + 1) n line
+
+backwards : Nat -> Nat -> (Text -> Text) -> Text
+backwards i n line = if i == n then "" else backwards (i + 1) n line ++ line (showNat i)
+
+box : Text -> Text
+box k = "data Box" ++ k ++ " a = Wrap" ++ k ++ " a\n"
+
+child : Text -> Text
+child k = "instance Child Box" ++ k ++ "\n  child x = parent x\n\n"
+
+parent : Text -> Text
+parent k = "instance Parent Box" ++ k ++ "\n  parent x = " ++ k ++ "\n\n"
+
+base : Text
+base = classes ++ each 0 512 box ++ "\n" ++ each 0 512 child
+
+ending : Text
+ending = "\nmain : Unit ->{Console} Unit\nmain = print 42\n"
+
+put : Files -> Text -> Text ->{Files} Text
+put f path text = match writeFile f path text with
+  | Ok _ -> "wrote " ++ path
+  | Err e -> "could not write " ++ path
+
+writeAll : Files ->{Files} Text
+writeAll f = put f "parents-last.gh" (base ++ backwards 0 512 parent ++ ending) ++ "\n" ++ put f "two-missing.gh" (base ++ each 2 512 parent ++ ending) ++ "\n" ++ put f "twice.gh" (base ++ parent "511" ++ parent "511" ++ ending)
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles writeAll with
+  | Ok t -> print t
+  | Err e -> print "not granted: run it with --files SOURCE OUTPUT"

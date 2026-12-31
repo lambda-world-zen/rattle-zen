@@ -1,0 +1,32 @@
+-- Writes the programs the diamond check runs (bash check.sh): class hierarchies where every level has two parents that
+-- share the one above, 2 and 30 levels deep, so a checker that expands ancestors without sharing takes 2^30 steps;
+-- and two programs where a function has two MonadError constraints, where the direct one written last fixes the error
+-- type. Run with lang/gaucho run make.gh --files SOURCE OUTPUT; it writes into OUTPUT.
+
+level : Text -> Text -> Text -> Text
+level tag k supers = "class " ++ tag ++ k ++ " (f : Type -> Type) extends " ++ supers ++ "\n  op" ++ tag ++ k ++ " : f Nat -> Nat\n\n"
+
+levels : Nat -> Nat -> Text -> Text
+levels i n parent = if i == n then "" else (let k = showNat i in level "Left" k parent ++ level "Right" k parent ++ level "Both" k ("Left" ++ k ++ ", Right" ++ k) ++ levels (i + 1) n ("Both" ++ k))
+
+top : Nat -> Text
+top n = if n == 0 then "Functor" else "Both" ++ showNat (n - 1)
+
+diamond : Nat -> Text
+diamond n = levels 0 n "Functor" ++ "data Two a b = Two a b\n\ntwice : (" ++ top n ++ " f, " ++ top n ++ " g) => f Nat -> g Nat -> Two (f Nat) (g Nat)\ntwice x y = Two (map (\\a -> a + 1) x) (map (\\b -> b + 1) y)\n\nmain : Unit ->{Console} Unit\nmain = print 42\n"
+
+errorType : Text -> Text -> Text
+errorType first last = "failWith : (MonadError f " ++ first ++ ", MonadError f " ++ last ++ ") => Nat -> f Nat\nfailWith n = raise n\n\nmain : Unit ->{Console} Unit\nmain = print 42\n"
+
+put : Files -> Text -> Text ->{Files} Text
+put f path text = match writeFile f path text with
+  | Ok _ -> "wrote " ++ path
+  | Err e -> "could not write " ++ path
+
+writeAll : Files ->{Files} Text
+writeAll f = put f "diamond-2.gh" (diamond 2) ++ "\n" ++ put f "diamond-30.gh" (diamond 30) ++ "\n" ++ put f "last-nat.gh" (errorType "Text" "Nat") ++ "\n" ++ put f "last-text.gh" (errorType "Nat" "Text")
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles writeAll with
+  | Ok t -> print t
+  | Err e -> print "not granted: run it with --files SOURCE OUTPUT"
