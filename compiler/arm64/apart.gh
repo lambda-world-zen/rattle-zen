@@ -1,8 +1,9 @@
 -- A record that a loop takes apart and makes anew each round is handed on as its fields. In
 --   go n r = if n == 0 then f r else go (n - 1) (next r)
 -- where r is only ever matched, on the one constructor its type has, and every next round is given a new object of it,
--- the loop gets the fields as arguments of their own and no object is made. The routine keeps its name and its
--- arguments for everybody else: it takes the first record apart and jumps into the loop.
+-- the loop gets the fields as arguments of their own and no object is made. A loop that ends with the record itself makes
+-- it there, once. The routine keeps its name and its arguments for everybody else: it takes the first record apart and
+-- jumps into the loop.
 export (Apart(..), apart, numbers)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
@@ -14,7 +15,8 @@ import std.list (item)
 -- What each slot of each routine holds, and the routines.
 data Apart = Apart (Map Nat (Map Nat Text)) (Map Nat Routine)
 
--- The routine, its loop, the record's slot and place among the arguments, its constructor, and a slot for each field.
+-- The routine, its loop, the record's slot and place among the arguments, its constructor, and a slot for each field. The
+-- routine after the loop makes the record of its fields.
 data Loop = Loop Nat Nat Nat Nat Nat (List Nat)
 
 apart : Map Nat (Map Nat Text) -> Map Nat Routine -> Apart
@@ -78,7 +80,9 @@ eachParam (Apart ks rs) n name params body held left j = match left with
             let all = noted news what held in
             let slots = map (\s -> Slot s) news in
             let entry = Switch (Slot p) (Cons (Case tag called (map (\s -> Some s) news) (Jump g (inPlace j slots (map (\s -> Slot s) params)))) Nil) None in
-            Apart (mapPut (mapPut ks n all) g all) (mapPut (mapPut rs n (Routine name params entry)) g (Routine name (inPlace j news params) loop))))
+            let whole = Routine name news (Do p (Make tag called slots) (Give (Slot p))) in
+            let looped = mapPut (mapPut rs n (Routine name params entry)) g (Routine name (inPlace j news params) loop) in
+            Apart (mapPut (mapPut (mapPut ks n all) g all) (g + 1) all) (mapPut looped (g + 1) whole)))
 
 numbered : Nat -> List a -> List Nat
 numbered i xs = match xs with
@@ -110,15 +114,15 @@ again n c = match c with
   | Jump h _ -> h == n
   | _ -> False
 
--- The matches on slot p, each its only case.
+-- The matches on slot p, each its only case, and those inside their arms: one may read a field that another leaves out.
 shapes : Nat -> Code -> List (Case Code)
 shapes p c = match c with
   | Do _ _ rest -> shapes p rest
   | Join _ first rest -> append (shapes p first) (shapes p rest)
   | Choose _ yes no -> append (shapes p yes) (shapes p no)
-  | Switch a arms other -> (if among p (Cons a Nil) then arms else foldl (\out (Case _ _ _ body) -> append out (shapes p body)) (match other with
+  | Switch a arms other -> foldl (\out (Case _ _ _ body) -> append out (shapes p body)) (if among p (Cons a Nil) then arms else (match other with
     | None -> Nil
-    | Some o -> shapes p o) arms)
+    | Some o -> shapes p o)) arms
   | _ -> Nil
 
 shape : Nat -> Code -> Option (Case Code)
@@ -164,34 +168,50 @@ turned (Loop f g p j tag news) made c =
       map (\after -> if (match mapGet now s with
         | None -> True
         | Some _ -> inCode s after) then Do s step after else after) (turned loop now rest))
-    | Join s first rest -> if s == p then None else bind (turned loop mapEmpty first) (\one -> map (\two -> Join s one two) (turned loop mapEmpty rest))
+    | Join s first rest -> if s == p then None else (
+      let still = foldl (\out x -> without x out) made (numbers (setKeys (filledIn first (setPut setEmpty s))) 0) in
+      bind (turned loop made first) (\one -> map (\two -> Join s one two) (turned loop still rest)))
     | Choose a yes no -> if among p (Cons a Nil) then None else bind (turned loop made yes) (\y -> map (\n -> Choose a y n) (turned loop made no))
     | Switch a arms other -> if among p (Cons a Nil) then (match arms with
         | Cons (Case t _ fields body) Nil -> (match other with
-          | None -> if t == tag then map (\after -> bound fields news after) (turned loop mapEmpty body) else None
+          | None -> if t == tag then map (\after -> bound fields (map (\s -> Slot s) news) after) (turned loop made body) else None
           | Some _ -> None)
-        | _ -> None) else bind (turnedArms loop arms) (\done -> match other with
-        | None -> Some (Switch a done None)
-        | Some o -> map (\last -> Switch a done (Some last)) (turned loop mapEmpty o))
+        | _ -> None) else (match handed a made arms with
+        | Some opened -> turned loop made opened
+        | None -> bind (turnedArms loop made arms) (\done -> match other with
+          | None -> Some (Switch a done None)
+          | Some o -> map (\last -> Switch a done (Some last)) (turned loop made o)))
     | Jump h xs -> if among p xs then None else if h == f then (match item j xs with
         | Some (Slot s) -> map (\fields -> Jump g (inPlace j fields xs)) (mapGet made s)
         | _ -> None) else Some c
-    | Give a -> if among p (Cons a Nil) then None else Some c
+    | Give a -> Some (if among p (Cons a Nil) then Jump (g + 1) (map (\s -> Slot s) news) else c)
     | Leap a xs -> if among p (Cons a xs) then None else Some c
 
-turnedArms : Loop -> List (Case Code) -> Option (List (Case Code))
-turnedArms loop arms = match arms with
-  | Nil -> Some Nil
-  | Cons (Case t name fields body) rest -> bind (turned loop mapEmpty body) (\one -> map (\more -> Cons (Case t name fields one) more) (turnedArms loop rest))
+-- The arm of a match on an object made on the way here, its fields what the object was made of.
+handed : Atom -> Map Nat (List Atom) -> List (Case Code) -> Option Code
+handed a made arms = match a with
+  | Slot s -> (match mapGet made s with
+    | None -> None
+    | Some xs -> match arms with
+      | Cons (Case _ _ fields body) Nil -> Some (bound fields xs body)
+      | _ -> None)
+  | _ -> None
 
-bound : List (Option Nat) -> List Nat -> Code -> Code
+turnedArms : Loop -> Map Nat (List Atom) -> List (Case Code) -> Option (List (Case Code))
+turnedArms loop made arms = match arms with
+  | Nil -> Some Nil
+  | Cons (Case t name fields body) rest -> bind (turned loop (foldl (\out field -> foldl (\o x -> without x o) out field) made fields) body) (\one -> map (\more -> Cons (Case t name fields one) more) (turnedArms loop made rest))
+
+-- The fields of a match given what the object was made of. One that is never read gets nothing: what its slot holds is not
+-- known, as no use tells of it, so nobody would give back what it was handed.
+bound : List (Option Nat) -> List Atom -> Code -> Code
 bound fields news c = match fields with
   | Nil -> c
   | Cons field rest -> match news with
     | Nil -> c
     | Cons s more -> match field with
       | None -> bound rest more c
-      | Some x -> Do x (Same (Slot s)) (bound rest more c)
+      | Some x -> (let after = bound rest more c in if inCode x after then Do x (Same s) after else after)
 
 -- Whether slot s is among these, and whether a step reads it: asked of the code that does only that.
 among : Nat -> List Atom -> Bool

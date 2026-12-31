@@ -4,8 +4,12 @@
 -- calls are copied in is copied in the next time round. A function that is called in one place only may be larger: its
 -- copy takes the place of the original. The arguments are slots or constants, worked out once before
 -- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
+-- A small function with one way through it that answers with an object it makes, as one that changes a record does, is
+-- copied in though it calls others, and may be twice as large: where the answer is taken apart again, as in a loop, no object need be made
+-- (arm64/apart.gh). Three times round and the room of a routine keep that from going on without end.
 export (Whole(..), inlined, filled, completed, entry, highest, highestOf, copied, taken, given)
 import syntax.tree (List(..))
+import std.fold (foldl)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 
 -- A small function: its arguments, its code, what its slots hold, its highest slot, how many slots it fills.
@@ -71,9 +75,35 @@ smallOnes once names all made keys i out = match arrayAt keys i with
     | Some (Routine name params body) -> if n == 0 then out else if entry name then out else match mapGet all n with
       | None -> out
       | Some kinds -> (
-        let most = (if setHas once n then 32 else 12) in
-        let size = steps most names body 0 in
+        let maker = wraps n setEmpty body in
+        let most = (if setHas once n then 32 else if maker then 24 else 12) in
+        let size = (if maker then fills body 0 else steps most names body 0) in
         if most < size then out else mapPut out n (Small params body kinds (highest body (highestOf params 0)) size)))
+
+-- Whether the code goes one way, calls routine n nowhere, and answers with an object it made; made has those so far.
+wraps : Nat -> Set Nat -> Code -> Bool
+wraps n made c = match c with
+  | Give (Slot x) -> setHas made x
+  | Do s step rest -> (match step with
+    | Make _ _ _ -> wraps n (setPut made s) rest
+    | Call f _ -> if f == n then False else wraps n made rest
+    | _ -> wraps n made rest)
+  | Join _ first rest -> if callsIt n first then False else wraps n made rest
+  | Switch _ (Cons (Case _ _ _ body) Nil) None -> wraps n made body
+  | _ -> False
+
+callsIt : Nat -> Code -> Bool
+callsIt n c = match c with
+  | Do _ step rest -> (match step with
+    | Call f _ -> if f == n then True else callsIt n rest
+    | _ -> callsIt n rest)
+  | Join _ first rest -> if callsIt n first then True else callsIt n rest
+  | Choose _ yes no -> if callsIt n yes then True else callsIt n no
+  | Switch _ arms other -> if foldl (\so (Case _ _ _ body) -> if so then True else callsIt n body) False arms then True else (match other with
+    | None -> False
+    | Some o -> callsIt n o)
+  | Jump f _ -> f == n
+  | _ -> False
 
 -- How many slots the code fills, a branch counting as one more; past the most when it is not small. A machine routine (raw)
 -- is a few steps of the runtime and may be called.
