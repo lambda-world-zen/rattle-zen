@@ -1,0 +1,424 @@
+-- Lines that run past the width, the second half of the one layout (syntax.written is the first).
+-- A line may end only where both parsers take it: after the = of a definition, and anywhere inside brackets. So:
+--   every line that stands inside open brackets is joined to the one before, with what its author made of it gone;
+--   a definition whose body is one line is joined to its head when the two fit;
+--   then a line past the width is broken: a definition after its =, and inside its longest bracket at the signs that
+--   stand in no inner bracket: before then and else, before each | of a match, after each in of a let, after the ->
+--   of a function written in place, after each comma, before each ++, and between the arguments of an application,
+--   as many to a line as fit. The pieces stand one level deeper, and are broken in turn.
+-- No bracket is added and no sign is changed, so laying out twice gives the same. A line with a comment is left, and so
+-- are the lines of a bracket that holds a comment or an empty line. What still runs over is left as it is.
+export (relaid, quoteEnd, indent, tight)
+import std.list (List(..), reversed, onto)
+import syntax.chars (code, piece, comment, isDigit, startsName, nameEnd, digitsEnd, chars, charEnd)
+import store.text (lines, trim, among)
+
+-- A sign of a line: where it begins and ends, and its text; "" for a text in quotes, "--" for a comment to the end.
+data Sign = Sign Nat Nat Text
+
+data Pair = Pair Nat Nat
+
+-- The lines of a bracket still open, the last first; how many brackets are open; whether it must be left.
+data Held = Held (List Text) Nat Bool
+
+-- What hangs under a line, the last line first, and what follows.
+data Hung = Hung (List Text) (List Text)
+
+data Cut = Each (List Nat) | Fill (List Nat) | Whole
+
+relaid : Text -> Text
+relaid text = written (breaks (heads (together (lines text) (Held Nil 0 False) Nil) Nil) Nil) ""
+
+written : List Text -> Text -> Text
+written ls out = match ls with
+  | Nil -> out
+  | Cons l rest -> written rest (out ++ l ++ "\n")
+
+fits : Bytes -> Bool
+fits b = chars b 0 (bytesLength b) 0 < 121
+
+blank : Text -> Bool
+blank l = trim l == ""
+
+indent : Bytes -> Nat -> Nat
+indent b i = if code b i == 32 then indent b (i + 1) else i
+
+-- ---------------------------------------------------------------- signs
+
+signs : Bytes -> Nat -> List Sign -> List Sign
+signs b i out = (
+  if bytesLength b < i + 1 then reversed out
+  else if code b i == 32 then signs b (i + 1) out
+  else if comment b i then reversed (Cons (Sign i (bytesLength b) "--") out)
+  else if code b i == 34 then signs b (quoteEnd b (i + 1)) (Cons (Sign i (quoteEnd b (i + 1)) "") out)
+  else signs b (signEnd b i) (Cons (Sign i (signEnd b i) (piece b i (signEnd b i))) out))
+
+signEnd : Bytes -> Nat -> Nat
+signEnd b i = (
+  if startsName (code b i) then nameEnd b i
+  else if isDigit (code b i) then digitsEnd b i
+  else if double (code b i) (code b (i + 1)) then i + 2
+  else charEnd b i)
+
+-- -> => == <= >= ++
+double : Nat -> Nat -> Bool
+double c d = (
+  if c == 45 then d == 62
+  else if c == 61 then (if d == 62 then True else d == 61)
+  else if c == 60 then d == 61
+  else if c == 62 then d == 61
+  else if c == 43 then d == 43
+  else False)
+
+-- After the quote that closes a text. A value written inside, \( ... ), may hold texts of its own.
+quoteEnd : Bytes -> Nat -> Nat
+quoteEnd b i = if i < bytesLength b then quoted b i (code b i) else i
+
+quoted : Bytes -> Nat -> Nat -> Nat
+quoted b i c = (
+  if c == 34 then i + 1
+  else if c == 92 then (if code b (i + 1) == 40 then quoteEnd b (valueEnd b (i + 2) 1) else quoteEnd b (i + 2))
+  else quoteEnd b (i + 1))
+
+-- After the bracket that closes a value written inside a text.
+valueEnd : Bytes -> Nat -> Nat -> Nat
+valueEnd b i depth = if i < bytesLength b then value b i (code b i) depth else i
+
+value : Bytes -> Nat -> Nat -> Nat -> Nat
+value b i c depth = (
+  if c == 34 then valueEnd b (quoteEnd b (i + 1)) depth
+  else if c == 40 then valueEnd b (i + 1) (depth + 1)
+  else if c == 41 then (if depth == 1 then i + 1 else valueEnd b (i + 1) (depth - 1))
+  else valueEnd b (i + 1) depth)
+
+opens : Text -> Bool
+opens t = if t == "(" then True else if t == "[" then True else t == "{"
+
+closes : Text -> Bool
+closes t = if t == ")" then True else if t == "]" then True else t == "}"
+
+-- How many brackets are open after these signs, d being open before them.
+after : List Sign -> Nat -> Nat
+after ss d = match ss with
+  | Nil -> d
+  | Cons (Sign a e t) rest -> after rest (if opens t then d + 1 else if closes t then (if d == 0 then 0 else d - 1) else d)
+
+-- Every bracket of the line closes in it, and none closes that it did not open.
+even : List Sign -> Nat -> Bool
+even ss d = match ss with
+  | Nil -> d == 0
+  | Cons (Sign a e t) rest -> if opens t then even rest (d + 1) else if closes t then (if d == 0 then False else even rest (d - 1)) else even rest d
+
+commented : List Sign -> Bool
+commented ss = match ss with
+  | Nil -> False
+  | Cons (Sign a e t) rest -> if t == "--" then True else commented rest
+
+has : List Sign -> Text -> Bool
+has ss w = match ss with
+  | Nil -> False
+  | Cons (Sign a e t) rest -> if t == w then True else has rest w
+
+-- ---------------------------------------------------------------- joined
+
+-- b after a, with the one space the layout puts between two signs, or none beside a bracket or before a comma.
+glue : Text -> Text -> Text
+glue a b = if tight (last (textBytes a)) (code (textBytes (trim b)) 0) then a ++ trim b else a ++ " " ++ trim b
+
+last : Bytes -> Nat
+last b = if bytesLength b == 0 then 40 else code b (bytesLength b - 1)
+
+tight : Nat -> Nat -> Bool
+tight before next = if before == 40 then True else if before == 91 then True else if next == 41 then True else if next == 93 then True else next == 44
+
+together : List Text -> Held -> List Text -> List Text
+together ls (Held group depth frozen) out = match ls with
+  | Nil -> reversed (flushed group frozen out)
+  | Cons l rest -> if depth == 0 then together rest (begun l (signs (textBytes l) 0 Nil)) (flushed group frozen out) else together rest (carried l (signs (textBytes l) 0 Nil) group depth frozen) out
+
+begun : Text -> List Sign -> Held
+begun l ss = Held (Cons l Nil) (if blank l then 0 else after ss 0) (commented ss)
+
+carried : Text -> List Sign -> List Text -> Nat -> Bool -> Held
+carried l ss group depth frozen = (
+  if blank l then Held (Cons l group) depth True
+  else Held (Cons l group) (after ss depth) (if commented ss then True else frozen))
+
+flushed : List Text -> Bool -> List Text -> List Text
+flushed group frozen out = match group with
+  | Nil -> out
+  | Cons one Nil -> Cons one out
+  | Cons one more -> if frozen then onto (reversed group) out else Cons (glued (reversed group)) out
+
+glued : List Text -> Text
+glued ls = match ls with
+  | Nil -> ""
+  | Cons a rest -> gluedOn a rest
+
+gluedOn : Text -> List Text -> Text
+gluedOn a rest = match rest with
+  | Nil -> a
+  | Cons b more -> gluedOn (glue a b) more
+
+-- Where the = of a definition stands in a line that begins one.
+defAt : Bytes -> List Sign -> Option Nat
+defAt b ss = match ss with
+  | Nil -> None
+  | Cons (Sign a e t) rest -> if a == 0 then (if among t keywords then None else if small (code b 0) then equals ss 0 else None) else None
+
+keywords : List Text
+keywords = Cons "data" (Cons "class" (Cons "instance" (Cons "import" (Cons "export" (Cons "type" (Cons "let" (Cons "effect" (Cons "handler" (Cons "if" (Cons "else" (Cons "match" Nil)))))))))))
+
+small : Nat -> Bool
+small c = if c == 95 then True else if 96 < c then c < 123 else False
+
+equals : List Sign -> Nat -> Option Nat
+equals ss d = match ss with
+  | Nil -> None
+  | Cons (Sign a e t) rest -> (
+    if opens t then equals rest (d + 1)
+    else if closes t then equals rest (if d == 0 then 0 else d - 1)
+    else if t == "--" then None
+    else if d == 0 then (if t == ":" then None else if t == "=" then Some a else equals rest d)
+    else equals rest d)
+
+-- The line is the head of a definition and ends with its =.
+heading : Text -> Bool
+heading l = ends (textBytes l) (defAt (textBytes l) (signs (textBytes l) 0 Nil))
+
+ends : Bytes -> Option Nat -> Bool
+ends b at = match at with
+  | None -> False
+  | Some p -> if p + 1 == bytesLength b then (if p == 0 then False else code b (p - 1) == 32) else False
+
+heads : List Text -> List Text -> List Text
+heads ls out = match ls with
+  | Nil -> reversed out
+  | Cons l Nil -> reversed (Cons l out)
+  | Cons l (Cons body more) -> if joins l body then headed l body (hung more (indent (textBytes body) 0) Nil) more out else heads (Cons body more) (Cons l out)
+
+joins : Text -> Text -> Bool
+joins l body = (
+  if blank body then False
+  else if indent (textBytes body) 0 == 0 then False
+  else if commented (signs (textBytes body) 0 Nil) then False
+  else if heading l then even (signs (textBytes l) 0 Nil) 0
+  else False)
+
+headed : Text -> Text -> Hung -> List Text -> List Text -> List Text
+headed l body (Hung under next) more out = (
+  if (if fits (textBytes (glue l body)) then (if alone next then solid under else False) else False) then heads next (onto (shallower under Nil) (Cons (glue l body) out))
+  else heads (Cons body more) (Cons l out))
+
+hung : List Text -> Nat -> List Text -> Hung
+hung ls b acc = match ls with
+  | Nil -> settled acc Nil
+  | Cons l rest -> if (if blank l then True else b < indent (textBytes l) 0) then hung rest b (Cons l acc) else settled acc ls
+
+-- Empty lines at the end of what hangs belong to what follows.
+settled : List Text -> List Text -> Hung
+settled acc rest = match acc with
+  | Nil -> Hung Nil rest
+  | Cons l more -> if blank l then settled more (Cons l rest) else Hung acc rest
+
+alone : List Text -> Bool
+alone ls = match ls with
+  | Nil -> True
+  | Cons l rest -> if blank l then alone rest else indent (textBytes l) 0 == 0
+
+solid : List Text -> Bool
+solid ls = match ls with
+  | Nil -> True
+  | Cons l rest -> if blank l then False else solid rest
+
+-- Each line one level less deep; the order is turned round.
+shallower : List Text -> List Text -> List Text
+shallower ls out = match ls with
+  | Nil -> out
+  | Cons l rest -> shallower rest (Cons (piece (textBytes l) 2 (bytesLength (textBytes l))) out)
+
+-- ---------------------------------------------------------------- broken
+
+breaks : List Text -> List Text -> List Text
+breaks ls out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> parted l (textBytes l) (signs (textBytes l) 0 Nil) rest out
+
+parted : Text -> Bytes -> List Sign -> List Text -> List Text -> List Text
+parted l b ss rest out = match (if fits b then None else if even ss 0 then defAt b ss else None) with
+  | None -> breaks rest (onto (broken l 40) out)
+  | Some e -> if blank (piece b (e + 1) (bytesLength b)) then breaks rest (onto (broken l 40) out) else halved (piece b 0 (e + 1)) (trim (piece b (e + 1) (bytesLength b))) (hanging rest Nil) out
+
+halved : Text -> Text -> Hung -> List Text -> List Text
+halved head body (Hung under next) out = breaks next (deeper (reversed under) (onto (broken ("  " ++ body) 40) (onto (broken head 40) out)))
+
+hanging : List Text -> List Text -> Hung
+hanging ls acc = match ls with
+  | Nil -> Hung acc Nil
+  | Cons l rest -> if (if blank l then False else 0 < indent (textBytes l) 0) then hanging rest (Cons l acc) else Hung acc ls
+
+deeper : List Text -> List Text -> List Text
+deeper ls out = match ls with
+  | Nil -> out
+  | Cons l rest -> deeper rest (onto (broken ("  " ++ l) 40) out)
+
+-- The line as one line or more; `limit` ends a line that no cut can shorten.
+broken : Text -> Nat -> List Text
+broken l limit = (
+  if fits (textBytes l) then Cons l Nil
+  else if limit == 0 then Cons l Nil
+  else if commented (signs (textBytes l) 0 Nil) then Cons l Nil
+  else tried l (textBytes l) (pairs (signs (textBytes l) 0 Nil) Nil Nil) limit)
+
+-- The brackets that close in this line and stand in no other such bracket.
+pairs : List Sign -> List Nat -> List Pair -> List Pair
+pairs ss stack out = match ss with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> (
+    if opens t then pairs rest (Cons a stack) out
+    else if closes t then (match stack with
+      | Nil -> pairs rest Nil Nil
+      | Cons o Nil -> pairs rest Nil (Cons (Pair o a) out)
+      | Cons o under -> pairs rest under out)
+    else pairs rest stack out)
+
+tried : Text -> Bytes -> List Pair -> Nat -> List Text
+tried l b ps limit = match longest ps None with
+  | None -> Cons l Nil
+  | Some (Pair o c) -> match rows b o c (cutting b o c) with
+    | Cons one Nil -> tried l b (without ps o) limit
+    | Nil -> tried l b (without ps o) limit
+    | many -> again many (limit - 1) Nil
+
+again : List Text -> Nat -> List Text -> List Text
+again ls limit out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> again rest limit (onto (broken l limit) out)
+
+longest : List Pair -> Option Pair -> Option Pair
+longest ps best = match ps with
+  | Nil -> best
+  | Cons (Pair o c) rest -> match best with
+    | None -> longest rest (Some (Pair o c))
+    | Some (Pair p q) -> if q - p < c - o then longest rest (Some (Pair o c)) else longest rest best
+
+without : List Pair -> Nat -> List Pair
+without ps o = match ps with
+  | Nil -> Nil
+  | Cons (Pair p q) rest -> if p == o then rest else Cons (Pair p q) (without rest o)
+
+-- The lines a bracket from o to c is laid on, one line when it cannot be cut.
+rows : Bytes -> Nat -> Nat -> Cut -> List Text
+rows b o c cut = match cut with
+  | Whole -> Nil
+  | Each cuts -> laid b o c cuts False
+  | Fill cuts -> laid b o c cuts True
+
+laid : Bytes -> Nat -> Nat -> List Nat -> Bool -> List Text
+laid b o c cuts fill = match slices b (o + 1) cuts c with
+  | Nil -> Nil
+  | Cons first rest -> rowsOf (piece b 0 (o + 1) ++ first) (piece b 0 (indent b 0) ++ "  ") rest (piece b c (bytesLength b)) fill
+
+slices : Bytes -> Nat -> List Nat -> Nat -> List Text
+slices b from cuts end = match cuts with
+  | Nil -> Cons (trim (piece b from end)) Nil
+  | Cons at rest -> Cons (trim (piece b from at)) (slices b at rest end)
+
+rowsOf : Text -> Text -> List Text -> Text -> Bool -> List Text
+rowsOf current deep rest tail fill = match rest with
+  | Nil -> Cons (current ++ tail) Nil
+  | Cons p more -> if (if fill then fits (textBytes (current ++ " " ++ p)) else False) then rowsOf (current ++ " " ++ p) deep more tail fill else Cons current (rowsOf (deep ++ p) deep more tail fill)
+
+-- Where the content of the bracket from o to c is cut.
+cutting : Bytes -> Nat -> Nat -> Cut
+cutting b o c = chosen b (o + 1) (tops (within (signs b (o + 1) Nil) c Nil) 0 Nil)
+
+within : List Sign -> Nat -> List Sign -> List Sign
+within ss c out = match ss with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> if a < c then within rest c (Cons (Sign a e t) out) else reversed out
+
+-- The signs that stand in no inner bracket; an inner bracket leaves its two ends.
+tops : List Sign -> Nat -> List Sign -> List Sign
+tops ss d out = match ss with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> (
+    if opens t then tops rest (d + 1) (if d == 0 then Cons (Sign a e t) out else out)
+    else if closes t then tops rest (if d == 0 then 0 else d - 1) (if d < 2 then Cons (Sign a e t) out else out)
+    else tops rest d (if d == 0 then Cons (Sign a e t) out else out))
+
+chosen : Bytes -> Nat -> List Sign -> Cut
+chosen b from ts = match ts with
+  | Nil -> Whole
+  | Cons (Sign a e first) rest -> (
+    if first == "if" then kept b from (ifCuts ts 0 Nil) Nil
+    else if (if first == "match" then has ts "|" else False) then kept b from (beforeEach ts "|" Nil) Nil
+    else if (if first == "let" then has ts "in" else False) then kept b from (letCuts ts 0 Nil) Nil
+    else if (if code b a == 92 then has ts "->" else False) then kept b from (afterFirst ts "->") Nil
+    else if has ts "," then kept b from (afterEach ts "," Nil) Nil
+    else if has ts "++" then kept b from (beforeEach ts "++" Nil) Nil
+    else if plain b ts then Fill (starts b rest Nil)
+    else Whole)
+
+-- Only a cut that has a space before it is one, and none at the bracket's own beginning.
+kept : Bytes -> Nat -> List Nat -> List Nat -> Cut
+kept b from cuts out = match cuts with
+  | Nil -> (match out with
+    | Nil -> Whole
+    | some -> Each (reversed out))
+  | Cons at rest -> kept b from rest (if (if from < at then code b (at - 1) == 32 else False) then Cons at out else out)
+
+ifCuts : List Sign -> Nat -> List Nat -> List Nat
+ifCuts ts n out = match ts with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> (
+    if t == "if" then ifCuts rest (n + 1) out
+    else if t == "then" then ifCuts rest n (if n == 1 then Cons a out else out)
+    else if t == "else" then (if n == 1 then reversed (Cons a out) else ifCuts rest (if n == 0 then 0 else n - 1) out)
+    else ifCuts rest n out)
+
+beforeEach : List Sign -> Text -> List Nat -> List Nat
+beforeEach ts w out = match ts with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> beforeEach rest w (if t == w then Cons a out else out)
+
+afterEach : List Sign -> Text -> List Nat -> List Nat
+afterEach ts w out = match ts with
+  | Nil -> reversed out
+  | Cons (Sign a e t) Nil -> reversed out
+  | Cons (Sign a e t) (Cons (Sign x y u) more) -> afterEach (Cons (Sign x y u) more) w (if t == w then Cons x out else out)
+
+afterFirst : List Sign -> Text -> List Nat
+afterFirst ts w = match ts with
+  | Nil -> Nil
+  | Cons (Sign a e t) Nil -> Nil
+  | Cons (Sign a e t) (Cons (Sign x y u) more) -> if t == w then Cons x Nil else afterFirst (Cons (Sign x y u) more) w
+
+-- After the in that ends a let, and after each in of lets that follow one another.
+letCuts : List Sign -> Nat -> List Nat -> List Nat
+letCuts ts n out = match ts with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> (
+    if t == "let" then letCuts rest (n + 1) out
+    else if t == "in" then (if n == 1 then inCut rest out else letCuts rest (if n == 0 then 0 else n - 1) out)
+    else letCuts rest n out)
+
+inCut : List Sign -> List Nat -> List Nat
+inCut rest out = match rest with
+  | Nil -> reversed out
+  | Cons (Sign x y u) more -> if u == "let" then letCuts rest 0 (Cons x out) else reversed (Cons x out)
+
+-- No sign between the arguments: an application and nothing else.
+plain : Bytes -> List Sign -> Bool
+plain b ts = match ts with
+  | Nil -> True
+  | Cons (Sign a e t) rest -> if code b a == 92 then False else if code b a == 96 then False else if among t between then False else plain b rest
+
+between : List Text
+between = Cons "+" (Cons "-" (Cons "*" (Cons "/" (Cons "<" (Cons ">" (Cons "==" (Cons "<=" (Cons ">=" (Cons "=" (Cons ":" (Cons "|" (Cons "->" (Cons "=>" (Cons "." (Cons "$" (Cons "&" (Cons "!" (Cons "?" (Cons "@" (Cons "#" (Cons "%" (Cons "^" (Cons "~" (Cons ";" (Cons "if" (Cons "match" (Cons "let" (Cons "then" (Cons "else" (Cons "with" (Cons "in" Nil)))))))))))))))))))))))))))))))
+
+-- Where an argument begins: a sign with a space before it that closes no bracket.
+starts : Bytes -> List Sign -> List Nat -> List Nat
+starts b ts out = match ts with
+  | Nil -> reversed out
+  | Cons (Sign a e t) rest -> starts b rest (if (if closes t then False else code b (a - 1) == 32) then Cons a out else out)
