@@ -71,7 +71,7 @@ chunk f =
 -- One that malloc makes: every object of 2 KiB and more.
 large : Frame -> Machine
 large f =
-  let c0 = emit (Immediate Add (X 0) (X 19) 31 0) (enter f 1)
+  let c0 = emit (Immediate Add (X 0) (X 0) 31 0) (invoke "_gh_round" (enter f 1))
   let c1 = emit (Shifted Add (X 0) XZR (X 0) Lsr 4) c0
   let c2 = emit (Shifted Add (X 0) XZR (X 0) Lsl 4) c1
   let c3 = invoke "_malloc" c2
@@ -382,6 +382,36 @@ named name c rest = match rest with
     | Err why -> Err (name ++ ": " ++ why)
     | Ok e -> Ok (Cons (Named ("_gh_" ++ name) e) all)
 
+-- How many bytes object X0 has room for: by its size, or for one the system made, which holds letters, by how many it has.
+space : Unit -> Machine
+space u =
+  let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
+  let c1 = emit (Memory Load Full (X 9) (X 9) Plain (Plus 8)) c0
+  let c2 = emit (Shifted Add (X 9) XZR (X 9) Lsl 56) c1
+  let c3 = emit (Shifted Add (X 9) XZR (X 9) Lsr 57) c2
+  let c4 = IfZero (X 9) 1 c3
+  let c5 = emit (Shifted Add (X 0) XZR (X 9) Lsl 4) c4
+  let c6 = emit (Ret (X 30)) (emit (Immediate Sub (X 0) (X 0) 16 0) c5)
+  let c7 = Mark 1 c6
+  let c8 = emit (Immediate Add (X 0) (X 0) 8 0) (emit (Memory Load Full (X 0) (X 0) Plain (Plus 0)) c7)
+  jump "_gh_round" c8
+
+-- X0 bytes rounded up to one of four sizes between a power of two and the next, steps of 512 at least. What the system makes
+-- is made this large, so its size follows from how many letters stand in it, and stays right as they become more.
+rounded : Unit -> Machine
+rounded u =
+  let c0 = literal (X 9) 512 Empty
+  let c1 = Mark 1 c0
+  let c2 = emit (Shifted Subs XZR (X 0) (X 9) Lsl 3) c1
+  let c3 = Go 2 (emit (BranchIf (Cond 2) (Plus 8)) c2)
+  let c4 = emit (Shifted Add (X 9) XZR (X 9) Lsl 1) c3
+  let c5 = Mark 2 (Go 1 c4)
+  let c6 = emit (Shifted Add (X 0) (X 0) (X 9) Lsl 0) c5
+  let c7 = emit (Immediate Sub (X 0) (X 0) 1 0) c6
+  let c8 = emit (Udiv (X 10) (X 0) (X 9)) c7
+  let c9 = emit (Msub (X 10) (X 10) (X 9) (X 0)) c8
+  emit (Ret (X 30)) (emit (Shifted Sub (X 0) (X 0) (X 10) Lsl 0) c9)
+
 -- Before the program's other routines. A program that runs an Io shares what it makes between threads: its counts
 -- change atomically (ioKept, ioDropped, ioFreed, ioOpened, ioTaken, ioShared) and each thread has a table of its own.
 memoryRoutines : Bool -> List Named -> Result Text (List Named)
@@ -401,7 +431,9 @@ memoryRoutines io rest =
   let r12 = named "take" (if io then framed 4 (\f -> ioTaken f) else taken ()) r11
   let r13 = named "part" (framed 5 (\f -> parted f)) r12
   let r14 = named "retake" (framed 2 (\f -> retaken f)) r13
-  named "reclaim" (reclaimed io) r14
+  let r15 = named "reclaim" (reclaimed io) r14
+  let r16 = named "round" (rounded ()) r15
+  named "space" (space ()) r16
 
 -- ---------------------------------------------------------------- a program that runs an Io
 -- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
