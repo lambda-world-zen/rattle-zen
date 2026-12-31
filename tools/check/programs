@@ -1,4 +1,4 @@
-lang/examples/hello.gh gaucho/tools/golden/hello.out
+lang/examples/hello.gh gaucho/tools/check/hello.out
 lang/examples/concurrent.gh lang/examples/concurrent.out
 lang/compiler/proof/nonull/programs/defaults.rz lang/compiler/proof/nonull/programs/defaults.out
 lang/std/typeclass/examples/generic.rz lang/std/typeclass/examples/generic.out
