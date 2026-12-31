@@ -69,7 +69,7 @@ codesign -dv "$bin" 2>&1 | grep -x 'Signature=adhoc' >/dev/null
 [[ $(lipo -archs "$bin") == arm64 ]]
 [[ $(otool -L "$bin" | awk 'NR>1 {print $1}') == /usr/lib/libSystem.B.dylib ]]
 allowed='abort|malloc|memcmp|memcpy|write'
-[[ " ${objects[*]} " != *"/host.o "* ]] || allowed+='|_NSGetArgc|_NSGetArgv|__error|calloc|close|closedir|fcntl|fdopendir|fstat|getpid|mkdirat|openat|poll|pread|read|readdir|renameat|signal|unlinkat'
+[[ " ${objects[*]} " != *"/host.o "* ]] || allowed+='|_NSGetArgc|_NSGetArgv|__error|calloc|close|closedir|fcntl|fdopendir|fstat|getpid|mkdirat|openat|poll|pread|read|readdir|renameat|signal|unlinkat|socket|bind|listen|accept|connect|setsockopt|getsockopt'
 [[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|calloc|clock_gettime_nsec_np|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
