@@ -1,0 +1,68 @@
+-- A constant that is used again is worked out once, when the running program first needs it, and kept to its end. Its
+-- routine becomes two: the work itself under a new number, and in its old place one that looks whether the work was
+-- done. The program's heap table has two words more for each such constant, whether it is there and what it is. What is
+-- kept holds counts of 0, as a text of the source does, so nobody counts it, writes over it or gives it back, and any
+-- thread may read it. Two threads that ask at the same moment may both do the work; both answers are the same value.
+--
+-- A constant with one use, in main or in another constant, is worked out once as it is and stays as it was: kept, it
+-- would only hold its memory longer.
+export (kept, keptIn)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Routines(..))
+import arm64.reached (named)
+
+-- ---------------------------------------------------------------- which, and their routines
+
+-- kinds: b or u for each definition without arguments, by its number; b when its value is an object.
+kept : Map Nat Text -> Routines -> Routines
+kept kinds (Routines n table) = if mapLength kinds == 0 then Routines n table else chosen kinds (callers table (mapKeys table) 0 mapEmpty) (mapKeys kinds) 0 0 (Routines n table)
+
+-- Who calls each routine, a caller as often as it does.
+callers : Map Nat Routine -> Array Nat -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+callers table keys i out = match arrayAt keys i with
+  | None -> out
+  | Some k -> callers table keys (i + 1) (match mapGet table k with
+    | None -> out
+    | Some (Routine _ _ body) -> calledBy k (named body Nil) out)
+
+calledBy : Nat -> List Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+calledBy k fs out = match fs with
+  | Nil -> out
+  | Cons f rest -> calledBy k rest (mapPut out f (Cons k (match mapGet out f with
+    | None -> Nil
+    | Some before -> before)))
+
+chosen : Map Nat Text -> Map Nat (List Nat) -> Array Nat -> Nat -> Nat -> Routines -> Routines
+chosen kinds uses keys i place (Routines n table) = match arrayAt keys i with
+  | None -> Routines n table
+  | Some k -> match mapGet table k with
+    | Some (Routine name Nil body) -> if again kinds uses k then chosen kinds uses keys (i + 1) (place + 16) (Routines (n + 1) (mapPut (mapPut table n (Routine name Nil body)) k (Routine name Nil (looked (mapGet kinds k) n place)))) else chosen kinds uses keys (i + 1) place (Routines n table)
+    | _ -> chosen kinds uses keys (i + 1) place (Routines n table)
+
+again : Map Nat Text -> Map Nat (List Nat) -> Nat -> Bool
+again kinds uses k = match mapGet uses k with
+  | None -> False
+  | Some (Cons c Nil) -> if c == 0 then False else (match mapGet kinds c with
+    | None -> True
+    | Some _ -> False)
+  | Some _ -> True
+
+looked : Option Text -> Nat -> Nat -> Code
+looked kind work place = (
+  let hold = match kind with
+    | Some "b" -> "kept hold"
+    | _ -> "kept hold plain" in
+  Do 1 (Native "kept once" (Cons (Number place) Nil)) (Choose (Slot 1)
+    (Do 2 (Native "kept held" (Cons (Number place) Nil)) (Give (Slot 2)))
+    (Do 3 (Call work Nil) (Do 4 (Native hold (Cons (Slot 3) (Cons (Number place) Nil))) (Give (Slot 4))))))
+
+-- How many constants the program keeps.
+keptIn : Map Nat Routine -> Nat
+keptIn table = counted table (mapKeys table) 0 0
+
+counted : Map Nat Routine -> Array Nat -> Nat -> Nat -> Nat
+counted table keys i n = match arrayAt keys i with
+  | None -> n
+  | Some k -> counted table keys (i + 1) (match mapGet table k with
+    | Some (Routine _ _ (Do _ (Native "kept once" _) _)) -> n + 1
+    | _ -> n)

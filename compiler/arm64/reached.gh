@@ -1,6 +1,6 @@
 -- The routines something can still come to. A routine whose every call was given a copy of its own, or was copied in, is
 -- called by nobody, and is not written down. Starts from main and from what other programs and the runtime call by name.
-export (reached)
+export (reached, named)
 import syntax.tree (List(..))
 import arm64.steps (Step(..), Code(..), Case(..), Routine(..))
 import arm64.inline (entry)
