@@ -175,10 +175,13 @@ pairMemory op t u n mode off =
   if valid Stack True n then if good then insert base 32768 (signedField off (if wide t then 8 else 4) 64) else Err "invalid register pair" else Err "expected X base or SP"
 
 -- CMP is Subs with a zero destination. MUL is Madd with a zero accumulator.
+-- A copy of a register, Add with a zero, is written as ORR, the processor's
+-- own move, which costs less than an ADD.
 encode : Instruction -> Result Text Nat
 encode ins = match ins with
   | Move op d v s -> moveWide op d v s
   | Immediate op d n v s -> immediate op d n v s
+  | Shifted Add d XZR m Lsl 0 -> three 704643072 d XZR m
   | Shifted op d n m kind s -> if s < width d then three (184549376 + flags op + shiftBits kind + s * 1024) d n m else Err "shift exceeds register width"
   | Madd d n m a -> multiply 452984832 d n m a
   | Msub d n m a -> multiply 453017600 d n m a
