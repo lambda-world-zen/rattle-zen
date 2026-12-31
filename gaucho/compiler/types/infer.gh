@@ -426,20 +426,29 @@ inferArms ctx scope row work at x result covered arms acc = match ctx with
     | _ -> Err (Refusal at "expected an unguarded arm")
 
 -- For n == 0 the alternatives say zero and one more than a fresh size.
+-- For i < n only the true arm learns n = i + 1 + a fresh remainder.
+data SizeTest = SizeTest (Option TypeTerm) (Option TypeTerm)
+
 -- Keep the equation local by the same rule used for a constructor pattern.
 underTest : Context -> Scope -> TypeTerm -> Work -> Expr -> Bool -> Expr -> TypeTerm -> Text -> Result Refusal Inferred
-underTest ctx (Scope mono copies names) row work test zero body t reason =
+underTest ctx (Scope mono copies names) row work test yes body t reason =
   let scope = Scope mono copies names
   let s = stateOf work
-  let index = (match test with
-    | Expr _ (EOp "==" (Expr _ (EVar name)) (Expr _ (ENat 0))) -> mapGet mono (" index " ++ name)
-    | _ -> None)
-  match index with
-    | Some (Rigid r name) -> (match walk s (Rigid r name) with
-      | Rigid _ _ -> (match s with
+  let check = (match test with
+    | Expr _ (EOp "==" (Expr _ (EVar name)) (Expr _ (ENat 0))) -> SizeTest (mapGet mono (" index " ++ name)) None
+    | Expr _ (EOp "<" (Expr _ (EVar i)) (Expr _ (EVar n))) -> (if yes then (match mapGet mono (" index " ++ i) with
+      | Some (Rigid a left) -> (match walk s (Rigid a left) with
+        | Rigid id label -> SizeTest (mapGet mono (" index " ++ n)) (Some (Rigid id label))
+        | _ -> SizeTest None None)
+      | _ -> SizeTest None None) else SizeTest None None)
+    | _ -> SizeTest None None)
+  match check with
+    | SizeTest (Some (Rigid r name)) lower -> (match walk s (Rigid r name) with
+      | Rigid target _ -> (if (match lower with | Some (Rigid id _) -> id == target | _ -> False) then answering ctx scope row work body t reason else match s with
         | Solution k sub ->
           let smaller = Rigid (2305843009213693952 + k) "predecessor" in
-          let size = if zero then Con "0" else Apply (Apply (Con "+") smaller) (Con "1") in
+          let positive = Apply (Apply (Con "+") smaller) (Con "1") in
+          let size = (match lower with | Some i -> Apply (Apply (Con "+") i) positive | None -> if yes then Con "0" else positive) in
           match learned (Solution (k + 1) sub) size (Rigid r name) Nil with
             | Learned branch facts -> (match answering ctx scope row (changeSolution work branch) body t reason with
               | Err e -> Err e
