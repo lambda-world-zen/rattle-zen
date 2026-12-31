@@ -14,6 +14,7 @@ import arm64.stops (operation)
 import arm64.inline (highest, highestOf)
 import arm64.apart (numbers)
 import arm64.direct (inCode)
+import arm64.fits (fits)
 import std.fold (any, foldl)
 
 -- A side of the question: what its slots only rename, the one sum it makes, and what it hands on.
@@ -27,7 +28,7 @@ data Pair = Pair Atom Atom
 
 selected : Routines -> Routines
 selected (Routines n table) = Routines n (foldl (\out f -> match mapGet out f with
-  | Some (Routine name params body) -> if goesRound f body then mapPut out f (Routine name params (asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body)) else out
+  | Some (Routine name params body) -> mapPut out f (Routine name params (fits (if goesRound f body then asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body else body)))
   | None -> out) table (numbers (mapKeys table) 0))
 
 goesRound : Nat -> Code -> Bool

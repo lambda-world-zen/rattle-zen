@@ -1,0 +1,155 @@
+-- A sum that always fits is not asked whether it is too large. An array or a text has fewer than 2 to the 48 items, since
+-- more would not fit in the memory of the machine; so has a place that was found to be inside one, and one more than that, or two
+-- such places added, is still far below the largest number. And a number that one was taken from has room for that one
+-- again, whatever it was. Nothing else is known here: a sum of numbers that a person's
+-- program was given asks as before, and stops the program where it did. After the last pass that looks for sums, since
+-- the sum gets another name.
+export (fits)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.stops (operation)
+import arm64.apart (numbers, filledIn)
+import arm64.tailcons (isSlot)
+import std.fold (foldl)
+
+-- For a slot, below which power of two it is, how much was taken from it, and the last question, while its two values
+-- stand.
+data Known = Known (Map Nat Nat) (Map Nat Nat) (Option Question)
+
+-- The slot of a question, whether it asks for less, not for the same, and its two values.
+data Question = Question Nat Bool Atom Atom
+
+-- The code, and below which power of two its answer is.
+data Told = Told Code (Option Nat)
+
+fits : Code -> Code
+fits c = match told (Known mapEmpty mapEmpty None) c with
+  | Told out _ -> out
+
+told : Known -> Code -> Told
+told k c = match c with
+  | Give a -> Told c (power k a)
+  | Do s step rest -> (match told (after k s step) rest with
+    | Told more z -> Told (Do s (unasked k step) more) z)
+  | Join s first rest -> (match told k first with
+    | Told one y -> (match told (stands (foldl unknown k (numbers (setKeys (filledIn first (setPut setEmpty s))) 0)) s y) rest with
+      | Told two z -> Told (Join s one two) z))
+  | Choose a yes no -> (match told (answered k a True) yes with
+    | Told one y -> (match told (answered k a False) no with
+      | Told two z -> Told (Choose a one two) (larger y z)))
+  | Switch a arms other -> eachWay a (map (inCase k) arms) (map (told k) other)
+  | _ -> Told c (Some 0)
+
+inCase : Known -> Case Code -> Case Told
+inCase k (Case tag name fields body) = Case tag name fields (told (foldl field k fields) body)
+
+eachWay : Atom -> List (Case Told) -> Option Told -> Told
+eachWay a sides last =
+  let most = foldl (\z (Told _ y) -> larger z y) (foldl (\z (Case _ _ _ (Told _ y)) -> larger z y) (Some 0) sides) last
+  Told (Switch a (map (\(Case tag name fields (Told out _)) -> Case tag name fields out) sides) (map (\(Told out _) -> out) last)) most
+
+field : Known -> Option Nat -> Known
+field k f = match f with
+  | None -> k
+  | Some s -> unknown k s
+
+-- The sum without its question when both are small.
+unasked : Known -> Step -> Step
+unasked k step = match step with
+  | Native op (Cons a (Cons b Nil)) -> if operation op == "+" then (if room k a b then Native "rawAdd" (Cons a (Cons b Nil)) else step) else step
+  | _ -> step
+
+-- Whether the sum of the two fits, whatever they are.
+room : Known -> Atom -> Atom -> Bool
+room k a b = if back k a b then True else if back k b a then True else match larger (power k a) (power k b) with
+  | None -> False
+  | Some n -> n < 63
+
+-- Whether no more is added to a than was taken from it.
+back : Known -> Atom -> Atom -> Bool
+back (Known _ taken _) a b = match a with
+  | Slot s -> (match b with
+    | Number n -> (match mapGet taken s with
+      | Some m -> n < m + 1
+      | None -> False)
+    | _ -> False)
+  | _ -> False
+
+after : Known -> Nat -> Step -> Known
+after k s step = match step with
+  | Same a -> stands (unknown k s) s (power k a)
+  | Native op (Cons a Nil) -> stands (unknown k s) s (if counts op then Some 48 else None)
+  | Native op (Cons a (Cons b Nil)) -> (match operation op with
+    | "+" -> stands (unknown k s) s (match larger (power k a) (power k b) with
+      | None -> None
+      | Some n -> if n < 63 then Some (n + 1) else None)
+    | "-" -> less (stands (unknown k s) s (power k a)) s b
+    | "< Nat" -> asking k s True a b
+    | "== Nat" -> asking k s False a b
+    | "arrayHas" -> if either s a b then unknown k s else (match unknown k s with
+      | Known powers taken _ -> Known powers taken (Some (Question s True b (Number 281474976710655))))
+    | _ -> unknown k s)
+  | Native "select" (Cons _ (Cons a (Cons b Nil))) -> stands (unknown k s) s (larger (power k a) (power k b))
+  | Native op (Cons _ (Cons _ (Cons a (Cons b Nil)))) -> stands (unknown k s) s (if (if op == "select < Nat" then True else op == "select == Nat") then larger (power k a) (power k b) else None)
+  | _ -> unknown k s
+
+-- A small number was taken from what the slot now holds.
+less : Known -> Nat -> Atom -> Known
+less (Known powers taken last) s b = match b with
+  | Number n -> Known powers (if n < 65536 then mapPut taken s n else taken) last
+  | _ -> Known powers taken last
+
+-- The steps that answer how many items or bytes there are.
+counts : Text -> Bool
+counts op = match op with
+  | "arrayLength/u" | "arrayLength/b" | "bytesLength" | "textByteLength" -> True
+  | _ -> False
+
+asking : Known -> Nat -> Bool -> Atom -> Atom -> Known
+asking k s below a b = match unknown k s with
+  | Known powers taken _ -> Known powers taken (if either s a b then None else Some (Question s below a b))
+
+either : Nat -> Atom -> Atom -> Bool
+either s a b = if isSlot s a then True else isSlot s b
+
+-- On the side of yes the smaller is below what the larger is below; on the side of no it is the other way round.
+answered : Known -> Atom -> Bool -> Known
+answered (Known powers taken last) a yes = match last with
+  | None -> Known powers taken None
+  | Some (Question s below x y) -> if isSlot s a then settled (Known powers taken None) below yes x y else Known powers taken None
+
+settled : Known -> Bool -> Bool -> Atom -> Atom -> Known
+settled k below yes x y = if below then (if yes then lowered k x (power k y) else lowered k y (power k x)) else if yes then lowered (lowered k x (power k y)) y (power k x) else k
+
+-- What this names is also below that power.
+lowered : Known -> Atom -> Option Nat -> Known
+lowered k a below = match a with
+  | Slot s -> (match below with
+    | None -> k
+    | Some n -> (match power k a with
+      | None -> stands k s below
+      | Some m -> if n < m then stands k s below else k))
+  | _ -> k
+
+power : Known -> Atom -> Option Nat
+power (Known powers _ _) a = match a with
+  | Slot s -> mapGet powers s
+  | Number n -> if n < 281474976710656 then Some 48 else None
+  | _ -> None
+
+stands : Known -> Nat -> Option Nat -> Known
+stands (Known powers taken last) s below = match below with
+  | None -> Known powers taken last
+  | Some n -> Known (mapPut powers s n) taken last
+
+-- The slot is written: what was known of it is not known any more, nor a question that it answers or asks about.
+unknown : Known -> Nat -> Known
+unknown (Known powers taken last) s = Known (mapCut powers s) (mapCut taken s) (match last with
+  | Some (Question t _ a b) -> if (if t == s then True else either s a b) then None else last
+  | None -> None)
+
+-- The larger of two powers, when both are known.
+larger : Option Nat -> Option Nat -> Option Nat
+larger a b = match a with
+  | None -> None
+  | Some n -> map (\m -> if n < m then m else n) b

@@ -4,7 +4,7 @@
 -- the loop gets the fields as arguments of their own and no object is made. A loop that ends with the record itself makes
 -- it there, once. The routine keeps its name and its arguments for everybody else: it takes the first record apart and
 -- jumps into the loop.
-export (Apart(..), apart, numbers)
+export (Apart(..), apart, numbers, filledIn)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.direct (inCode)
