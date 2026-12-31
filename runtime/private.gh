@@ -129,11 +129,15 @@ scan qs i left = if left == 0 then Empty else match arrayAt qs i with
     | Empty -> scan qs (i + 1) (left - 1)
     | found -> found
 
--- What is new or was woken goes first, a fiber that used up its steps after it; but every 64th look begins with those,
--- so that they come to it however much is woken meanwhile.
+-- What is new or was woken goes first, a fiber that used up its steps after it; but every 1024th look begins with
+-- those, so that they come to it however much is woken meanwhile. A turn is 128 steps: whoever starts many fibers stops
+-- before they are many, they run while what they need is still near, and it comes back when they are through.
+turnSteps : Nat
+turnSteps = 128
+
 worker : Engine -> Array Queue -> Atom -> Nat -> Parker -> Atom ->{Trusted} Unit
 worker engine qs stopped turn p done = if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
-  | Turn h action frames mask rest -> let ran = advance engine h action frames mask 1024 in let more = raw_atomAdd done 1 in worker engine qs stopped (if turn == 0 then 63 else turn - 1) p done
+  | Turn h action frames mask rest -> let ran = advance engine h action frames mask turnSteps in let more = raw_atomAdd done 1 in worker engine qs stopped (if turn == 0 then 1023 else turn - 1) p done
   | _ -> let woke = raw_parkerWait p (raw_clockNs () + 1000000) in worker engine qs stopped turn p done
 
 finishedJobs : Array Queue -> Nat -> Nat ->{Trusted} Nat
@@ -562,7 +566,7 @@ mostSpares = 56
 spareWorker : Engine -> Pool -> Atom -> Atom ->{Trusted} Unit
 spareWorker engine pool done gone = match pool with
   | Pool qs stopped -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
-    | Turn h action frames mask rest -> let ran = advance engine h action frames mask 1024 in let more = raw_atomAdd done 1 in spareWorker engine pool done gone
+    | Turn h action frames mask rest -> let ran = advance engine h action frames mask turnSteps in let more = raw_atomAdd done 1 in spareWorker engine pool done gone
     | _ -> raw_atomStore gone 1
 
 startSpare : Engine -> Pool -> Spares ->{Trusted} Spares
@@ -846,7 +850,7 @@ awaitAction engine h frames mask child stopping =
     | Unended -> suspendWith engine h (if stopping then 1 else mask) (OnTicket child) (\u -> match answerOf child with
           | Unended -> if stopping then False else if cancelled h mask then let sent = resume engine h Forever frames mask in True else False
           | x -> let sent = resume engine h (if stopping then Return 0 else raw_settled x) frames mask in True)
-    | x -> advance engine h (if stopping then Return 0 else raw_settled x) frames mask 1024
+    | x -> advance engine h (if stopping then Return 0 else raw_settled x) frames mask turnSteps
 
 -- Finalisers are masked, including while suspended. Restore the prior
 -- result or continue unwinding after the innermost finaliser finishes.
@@ -877,7 +881,7 @@ unwindAction engine h frames = match frames with
   | Filling t rest -> unwindAction engine h rest
   | Sharing rest -> unwindAction engine h rest
   | Cleanup (Say text) rest -> unwindAction engine h (flushCleanup engine frames)
-  | Cleanup fin rest -> advance engine h fin (Restore Forever rest) 1 1024
+  | Cleanup fin rest -> advance engine h fin (Restore Forever rest) 1 turnSteps
   | Restore saved rest -> unwindAction engine h rest
 
 advance : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
@@ -1173,9 +1177,9 @@ choosing engine h given frames mask =
     let first = found cases in
     let free = freeAll all in
     match first with
-      | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask 1024
+      | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask turnSteps
       | NotFound -> match atHand cases with
-        | Found x after gates -> advance engine h x after mask 1024
+        | Found x after gates -> advance engine h x after mask turnSteps
         | NotFound -> standing engine h cases all frames mask)
 
 standing : Engine -> Ticket -> Cases -> Channels -> Frames -> Nat ->{Trusted} Unit
@@ -1192,7 +1196,7 @@ standing engine h cases all frames mask =
     | _ -> raw_atomStore win 1)
   let free = freeAll all
   match second with
-    | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll gates in advance engine h x after mask 1024
+    | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll gates in advance engine h x after mask turnSteps
     | NotFound -> (
       let stopped = if mask == 0 then raw_ticketPark h gate else () in
       let timed = (match time with
@@ -1215,7 +1219,7 @@ reaching : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 reaching engine h action frames mask =
   if cancelled h mask then unwindAction engine h frames else match reached engine action with
     | Forever -> untilReady engine h action frames mask
-    | got -> advance engine h got frames mask 1024
+    | got -> advance engine h got frames mask turnSteps
 
 -- The fiber is laid up by its connection's number, then the system is asked to say when that is ready. Should it never
 -- say so, the fiber looks again by itself after a second.
