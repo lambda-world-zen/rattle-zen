@@ -97,6 +97,40 @@ whole f code =
   let c8 = emit (Immediate Add (X 0) (X 0) 16 0) c7
   leave f c8
 
+-- A buffer grown where it stands, or left alone: 1 or 0. X0 is the object that has it, X1 the word it has it in, X2 how
+-- many places must be taken, X3 how many there are to be. Only when nobody else holds the object nor the buffer, every
+-- place is taken and the system made it: then the system moves it, mostly without copying, and the word is written anew.
+widened : Bool -> Frame -> Machine
+widened io f =
+  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 4)
+  let c1 = emit (Memory Load Full (X 9) (X 9) Plain (Plus 0)) c0
+  let c2 = When (Cond 1) 1 (emit (Immediate Subs XZR (X 9) 1 0) c1)
+  let c3 = emit (Shifted Add (X 19) (X 19) (X 20) Lsl 3) c2
+  let c4 = emit (Memory Load Full (X 0) (X 19) Plain (Plus 0)) c3
+  let c5 = emit (Immediate Sub (X 10) (X 0) 16 0) c4
+  let c6 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 0)) c5
+  let c7 = When (Cond 1) 1 (emit (Immediate Subs XZR (X 11) 1 0) c6)
+  let c8 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 8)) c7
+  let c9 = emit (Shifted Add (X 11) XZR (X 11) Lsl 56) c8
+  let c10 = emit (Shifted Add (X 11) XZR (X 11) Lsr 57) c9
+  let c11 = When (Cond 1) 1 (emit (Immediate Subs XZR (X 11) 0 0) c10)
+  let c12 = emit (Memory Load Full (X 11) (X 0) Plain (Plus 0)) c11
+  let c13 = When (Cond 1) 1 (emit (Shifted Subs XZR (X 11) (X 21) Lsl 0) c12)
+  let c14 = emit (Memory Load Full (X 11) (X 0) Plain (Plus 8)) c13
+  let c15 = When (Cond 1) 1 (emit (Shifted Subs XZR (X 11) (X 21) Lsl 0) c14)
+  let c16 = if io then invoke "_gh_fence" c15 else c15
+  let c17 = emit (Shifted Add (X 0) XZR (X 10) Lsl 0) c16
+  let c18 = emit (Shifted Add (X 1) XZR (X 22) Lsl 3) c17
+  let c19 = emit (Immediate Add (X 1) (X 1) 47 0) c18
+  let c20 = emit (Shifted Add (X 1) XZR (X 1) Lsr 4) c19
+  let c21 = emit (Shifted Add (X 1) XZR (X 1) Lsl 4) c20
+  let c22 = sure (invoke "_realloc" c21)
+  let c23 = emit (Immediate Add (X 0) (X 0) 16 0) c22
+  let c24 = emit (Memory Store Full (X 22) (X 0) Plain (Plus 8)) c23
+  let c25 = emit (Memory Store Full (X 0) (X 19) Plain (Plus 0)) c24
+  let c26 = Mark 1 (leave f (literal (X 0) 1 c25))
+  leave f (literal (X 0) 0 c26)
+
 -- The same, holding zeros.
 blank : Frame -> Machine
 blank f =
@@ -449,7 +483,8 @@ memoryRoutines io rest =
   let r15 = named "reclaim" (reclaimed io) r14
   let r16 = named "round" (rounded ()) r15
   let r17 = named "space" (space ()) r16
-  named "block" (framed 1 (\f -> block f)) r17
+  let r18 = named "block" (framed 1 (\f -> block f)) r17
+  named "widen" (framed 4 (\f -> widened io f)) r18
 
 -- ---------------------------------------------------------------- a program that runs an Io
 -- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
