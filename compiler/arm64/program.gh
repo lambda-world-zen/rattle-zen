@@ -17,7 +17,7 @@ import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
 import arm64.answer (startOf)
 import arm64.keeping (keptRoutines)
-import arm64.many (manyRoutine)
+import arm64.many (asking, manyRoutine)
 import macho.pack (Named(..))
 
 prefixes : Text -> Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
@@ -125,7 +125,7 @@ anyDoes op table keys i = match arrayAt keys i with
 
 does : Text -> Code -> Bool
 does op c = match c with
-  | Do _ (Native name _) rest -> if name == op then True else does op rest
+  | Do _ (Native name _) rest -> if asking name == op then True else does op rest
   | Do _ _ rest -> does op rest
   | Join _ first rest -> if does op first then True else does op rest
   | Choose _ yes no -> if does op yes then True else does op no
@@ -161,7 +161,7 @@ asked op table runtime = match manyRoutine op with
 assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assemble files width (Routines n table) whole =
   let bools = if anyDoes "print Bool" table (mapKeys table) 0 then whole else withoutBool whole
-  let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" Nil))))
+  let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" (Cons "sumOfNumbers" (Cons "leastOfNumbers" (Cons "greatestOfNumbers" Nil)))))))
   match mapGet table 0 with
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with

@@ -6,10 +6,12 @@
 -- they are one count or one sum, asked of a routine that takes sixty-four bytes at a time. How the person wrote the test
 -- does not matter: ==, <, a match on numbers, a function copied in. The loop may end at a place of its own before the
 -- last byte, asked first as i == end or i < end. Anything not understood leaves the loop as it is.
+-- A loop over an array of numbers is tried once with the item left unknown: an argument may grow by it, by a fixed amount,
+-- or become the smaller or the larger of itself and it.
 -- A total past the largest number ends the program as before: it is still made by + and *, which look.
 -- Runs on counted code. The loop as it was becomes a routine of its own, entered where the bytes end, and does there what
 -- the person wrote for that case.
-export (manyAtOnce, manyRoutine)
+export (manyAtOnce, manyRoutine, asking)
 import syntax.tree (List(..))
 import arm64.stops (operation, placeOfStep, spelt)
 import std.list (filter, item, traverse)
@@ -21,27 +23,30 @@ import arm64.frame (Encoded(..))
 import macho.objects.macho (Words(..), Relocs(..))
 import macho.pack (Named(..))
 
--- What a slot holds while one byte is tried: a number, a truth, or the argument at a place with so much added.
-data Value = Known Nat | Truly Bool | Grown Nat Nat
+-- What a slot holds while one byte is tried: a number, a truth, the argument at a place with so much added, an
+-- item of an array, or the argument at a place with that added.
+data Value = Known Nat | Truly Bool | Grown Nat Nat | Item | Raised Nat
 
 data End = Gave Value | Again (List Value)
 
--- What a loop does to an argument: amount more for each byte from lowest to lowest + span, each byte's number more, or
--- the smaller or the larger of the two.
-data Does = Stays | InRange Nat Nat Nat | Itself | Least | Greatest
+-- What a loop does to an argument: amount more for each byte from lowest to lowest + span, each byte's number more,
+-- each item more, or the smaller or the larger of the two.
+data Does = Stays | InRange Nat Nat Nat | Itself | Items | Least | Greatest
 
--- What may still be true of an argument: that it grows by these amounts, is the least so far, is the greatest so far.
-data Seen = Seen (Array Nat) Bool Bool Bool
+-- What may still be true of an argument: that it grows by these amounts, by each item, is the least so far, is the
+-- greatest so far.
+data Seen = Seen (Array Nat) Bool Bool Bool Bool
 
--- The byte that is tried, and how the arguments stand to it: the digit in base three of the second number at an
+-- The byte that is tried, None for an item, and how the arguments stand to it: the digit in base three of the second number at an
 -- argument's weight is 0 for below, 1 for the same, 2 for above. Of an argument with weight 0 nothing may be asked.
-data Guess = Guess Nat Nat (List Nat)
+data Guess = Guess (Option Nat) Nat (List Nat)
 
 -- Where a loop ends before the last byte: nowhere, where the index is this, where it is no more below this.
 data Stops = Never | Reached Atom | Below Atom
 
--- The steps before, where it ends, the slots of the bytes, the index and the byte, and what is done with a byte.
-data Shape = Shape (Code -> Code) Stops Nat Nat Nat Code
+-- The steps before, where it ends, whether it walks numbers, the slots of what it walks, the index
+-- and the byte or item, and what is done with one.
+data Shape = Shape (Code -> Code) Stops Bool Nat Nat Nat Code
 
 manyAtOnce : Routines -> Routines
 manyAtOnce (Routines n table) = each (mapKeys table) 0 (Routines n table)
@@ -56,20 +61,23 @@ each keys i (Routines n table) = match arrayAt keys i with
       | Some loop -> Routines (n + 1) (mapPut (mapPut table f loop) n r))
 
 together : Nat -> Nat -> Routine -> Option Routine
-together f n (Routine name params body) = bind (shaped body (\c -> c)) (\(Shape before stops b i s yes) ->
-  bind (doings f s yes params (\p -> if p == b then False else if p == i then False else apart p stops)) (\does ->
-    if fits params does i stops then Some (Routine name params (before (asked n (highest body (highestOf params 0) + 1) b i stops params does yes))) else None))
+together f n (Routine name params body) = bind (shaped body (\c -> c)) (\(Shape before stops numbers b i s yes) ->
+  bind (doings numbers f s yes params (\p -> if p == b then False else if p == i then False else apart p stops)) (\does ->
+    if fits params does i stops then Some (Routine name params (before (asked numbers n (highest body (highestOf params 0) + 1) b i stops params does yes))) else None))
 
 shaped : Code -> (Code -> Code) -> Option Shape
 shaped body before = match body with
   | Do x (Native "bytesLength" xs) rest -> shaped rest (\c -> before (Do x (Native "bytesLength" xs) c))
+  | Do x (Native "arrayLength/u" xs) rest -> shaped rest (\c -> before (Do x (Native "arrayLength/u" xs) c))
   | Do t (Native "== Nat" (Cons a (Cons b Nil))) (Choose (Slot u) _ rest) -> if t == u then reading rest before (\i -> if isSlot i a then Some (Reached b) else if isSlot i b then Some (Reached a) else None) else None
   | Do t (Native "< Nat" (Cons a (Cons b Nil))) (Choose (Slot u) rest _) -> if t == u then reading rest before (\i -> if isSlot i a then Some (Below b) else None) else None
   | _ -> reading body before (\i -> Some Never)
 
 reading : Code -> (Code -> Code) -> (Nat -> Option Stops) -> Option Shape
 reading body before ends = match body with
-  | Do s (Native "byteOrNone" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) yes _) -> if s == t then map (\stops -> Shape before stops b i s yes) (ends i) else None
+  | Do s (Native "byteOrNone" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) yes _) -> if s == t then map (\stops -> Shape before stops False b i s yes) (ends i) else None
+  | Do s (Native "arrayHas" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) (Do x (Native "arrayItem/u" (Cons c (Cons j Nil))) yes) _) -> (
+    if (if s == t then (if isSlot b c then isSlot i j else False) else False) then map (\stops -> Shape before stops True b i x yes) (ends i) else None)
   | _ -> None
 
 -- Whether the loop's end is another slot than this one.
@@ -99,14 +107,14 @@ steady params does i stops = match params with
 -- ---------------------------------------------------------------- one round, tried with every byte
 
 -- First without a question about any argument, then with all there may be about one or two.
-doings : Nat -> Nat -> Code -> List Nat -> (Nat -> Bool) -> Option (List Does)
-doings f s yes params free =
-  let fresh = map (\_ -> Seen arrayEmpty True True True) params
-  match tries f s yes params (map (\_ -> 0) params) 1 0 0 fresh with
+doings : Bool -> Nat -> Nat -> Code -> List Nat -> (Nat -> Bool) -> Option (List Does)
+doings numbers f s yes params free =
+  let fresh = map (\_ -> Seen arrayEmpty True True True True) params
+  match tries numbers f s yes params (map (\_ -> 0) params) 1 0 0 fresh with
     | Some seen -> traverse decided seen
     | None -> let weights = weighed params free 1 in (match length (filtered weights) with
-      | 1 -> bind (tries f s yes params weights 3 0 0 fresh) (\seen -> traverse decided seen)
-      | 2 -> bind (tries f s yes params weights 9 0 0 fresh) (\seen -> traverse decided seen)
+      | 1 -> bind (tries numbers f s yes params weights 3 0 0 fresh) (\seen -> traverse decided seen)
+      | 2 -> bind (tries numbers f s yes params weights 9 0 0 fresh) (\seen -> traverse decided seen)
       | _ -> None)
 
 weighed : List Nat -> (Nat -> Bool) -> Nat -> List Nat
@@ -117,14 +125,14 @@ weighed params free w = match params with
 filtered : List Nat -> List Nat
 filtered weights = filter (\w -> 0 < w) weights
 
-tries : Nat -> Nat -> Code -> List Nat -> List Nat -> Nat -> Nat -> Nat -> List Seen -> Option (List Seen)
-tries f s yes params weights guesses v a seen = (
-  if v == 256 then Some seen
-  else if a == guesses then tries f s yes params weights guesses (v + 1) 0 seen
-  else match tried f (Guess v a weights) (mapPut (arguments params 0 mapEmpty) s (Known (v + 1))) yes with
-    | Some (Again xs) -> (match looked xs seen weights 0 v a with
+tries : Bool -> Nat -> Nat -> Code -> List Nat -> List Nat -> Nat -> Nat -> Nat -> List Seen -> Option (List Seen)
+tries numbers f s yes params weights guesses v a seen = (
+  if v == (if numbers then 1 else 256) then Some seen
+  else if a == guesses then tries numbers f s yes params weights guesses (v + 1) 0 seen
+  else match tried f (Guess (if numbers then None else Some v) a weights) (mapPut (arguments params 0 mapEmpty) s (if numbers then Item else Known (v + 1))) yes with
+    | Some (Again xs) -> (match looked numbers xs seen weights 0 v a with
       | None -> None
-      | Some now -> tries f s yes params weights guesses v (a + 1) now)
+      | Some now -> tries numbers f s yes params weights guesses v (a + 1) now)
     | _ -> None)
 
 arguments : List Nat -> Nat -> Map Nat Value -> Map Nat Value
@@ -132,37 +140,37 @@ arguments params j known = match params with
   | Nil -> known
   | Cons p rest -> arguments rest (j + 1) (mapPut known p (Grown j 0))
 
-looked : List Value -> List Seen -> List Nat -> Nat -> Nat -> Nat -> Option (List Seen)
-looked xs seen weights j v a = match xs with
+looked : Bool -> List Value -> List Seen -> List Nat -> Nat -> Nat -> Nat -> Option (List Seen)
+looked numbers xs seen weights j v a = match xs with
   | Nil -> Some Nil
   | Cons x more -> match seen with
     | Nil -> None
     | Cons one others -> match weights with
       | Nil -> None
-      | Cons w rest -> match here x one w j v a with
+      | Cons w rest -> match here numbers x one w j v a with
         | None -> None
-        | Some now -> map (\after -> Cons now after) (looked more others rest (j + 1) v a)
+        | Some now -> map (\after -> Cons now after) (looked numbers more others rest (j + 1) v a)
 
-here : Value -> Seen -> Nat -> Nat -> Nat -> Nat -> Option Seen
-here x (Seen amounts grows least greatest) w j v a =
+here : Bool -> Value -> Seen -> Nat -> Nat -> Nat -> Nat -> Option Seen
+here numbers x (Seen amounts grows raised least greatest) w j v a =
   let amount = match x with | Grown k more -> (if k == j then Some more else None) | _ -> None
   let still = match amount with | Some 0 -> True | _ -> False
-  let byte = match x with | Known n -> n == v | _ -> False
+  let byte = match x with | Known n -> (if numbers then False else n == v) | Item -> True | _ -> False
   let either = if still then True else byte
   let r = if w == 0 then 3 else digit a w
   let grown = match amount with | None -> False | Some more -> if arrayLength amounts == v then grows else if at amounts v == more then grows else False
   let small = if r == 0 then still else if r == 1 then either else if r == 2 then byte else False
   let large = if r == 0 then byte else if r == 1 then either else if r == 2 then still else False
-  let now = Seen (match amount with | Some more -> if arrayLength amounts == v then arrayPush amounts more else amounts | None -> amounts) grown (if least then small else False) (if greatest then large else False)
+  let now = Seen (match amount with | Some more -> if arrayLength amounts == v then arrayPush amounts more else amounts | None -> amounts) grown (match x with | Raised k -> (if k == j then raised else False) | _ -> False) (if least then small else False) (if greatest then large else False)
   match now with
-    | Seen _ False False False -> None
+    | Seen _ False False False False -> None
     | _ -> Some now
 
 digit : Nat -> Nat -> Nat
 digit a w = if a < w then 0 else if a < 2 * w then 1 else if a < 3 * w then 2 else digit (a - 3 * w) w
 
 decided : Seen -> Option Does
-decided (Seen amounts grows least greatest) = if grows then adds amounts else if least then Some Least else if greatest then Some Greatest else None
+decided (Seen amounts grows raised least greatest) = if grows then (if arrayLength amounts == 1 then Some (if at amounts 0 == 0 then Stays else InRange (at amounts 0) 0 255) else adds amounts) else if raised then Some Items else if least then Some Least else if greatest then Some Greatest else None
 
 tried : Nat -> Guess -> Map Nat Value -> Code -> Option End
 tried f g known c = match c with
@@ -217,12 +225,17 @@ counted op g v w = match v with
       | "< Nat" -> map (\r -> Truly (r == 2)) (standing g j k n)
       | _ -> None)
     | _ -> None)
+  | Item -> (match w with
+    | Grown j k -> besides op g j k (\r -> r == 2)
+    | _ -> None)
+  | Raised _ -> None
   | Grown j k -> (match w with
     | Known m -> (match op with
       | "+" -> Some (Grown j (k + m))
       | "== Nat" -> map (\r -> Truly (r == 1)) (standing g j k m)
       | "< Nat" -> map (\r -> Truly (r == 0)) (standing g j k m)
       | _ -> None)
+    | Item -> besides op g j k (\r -> r == 0)
     | _ -> None)
   | Truly t -> match w with
     | Truly u -> if op == "== Bool" then Some (Truly (t == u)) else None
@@ -230,10 +243,23 @@ counted op g v w = match v with
 
 -- How argument j stands to the number n, known when nothing is added to it and n is the byte.
 standing : Guess -> Nat -> Nat -> Nat -> Option Nat
-standing (Guess v a weights) j k n = if (if k == 0 then n == v else False) then (match item j weights with
+standing g j k n = match g with
+  | Guess (Some v) _ _ -> if (if k == 0 then n == v else False) then stood g j else None
+  | _ -> None
+
+stood : Guess -> Nat -> Option Nat
+stood (Guess _ a weights) j = match item j weights with
   | None -> None
   | Some 0 -> None
-  | Some w -> Some (digit a w)) else None
+  | Some w -> Some (digit a w)
+
+-- Argument j and the item, one operation: only an argument as it came may be compared or raised.
+besides : Text -> Guess -> Nat -> Nat -> (Nat -> Bool) -> Option Value
+besides op g j k below = if k == 0 then (match op with
+  | "+" -> Some (Raised j)
+  | "== Nat" -> map (\r -> Truly (r == 1)) (stood g j)
+  | "< Nat" -> map (\r -> Truly (below r)) (stood g j)
+  | _ -> None) else None
 
 -- ---------------------------------------------------------------- what the table says
 
@@ -269,14 +295,14 @@ at table v = match arrayAt table v with
 
 -- free: the first of the slots nothing uses. The bytes up to where the loop ends are asked at once, then the loop as it was
 -- goes on from there with the new totals. An index past the end stays, as the loop would leave it.
-asked : Nat -> Nat -> Nat -> Nat -> Stops -> List Nat -> List Does -> Code -> Code
-asked n free b i stops params does yes =
+asked : Bool -> Nat -> Nat -> Nat -> Nat -> Stops -> List Nat -> List Does -> Code -> Code
+asked numbers n free b i stops params does yes =
   let all = Slot free
   let nearer = \e -> Do (free + 3) (below e all) (Choose (Slot (free + 3)) (Give e) (Give all))
   let stop = match stops with | Never -> all | _ -> Slot (free + 2)
   let last = \rest -> Do (free + 4) (below (Slot i) stop) (Join (free + 5) (Choose (Slot (free + 4)) (Give stop) (Give (Slot i))) rest)
-  let totals = made b i stop (free + 5) yes params does (free + 6) (\xs -> Jump n xs)
-  Do free (Native "bytesLength" (Cons (Slot b) Nil)) (match stops with
+  let totals = made numbers b i stop (free + 5) yes params does (free + 6) (\xs -> Jump n xs)
+  Do free (Native (if numbers then "arrayLength/u" else "bytesLength") (Cons (Slot b) Nil)) (match stops with
     | Never -> last totals
     | Below e -> Join (free + 2) (nearer e) (last totals)
     | Reached e -> Do (free + 1) (below e (Slot i)) (Join (free + 2) (Choose (Slot (free + 1)) (Give all) (nearer e)) (last totals)))
@@ -285,22 +311,23 @@ below : Atom -> Atom -> Step
 below x y = Native "< Nat" (Cons x (Cons y Nil))
 
 -- Each argument's total, then what is done with all of them.
-made : Nat -> Nat -> Atom -> Nat -> Code -> List Nat -> List Does -> Nat -> (List Atom -> Code) -> Code
-made b i stop end yes params does next done = match params with
+made : Bool -> Nat -> Nat -> Atom -> Nat -> Code -> List Nat -> List Does -> Nat -> (List Atom -> Code) -> Code
+made numbers b i stop end yes params does next done = match params with
   | Nil -> done Nil
   | Cons p rest -> match does with
     | Nil -> done Nil
     | Cons d more -> (
-      let on = \slot -> made b i stop end yes rest more (next + 3) (\xs -> done (Cons (Slot slot) xs)) in
+      let on = \slot -> made numbers b i stop end yes rest more (next + 3) (\xs -> done (Cons (Slot slot) xs)) in
       let bytes = \name extra -> Native name (Cons (Slot b) (Cons (Slot i) (Cons stop extra))) in
       let sum = addition p yes in
       if p == i then on end else match d with
         | Stays -> on p
         | Itself -> Do next (bytes "sumOfBytes" Nil) (Do (next + 1) (Native sum (Cons (Slot p) (Cons (Slot next) Nil))) (on (next + 1)))
-        | InRange amount lowest span -> Do next (bytes "bytesFrom" (Cons (Number lowest) (Cons (Number span) Nil))) (
+        | Items -> Do next (bytes ("sumOfNumbers" ++ sum) (Cons (Slot p) Nil)) (on next)
+        | InRange amount lowest span -> Do next (if numbers then Native "-" (Cons (Slot end) (Cons (Slot i) Nil)) else bytes "bytesFrom" (Cons (Number lowest) (Cons (Number span) Nil))) (
           Do (next + 1) (Native ("*" ++ placeOfStep sum) (Cons (Slot next) (Cons (Number amount) Nil))) (Do (next + 2) (Native sum (Cons (Slot p) (Cons (Slot (next + 1)) Nil))) (on (next + 2))))
-        | Least -> Do next (bytes "leastOfBytes" (Cons (Slot p) Nil)) (on next)
-        | Greatest -> Do next (bytes "greatestOfBytes" (Cons (Slot p) Nil)) (on next))
+        | Least -> Do next (bytes (if numbers then "leastOfNumbers" else "leastOfBytes") (Cons (Slot p) Nil)) (on next)
+        | Greatest -> Do next (bytes (if numbers then "greatestOfNumbers" else "greatestOfBytes") (Cons (Slot p) Nil)) (on next))
 
 -- The step that adds to the total, with the place it was written on: a total too large stops the program there.
 addition : Nat -> Code -> Text
@@ -346,7 +373,16 @@ manyRoutine op = match op with
   | "sumOfBytes" -> Some (Named "_gtext_sum" (Encoded (spelt (textBytes sum) 0) REnd))
   | "leastOfBytes" -> Some (Named "_gtext_least" (Encoded (spelt (textBytes least) 0) REnd))
   | "greatestOfBytes" -> Some (Named "_gtext_greatest" (Encoded (spelt (textBytes greatest) 0) REnd))
+  | "sumOfNumbers" -> Some (Named "_gtext_total" (Encoded (spelt (textBytes total) 0) REnd))
+  | "leastOfNumbers" -> Some (Named "_gtext_lowest" (Encoded (spelt (textBytes lowest) 0) REnd))
+  | "greatestOfNumbers" -> Some (Named "_gtext_highest" (Encoded (spelt (textBytes highest_) 0) REnd))
   | _ -> None
+
+-- The step's name without the place a sum of numbers carries behind it.
+asking : Text -> Text
+asking name = match textSlice name 0 12 with
+  | Some "sumOfNumbers" -> "sumOfNumbers"
+  | _ -> name
 
 from : Text
 from = (
@@ -372,3 +408,24 @@ greatest = (
   "91002000eb010049540003e98b010000d346fd2bb40002cb924015294f00e4004f00e4014f00e4024f00e403ad401404ad411c0691010000" ++
   "6e2464006e2564216e2664426e276463f100056b54ffff016e2164006e2364426e2264006e30a8000e013c0ceb03019f9a838183b40000c9" ++
   "3840140ceb03019f9a838183d100052917fffffbaa0303e0d65f03c0")
+
+total : Text
+total = (
+  "f9400800d2800005eb010049540005098b010c0091004000d343fd2bb40003cb924009296f00e4006f00e4016f00e4026f00e403ad401404" ++
+  "ad411c06910100004e8518904e8558914e8718d24e8758d36ea06a006ea06a216ea06a426ea06a63f100056b54fffe814ee284004ee38421" ++
+  "5ef1b8005ef1b8219e66000c9e66002dab0c00639a1f00a5ab0d80639a1f00a58b4d80a5b40000c9f840840cab0c00639a1f00a5d1000529" ++
+  "17fffffbaa0303e0aa0503e1d65f03c0")
+
+lowest : Text
+lowest = (
+  "f9400800eb010049540004e98b010c0091004000d343fd2bb40003ab924009294e080c604e080c614e080c624e080c63ad401404ad411c06" ++
+  "910100006ee434106ee534316ee634526ee734736eb01c806eb11ca16eb21cc26eb31ce3f100056b54fffe816ee134106eb01c206ee33450" ++
+  "6eb01c626ee234106eb01c404e083c0c4e183c0deb0c01bf9a8c31a3b40000c9f840840ceb03019f9a833183d100052917fffffbaa0303e0" ++
+  "d65f03c0")
+
+highest_ : Text
+highest_ = (
+  "f9400800eb010049540004e98b010c0091004000d343fd2bb40003ab924009294e080c604e080c614e080c624e080c63ad401404ad411c06" ++
+  "910100006ee034906ee134b16ee234d26ee334f36eb01c806eb11ca16eb21cc26eb31ce3f100056b54fffe816ee034306eb01c206ee23470" ++
+  "6eb01c626ee034506eb01c404e083c0c4e183c0deb0c01bf9a8c81a3b40000c9f840840ceb03019f9a838183d100052917fffffbaa0303e0" ++
+  "d65f03c0")
