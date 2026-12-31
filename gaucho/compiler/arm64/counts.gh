@@ -329,9 +329,19 @@ data Ready = Ready (Map Nat (Map Nat Text)) (Map Nat Routine)
 -- Every routine of the program counted, its slots' kinds by its number. An argument its body never reads has no kind of
 -- its own there: its callers say what it holds, and then it is given back like any other.
 countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
-countAll all callers names whole = match known callers (ran (Whole all whole)) with
+countAll all callers names whole = match known callers (ran (foldEntries numbered (Whole all whole) whole)) with
   | Whole told copies -> match inlined (calledOnce copies) names callers told copies with
     | Whole kinds made -> countCopied callers names kinds (reached made)
+
+-- A routine that begins by making a number into one of another type cannot fail there (arm64/direct.gh): said before small
+-- routines are copied in, since what it would do on failing may be a call of itself, and such a one is never copied.
+numbered : Whole -> Nat -> Routine -> Whole
+numbered (Whole all made) n (Routine name params body) = match body with
+  | Do _ (Native "u64FromNat" _) _ -> (match direct body (match mapGet all n with
+      | None -> mapEmpty
+      | Some kinds -> kinds) with
+    | Direct short held -> Whole (mapPut all n held) (mapPut made n (Routine name params short)))
+  | _ -> Whole all made
 
 countCopied : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Map Nat Routine
 countCopied callers names all whole = match (match readied callers (mapKeys all) 0 (Ready all whole) with

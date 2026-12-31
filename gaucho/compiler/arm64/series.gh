@@ -1,0 +1,45 @@
+-- A match that only gives each constructor a number: when the numbers follow the constructors' own, each one more than
+-- the one before or twice as much, the answer is the constructor's own number and a sum, or one bit moved that far.
+-- So the place of a named choice in a table and its bit in a set (core/choices.gh) ask no question, however many
+-- choices there are. Two constructors stay a question. Every constructor must have its arm, and no field may be read,
+-- which holds when an arm is a number alone. After the last pass that looks for matches.
+export (inSeries)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import std.fold (all)
+
+inSeries : Code -> Code
+inSeries c = match c with
+  | Do s step rest -> Do s step (inSeries rest)
+  | Join s (Switch (Slot a) arms None) rest -> (match series (Slot a) arms with
+    | Some step -> Do s step (inSeries rest)
+    | None -> Join s (Switch (Slot a) (map inArm arms) None) (inSeries rest))
+  | Join s first rest -> Join s (inSeries first) (inSeries rest)
+  | Choose a yes no -> Choose a (inSeries yes) (inSeries no)
+  | Switch a arms other -> Switch a (map inArm arms) (map inSeries other)
+  | _ -> c
+
+inArm : Case Code -> Case Code
+inArm (Case tag name fields body) = Case tag name fields (inSeries body)
+
+-- The step that answers in place of the arms: what is added to the constructor's number stands behind it.
+series : Atom -> List (Case Code) -> Option Step
+series a arms = match arms with
+  | Cons (Case tag _ _ (Give (Number n))) (Cons _ (Cons _ _)) -> (
+    let more = exponent n 0 - tag in
+    if follow (\t -> t + (n - tag)) arms then Some (Native "tagPlace" (Cons a (Cons (Number (n - tag)) Nil)))
+    else if follow (\t -> if t + more < 64 then twoTo (t + more) else 0) arms then Some (Native "tagBit" (Cons a (Cons (Number more) Nil))) else None)
+  | _ -> None
+
+-- Whether each arm is the number that is made of its constructor's.
+follow : (Nat -> Nat) -> List (Case Code) -> Bool
+follow made arms = all (\(Case tag _ _ body) -> match body with
+  | Give (Number n) -> n == made tag
+  | _ -> False) arms
+
+twoTo : Nat -> Nat
+twoTo n = if n == 0 then 1 else 2 * twoTo (n - 1)
+
+-- Which power of two this is, at least; at most the last that a word holds.
+exponent : Nat -> Nat -> Nat
+exponent n at = if at < 63 then (if twoTo at < n then exponent n (at + 1) else at) else at

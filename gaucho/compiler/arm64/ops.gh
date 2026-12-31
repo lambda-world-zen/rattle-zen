@@ -23,6 +23,9 @@ branch f name c = Ins (Br (X 10)) (release f (address (X 10) name c))
 moved : Nat -> Nat -> Machine -> Machine
 moved to from c = Ins (Shifted Add (X to) XZR (X from) Lsl 0) c
 
+tagged : Machine -> Machine
+tagged c = Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) (fetch (X 0) (X 0) 0 c)
+
 compareWords : Nat -> Machine -> Machine
 compareWords cond c =
   let flags = Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c)
@@ -90,6 +93,14 @@ primitive name c = match operation name with
   | "rawRead" -> fetch (X 0) (X 0) 2 (Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c)
   | "rawSole" -> Ins (Csel (X 0) (X 9) XZR (Cond 0)) (Ins (Immediate Subs XZR (X 0) 1 0) (literal (X 9) 1 (fetch (X 0) (X 0) 0 (Ins (Immediate Sub (X 0) (X 0) 16 0) c))))
   | "< Nat" -> compareWords 3 c
+  -- The number of the constructor X0 stands for and X1 more, or the bit at that place.
+  | "tagPlace" -> tagged c
+  | "tagBit" -> Ins (Lslv (X 0) (X 9) (X 0)) (literal (X 9) 1 (tagged c))
+  | "u64Same" -> compareWords 0 c
+  | "u64Less" -> compareWords 3 c
+  | "u64BitAnd" -> Ins (Shifted And (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64BitOr" -> Ins (Shifted Orr (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64BitXor" -> Ins (Shifted Eor (X 0) (X 0) (X 1) Lsl 0) c
   | _ -> match textSlice name 0 12 with
    -- X1 is not 0 when the total is too large; behind the name stands the sum it was made of.
    | Some "sumOfNumbers" -> bounded (piece (textBytes name) 12 (textByteLength name)) (Cbz (X 1) (Plus 8)) (invoke "_gtext_total" c)
