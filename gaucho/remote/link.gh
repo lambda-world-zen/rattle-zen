@@ -20,6 +20,10 @@ eof = "connection: failed to fill whole buffer"
 closed : Text
 closed = "connection: the other side closed"
 
+-- What a wait that ran out says: nobody closed anything.
+silent : Nat -> Text
+silent ms = "connection: no message in " ++ showNat ms ++ " ms"
+
 more : Connection -> Bytes ->{Net} Option Bytes
 more c have = moreFor c have 5000
 
@@ -41,9 +45,10 @@ hearFor l ms = match l with
 
 waited : Link -> Nat ->{Net} Heard
 waited l ms = match l with
-  | Link c outKey out inKey got have -> match moreFor c have ms with
-    | None -> Ended closed
-    | Some b -> hearFor (Link c outKey out inKey got b) ms
+  | Link c outKey out inKey got have -> match netReceive c 65536 ms with
+    | Err PastDeadline -> Ended (silent ms)
+    | Err e -> Ended closed
+    | Ok b -> if bytesLength b == 0 then Ended closed else hearFor (Link c outKey out inKey got (append have b)) ms
 
 taken : Link -> Bytes -> Heard
 taken l f = match readFrame standard f 0 with
