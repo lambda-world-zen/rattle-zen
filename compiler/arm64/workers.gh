@@ -1,6 +1,6 @@
 -- Private, word-sized worker ABI. A thread and a slot each occupy one
 -- aligned cell. A parker holds a binary pending flag and a semaphore.
-export (workerRoutines)
+export (workerRoutines, actionRoutines)
 import syntax.tree (List(..))
 import arm64.atomics (atomicRoutines)
 import arm64.frame (Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
@@ -86,6 +86,9 @@ park code =
 
 body : Text -> Machine -> Machine
 body name code = match name with
+  | "_ioWord" -> code
+  | "_applyAction" -> invoke "_appApply" code
+  | "_sayAction" -> invoke "_gtext_say" code
   | "_atomNew" -> emit (Memory Store Full (X 19) (X 0) Plain (Plus 0)) (cell 8 code)
   | "_slotNew" -> invoke "_atomNew" code
   | "_slotGet" -> invoke "_atomLoad" code
@@ -124,3 +127,10 @@ workerRoutines : Result Text (List Named)
 workerRoutines = match frame 3 2 with
   | Err e -> Err e
   | Ok f -> bindings f
+
+actionRoutines : Result Text (List Named)
+actionRoutines = match frame 3 2 with
+  | Err e -> Err e
+  | Ok f -> match bindings f with
+    | Err why -> Err why
+    | Ok workers -> build f (Cons "_ioWord" (Cons "_applyAction" (Cons "_sayAction" Nil))) workers

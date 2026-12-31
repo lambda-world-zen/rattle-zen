@@ -1,0 +1,44 @@
+-- The constructor order and fields follow arm64.io. A payload is an opaque
+-- machine word. Only this compiler-owned unit can reinterpret an Io payload.
+data Action = Return Nat | BindAction Action Nat | Together Nat Action Action | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action | Await Nat | Stop Nat | Say Text
+
+ioWord : a -> b
+ioWord x = unbound ()
+
+applyAction : Nat -> Nat ->{Trusted} Nat
+applyAction f x = unbound ()
+
+sayAction : Text ->{Trusted} Unit
+sayAction text = unbound ()
+
+data Frames = Done | Next Nat Frames | Cleanup Action Frames | Restore Nat Frames
+
+-- Bind and release frames are heap values so a long chain has constant
+-- machine stack use. The pool owns execution, only the driver blocks.
+advance : Action -> Frames ->{Trusted} Nat
+advance action frames = match action with
+  | Return x -> match frames with
+    | Done -> x
+    | Next f rest -> advance (ioWord (applyAction f x)) rest
+    | Cleanup fin rest -> advance fin (Restore x rest)
+    | Restore saved rest -> advance (Return saved) rest
+  | BindAction body f -> advance body (Next f frames)
+  | Ensure body fin -> advance body (Cleanup fin frames)
+  | Say text -> let sent = sayAction text in advance (Return 0) frames
+  | _ -> unbound ()
+
+runAction : Action ->{Trusted} Option Nat
+runAction action =
+  let ws = startWorkers 8
+  let h = spawnFiber (poolOf ws) 0 (\u -> Clear) (\u -> Some (advance action Done))
+  let answer = joinFiber h
+  let closed = stopWorkers ws
+  match answer with
+    | Finished x -> Some x
+    | Stopped -> None
+
+-- Keeps the runtime entry reachable during independent compilation.
+main : Unit ->{Console, Trusted} Unit
+main = match runAction (Return 0) with
+  | Some x -> print x
+  | None -> print "stopped"
