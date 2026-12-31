@@ -49,10 +49,10 @@ faults files pieces = match read files "hello.o" with
   | None -> print "fault cases unreadable"
   | Some program -> match read files "hello.bin" with
     | None -> print "fault cases unreadable"
-    | Some (Facts a l d n) -> both files pieces program (Facts a l (Name "_evil" d) (Name "_system" n))
+    | Some (Facts a l d n) -> withFault files pieces program (Facts a l (Name "_evil" d) (Name "_system" n))
 
-both : Files -> Pieces -> Facts -> Facts ->{Files, Console} Unit
-both files pieces program spoiled =
+withFault : Files -> Pieces -> Facts -> Facts ->{Files, Console} Unit
+withFault files pieces program spoiled =
   print ("fault foreign " ++ joined (audit program spoiled pieces NoName))
   tourFault files pieces
 
