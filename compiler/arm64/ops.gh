@@ -57,7 +57,9 @@ primitive name c = match operation name with
   | "arrayHas" -> compareWords 3 (moved 1 9 (moved 0 1 (fetch (X 9) (X 0) 1 c)))
   | "arrayItem/u" | "arrayItem/b" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) (fetch (X 0) (X 0) 2 c))
   | "arrayPut/u" -> putInPlace c
-  | "arrayPush/u" | "arrayPush/b" -> pushInPlace name c
+  | "arrayPush/u" | "arrayPush/b" -> pushInPlace name 9 c
+  | "arrayPushAt/u" -> pushInPlace "arrayPush/u" 2 c
+  | "arrayPushAt/b" -> pushInPlace "arrayPush/b" 2 c
   | "hole" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c
   | "fill" -> Ins (Memory Store Full (X 1) (X 0) Plain (Plus 0)) c
   | "kept once" -> invoke "_gh_once" c
@@ -126,13 +128,16 @@ putInPlace c =
 
 -- X1 behind the last item of the array X0: where it stands when nobody else holds the array, no longer one has taken the
 -- next place of the buffer and there is room, else by the library.
-pushInPlace : Text -> Machine -> Machine
-pushInPlace name c =
-  let alone = unless 1 15 (heldBy 9 0 c)
-  let last = unless 1 10 (Ins (Shifted Subs XZR (X 11) (X 9) Lsl 0) (fetch (X 11) (X 10) 0 (fetch (X 10) (X 0) 2 (fetch (X 9) (X 0) 1 alone))))
-  let room = unless 2 7 (Ins (Shifted Subs XZR (X 9) (X 11) Lsl 0) (fetch (X 11) (X 10) 1 last))
-  let put = Ins (Memory Store Full (X 1) (X 11) Plain (Plus 16)) (Ins (Shifted Add (X 11) (X 10) (X 9) Lsl 3) room)
-  let longer = Ins (Memory Store Full (X 9) (X 0) Plain (Plus 8)) (Ins (Memory Store Full (X 9) (X 10) Plain (Plus 0)) (Ins (Immediate Add (X 9) (X 9) 1 0) put))
+-- n is the register that has the length: X9, read here, or another that the caller has filled (arm64/lengths.gh).
+pushInPlace : Text -> Nat -> Machine -> Machine
+pushInPlace name n c =
+  let read = n == 9
+  let alone = unless 1 (if read then 15 else 14) (heldBy 9 0 c)
+  let length = if read then fetch (X 9) (X 0) 1 alone else alone
+  let last = unless 1 10 (Ins (Shifted Subs XZR (X 11) (X n) Lsl 0) (fetch (X 11) (X 10) 0 (fetch (X 10) (X 0) 2 length)))
+  let room = unless 2 7 (Ins (Shifted Subs XZR (X n) (X 11) Lsl 0) (fetch (X 11) (X 10) 1 last))
+  let put = Ins (Memory Store Full (X 1) (X 11) Plain (Plus 16)) (Ins (Shifted Add (X 11) (X 10) (X n) Lsl 3) room)
+  let longer = Ins (Memory Store Full (X 9) (X 0) Plain (Plus 8)) (Ins (Memory Store Full (X 9) (X 10) Plain (Plus 0)) (Ins (Immediate Add (X 9) (X n) 1 0) put))
   invoke (if name == "arrayPush/u" then "_gstd_arrayPush_u" else "_gstd_arrayPush_b") (Ins (Branch (Plus 8)) longer)
 
 -- Whether one holds the object in the second register, asked with the first.
