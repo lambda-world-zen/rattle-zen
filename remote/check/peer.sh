@@ -34,7 +34,7 @@ expect "paired caller" "sealed answer: answered: a sealed frame from the caller"
 expect "unknown caller" "refused: refused by the receiver: unknown peer" "$(call stranger)"
 expect "altered frame, caller side" "no answer: connection: the other side closed" "$(call altering)"
 wait $r || true
-mapfile -t said < receiver.out
+said=(); while IFS= read -r l; do said+=("$l"); done < receiver.out
 expect "receiver, paired" "session with 4343434343434343: opened \"a sealed frame from the caller\"" "${said[0]:-}"
 expect "receiver, unknown" "refused: unknown peer 5555555555555555" "${said[1]:-}"
 expect "receiver, altered" "session with 4343434343434343: frame refused: not authenticated by this session (altered or foreign)" "${said[2]:-}"

@@ -109,7 +109,7 @@ served n s k = match s with
 
 -- The caller's side: the handshake, one sealed frame, and the sealed answer.
 altered : Bytes -> Bytes
-altered b = cat (slice b 0 14) (cat (one ((byteAt b 14 + 1) - (byteAt b 14 + 1) / 256 * 256)) (slice b 15 (bytesLength b)))
+altered b = cat (slice b 0 14) (cat (one (if byteAt b 14 == 255 then 0 else byteAt b 14 + 1)) (slice b 15 (bytesLength b)))
 
 dialled : Connection -> Nat -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Text
 dialled c role me peers receiver na have sent = match call me peers receiver na have with
