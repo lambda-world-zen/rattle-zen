@@ -87,14 +87,15 @@ pairReady engine h frames mask mode win a b =
     | Some x -> match answerOf b with
       | None -> False
       | Some y ->
+        let winner = atomLoad win
         let next = (match mode with
           | Combine f -> (match x with
             | None -> Forever
             | Some m -> match y with
               | None -> Forever
               | Some n -> Return (applyAction (applyAction f m) n))
-          | Deadline -> Return (ioWord (if picked == 1 then x else None))
-          | Winner -> match (if picked == 1 then x else y) with
+          | Deadline -> Return (ioWord (if winner == 1 then x else None))
+          | Winner -> match (if winner == 1 then x else y) with
             | Some z -> Return z
             | None -> Forever)
         let sent = resume engine h next frames mask
