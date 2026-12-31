@@ -10,6 +10,7 @@
 export (neat)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
+import arm64.stops (ending)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..), WideMove(..))
 
 -- The code behind the instruction at hand, first to last: one step of Machine with nothing before it, and the registers
@@ -163,7 +164,7 @@ marked : Nat -> Live -> Labels -> Labels
 marked k live (Labels known start given all) = Labels (mapPut known k live) start given all
 
 called : Text -> Live -> Labels -> Live
-called name live (Labels _ _ given _) = if name == "_abort" then nothing else reached live given
+called name live (Labels _ _ given _) = if ending name then nothing else reached live given
 
 between : Nat -> Nat -> Live -> Live
 between low high s = if high < low then s else between (low + 1) high (plus s low)
@@ -335,9 +336,9 @@ instead d v tail labels far = if far == 0 then None else match tail with
     | Some j -> if ends d i after then Some (if idle j then rest else Next (Ins j Empty) after rest) else if spoils v i then None else (match instead d v rest labels (far - 1) with
       | Some more -> Some (Next (Ins j Empty) (moved d v after) more)
       | None -> None)
-  | Next (Link "_abort" _) after rest -> (match instead d v rest labels far with
-    | Some more -> Some (Next (Link "_abort" Empty) (moved d v after) more)
-    | None -> None)
+  | Next (Link name _) after rest -> if ending name then (match instead d v rest labels far with
+    | Some more -> Some (Next (Link name Empty) (moved d v after) more)
+    | None -> None) else None
   | Next (IfZero (X r) k _) after rest -> if has (there k labels) d then None else (match v with
     | From s -> let q = if r == d then s else r in (if has after d then (match instead d v rest labels (far - 1) with
       | Some more -> Some (Next (IfZero (X q) k Empty) (moved d v after) more)
@@ -435,9 +436,9 @@ data Copied = Copied Nat Tail
 copied : Nat -> Tail -> Option Copied
 copied d tail = match tail with
   | Next (Ins (Shifted Add (X h) XZR (X s) Lsl 0) _) after rest -> if s == d then (if has after d then None else Some (Copied h rest)) else None
-  | Next (Ins test _) after (Next (Link "_abort" _) later rest) -> if asks d test then None else (match copied d rest with
+  | Next (Ins test _) after (Next (Link name _) later rest) -> if (if ending name then asks d test else True) then None else (match copied d rest with
     | Some (Copied h shorter) -> if asks h test then None else (match over test with
-      | Some _ -> Some (Copied h (Next (Ins test Empty) (moved d (From h) after) (Next (Link "_abort" Empty) (moved d (From h) later) shorter)))
+      | Some _ -> Some (Copied h (Next (Ins test Empty) (moved d (From h) after) (Next (Link name Empty) (moved d (From h) later) shorter)))
       | None -> None)
     | None -> None)
   | _ -> None

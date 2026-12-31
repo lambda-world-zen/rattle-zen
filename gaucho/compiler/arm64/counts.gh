@@ -5,6 +5,7 @@
 -- answer: they are written into slot 0, which stands for none. mask says which fields of a new object are boxed.
 export (counted, silent, countAll, reuseAll)
 import syntax.tree (List(..))
+import arm64.stops (operation)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
@@ -144,7 +145,7 @@ cleared k step c = match step with
   | _ -> c
 
 arithmetic : Text -> Bool
-arithmetic name = match name with
+arithmetic name = match operation name with
   | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" | "bytesLength" | "textByteLength" -> True
   | _ -> False
 

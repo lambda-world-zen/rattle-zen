@@ -20,6 +20,7 @@ import arm64.fields (columns)
 import arm64.tailcons (filling)
 import arm64.kept (kept)
 import arm64.many (manyAtOnce)
+import arm64.stops (placedName)
 import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import std.list (onto)
@@ -414,10 +415,10 @@ lambda (Scene p here found plan) w slot caps b = match merged (Cons slot Nil) b 
 
 -- ---------------------------------------------------------------- expressions
 
-opName : Solution -> Text -> Core -> Text
-opName s op (Core _ _ t _) = match op with
+opName : Solution -> Text -> At -> Core -> Text
+opName s op at (Core _ _ t _) = match op with
   | "==" | "<" -> op ++ " " ++ typeName s t
-  | _ -> op
+  | _ -> placedName op at
 
 -- What an expression's last step is. Everything before it is already written.
 last : Scene -> Work -> Core -> Result Text Last
@@ -430,7 +431,7 @@ last (Scene (Facts s builds known texts fused) here found plan) w (Core i at t n
     | NUnit -> Ok (Last w (Same Nothing))
     | NLocal k -> Ok (Last (note w k (kindIn scene t)) (Same (Slot k)))
     | NLam slot caps b -> lambda scene (noteLambdas scene w (Core i at t node)) slot caps b
-    | NOp op a b -> bind (value scene w None a) (\(Got v x) -> bind (value scene v None b) (\(Got u y) -> Ok (Last u (Native (opName s op a) (Cons x (Cons y Nil))))))
+    | NOp op a b -> bind (value scene w None a) (\(Got v x) -> bind (value scene v None b) (\(Got u y) -> Ok (Last u (Native (opName s op at a) (Cons x (Cons y Nil))))))
     | NCon "()" -> Ok (Last w (Same Nothing))
     | NCon "True" -> Ok (Last w (Same (Truth True)))
     | NCon "False" -> Ok (Last w (Same (Truth False)))
