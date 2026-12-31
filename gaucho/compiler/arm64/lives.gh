@@ -4,6 +4,7 @@
 -- arguments in the first ones, in order, as the loop back into a routine expects them. A slot's place is never that of
 -- another whose value is still to be read, on any way through the code: worked out backwards, then given forwards.
 export (housed)
+import std.fold (foldl)
 import syntax.tree (List(..))
 import core.places (places as numbered)
 import arm64.counts (silent)
@@ -80,14 +81,7 @@ without xs need = match xs with
 
 -- The first place that holds nothing still to be read.
 room : Map Nat Nat -> Set Nat -> Nat
-room places live = open (taken places (setKeys live) 0 setEmpty) 0
-
-taken : Map Nat Nat -> Array Nat -> Nat -> Set Nat -> Set Nat
-taken places live i out = match arrayAt live i with
-  | None -> out
-  | Some s -> taken places live (i + 1) (match mapGet places s with
-    | Some p -> setPut out p
-    | None -> out)
+room places live = open (foldl (\out s -> match mapGet places s with | Some p -> setPut out p | None -> out) setEmpty (setKeys live)) 0
 
 open : Set Nat -> Nat -> Nat
 open full p = if setHas full p then open full (p + 1) else p

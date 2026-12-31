@@ -15,7 +15,7 @@ export (manyAtOnce, manyRoutine, asking)
 import syntax.tree (List(..))
 import arm64.stops (operation, placeOfStep, spelt)
 import std.list (filter, item, traverse)
-import std.fold (any, length)
+import std.fold (any, length, foldl)
 import arm64.tailcons (isSlot)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.inline (highest, highestOf)
@@ -49,16 +49,14 @@ data Stops = Never | Reached Atom | Below Atom
 data Shape = Shape (Code -> Code) Stops Bool Nat Nat Nat Code
 
 manyAtOnce : Routines -> Routines
-manyAtOnce (Routines n table) = each (mapKeys table) 0 (Routines n table)
+manyAtOnce (Routines n table) = foldl each (Routines n table) (mapKeys table)
 
-each : Array Nat -> Nat -> Routines -> Routines
-each keys i (Routines n table) = match arrayAt keys i with
+each : Routines -> Nat -> Routines
+each (Routines n table) f = match mapGet table f with
   | None -> Routines n table
-  | Some f -> each keys (i + 1) (match mapGet table f with
+  | Some r -> match together f n r with
     | None -> Routines n table
-    | Some r -> match together f n r with
-      | None -> Routines n table
-      | Some loop -> Routines (n + 1) (mapPut (mapPut table f loop) n r))
+    | Some loop -> Routines (n + 1) (mapPut (mapPut table f loop) n r)
 
 together : Nat -> Nat -> Routine -> Option Routine
 together f n (Routine name params body) = bind (shaped body (\c -> c)) (\(Shape before stops numbers b i s yes) ->

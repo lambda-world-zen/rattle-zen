@@ -1,6 +1,7 @@
 -- Only for the compiler-owned scheduler source. The application path always
 -- uses executable of arm64.program directly, even if a program declares these same names.
 export (scheduler, schedulerObject)
+import std.fold (foldEntries)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.steps (Routines(..), Routine(..))
@@ -22,14 +23,10 @@ lookupWorker name workers = match workers with
   | Nil -> None
   | Cons (Named key body) rest -> if key == name then Some body else lookupWorker name rest
 
-bindings : Map Nat Routine -> Array Nat -> Nat -> List Named -> Map Text Encoded -> Map Text Encoded
-bindings table keys i workers out = match arrayAt keys i with
+bindings : List Named -> Map Text Encoded -> Nat -> Routine -> Map Text Encoded
+bindings workers out k (Routine name _ _) = match lookupWorker ("_" ++ base name 0) workers with
   | None -> out
-  | Some k -> match mapGet table k with
-    | None -> out
-    | Some (Routine name _ _) -> match lookupWorker ("_" ++ base name 0) workers with
-      | None -> bindings table keys (i + 1) workers out
-      | Some body -> bindings table keys (i + 1) workers (mapPut out (routineName k) body)
+  | Some code -> mapPut out (routineName k) code
 
 replaceBodies : Map Text Encoded -> List Named -> List Named -> List Named
 replaceBodies table xs out = match xs with
@@ -46,7 +43,7 @@ withWorkers (Routines n table) available = match available with
   | Err why -> Err why
   | Ok workers -> match uncounted (Routines n table) with
     | Err why -> Err why
-    | Ok app -> Ok (replaceBodies (bindings table (mapKeys table) 0 workers mapEmpty) app workers)
+    | Ok app -> Ok (replaceBodies (foldEntries (bindings workers) mapEmpty table) app workers)
 
 -- An application and the scheduler each have a private routine number space
 -- and their own closure trampoline sized for their widest tail call.

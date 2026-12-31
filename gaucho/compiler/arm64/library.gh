@@ -1,6 +1,7 @@
 -- library.gh as named routines: its std_ functions under their own symbols, the machine routines of arm64/std.gh in
 -- the place of its raw functions, no main, and every other routine renamed so that no name meets one of a program's.
 export (libraryRoutines)
+import std.fold (foldl)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.steps (Routine(..), Routines(..))
@@ -67,7 +68,7 @@ libraryRoutines (Routines end all) = match sound (Routines end all) with
 
 assembled : Nat -> Map Nat Routine -> Map Text Text -> Text -> Result Text (List Named)
 assembled end all texts own =
-  let table = ownTexts own (mapKeys texts) 0 (symbols own 1 end all mapEmpty)
+  let table = foldl (\names name -> mapPut names name ("_gl" ++ own ++ name)) (symbols own 1 end all mapEmpty) (mapKeys texts)
   each 1 end all table (relabelled table (placed texts (mapKeys texts) 0 Nil) Nil)
 
 textsOf : Nat -> Nat -> Map Nat Routine -> Map Text Text -> Map Text Text
@@ -80,11 +81,6 @@ owner : Nat -> Nat -> Map Nat Routine -> Text
 owner i end all = if i == end then "" else match mapGet all i with
   | Some (Routine name _ _) -> if written name 0 == "host_withFiles" then "h" else owner (i + 1) end all
   | None -> owner (i + 1) end all
-
-ownTexts : Text -> Array Text -> Nat -> Map Text Text -> Map Text Text
-ownTexts own names i table = match arrayAt names i with
-  | None -> table
-  | Some name -> ownTexts own names (i + 1) (mapPut table name ("_gl" ++ own ++ name))
 
 relabelled : Map Text Text -> List Named -> List Named -> List Named
 relabelled table xs out = match xs with

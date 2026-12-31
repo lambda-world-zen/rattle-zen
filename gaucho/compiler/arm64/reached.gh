@@ -1,19 +1,13 @@
 -- The routines something can still come to. A routine whose every call was given a copy of its own, or was copied in, is
 -- called by nobody, and is not written down. Starts from main and from what other programs and the runtime call by name.
 export (reached, named)
+import std.fold (foldEntries)
 import syntax.tree (List(..))
 import arm64.steps (Step(..), Code(..), Case(..), Routine(..))
 import arm64.inline (entry)
 
 reached : Map Nat Routine -> Map Nat Routine
-reached made = walked made (starts made (mapKeys made) 0 (Cons 0 Nil)) mapEmpty
-
-starts : Map Nat Routine -> Array Nat -> Nat -> List Nat -> List Nat
-starts made keys i out = match arrayAt keys i with
-  | None -> out
-  | Some n -> starts made keys (i + 1) (match mapGet made n with
-    | Some (Routine name _ _) -> if entry name then Cons n out else out
-    | None -> out)
+reached made = walked made (foldEntries (\out n (Routine name _ _) -> if entry name then Cons n out else out) (Cons 0 Nil) made) mapEmpty
 
 walked : Map Nat Routine -> List Nat -> Map Nat Routine -> Map Nat Routine
 walked made next out = match next with
