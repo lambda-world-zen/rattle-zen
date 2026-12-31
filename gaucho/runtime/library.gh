@@ -900,14 +900,48 @@ carried live ix ks vs j n nix nks nvs = if j < n then (if pointed ix ks j then (
 pointed : Buffer Nat -> Buffer k -> Nat -> Bool
 pointed ix ks j = rawRead ix (rawFind ix ks (rawWord (rawRead ks j))) == rawAdd j 2
 
--- The keys that are in, lowest first: put into a tree, which keeps them in order. A walk in order is what a tree is
--- for; a table that is walked often is the wrong shape, and T1349 chooses by that.
+-- The keys that are in, lowest first. A few are put into their places one by one; more are sorted by their digits.
 hashKeysOf : Table k v -> Vec k
 hashKeysOf t = match t with
-  | Table _ ix ks _ -> mapKeysOf (ordered ix ks 0 (rawTaken ks) Bare)
+  | Table live ix ks _ -> Vec live (inOrder live (if live == rawTaken ks then rawCopy (rawBuffer live) ks 0 live else stillIn ix ks 0 (rawTaken ks) (rawBuffer live)))
 
-ordered : Buffer Nat -> Buffer k -> Nat -> Nat -> Tree k Nat -> Tree k Nat
-ordered ix ks j n out = if j < n then ordered ix ks (rawAdd j 1) n (if pointed ix ks j then setPutOf out (rawRead ks j) 0 else out) else out
+stillIn : Buffer Nat -> Buffer k -> Nat -> Nat -> Buffer k -> Buffer k
+stillIn ix ks j n out = if j < n then stillIn ix ks (rawAdd j 1) n (if pointed ix ks j then rawStore out (rawTaken out) (rawRead ks j) else out) else out
+
+inOrder : Nat -> Buffer k -> Buffer k
+inOrder n b = if n < 65 then insertedAll b 0 n (rawBuffer n) else (
+  let bits = varied b (rawWord (rawRead b 0)) 1 n 0 in
+  if n < 1025 then byDigits n bits 8 0 b (rawCopy (rawBuffer n) b 0 n) else byDigits n bits 11 0 b (rawCopy (rawBuffer n) b 0 n))
+
+insertedAll : Buffer k -> Nat -> Nat -> Buffer k -> Buffer k
+insertedAll b j n out = if j < n then insertedAll b (rawAdd j 1) n (rawPut out (rawSeek out (rawWord (rawRead b j))) (rawRead b j)) else out
+
+-- The bits in which some key differs from the first: a digit that all have in common needs no round.
+varied : Buffer k -> Nat -> Nat -> Nat -> Nat -> Nat
+varied b first j n out = if j < n then varied b first (rawAdd j 1) n (rawOr out (rawXor (rawWord (rawRead b j)) first)) else out
+
+-- Sorts by digits of so many bits, the lowest first, from the bit `at` on. Each round goes from one of two full buffers
+-- to the other and keeps the order of those with the same digit, so after the last all are in order.
+byDigits : Nat -> Nat -> Nat -> Nat -> Buffer k -> Buffer k -> Buffer k
+byDigits n bits wide at from to =
+  if 63 < at then from else if rawRight bits at == 0 then from else (
+    let last = rawSub (rawLeft 1 wide) 1 in
+    if rawAnd (rawRight bits at) last == 0 then byDigits n bits wide (rawAdd at wide) from to else (
+      let next = dealt from at last 0 n (firsts (tallied from at last 0 n (zeros (rawBuffer (rawAdd last 1)) 0 (rawAdd last 1))) 0 0) to in
+      byDigits n bits wide (rawAdd at wide) next from))
+
+-- How many keys have each digit.
+tallied : Buffer k -> Nat -> Nat -> Nat -> Nat -> Buffer Nat -> Buffer Nat
+tallied b at last j n counts =
+  if j < n then (let d = rawAnd (rawRight (rawWord (rawRead b j)) at) last in tallied b at last (rawAdd j 1) n (rawOver counts d (rawAdd (rawRead counts d) 1))) else counts
+
+-- In place of how many, where the first of them goes.
+firsts : Buffer Nat -> Nat -> Nat -> Buffer Nat
+firsts counts d before = if d < rawTaken counts then (let here = rawRead counts d in firsts (rawOver counts d before) (rawAdd d 1) (rawAdd before here)) else counts
+
+dealt : Buffer k -> Nat -> Nat -> Nat -> Nat -> Buffer Nat -> Buffer k -> Buffer k
+dealt b at last j n places to =
+  if j < n then (let k = rawRead b j in let d = rawAnd (rawRight (rawWord k) at) last in let p = rawRead places d in dealt b at last (rawAdd j 1) n (rawOver places d (rawAdd p 1)) (rawOver to p k)) else to
 
 -- The built-ins of the hash table, for plain and for boxed values under plain number keys.
 
