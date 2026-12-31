@@ -1,6 +1,7 @@
 -- Linked, fused core to flat steps. The numbers of the linked functions stay; lambdas, and constructors and
 -- runtime operations given too few arguments, become routines after them.
-export (flatten, flattenProgram)
+export (flatten, flattenProgram, withStructures)
+import std.shape (Both(..))
 import syntax.token (At(..))
 import syntax.tree (List(..), Def(..), reversed)
 import syntax.chars (piece)
@@ -17,6 +18,7 @@ import core.fuse (Plan(..), Optimised(..), factsOf, optimise)
 import core.chains (chained)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
+import core.structures (structures)
 import arm64.std (keyed)
 import arm64.counts (counted, countAll, reuseAll)
 import arm64.fields (columns)
@@ -552,7 +554,10 @@ unlikeAll kept keys k = match arrayAt keys k with
 -- The copies of the functions, and the same fused or why they are not: of a program, and of the library or the
 -- scheduler, which are made of the routines their names say.
 flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flattenProgram unit fs result = map (\rs -> if answers unit then answering rs else rs) (match chained (factsOf unit) fs with
+flattenProgram unit fs result = map (\(Both rs _) -> rs) (withStructures unit fs result)
+
+withStructures : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
+withStructures unit fs result = map (\(Both rs lines) -> Both (if answers unit then answering rs else rs) (reversed lines)) (match chained (factsOf unit) fs with
   | None -> copies True unit fs result
   | Some fewer -> copies True unit fewer (optimise (factsOf unit) fewer))
 
@@ -567,18 +572,18 @@ answers (CheckedUnit _ _ _ (Program (Globals _ _ polys) (Bodies s _))) = match m
   | None -> False
 
 flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
-flatten unit fs result = copies False unit fs result
+flatten unit fs result = map (\(Both rs _) -> rs) (copies False unit fs result)
 
-copies : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+copies : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
 copies own unit fs result = match everywhere (factsOf unit) fs with
   | Err e -> Err e
   | Ok None -> apart own unit fs result
   | Ok (Some (Versions facts closed)) -> apart own unit closed (optimise facts closed)
 
-apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
 apart own unit fs result = if own then (match flattened own unit (map unlike fs) (map (\all -> unlikeAll all (mapKeys all) 0) result) with
   | Err e -> Err e
-  | Ok flat -> Ok (kept (constants unit fs 0 mapEmpty) flat)) else flattened own unit fs result
+  | Ok (Both flat lines) -> Ok (Both (kept (constants unit fs 0 mapEmpty) flat) lines)) else flattened own unit fs result
 
 -- The definitions without arguments whose value may be kept (arm64/kept.gh), but main: no function, no action and no
 -- type that is still open. b when the value is an object.
@@ -601,7 +606,7 @@ past keys i n = match arrayAt keys i with
   | None -> n
   | Some k -> past keys (i + 1) (if k < n then n else k + 1)
 
-flattened : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
+flattened : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
 flattened own (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
   let builds = families table (mapKeys table) 0 mapEmpty
   let known = arities fs 0 mapEmpty
@@ -611,4 +616,9 @@ flattened own (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s ch
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
     | Err e -> Err e
-    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in let rs = Routines (past (mapKeys whole) 0 n) whole in Ok (filling (selected (manyAtOnce (reuseAll (if own then columns rs else rs))))))
+    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (
+      match (if own then structures made else Both made Nil) with
+        | Both chosen lines -> (
+          let whole = countAll all callers texts chosen in
+          let rs = Routines (past (mapKeys whole) 0 n) whole in
+          Ok (Both (filling (selected (manyAtOnce (reuseAll (if own then columns rs else rs))))) lines)))
