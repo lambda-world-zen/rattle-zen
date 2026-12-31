@@ -43,9 +43,11 @@ check("code action: Fill with bind (map showNat fetch) save", old ~= nil and old
 vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- a line typed after the fill was offered" })
 vim.wait(1500, function() return false end)
 local before = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-if old then pcall(vim.lsp.util.apply_workspace_edit, old.edit, client.offset_encoding) end
+local ok, why = true, nil
+if old then ok, why = pcall(vim.lsp.util.apply_workspace_edit, old.edit, client.offset_encoding) end
+if why then say("  " .. vim.split(tostring(why), "\n")[1]:gsub("^.-refused", "refused")) end
 local after = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-check("the fill offered before the edit is refused, the buffer untouched", before == after and after:find("?h", 1, true) ~= nil)
+check("the fill offered before the edit is refused, the buffer untouched", not ok and before == after and after:find("?h", 1, true) ~= nil)
 vim.api.nvim_buf_set_lines(buf, 0, 1, false, {})
 vim.wait(1500, function() return false end)
 
