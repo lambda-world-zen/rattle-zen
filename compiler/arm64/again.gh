@@ -1,0 +1,154 @@
+-- A question asked again where two ways meet. In
+--   let next = if held < 2 then 0 else front + 1
+--   let block = if held < 2 then arrayEmpty else changed
+-- the ways of the first question meet and the second parts them again. Each way knows the answer: what it does before they
+-- meet is followed by its own side of the second question, which is asked no more.
+--   compare, if so go to l; one; go to k; l: other; k: compare, if so go to m; no; m: yes       becomes
+--   compare, if so go to l; one; no; l: other; m: yes
+-- Only when nobody else goes to l or k, no ends in a jump, the two ways are plain steps with no label that is gone to, none of them writes what is compared, and nothing
+-- behind the second question goes on using its comparison.
+export (askedOnce, Cut(..), cut)
+import arm64.frame (Machine(..))
+import arm64.words (Instruction(..), Reg(..), Arithmetic(..), WideMove(..), Shift(..), Transfer(..), Mode(..), Condition(..))
+import arm64.neat (earlier, behind, turnedBack, writes)
+
+-- The steps before a label, last to first, and the code from the label on.
+data Cut = Cut Machine Machine
+
+-- What is compared: a register and a number.
+data Compared = Compared Nat Nat
+
+-- The steps before the second question, last to first, the label that its yes goes to, and its no.
+data Second = Second Machine Nat Machine
+
+-- Code and answer go from first to last.
+askedOnce : Machine -> Machine
+askedOnce code = turnedBack (walked (goings code mapEmpty) code Empty) Empty
+
+-- The answer goes from last to first.
+walked : Map Nat Nat -> Machine -> Machine -> Machine
+walked to code done = match code with
+  | Empty -> done
+  | Invalid why -> Invalid why
+  | Ins q (When c l rest) -> (match parted to q c l rest with
+    | None -> walked to rest (When c l (Ins q done))
+    | Some better -> walked to better (When c l (Ins q done)))
+  | _ -> walked to (earlier code) (behind code done)
+
+-- How many jumps go to each label.
+goings : Machine -> Map Nat Nat -> Map Nat Nat
+goings code to = match code with
+  | Empty -> to
+  | Go k rest -> goings rest (oneMore k to)
+  | IfZero _ k rest -> goings rest (oneMore k to)
+  | When _ k rest -> goings rest (oneMore k to)
+  | _ -> goings (earlier code) to
+
+oneMore : Nat -> Map Nat Nat -> Map Nat Nat
+oneMore k to = mapPut to k (match mapGet to k with
+  | None -> 1
+  | Some n -> n + 1)
+
+alone : Map Nat Nat -> Nat -> Bool
+alone to k = match mapGet to k with
+  | Some n -> n == 1
+  | None -> False
+
+-- A label that no jump goes to; 0 is the start, for the jump of a round.
+unused : Map Nat Nat -> Nat -> Bool
+unused to k = if k == 0 then False else (match mapGet to k with
+  | None -> True
+  | Some _ -> False)
+
+-- What follows the first question, when the second is the same.
+parted : Map Nat Nat -> Instruction -> Condition -> Nat -> Machine -> Option Machine
+parted to q c l rest = match compared q Empty with
+  | None -> None
+  | Some what -> if alone to l then (match cut l 16 rest Empty with
+    | Some (Cut (Go k one) (Mark _ more)) -> if (if alone to k then plainly to what one else False) then met to what c l one (cut k 16 more Empty) else None
+    | _ -> None) else None
+
+met : Map Nat Nat -> Compared -> Condition -> Nat -> Machine -> Option Cut -> Option Machine
+met to what c l one found = match found with
+  | Some (Cut other (Mark _ after)) -> if plainly to what other then (match second to what c after Empty with
+    | None -> None
+    | Some (Second before m no) -> match cut m 64 no Empty with
+      | Some (Cut (Go j side) yes) -> if (if waits no then True else waits yes) then None else Some (turnedBack one (turnedBack before (turnedBack (Go j side) (Mark l (turnedBack other (turnedBack before yes))))))
+      | _ -> None) else None
+  | _ -> None
+
+-- Whether code, first to last, uses a comparison made before it.
+waits : Machine -> Bool
+waits code = match code with
+  | Mark _ rest -> waits rest
+  | When _ _ _ -> True
+  | Ins (Csel _ _ _ _) _ -> True
+  | Ins (BranchIf _ _) _ -> True
+  | Ins (Immediate Subs _ _ _ _) _ -> False
+  | Ins (Shifted Subs _ _ _ _ _) _ -> False
+  | Ins (Immediate Adds _ _ _ _) _ -> False
+  | Ins (Shifted Adds _ _ _ _ _) _ -> False
+  | Ins _ rest -> waits rest
+  | _ -> False
+
+second : Map Nat Nat -> Compared -> Condition -> Machine -> Machine -> Option Second
+second to what c code before = match code with
+  | Mark k rest -> if unused to k then second to what c rest before else None
+  | Ins (Move Movz (X d) n 0) rest -> if (if apart what d then few before else False) then second to what c rest (Ins (Move Movz (X d) n 0) before) else None
+  | Ins q (When d m rest) -> if (if like c d then sameAs what (compared q before) else False) then Some (Second before m rest) else None
+  | _ -> None
+
+few : Machine -> Bool
+few before = match before with
+  | Ins _ (Ins _ _) -> False
+  | _ -> True
+
+like : Condition -> Condition -> Bool
+like (Cond a) (Cond b) = a == b
+
+sameAs : Compared -> Option Compared -> Bool
+sameAs (Compared r n) other = match other with
+  | Some (Compared s m) -> if r == s then n == m else False
+  | None -> False
+
+apart : Compared -> Nat -> Bool
+apart (Compared r _) d = if d == r then False else True
+
+-- A register compared with a number, also one that a step before, last to first, put in a register.
+compared : Instruction -> Machine -> Option Compared
+compared q before = match q with
+  | Immediate Subs XZR (X r) n 0 -> Some (Compared r n)
+  | Shifted Subs XZR (X r) (X s) Lsl 0 -> map (\n -> Compared r n) (number s before)
+  | _ -> None
+
+number : Nat -> Machine -> Option Nat
+number s before = match before with
+  | Ins (Move Movz (X d) n 0) rest -> if d == s then Some n else number s rest
+  | _ -> None
+
+-- Whether these are steps that only work something out, compare or store, and leave what is compared here as it is.
+plainly : Map Nat Nat -> Compared -> Machine -> Bool
+plainly to what block = match block with
+  | Empty -> True
+  | Mark k rest -> if unused to k then plainly to what rest else False
+  | Ins i rest -> if (match writes i with
+    | Some d -> apart what d
+    | None -> silent i) then plainly to what rest else False
+  | _ -> False
+
+-- A step that writes no register.
+silent : Instruction -> Bool
+silent i = match i with
+  | Memory Store _ _ _ Plain _ -> True
+  | Immediate Subs XZR _ _ _ -> True
+  | Shifted Subs XZR _ _ _ _ -> True
+  | _ -> False
+
+-- The steps up to label k when it stands no more than so many steps on. They stay together, so that a label among them
+-- is reached as before.
+cut : Nat -> Nat -> Machine -> Machine -> Option Cut
+cut k left code block = match code with
+  | Mark j rest -> if j == k then Some (Cut block code) else cut k left rest (Mark j block)
+  | Empty -> None
+  | Invalid _ -> None
+  | _ -> if left == 0 then None else cut k (left - 1) (earlier code) (behind code block)
