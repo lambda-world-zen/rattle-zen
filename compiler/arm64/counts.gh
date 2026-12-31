@@ -125,10 +125,13 @@ silently name xs c = Do 0 (Native name xs) c
 lent : Know -> Nat -> Step -> Code -> Code
 lent k s step c = match step with
   | Call f xs -> (match calledName k f with
-    | "rawRead" | "rawLeaf" -> if boxed k s then keep s c else c
+    | "rawRead" | "rawLeaf" | "rawHeld" -> if boxed k s then keep s c else c
     | "rawShorten" -> keep s c
     | "rawStore" | "rawOver" | "rawPut" -> keep s (stored k xs c)
     | "rawCopy" -> keep s (if holdsBoxed k (Slot s) then silently "share" (Cons (Slot s) Nil) c else c)
+    | "rawTail" -> keep s (if holdsBoxed k (Slot s) then silently "share" (match xs with
+      | Cons _ source -> source
+      | Nil -> Nil) c else c)
     | "rawBuffer" -> if holdsBoxed k (Slot s) then silently "boxes" (Cons (Slot s) Nil) c else c
     | _ -> c)
   | Native "arrayItem/b" _ -> keep s c
