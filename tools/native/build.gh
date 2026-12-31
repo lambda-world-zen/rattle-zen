@@ -20,7 +20,8 @@ import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import core.lessons (told)
 import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
-import arm64.flatten (flattenProgram)
+import arm64.flatten (withStructures)
+import std.shape (Both(..))
 import arm64.program (executableOf)
 
 data Request = Request Text Text
@@ -59,13 +60,13 @@ sourcesBy seen files path = match readFile files Source (alone path) most with
       Err (told (append pre own) (Refusal (At (file + length pre) line col) message)))
     | Loaded own -> Ok (append (libraryOf library text own) own)
 
-object : List SourceFile -> Result Text Bytes
+object : List SourceFile -> Result Text (Both Bytes (List Text))
 object all = match compile all with
   | Err (Mistake r) -> Err (told all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
-  | Ok (Ready definitions unit linkedCore functions fused) -> bind (flattenProgram unit functions fused) (\flat -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
+  | Ok (Ready definitions unit linkedCore functions fused) -> bind (withStructures unit functions fused) (\(Both flat reasons) -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
-    | Done hex -> Ok (unhex hex))))
+    | Done hex -> Ok (Both (unhex hex) reasons))))
 
 bytesOf : List Text -> Bytes -> Bytes
 bytesOf parts out = match parts with
@@ -106,14 +107,15 @@ built files (Request path out) = match sources files path with
       | Err why -> trimmed why
       | Ok done -> kept files out done))
 
--- The finished program and the sources it was made of.
-data Made = Made Bytes (List SourceFile)
+-- Keep the reasons with the image so a failed attempt using the built-ins
+-- cannot explain a build that fell back to the imported modules.
+data Made = Made Bytes (List SourceFile) (List Text)
 
 made : Result Text (List SourceFile) -> Result Text Made
-made found = bind found (\all -> bind (bind (object all) finished) (\image -> Ok (Made image all)))
+made found = bind found (\all -> bind (object all) (\(Both bytes reasons) -> map (\image -> Made image all reasons) (finished bytes)))
 
 kept : Files -> Text -> Made ->{Files} Text
-kept files out (Made image all) = match writeProgram files out image with
+kept files out (Made image all reasons) = if out == "" then joinedWith "\n" (Cons "structures" reasons) else match writeProgram files out image with
   | Err e -> "error: cannot write " ++ out ++ " in the output folder"
   | Ok u -> joinedWith "\n" (Cons "built" (pluginsOf all))
 
@@ -131,10 +133,11 @@ heard i got = match readInput i 4096 5000 with
 
 -- How many bytes the source's path has, on a line of its own; the path; the program's name; the end of the line the shell
 -- adds. No sign parts the two names, since a file's name may hold any, also the end of a line.
+-- An empty output name asks for the storage choices without saving the image.
 requested : Bytes -> Option Request
 requested b = match sized b 0 0 with
   | None -> None
-  | Some (Sized at n) -> if at + n + 1 < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) else None
+  | Some (Sized at n) -> if at + n < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) else None
 
 data Sized = Sized Nat Nat
 
