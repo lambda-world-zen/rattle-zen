@@ -1,5 +1,5 @@
 -- Bytes, one at a time and in ranges. Joined with append like any list or text; none is empty.
-export (byteAt, byteOf, noBytes, slice, littleAt, bigAt, hexDigit, digitOf)
+export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf)
 import std.fold (Semigroup, Monoid, append, empty)
 
 instance Semigroup Bytes
@@ -10,6 +10,12 @@ instance Monoid Bytes
 
 noBytes : Bytes
 noBytes = textBytes ""
+
+-- It stops at the first difference, so it is not for comparing secrets: Remote has one of its own that never does.
+sameBytes : Bytes -> Bytes -> Bool
+sameBytes a b = match bytesCompare a b with
+  | Equal -> True
+  | _ -> False
 
 -- The byte at i, 0 past the end.
 byteAt : Bytes -> Nat -> Nat

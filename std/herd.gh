@@ -1,0 +1,174 @@
+-- Data that crosses a border, a message, a file or a form, as the facts one has (deploy/plans/lang/open-records.md).
+-- What is not known is not there. Taking a fact away is a fact of its own, so it reaches the other side too. A program
+-- reads the facts it knows by name; the others stay as they came and go on with the rest, so an older program that
+-- changes one fact and sends the herd back loses nothing.
+export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, herdShown)
+import std.fold (Semigroup, Monoid, Foldable, append, foldl, between)
+import std.list (List(..), reversed)
+import std.bytes (byteAt, sameBytes, slice)
+
+-- By name: the bytes of a value, or that it was taken away.
+data Fact = Known Bytes | Away
+data Herd = Herd (Map Text Fact)
+
+-- What a herd says of a name: a value, that it was taken away, nothing at all, or a value of another type.
+data Told a = Is a | TakenAway | Unsaid | Otherwise
+
+-- A value as bytes and back. The first byte says the type, so a number is never read as a text.
+class Carried (a : Type)
+  carried : a -> Bytes
+  brought : Bytes -> Option a
+
+instance Carried Text
+  carried t = append (textBytes "t") (textBytes t)
+  brought b = marked "t" b (\rest -> match textFromBytes rest with
+    | Ok t -> Some t
+    | Err e -> None)
+
+instance Carried Nat
+  carried n = append (textBytes "n") (textBytes (showNat n))
+  brought b = marked "n" b (\rest -> match numberAt rest 0 with
+    | Some (Read n end) -> if end == bytesLength rest then Some n else None
+    | None -> None)
+
+instance Carried Bytes
+  carried b = append (textBytes "b") b
+  brought b = marked "b" b (\rest -> Some rest)
+
+instance Carried Bool
+  carried b = textBytes (if b then "yes" else "yno")
+  brought b = marked "y" b (\rest -> match textFromBytes rest with
+    | Ok "es" -> Some True
+    | Ok "no" -> Some False
+    | _ -> None)
+
+marked : Text -> Bytes -> (Bytes -> Option a) -> Option a
+marked sign b f = if byteAt b 0 == byteAt (textBytes sign) 0 then f (slice b 1 (bytesLength b)) else None
+
+herdEmpty : Herd
+herdEmpty = Herd mapEmpty
+
+herdPut : Carried a => Text -> a -> Herd -> Herd
+herdPut name x (Herd facts) = Herd (mapPut facts name (Known (carried x)))
+
+herdAway : Text -> Herd -> Herd
+herdAway name (Herd facts) = Herd (mapPut facts name Away)
+
+herdGet : Carried a => Text -> Herd -> Told a
+herdGet name (Herd facts) = match mapGet facts name with
+  | None -> Unsaid
+  | Some Away -> TakenAway
+  | Some (Known b) -> match brought b with
+    | Some x -> Is x
+    | None -> Otherwise
+
+-- What the second says goes over what the first says; what it leaves out stays.
+herdOver : Herd -> Herd -> Herd
+herdOver (Herd first) (Herd second) = foldl (\h name -> match h with
+  | Herd facts -> match mapGet second name with
+    | Some fact -> Herd (mapPut facts name fact)
+    | None -> h) (Herd first) (names second)
+
+-- Every name something is said of, in order.
+herdNames : Herd -> List Text
+herdNames (Herd facts) = names facts
+
+names : Map Text Fact -> List Text
+names facts = let keys = mapKeys facts in listed keys (arrayLength keys) Nil
+
+listed : Array Text -> Nat -> List Text -> List Text
+listed keys n out = if n == 0 then out else match arrayAt keys (n - 1) with
+  | None -> out
+  | Some k -> listed keys (n - 1) (Cons k out)
+
+-- A name the herd does have when it says nothing of this one but of one a single letter away: added, left out or
+-- another in its place.
+herdNear : Text -> Herd -> Option Text
+herdNear name (Herd facts) = match mapGet facts name with
+  | Some _ -> None
+  | None -> foldl (\found other -> match found with
+    | Some _ -> found
+    | None -> if near (textBytes name) (textBytes other) 0 then Some other else None) None (names facts)
+
+near : Bytes -> Bytes -> Nat -> Bool
+near a b i =
+  let n = bytesLength a
+  let m = bytesLength b
+  let inside = if i < n then i < m else False
+  if inside then further a b i n m else (if n < m + 2 then m < n + 2 else False)
+
+further : Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+further a b i n m = if byteAt a i == byteAt b i then near a b (i + 1) else oneOff a b i n m
+
+-- From i on they differ by one letter: another in its place, or one more in either.
+oneOff : Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+oneOff a b i n m = (
+  if n == m then sameBytes (slice a (i + 1) n) (slice b (i + 1) m)
+  else if n == m + 1 then sameBytes (slice a (i + 1) n) (slice b i m)
+  else if m == n + 1 then sameBytes (slice a i n) (slice b (i + 1) m)
+  else False)
+
+-- Only the facts one names, so that a new one does not turn up in an older program's log.
+herdShown : List Text -> Herd -> Text
+herdShown wanted (Herd facts) = between ", " (reversed (foldl (\out name -> match mapGet facts name with
+  | None -> out
+  | Some Away -> Cons (name ++ " taken away") out
+  | Some (Known b) -> Cons (name ++ " " ++ plain b) out) Nil wanted))
+
+plain : Bytes -> Text
+plain b = match textFromBytes (slice b 1 (bytesLength b)) with
+  | Ok t -> t
+  | Err e -> showNat (bytesLength b - 1) ++ " bytes"
+
+-- ---------------------------------------------------------------- bytes
+
+-- Each fact is the length of its name, the name, then + with the length of its value and the value, or -. The names go
+-- up, each once, so the same facts are always the same bytes, in whatever order they were put.
+herdBytes : Herd -> Bytes
+herdBytes (Herd facts) = foldl (\out name -> append out (append (sized (textBytes name)) (match mapGet facts name with
+  | Some (Known b) -> append (textBytes "+") (sized b)
+  | _ -> textBytes "-"))) (textBytes "herd1\n") (names facts)
+
+sized : Bytes -> Bytes
+sized b = append (textBytes (showNat (bytesLength b) ++ ":")) b
+
+-- A number, or a piece, and where what follows it starts.
+data Read a = Read a Nat
+
+-- Digits as showNat writes them, 15 at most.
+numberAt : Bytes -> Nat -> Option (Read Nat)
+numberAt b i = match digitsFrom b i i 0 with
+  | None -> None
+  | Some (Read n end) -> if end == i then None else if (if byteAt b i == 48 then i + 1 < end else False) then None else Some (Read n end)
+
+digitsFrom : Bytes -> Nat -> Nat -> Nat -> Option (Read Nat)
+digitsFrom b start i n = let c = byteAt b i in (
+  if c < 48 then Some (Read n i) else if 57 < c then Some (Read n i) else if start + 14 < i then None else digitsFrom b start (i + 1) (n * 10 + (c - 48)))
+
+pieceAt : Bytes -> Nat -> Option (Read Bytes)
+pieceAt b i = bind (numberAt b i) (\r -> match r with
+  | Read n end -> if byteAt b end == 58 then map (\p -> Read p (end + 1 + n)) (bytesSlice b (end + 1) (end + 1 + n)) else None)
+
+herdFrom : Bytes -> Result Text Herd
+herdFrom b = if sameBytes (slice b 0 6) (textBytes "herd1\n") then factsFrom b 6 "" True mapEmpty else Err "this is no herd"
+
+factsFrom : Bytes -> Nat -> Text -> Bool -> Map Text Fact -> Result Text Herd
+factsFrom b i last first facts = if i == bytesLength b then Ok (Herd facts) else match pieceAt b i with
+  | None -> cut i
+  | Some (Read raw end) -> match textFromBytes raw with
+    | Err e -> Err ("the name at byte " ++ showNat i ++ " is no text")
+    | Ok name -> if (if first then True else after last name) then (
+      let sign = byteAt b end in
+      if sign == 45 then factsFrom b (end + 1) name False (mapPut facts name Away)
+      else if sign == 43 then (match pieceAt b (end + 1) with
+        | None -> cut (end + 1)
+        | Some (Read x next) -> factsFrom b next name False (mapPut facts name (Known x)))
+      else cut end) else Err ("the facts are out of order at " ++ name)
+
+cut : Nat -> Result Text Herd
+cut i = Err ("this herd is cut or damaged at byte " ++ showNat i)
+
+after : Text -> Text -> Bool
+after a b = match textCompare a b with
+  | Less -> True
+  | _ -> False
