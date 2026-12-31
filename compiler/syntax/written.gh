@@ -1,0 +1,91 @@
+-- The one layout of a Gaucho source, worked out from the author's own lines: there are no settings.
+--   an indent is two spaces for each level, the levels being the author's own nesting
+--   one space between signs; none after ( or [, none before ), ] or a comma, one after a comma
+--   nothing after the last sign of a line; never two empty lines, none at the start; one line feed at the end
+-- What stands in quotes and in a comment is left as it is, and so is where a line ends. A tab is refused.
+export (laid)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import store.text (lines, trimEnd)
+
+laid : Text -> Result Text Text
+laid text = rows (lines text) 1 Nil False False ""
+
+-- `levels` are the author's indents that are open, the deepest first; `gap` says an empty line is owed.
+rows : List Text -> Nat -> List Nat -> Bool -> Bool -> Text -> Result Text Text
+rows ls n levels gap begun out = match ls with
+  | Nil -> Ok out
+  | Cons l rest -> if tabbed (textBytes l) 0 then Err ("line " ++ showNat n ++ ": a tab; an indent is written with spaces") else row (textBytes (trimEnd l)) rest n levels gap begun out
+
+row : Bytes -> List Text -> Nat -> List Nat -> Bool -> Bool -> Text -> Result Text Text
+row b rest n levels gap begun out = if bytesLength b == 0 then rows rest (n + 1) levels begun begun out else rowAt b (lead b 0) rest n levels gap out
+
+rowAt : Bytes -> Nat -> List Text -> Nat -> List Nat -> Bool -> Text -> Result Text Text
+rowAt b i rest n levels gap out = rowIn b i (under levels i) rest n levels gap out
+
+-- A comment takes its place among the levels and opens none.
+rowIn : Bytes -> Nat -> List Nat -> List Text -> Nat -> List Nat -> Bool -> Text -> Result Text Text
+rowIn b i now rest n levels gap out = rows rest (n + 1) (if dashes b i then levels else now) False True (out ++ (if gap then "\n" else "") ++ pad now ++ plain b i i "" ++ "\n")
+
+tabbed : Bytes -> Nat -> Bool
+tabbed b i = if i < bytesLength b then (if code b i == 9 then True else tabbed b (i + 1)) else False
+
+lead : Bytes -> Nat -> Nat
+lead b i = if code b i == 32 then lead b (i + 1) else i
+
+under : List Nat -> Nat -> List Nat
+under levels i = match levels with
+  | Nil -> if i == 0 then Nil else Cons i Nil
+  | Cons top rest -> if i < top then under rest i else if top < i then Cons i levels else levels
+
+pad : List Nat -> Text
+pad levels = match levels with
+  | Nil -> ""
+  | Cons top rest -> "  " ++ pad rest
+
+-- A comment starts at -- when no > follows.
+dashes : Bytes -> Nat -> Bool
+dashes b i = if code b i == 45 then (if code b (i + 1) == 45 then (if code b (i + 2) == 62 then False else True) else False) else False
+
+-- The signs from i on; what stands between `from` and i is not written yet.
+plain : Bytes -> Nat -> Nat -> Text -> Text
+plain b i from out = if i < bytesLength b then sign b i (code b i) from out else out ++ piece b from i
+
+sign : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+sign b i c from out = (
+  if c == 34 then plain b (quoteEnd b (i + 1)) from out
+  else if dashes b i then out ++ piece b from (bytesLength b)
+  else if c == 32 then spaces b i (lead b i) (out ++ piece b from i)
+  else if c == 44 then comma b (i + 1) (out ++ piece b from (i + 1))
+  else plain b (i + 1) from out)
+
+-- The spaces from i to j become one, or none beside a bracket or before a comma.
+spaces : Bytes -> Nat -> Nat -> Text -> Text
+spaces b i j out = plain b j j (if tight (code b (i - 1)) (code b j) then out else out ++ " ")
+
+tight : Nat -> Nat -> Bool
+tight before after = if before == 40 then True else if before == 91 then True else if after == 41 then True else if after == 93 then True else after == 44
+
+comma : Bytes -> Nat -> Text -> Text
+comma b i out = plain b i i (if i < bytesLength b then (if code b i == 32 then out else out ++ " ") else out)
+
+-- After the quote that closes a text. A value written inside, \( ... ), may hold texts of its own.
+quoteEnd : Bytes -> Nat -> Nat
+quoteEnd b i = if i < bytesLength b then quoted b i (code b i) else i
+
+quoted : Bytes -> Nat -> Nat -> Nat
+quoted b i c = (
+  if c == 34 then i + 1
+  else if c == 92 then (if code b (i + 1) == 40 then quoteEnd b (valueEnd b (i + 2) 1) else quoteEnd b (i + 2))
+  else quoteEnd b (i + 1))
+
+-- After the bracket that closes a value written inside a text.
+valueEnd : Bytes -> Nat -> Nat -> Nat
+valueEnd b i depth = if i < bytesLength b then value b i (code b i) depth else i
+
+value : Bytes -> Nat -> Nat -> Nat -> Nat
+value b i c depth = (
+  if c == 34 then valueEnd b (quoteEnd b (i + 1)) depth
+  else if c == 40 then valueEnd b (i + 1) (depth + 1)
+  else if c == 41 then (if depth == 1 then i + 1 else valueEnd b (i + 1) (depth - 1))
+  else valueEnd b (i + 1) depth)
