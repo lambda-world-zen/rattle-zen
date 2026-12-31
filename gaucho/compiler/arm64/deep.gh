@@ -1,0 +1,125 @@
+-- A program whose stack is full says which function calls itself too many times, and one that gets no more memory says so.
+-- The system can call the program then only on a stack that is not the full one: _main lends it 32 KB of its own at the start,
+-- names _gh_deep, and goes on with what was _main as _gh_begun. _gh_deep goes up from call to call to the first routine
+-- of _gh_deeps, the table of those that call themselves and still have something to do after it. A program stopped for any
+-- other reason ends with the system's words as before. Only a program that is told where it stops has this (arm64/stops.gh).
+export (deepened)
+import std.fold (length)
+import syntax.tree (List(..))
+import syntax.chars (code, piece)
+import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
+import macho.pack (Named(..))
+import arm64.closure (routineName)
+import arm64.frame (Encoded(..))
+import arm64.steps (Step(..), Code(..), Case(..), Routine(..))
+import arm64.stops (kept, spelt)
+
+-- A routine that calls itself: its number, its name as written, how many bytes it has.
+data Deep = Deep Nat Text Nat
+
+deepened : Map Nat Routine -> List Named -> List Named
+deepened table all =
+  let own = found table all Nil
+  let texts = kept "this program needs more stack than there is: " (kept " calls itself too many times before it comes back\n" (kept "this program needs more stack than there is: a function calls itself too many times before it comes back\n" (names own)))
+  let start = Named "_main" (Encoded (spelt (textBytes beginning) 0) (RMore (Reloc 44 branch26 "_sigaltstack") (RMore (Reloc 48 page21 "_gh_deep") (RMore (Reloc 52 pageoff12 "_gh_deep") (RMore (Reloc 76 branch26 "_sigaction") (RMore (Reloc 92 branch26 "_sigaction") (RMore (Reloc 100 branch26 "_gh_begun") REnd)))))))
+  let teller = Named "_gh_deep" (Encoded (spelt (textBytes telling) 0) (RMore (Reloc 56 page21 "_gh_deeps") (RMore (Reloc 60 pageoff12 "_gh_deeps") (RMore (Reloc 244 branch26 "_write") REnd))))
+  let full = Named "_gh_full" (Encoded (spelt (textBytes filled) 0) (RMore (Reloc 0 page21 "_gh_fulls") (RMore (Reloc 4 pageoff12 "_gh_fulls") (RMore (Reloc 16 branch26 "_write") (RMore (Reloc 20 branch26 "_abort") REnd)))))
+  let sentence = Named "_gh_fulls" (Encoded (kept "this program needs more memory than there is\n" WEnd) REnd)
+  Cons start (Cons teller (Cons (Named "_gh_deeps" (Encoded (Word (length own) (rows own 3 texts)) (calls own 4))) (Cons full (Cons sentence (map asked all)))))
+
+-- What was _main has another name, and a request for memory that is not met is said. A line that could not be printed ends
+-- the program as before.
+asked : Named -> Named
+asked (Named name (Encoded ws rs)) = if name == "_main" then Named "_gh_begun" (Encoded ws (said rs)) else match textSlice name 0 10 with
+  | Some "_gtext_say" -> Named name (Encoded ws rs)
+  | _ -> if name == "_gh_stop" then Named name (Encoded ws rs) else Named name (Encoded ws (said rs))
+
+said : Relocs -> Relocs
+said rs = match rs with
+  | REnd -> REnd
+  | RMore (Reloc at kind "_abort") rest -> RMore (Reloc at kind "_gh_full") (said rest)
+  | RMore r rest -> RMore r (said rest)
+
+found : Map Nat Routine -> List Named -> List Deep -> List Deep
+found table all out = each table (sizes all mapEmpty) (mapKeys table) 0 out
+
+sizes : List Named -> Map Text Nat -> Map Text Nat
+sizes all out = match all with
+  | Nil -> out
+  | Cons (Named name (Encoded ws _)) rest -> sizes rest (mapPut out name (bytesOf ws 0))
+
+bytesOf : Words -> Nat -> Nat
+bytesOf ws n = match ws with
+  | WEnd -> n
+  | Word _ rest -> bytesOf rest (n + 4)
+
+each : Map Nat Routine -> Map Text Nat -> Array Nat -> Nat -> List Deep -> List Deep
+each table sizeOf keys k out = match arrayAt keys k with
+  | None -> out
+  | Some i -> each table sizeOf keys (k + 1) (match mapGet table i with
+    | None -> out
+    | Some (Routine name _ body) -> if again i body then (match mapGet sizeOf (routineName i) with
+      | None -> out
+      | Some size -> Cons (Deep i (written name) size) out) else out)
+
+-- Whether routine i calls itself and goes on after it.
+again : Nat -> Code -> Bool
+again i c = match c with
+  | Do _ (Call f _) rest -> if f == i then True else again i rest
+  | Do _ _ rest -> again i rest
+  | Join _ first rest -> if again i first then True else again i rest
+  | Choose _ yes no -> if again i yes then True else again i no
+  | Switch _ arms other -> inArms i arms other
+  | _ -> False
+
+inArms : Nat -> List (Case Code) -> Option Code -> Bool
+inArms i arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if again i body then True else inArms i rest other
+  | Nil -> match other with
+    | None -> False
+    | Some body -> again i body
+
+-- A routine's name ends in @ and a copy's number or the kinds of its slots; what the person wrote stands before.
+written : Text -> Text
+written name = let n = upTo (textBytes name) 0 name in let b = textBytes n in if (if code b 1 == 111 then code b 2 == 100 else False) then unmade b 3 False n else n
+
+-- A name that two files share was made apart as mod4_inner (syntax/names.gh): what stands behind that is the person's.
+unmade : Bytes -> Nat -> Bool -> Text -> Text
+unmade b i number n = let c = code b i in if (if c < 48 then False else c < 58) then unmade b (i + 1) True n else if (if number then c == 95 else False) then piece b (i + 1) (bytesLength b) else if (if number then False else c == 122) then unmade b (i + 1) False n else n
+
+upTo : Bytes -> Nat -> Text -> Text
+upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
+
+rows : List Deep -> Nat -> Words -> Words
+rows own n texts = match own with
+  | Nil -> texts
+  | Cons (Deep _ _ size) rest -> Word 2483027968 (Word size (Word n (rows rest (n + 1) texts)))
+
+names : List Deep -> Words
+names own = match own with
+  | Nil -> WEnd
+  | Cons (Deep _ name _) rest -> kept name (names rest)
+
+calls : List Deep -> Nat -> Relocs
+calls own pos = match own with
+  | Nil -> REnd
+  | Cons (Deep i _ _) rest -> RMore (Reloc pos branch26 (routineName i)) (calls rest (pos + 12))
+
+-- tools/gaucho-stops/deep.s and full.s, assembled; check.sh compares them.
+beginning : Text
+beginning = (
+  "a9be7bfd910003fda90107e0d14023ff910003e9d10083ffd290000aa9002be9f9000bff910003e0d2800001940000009000000991000129" ++
+  "d2c008aaa9002be9d2800160910003e1d280000294000000d2800140910003e1d280000294000000a94107a094000000910003bfa8c27bfd" ++
+  "d65f03c0")
+
+telling : Text
+telling = (
+  "a9bc7bfd910003fda90153f3a9025bf5f9001bf7f9401849f940012af940852bcb0a016c9140418cf140819f54000468f9408933f9407d34" ++
+  "90000015910002b5b84046b65280018c9bac56d75280080daa1503ee2a1603ef3400014f294029c9934065298b0909c9cb090269eb0a013f" ++
+  "54000163910031ce510005ef17fffff7b4000094a9404e94510005ad35fffe2d528000409400000e14000008b94009d3528000009400000a" ++
+  "2a1303e0940000085280002094000006f9401bf7a9425bf5a94153f3a8c47bfdd65f03c0aa1703e1f8408422340000c091000c42927ef442" ++
+  "8b0200215100040017fffffaaa1e03f45280004094000000d65f0280")
+
+filled : Text
+filled = (
+  "9000000191000021f8408422528000409400000094000000")
