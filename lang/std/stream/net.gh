@@ -1,0 +1,20 @@
+-- A connection as a stream of what comes in, and all of some bytes sent. ioRunNet, inside withNet, does it.
+export (incoming, sent)
+import stream.stream (Stream, resource)
+import stream.share (Ref, ref, read, update)
+
+-- What comes in, at most so many bytes at a time, until the other side has said all. A failure is the last piece.
+-- The connection is closed once, however the stream ends.
+incoming : Socket -> Nat -> Stream (Result HostError Bytes)
+incoming socket most = resource (ref True) (\on -> bind (ioCloseSocket socket) (\u -> ioPure ())) (\on -> bind (read on) (\more -> if more then bind (ioReceive socket most) (\got -> match got with
+  | Err e -> map (\u -> Some (Err e)) (update on (\x -> False))
+  | Ok b -> if bytesLength b == 0 then ioPure None else ioPure (Some (Ok b))) else ioPure None))
+
+-- Every byte, or the failure that stopped it.
+sent : Socket -> Bytes -> Io (Result HostError Unit)
+sent socket b = sentFrom socket b 0
+
+sentFrom : Socket -> Bytes -> Nat -> Io (Result HostError Unit)
+sentFrom socket b from = if from == bytesLength b then ioPure (Ok ()) else bind (ioSend socket b from) (\went -> match went with
+  | Err e -> ioPure (Err e)
+  | Ok n -> sentFrom socket b (from + n))
