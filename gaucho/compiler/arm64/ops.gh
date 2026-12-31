@@ -4,6 +4,7 @@ import arm64.text (textRoutine)
 import arm64.std (stdCall)
 import arm64.stops (operation, stopping)
 import arm64.host (hostCall)
+import syntax.chars (piece)
 import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
 
 fetch : Reg -> Reg -> Nat -> Machine -> Machine
@@ -60,12 +61,17 @@ primitive name c = match operation name with
   | "sumOfBytes" -> invoke "_gtext_sum" c
   | "leastOfBytes" -> invoke "_gtext_least" c
   | "greatestOfBytes" -> invoke "_gtext_greatest" c
+  | "leastOfNumbers" -> invoke "_gtext_lowest" c
+  | "greatestOfNumbers" -> invoke "_gtext_highest" c
   | "+" -> bounded name (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)
   | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
   | "*" -> bounded name (Cbz (X 9) (Plus 8)) (Ins (Madd (X 0) (X 0) (X 1) XZR) (Ins (Umulh (X 9) (X 0) (X 1)) c))
   | "== Nat" | "== Bool" -> compareWords 0 c
   | "< Nat" -> compareWords 3 c
-  | _ -> match textRoutine name with
+  | _ -> match textSlice name 0 12 with
+   -- X1 is not 0 when the total is too large; behind the name stands the sum it was made of.
+   | Some "sumOfNumbers" -> bounded (piece (textBytes name) 12 (textByteLength name)) (Cbz (X 1) (Plus 8)) (invoke "_gtext_total" c)
+   | _ -> match textRoutine name with
     | Some routine -> invoke routine c
     | None -> match stdCall name c with
       | Some made -> made
