@@ -1,0 +1,71 @@
+-- A term, its concrete type, the witness of Has, and the numbering
+-- tables after visiting it. Text values are interned on first use.
+export (Term(..), Numbering(..), Texts(..), literal, textNames, primitive, binary)
+import editor.json (Json(..), quoted, natOf)
+import model (Table(..))
+
+data Texts = NoTexts | Literal Nat Text Texts
+data Numbering = Numbering Table Texts
+data Term = Term Json Text Text Numbering
+
+textNames : Texts -> Text
+textNames texts = match texts with
+  | NoTexts -> ""
+  | Literal _ s NoTexts -> quoted s
+  | Literal _ s rest -> textNames rest ++ ", " ++ quoted s
+
+findText : Text -> Texts -> Option Nat
+findText s texts = match texts with
+  | NoTexts -> None
+  | Literal i x rest -> if x == s then Some i else findText s rest
+
+textValue : Nat -> Numbering -> Term
+textValue i state = Term (JStr "Text") ("(text " ++ showNat i ++ ")") "refl" state
+
+intern : Text -> Numbering -> Term
+intern s state = match state with
+  | Numbering table texts -> match findText s texts with
+    | Some i -> textValue i state
+    | None -> match texts with
+      | NoTexts -> textValue 0 (Numbering table (Literal 0 s texts))
+      | Literal i _ _ -> textValue (i + 1) (Numbering table (Literal (i + 1) s texts))
+
+literal : Json -> Numbering -> Result Text Term
+literal value state = match value with
+  | JNull -> Err "None is not a value of the model"
+  | JStr s -> Ok (intern s state)
+  | JNum raw -> match natOf value with
+    | Some n -> if showNat n == raw then Ok (Term (JStr "Nat") ("(lit " ++ raw ++ ")") "refl" state) else Err "noncanonical Nat"
+    | None -> Err "invalid Nat"
+  | JTrue -> Ok (Term (JStr "Bool") "yes" "refl" state)
+  | JFalse -> Ok (Term (JStr "Bool") "no" "refl" state)
+  | _ -> Err "invalid literal"
+
+binary : Text -> Json -> Result Text Text
+binary sym ty = match sym with
+  | "+" -> Ok "addNat"
+  | "-" -> Ok "subNat"
+  | "*" -> Ok "mulNat"
+  | "<" -> Ok "ltNat"
+  | "++" -> Ok "joinText"
+  | "==" -> match ty with
+    | JStr name -> Ok ("eq" ++ name)
+    | _ -> Err "unsupported equality"
+  | _ -> Err ("unmodelled operator " ++ sym)
+
+primitive : Text -> Result Text Json
+primitive name = match name with
+  | "addNat" -> Ok (JStr "Nat")
+  | "subNat" -> Ok (JStr "Nat")
+  | "mulNat" -> Ok (JStr "Nat")
+  | "joinText" -> Ok (JStr "Text")
+  | "showNat" -> Ok (JStr "Text")
+  | "ltNat" -> Ok (JStr "Bool")
+  | "eqNat" -> Ok (JStr "Bool")
+  | "eqText" -> Ok (JStr "Bool")
+  | "eqBool" -> Ok (JStr "Bool")
+  | "eqUnit" -> Ok (JStr "Bool")
+  | "printNat" -> Ok (JStr "Unit")
+  | "printText" -> Ok (JStr "Unit")
+  | "printBool" -> Ok (JStr "Unit")
+  | _ -> Err ("the operation " ++ name ++ " is not in the model")
