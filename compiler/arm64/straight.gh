@@ -1,0 +1,86 @@
+-- The way that a loop mostly goes, laid straight. The processor follows about one jump taken in each of its steps, so
+-- that a round with six short jumps takes six, whatever else it does. Here, where nothing but the order changes,
+--   the call that ends the program when a sum is too large stands behind the routine, and is jumped to when it is,
+--   a jump to a jump goes where that one goes,
+--   a question that only jumps over a jump asks the opposite and jumps itself,
+--   and in a routine that goes round, its way out and a call that is mostly not made stand behind the routine too.
+-- A stop still says its line: arm64/stops.gh finds it by where the call stands in the finished code.
+export (straight)
+import syntax.tree (List(..))
+import arm64.frame (Machine(..))
+import arm64.stops (ending)
+import arm64.words (Instruction(..), Condition(..), Offset(..))
+import arm64.neat (plain, loops, highestMark, earlier, behind, turnedBack, opposite)
+
+-- What is laid so far, what stands behind it all, both last to first, and the next label.
+data Road = Road Machine Machine Nat
+
+-- The steps before a label, last to first, and the code from the label on.
+data Cut = Cut Machine Machine
+
+straight : Machine -> Machine
+straight code = if plain code False then (let ahead = turnedBack code Empty in match laid (loops code) (turns ahead mapEmpty) ahead (Road Empty Empty (1 + highestMark code 0)) with
+  | Road near far _ -> onto far near) else code
+
+-- For each label right before a jump or another label, the label it leads to. The start stays itself.
+turns : Machine -> Map Nat Nat -> Map Nat Nat
+turns code found = match code with
+  | Empty -> found
+  | Mark k rest -> turns rest (if k == 0 then found else match rest with
+    | Go j _ -> mapPut found k j
+    | Mark j _ -> mapPut found k j
+    | _ -> found)
+  | _ -> turns (earlier code) found
+
+-- Some steps at most: a loop that does nothing leads to itself.
+led : Map Nat Nat -> Nat -> Nat -> Nat
+led found steps k = if steps == 0 then k else match mapGet found k with
+  | Some j -> led found (steps - 1) j
+  | None -> k
+
+-- rounds: whether the routine goes round. code: what is still to be laid, first to last.
+laid : Bool -> Map Nat Nat -> Machine -> Road -> Road
+laid rounds found code (Road near far k) = match code with
+  | Empty -> Road near far k
+  | Ins (BranchIf (Cond c) (Plus 8)) (Link name rest) -> (match (if ending name then opposite c else None) with
+    | Some d -> laid rounds found rest (Road (When (Cond d) k near) (Link name (Mark k far)) (k + 1))
+    | None -> laid rounds found (Link name rest) (Road (Ins (BranchIf (Cond c) (Plus 8)) near) far k))
+  | When (Cond c) j rest -> (match opposite c with
+    | None -> laid rounds found rest (Road (When (Cond c) (led found 8 j) near) far k)
+    | Some d -> match cut j 32 rest Empty with
+      | Some (Cut Empty after) -> laid rounds found after (Road near far k)
+      | Some (Cut (Go to Empty) after) -> laid rounds found after (Road (When (Cond d) (led found 8 to) near) far k)
+      | Some (Cut block after) -> if (if rounds then leaves block else False) then laid rounds found after (Road (When (Cond d) k near) (onto block (Mark k far)) (k + 1)) else laid rounds found rest (Road (When (Cond c) (led found 8 j) near) far k)
+      | None -> laid rounds found rest (Road (When (Cond c) (led found 8 j) near) far k))
+  | IfZero r j rest -> laid rounds found rest (Road (IfZero r (led found 8 j) near) far k)
+  | Go j (Mark i rest) -> (match (if rounds then cut j 8 rest Empty else None) with
+    | Some (Cut block after) -> if calls block then laid rounds found after (Road near (Go j (onto block (Mark i far))) k) else laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k)
+    | None -> laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k))
+  | Go j rest -> laid rounds found rest (Road (Go (led found 8 j) near) far k)
+  | _ -> laid rounds found (earlier code) (Road (behind code near) far k)
+
+-- The steps up to label k when it stands no more than so many steps on. They stay together, so that a label among them
+-- is reached as before.
+cut : Nat -> Nat -> Machine -> Machine -> Option Cut
+cut k left code block = match code with
+  | Mark j rest -> if j == k then Some (Cut block code) else cut k left rest (Mark j block)
+  | Empty -> None
+  | Invalid _ -> None
+  | _ -> if left == 0 then None else cut k (left - 1) (earlier code) (behind code block)
+
+-- A block, last to first, laid behind other code.
+onto : Machine -> Machine -> Machine
+onto block before = turnedBack (turnedBack block Empty) before
+
+-- Whether a block, last to first, ends the routine or the program.
+leaves : Machine -> Bool
+leaves block = match block with
+  | Ins (Ret _) _ -> True
+  | Link name _ -> ending name
+  | _ -> False
+
+calls : Machine -> Bool
+calls block = match block with
+  | Empty -> False
+  | Link _ _ -> True
+  | _ -> calls (earlier block)
