@@ -23,6 +23,11 @@ compareWords cond c =
   let flags = Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c)
   Ins (Csel (X 0) (X 9) XZR (Cond cond)) flags
 
+-- A Nat has 64 bits. A sum or product past them ends the program, as the compiler in Rust makes it, and never goes on
+-- as another number: the branch steps over the end when the result is right.
+bounded : Instruction -> Machine -> Machine
+bounded fits c = invoke "_abort" (Ins fits c)
+
 primitive : Text -> Machine -> Machine
 primitive name c = match name with
   | "keep" -> invoke "_gh_keep" c
@@ -32,9 +37,9 @@ primitive name c = match name with
   | "share" -> invoke "_gh_share" c
   | "clear" -> invoke "_gh_clear" c
   | "take" -> invoke "_gh_take" c
-  | "+" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
+  | "+" -> bounded (BranchIf (Cond 3) (Plus 8)) (Ins (Shifted Adds (X 0) (X 0) (X 1) Lsl 0) c)
   | "-" -> Ins (Csel (X 0) (X 0) XZR (Cond 2)) (Ins (Shifted Subs (X 0) (X 0) (X 1) Lsl 0) c)
-  | "*" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "*" -> bounded (Cbz (X 9) (Plus 8)) (Ins (Madd (X 0) (X 0) (X 1) XZR) (Ins (Umulh (X 9) (X 0) (X 1)) c))
   | "== Nat" | "== Bool" -> compareWords 0 c
   | "< Nat" -> compareWords 3 c
   | _ -> match textRoutine name with
