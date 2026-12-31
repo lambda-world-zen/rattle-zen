@@ -6,14 +6,15 @@
 --          served at the same time, and none waits for the caller to come round to it
 --   await  joins that fiber
 --   cancel cancels it; the piece that is under way ends first, by the limits its own calls have
--- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words.
+-- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words,
+-- and a piece that stopped while it ran there is Broke, with what it said.
 -- A piece that was Cut is asked again, after a pause that grows, up to four askings in all: what a node runs is pure,
 -- so asking twice is safe, and the node gives a kept answer back without a second run. A refusal is never asked again.
 -- A step (once) touches the world, so it is asked again only while it is sure that it never left here. Once the call has
 -- been written and the connection goes before the answer, or what ran there failed, it is NotKnown and stays so.
 export (Node(..), Known(..), Caller(..), Reached(..), reaching, handedOut)
 import std.bytes (slice, sameBytes)
-import std.list (List(..), reversed)
+import std.list (List(..), reversed, cut)
 import std.digest (sha256Bytes)
 import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
 import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Step(..), Settled(..), Cloud(..), To(..), spread, stepped, why, whether)
@@ -121,13 +122,17 @@ answered pure slot = match slot with
       | Answer (PlainNumber k) -> Happened (Number k)
       | Answer (PlainText words) -> Happened (Words words)
       | Answer NotPlain -> failed pure node "its answer is neither a number nor a text"
-      | Refusal words -> NothingHappened (Refused node words)
+      | Refusal words -> NothingHappened (Refused node (bare words))
       | Faltered words -> failed pure node words
       | Dropped -> NotKnown (node ++ ": it was cancelled there")
       | Unsure -> NotKnown (node ++ ": it cannot say whether the call ran")
 
 failed : Bool -> Text -> Text -> Settled
-failed pure node words = if pure then NothingHappened (Refused node words) else NotKnown (node ++ ": " ++ words)
+failed pure node words = if pure then NothingHappened (Broke node words) else NotKnown (node ++ ": " ++ words)
+
+-- The protocol's refusals begin with this word already, and why says it again.
+bare : Text -> Text
+bare words = if begins (textBytes words) (textBytes "refused: ") then cut words 9 (textByteLength words) else words
 
 handedTo : Net -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece ->{Net} Slot
 handedTo n me nodes known nonce node piece = match placeOf nodes node with

@@ -21,9 +21,10 @@ data Value = Number Nat | Words Text
 -- A function by its name and what it is applied to.
 data Piece = Piece Text Value
 
--- Cut: the node named gave no answer. Refused: the node named said no, in its words. Stopped: the piece was
+-- Cut: the node named gave no answer. Refused: the node named said no, in its words. Broke: the piece ran at the node
+-- named and stopped there, and this is what it said. Stopped: the piece was
 -- cancelled. NotHanded: a ticket this run never gave.
-data Failure = Cut Text | Refused Text Text | Stopped | NotHanded
+data Failure = Cut Text | Refused Text Text | Broke Text Text | Stopped | NotHanded
 
 data Handed = Handed Nat
 
@@ -100,6 +101,7 @@ why : Failure -> Text
 why f = match f with
   | Cut node -> silent node
   | Refused node words -> node ++ " refused: " ++ words
+  | Broke node words -> node ++ " ran it, and it stopped there: " ++ words
   | Stopped -> "the piece was cancelled"
   | NotHanded -> "no piece was handed out under that ticket"
 

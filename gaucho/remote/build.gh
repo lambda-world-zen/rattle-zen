@@ -9,6 +9,7 @@
 export (Facts(..), Job(..), Answer(..), perform, exactly, decimal, signatureOf, agrees)
 import std.fold (Semigroup, append)
 import std.bytes (byteAt, byteOf, noBytes, slice)
+import std.list (firstAt, cut)
 import syntax.tree (List(..))
 import remote.bytes (sameBytes, hexOf)
 import remote.source (rechecked)
@@ -176,8 +177,20 @@ ranTo r = match r with
     | 7 -> Not 1 "refused: this step was asked before, and its type takes no Request, so it is not run again"
     | 8 -> Not 1 "refused: this receiver has no files for a step"
     | 9 -> Not 1 "refused: a request number is 32 hexadecimal digits"
+    | 10 -> Not 3 (stopped (match linesOf out with
+      | Cons said rest -> said
+      | Nil -> ""))
     | _ -> Not 3 "the program ended without an answer")
   | _ -> Not 3 "the program ended without an answer"
+
+-- What the program said when it stopped, PLACE:LINE: WORDS or words alone. The place is this receiver's own name for the text
+-- that was sent, so only the line is told.
+stopped : Text -> Text
+stopped said = if said == "" then "the program ended without an answer" else match firstAt ".gh:" said 0 with
+  | None -> said
+  | Some i -> match firstAt ": " said (i + 4) with
+    | None -> said
+    | Some j -> cut said (j + 2) (textByteLength said) ++ " (line " ++ cut said (i + 4) j ++ " of the program sent)"
 
 -- All it printed but the newline that ends it.
 ending : Bytes -> Answer

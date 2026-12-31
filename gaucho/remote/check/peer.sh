@@ -68,6 +68,8 @@ open("altering.in", "wb").write(b"x" + C + one + R + K + n(1))
 for name, p in (("first", call), ("second", call), ("cheated", other), ("asked", call)): open(name + ".in", "wb").write(b"p" + C + one + R + K + n(1) + p)
 open("cut.in", "wb").write(b"p" + C + one + R + K + n(1) + call[:-1])
 open("spread.in", "wb").write(b"s" + C + bytes([3]) + (R + K) * 3 + n(3) + asks("fourth", four, b"n", [5, 6, 7], texts))
+top = [b"top : Nat -> Nat\ntop n = n + 18446744073709551610\n"]
+open("stops.in", "wb").write(b"s" + C + bytes([2]) + (R + K) * 2 + n(2) + asks("top", identity("top", top), b"n", [5, 6], top))
 P
 port=$(( 43000 + RANDOM % 2000 )); bad=0
 up() { local n=0; until lsof -nP -iTCP:$port -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens"; exit 1; }; sleep 0.1; done; }
@@ -129,6 +131,12 @@ expect "three pieces, nobody at the third place" $'piece 0: 20\npiece 1: 24\npie
 wait $a || true; wait $b || true
 expect "the first receiver" "served 1 connections" "$(tail -1 north.out)"
 expect "the second receiver" "served 1 connections" "$(tail -1 south.out)"
+# A piece that stops while it runs there is told as that, with what happened and the line, not as a node that refused.
+lentAt folder $((port + 4)) north; a=$!; lentAt folder2 $((port + 5)) south; b=$!
+for p in $((port + 4)) $((port + 5)); do n=0; until lsof -nP -iTCP:$p -sTCP:LISTEN > /dev/null 2>&1; do n=$((n + 1)); [[ $n -lt 200 ]] || { echo "WRONG nothing listens at $p"; exit 1; }; sleep 0.1; done; done
+got=$(perl -e 'alarm 90; exec @ARGV' ./peer --input --connect 127.0.0.1:$((port + 4)) --connect 127.0.0.1:$((port + 5)) < stops.in 2>&1)
+expect "one answer, and one that stopped there says why" $'piece 0: 18446744073709551615\npiece 1: failed: 1 ran it, and it stopped there: this sum is larger than the largest number, 18446744073709551615 (line 2 of the program sent)' "$got"
+wait $a || true; wait $b || true
 pgrep -f "$work/folder/kept" > /dev/null && { echo "WRONG a program still runs"; bad=1; }
 lsof -nP -iTCP:$port -sTCP:LISTEN >/dev/null 2>&1 && { echo "WRONG still listening"; bad=1; }
 [[ $bad == 0 ]] && echo 'all as expected'
