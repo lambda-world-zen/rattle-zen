@@ -1,4 +1,4 @@
-export (lower, lowerFor)
+export (lower, lowerFor, lowerAs)
 import syntax.tree (List(..))
 import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
@@ -32,7 +32,41 @@ args (Homes f n t) xs i c =
   let h = Homes f n t
   match xs with
     | Nil -> c
-    | Cons a rest -> args h rest (i + 1) (argument f i (X 9) (load h a (X 9) c))
+    | Cons a rest -> args h rest (i + 1) (if i < 8 then load h a (X i) c else argument f i (X 9) (load h a (X 9) c))
+
+-- A routine that ends by calling itself stays in its frame: the new arguments go to the places of the old ones, and it
+-- starts again after its first steps. An argument given on unchanged stays where it is. One whose old value a later
+-- argument still reads waits where a call's arguments wait, and is put in its place once all are worked out.
+again : Homes -> List Atom -> Nat -> Machine -> Machine
+again h xs i c = match xs with
+  | Nil -> c
+  | Cons a rest -> if stays a h i then again h rest (i + 1) c else again h rest (i + 1) (if readLater h rest i then staged h a i c else placed h a i c)
+
+stays : Atom -> Homes -> Nat -> Bool
+stays a (Homes f n table) i = match a with
+  | Slot s -> (match mapGet table s with
+    | Some k -> k == i
+    | None -> False)
+  | _ -> False
+
+readLater : Homes -> List Atom -> Nat -> Bool
+readLater h rest i = match rest with
+  | Nil -> False
+  | Cons a more -> if stays a h i then True else readLater h more i
+
+staged : Homes -> Atom -> Nat -> Machine -> Machine
+staged (Homes f n t) a i c = if i < 8 then load (Homes f n t) a (X i) c else argument f i (X 9) (load (Homes f n t) a (X 9) c)
+
+placed : Homes -> Atom -> Nat -> Machine -> Machine
+placed (Homes f n t) a i c = if i < 9 then load (Homes f n t) a (X (19 + i)) c else writeSlot f i (X 9) (load (Homes f n t) a (X 9) c)
+
+-- Those that waited, put in their places.
+settled : Homes -> List Atom -> Nat -> Machine -> Machine
+settled (Homes f n t) xs i c =
+  let h = Homes f n t
+  match xs with
+    | Nil -> c
+    | Cons a rest -> settled h rest (i + 1) (if stays a h i then c else if readLater h rest i then (if i < 8 then writeSlot f i (X i) c else writeSlot f i (X 9) (fetch (X 9) SP (i - 8) c)) else c)
 
 fill : Homes -> List Atom -> Nat -> Machine -> Machine
 fill h xs i c = match xs with
@@ -72,27 +106,36 @@ result (Homes f _ _) dest c = match dest with
   | None -> leave f c
   | Some k -> Go k c
 
-compile : Homes -> Option Nat -> Code -> Built -> Built
-compile (Homes f n t) dest body (Built k c) =
+compile : Homes -> Option Nat -> Option Nat -> Code -> Built -> Built
+compile (Homes f n t) own dest body (Built k c) =
   let h = Homes f n t
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
-    | Do s step rest -> compile h dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
-    | Jump i xs -> Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
+    | Do s step rest -> compile h own dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
+    | Jump i xs -> if itself own i then Built k (Go 0 (settled h xs 0 (again h xs 0 c))) else Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
     | Leap a xs -> Built k (applyArgs h True xs (load h a (X 0) c))
-    | Join s first rest -> match compile h (Some k) first (Built (k + 1) c) with
-      | Built j one -> compile h dest rest (Built j (save h s (X 0) (Mark k one)))
-    | Choose a yes no -> match compile h dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
-      | Built j one -> compile h dest no (Built j (Mark k one))
-    | Switch a arms other -> selectArm h dest arms other (Built k (load h a (X 10) c))
+    | Join s first rest -> match compile h own (Some k) first (Built (k + 1) c) with
+      | Built j one -> compile h own dest rest (Built j (save h s (X 0) (Mark k one)))
+    | Choose a yes no -> match compile h own dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
+      | Built j one -> compile h own dest no (Built j (Mark k one))
+    | Switch a arms other -> selectArm h own dest arms other (Built k (load h a (X 10) c))
+
+itself : Option Nat -> Nat -> Bool
+itself own i = match own with
+  | Some k -> k == i
+  | None -> False
 
 lower : Routine -> Result Text Encoded
 lower routine = lowerFor 0 routine
 
 lowerFor : Nat -> Routine -> Result Text Encoded
-lowerFor width (Routine name params body) = match homesFor width (Routine name params body) with
+lowerFor width routine = lowerAs width None routine
+
+-- own: the routine's number, by which it knows a call of itself. Label 0 stands after the first steps.
+lowerAs : Nat -> Option Nat -> Routine -> Result Text Encoded
+lowerAs width own (Routine name params body) = match homesFor width (Routine name params body) with
   | Err why -> Err why
-  | Ok (Homes f n t) -> match compile (Homes f (if n < width then width else n) t) None body (Built 0 (enter f n)) with
+  | Ok (Homes f n t) -> match compile (Homes f (if n < width then width else n) t) own None body (Built 1 (Mark 0 (enter f n))) with
     | Built _ c -> finish c
 
 -- X10 stays live across the failed tests only. No call precedes extraction.
@@ -102,13 +145,13 @@ extract h xs i c = match xs with
   | Cons None rest -> extract h rest (i + 1) c
   | Cons (Some s) rest -> extract h rest (i + 1) (save h s (X 9) (fetch (X 9) (X 10) i c))
 
-selectArm : Homes -> Option Nat -> List (Case Code) -> Option Code -> Built -> Built
-selectArm h dest arms other (Built k c) = match arms with
+selectArm : Homes -> Option Nat -> Option Nat -> List (Case Code) -> Option Code -> Built -> Built
+selectArm h own dest arms other (Built k c) = match arms with
   | Nil -> match other with
-    | Some body -> compile h dest body (Built k c)
+    | Some body -> compile h own dest body (Built k c)
     | None -> Built k (invoke "_abort" c)
-  | Cons (Case tag name xs body) rest -> match compile h dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
-    | Built j one -> selectArm h dest rest other (Built j (Mark k one))
+  | Cons (Case tag name xs body) rest -> match compile h own dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
+    | Built j one -> selectArm h own dest rest other (Built j (Mark k one))
 
 testTag : Text -> Nat -> Machine -> Machine
 testTag name tag c = match name with
