@@ -1,0 +1,154 @@
+-- A loop that adds to an array carries the array's length round. In
+--   filled i q = if i == 0 then q else filled (i - 1) (arrayPush q i)
+-- each push reads the length that the push before it has just written, and waits for it. The loop gets one number more,
+-- the length, and each push is told it (arrayPushAt, as in arm64/lengths.gh) and gives one more: a register now. The
+-- length is still written every time. The routine under its old number reads the length once and goes into the loop, so
+-- callers see no difference. An array changed in place keeps its length; one from anywhere else is asked for its own.
+export (carried)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..), titled)
+import arm64.inline (highest, highestOf)
+import arm64.apart (numbers, numbered, filledIn)
+import std.list (item, position, toList)
+import std.fold (Semigroup, append, foldl, length)
+
+carried : Routines -> Routines
+carried (Routines n table) = foldl looped (Routines n table) (numbers (mapKeys table) 0)
+
+-- Eight registers bring what a routine is given; a loop that has no room for the lengths stays as it is.
+looped : Routines -> Nat -> Routines
+looped (Routines n table) f = match mapGet table f with
+  | None -> Routines n table
+  | Some (Routine name params whole) -> (
+    let ways = parted f whole in
+    let many = numbers (setKeys (growing f params ways)) 0 in
+    let few = numbers (setKeys (growing f params whole)) 0 in
+    let body = if length few < length many then ways else whole in
+    let grows = if length few < length many then many else few in
+    if (if length grows == 0 then True else 8 < length params + length grows) then Routines n table else (
+      let free = highest body (highestOf params 0) + 1 in
+      let sizes = numbered free grows in
+      let at = free + length grows in
+      let start = foldl (\k (Pair q s) -> mapPut k q (Slot s)) mapEmpty (paired grows sizes) in
+      let inside = Loop f n (foldl (\all q -> append all (toList (position (\p -> p == q) params))) Nil grows) at in
+      let named = if titled name == name then name else foldl (\t _ -> t ++ "u") name grows in
+      Routines (n + 1) (mapPut (mapPut table f (Routine name params (foldl (\c (Pair q s) -> Do s (Native "arrayLength/u" (Cons (Slot q) Nil)) c) (Jump n (map (\s -> Slot s) (append params sizes))) (paired grows sizes)))) n (Routine named (append params sizes) (told inside start body)))))
+
+-- Ways that meet again in one array, and then only a few sums and the next round: each way gets those itself and goes
+-- round at once, so that it knows the length of its own array. A queue pushes so: an item has a free place, or the block
+-- grows, or it is first put in order. Where the ways meet only one value comes through, the array without its length.
+parted : Nat -> Code -> Code
+parted f c = match c with
+  | Do s step rest -> Do s step (parted f rest)
+  | Join s first rest -> if short f 6 rest then eachWay s rest first else Join s first (parted f rest)
+  | Choose a yes no -> Choose a (parted f yes) (parted f no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (parted f body)) arms) (map (parted f) other)
+  | _ -> c
+
+-- At most so many steps that work something out; a new name for a value is none.
+short : Nat -> Nat -> Code -> Bool
+short f n c = match c with
+  | Do _ (Same _) rest -> short f n rest
+  | Do _ (Native _ _) rest -> if n == 0 then False else short f (n - 1) rest
+  | Jump g _ -> g == f
+  | _ -> False
+
+eachWay : Nat -> Code -> Code -> Code
+eachWay s rest c = match c with
+  | Give a -> Do s (Same a) rest
+  | Do t step more -> Do t step (eachWay s rest more)
+  | Join t first more -> Join t first (eachWay s rest more)
+  | Choose a yes no -> Choose a (eachWay s rest yes) (eachWay s rest no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (eachWay s rest body)) arms) (map (eachWay s rest) other)
+  | _ -> c
+
+-- The loop's old number and its new one, where the arrays stand among what it is given, and the first number that no
+-- slot has: the length behind the push that fills slot s is slot s that much further on.
+data Loop = Loop Nat Nat (List Nat) Nat
+
+data Pair = Pair Nat Nat
+
+paired : List Nat -> List Nat -> List Pair
+paired xs ys = match xs with
+  | Nil -> Nil
+  | Cons x xmore -> (match ys with
+    | Nil -> Nil
+    | Cons y ymore -> Cons (Pair x y) (paired xmore ymore))
+
+-- The arrays a routine is given, pushes to, and hands to its own next round in the same place.
+growing : Nat -> List Nat -> Code -> Set Nat
+growing f params body = pushedOn f params (foldl (\k p -> mapPut k p (Pair p 0)) mapEmpty params) body setEmpty
+
+-- From which slot of the routine's own an array comes, and 1 once something was pushed.
+pushedOn : Nat -> List Nat -> Map Nat Pair -> Code -> Set Nat -> Set Nat
+pushedOn f params from c out = match c with
+  | Do s step rest -> pushedOn f params (match source from step with
+    | None -> mapCut from s
+    | Some pair -> mapPut from s pair) rest out
+  | Join s first rest -> pushedOn f params (foldl mapCut from (numbers (setKeys (filledIn first (setPut setEmpty s))) 0)) rest out
+  | Choose _ yes no -> pushedOn f params from no (pushedOn f params from yes out)
+  | Switch _ arms other -> foldl (\all o -> pushedOn f params from o all) (foldl (\all (Case _ _ _ body) -> pushedOn f params from body all) out arms) other
+  | Jump g xs -> if g == f then handedOn params xs from out else out
+  | _ -> out
+
+source : Map Nat Pair -> Step -> Option Pair
+source from step = match step with
+  | Same (Slot q) -> mapGet from q
+  | Native "arrayPut/u" (Cons (Slot q) _) | Native "arrayPut/b" (Cons (Slot q) _) -> mapGet from q
+  | Native "arrayPush/u" (Cons (Slot q) _) | Native "arrayPush/b" (Cons (Slot q) _) | Native "arrayPushAt/u" (Cons (Slot q) _) | Native "arrayPushAt/b" (Cons (Slot q) _) -> map (\(Pair p _) -> Pair p 1) (mapGet from q)
+  | _ -> None
+
+handedOn : List Nat -> List Atom -> Map Nat Pair -> Set Nat -> Set Nat
+handedOn params xs from out = match params with
+  | Nil -> out
+  | Cons p more -> (match xs with
+    | Nil -> out
+    | Cons x rest -> handedOn more rest from (match x with
+      | Slot s -> (match mapGet from s with
+        | Some (Pair q pushed) -> if (if q == p then pushed == 1 else False) then setPut out p else out
+        | None -> out)
+      | _ -> out))
+
+-- The body with every push told the length, and each round handed the lengths that hold for its arrays.
+told : Loop -> Map Nat Atom -> Code -> Code
+told w known c = match c with
+  | Do s step rest -> toldStep w known s step rest
+  | Join s first rest -> Join s (told w known first) (told w (foldl mapCut known (numbers (setKeys (filledIn first (setPut setEmpty s))) 0)) rest)
+  | Choose a yes no -> Choose a (told w known yes) (told w known no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (told w known body)) arms) (map (told w known) other)
+  | Jump g xs -> (match w with
+    | Loop f n places at -> if g == f then again n xs places (at + at) known Nil else c)
+  | _ -> c
+
+toldStep : Loop -> Map Nat Atom -> Nat -> Step -> Code -> Code
+toldStep (Loop f n places at) known s step rest =
+  let w = Loop f n places at
+  match step with
+    | Native op (Cons (Slot q) more) -> (match mapGet known q with
+      | None -> Do s step (told w (mapCut known s) rest)
+      | Some size -> (match op with
+        | "arrayPush/u" | "arrayPushAt/u" -> pushed w known s "arrayPushAt/u" q more size rest
+        | "arrayPush/b" | "arrayPushAt/b" -> pushed w known s "arrayPushAt/b" q more size rest
+        | "arrayPut/u" | "arrayPut/b" -> Do s step (told w (mapPut known s size) rest)
+        | "arrayLength/u" | "arrayLength/b" -> Do s (Same size) (told w (mapCut known s) rest)
+        | _ -> Do s step (told w (mapCut known s) rest)))
+    | Same (Slot q) -> Do s step (told w (match mapGet known q with
+      | None -> mapCut known s
+      | Some size -> mapPut known s size) rest)
+    | _ -> Do s step (told w (mapCut known s) rest)
+
+-- A length the push was told already (arm64/lengths.gh) is the same number, and goes. Fewer than 2 to the 48 items, so one more is never too many (arm64/fits.gh).
+pushed : Loop -> Map Nat Atom -> Nat -> Text -> Nat -> List Atom -> Atom -> Code -> Code
+pushed (Loop f n places at) known s op q more size rest = Do s (Native op (Cons (Slot q) (match more with
+  | Cons x _ -> Cons x (Cons size Nil)
+  | Nil -> Cons size Nil))) (Do (at + s) (Native "rawAdd" (Cons size (Cons (Number 1) Nil))) (told (Loop f n places at) (mapPut known s (Slot (at + s))) rest))
+
+-- The next round, with the length of each array behind what it was handed before.
+again : Nat -> List Atom -> List Nat -> Nat -> Map Nat Atom -> List Atom -> Code
+again n xs places free known sizes = match places with
+  | Nil -> Jump n (append xs sizes)
+  | Cons i rest -> (match item i xs with
+    | Some (Slot q) -> (match mapGet known q with
+      | Some size -> again n xs rest free known (append sizes (Cons size Nil))
+      | None -> Do free (Native "arrayLength/u" (Cons (Slot q) Nil)) (again n xs rest (free + 1) known (append sizes (Cons (Slot free) Nil))))
+    | _ -> Jump n (append xs sizes))
