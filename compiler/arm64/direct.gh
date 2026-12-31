@@ -1,7 +1,7 @@
 -- Answers that are only looked at once make no object. A program reads a byte as match bytesAt b i with, which makes a
 -- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
 -- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
--- and one more; and u8ToNat, which cannot fail, is the byte itself. An array is asked whether it has the place, then for
+-- and one more; and u8ToNat, which cannot fail, is the byte itself, as u64FromNat and u64ToNat are the number itself. An array is asked whether it has the place, then for
 -- what stands there, with no Some made of it.
 -- A piece of a text that is only compared or measured is no text of its own: the text is asked whether it has the piece,
 -- then whether the letters there are the same (arm64/text.gh, has and part).
@@ -69,16 +69,21 @@ shorter s step rest = match step with
         | None -> None
         | Some (Arm none past) -> Some (Do s (Native "byteOrNone" xs) (Choose (Slot s) (named field (Native "-" (Cons (Slot s) (Cons (Number 1) Nil))) some) past)))
     | Some _ -> None)
-  | Native "u8ToNat" (Cons x Nil) -> (match looked s rest with
-    | None -> None
-    | Some (Switch a arms other) -> (match arm "Ok" arms other with
-      | None -> None
-      | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
-    | Some _ -> None)
+  | Native "u8ToNat" (Cons x Nil) -> asItIs s x rest
+  | Native "u64FromNat" (Cons x Nil) -> asItIs s x rest
+  | Native "u64ToNat" (Cons x Nil) -> asItIs s x rest
   | Native "arrayAt/u" xs -> placed "arrayItem/u" s xs rest
   | Native "arrayAt/b" xs -> placed "arrayItem/b" s xs rest
   | Native "textSlice" (Cons t (Cons i (Cons j Nil))) -> pieced s t i j rest
   | Native op xs -> if joins op then handed s xs rest else None
+  | _ -> None
+
+-- The match on a number made into one of another type that has room for all of its kind: it is that number.
+asItIs : Nat -> Atom -> Code -> Option Code
+asItIs s x rest = match looked s rest with
+  | Some (Switch a arms other) -> (match arm "Ok" arms other with
+    | None -> None
+    | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
   | _ -> None
 
 placed : Text -> Nat -> List Atom -> Code -> Option Code

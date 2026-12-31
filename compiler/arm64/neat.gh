@@ -379,6 +379,7 @@ writes i = match i with
   | Msub d _ _ _ -> name d
   | Udiv d _ _ -> name d
   | Umulh d _ _ -> name d
+  | Lslv d _ _ -> name d
   | Sdiv d _ _ -> name d
   | Csel d _ _ _ -> name d
   | Memory Load _ d _ Plain _ -> name d
@@ -403,6 +404,7 @@ reads i s = match i with
   | Msub _ a b c -> also a (also b (also c s))
   | Udiv _ a b -> also a (also b s)
   | Umulh _ a b -> also a (also b s)
+  | Lslv _ a b -> also a (also b s)
   | Sdiv _ a b -> also a (also b s)
   | Csel _ a b _ -> also a (also b s)
   | Cbz a _ -> also a s
@@ -429,6 +431,7 @@ asks d i = match i with
   | Msub _ a b c -> if is d c then True else either d a b
   | Udiv _ a b -> either d a b
   | Umulh _ a b -> either d a b
+  | Lslv _ a b -> either d a b
   | Sdiv _ a b -> either d a b
   | Csel _ a b _ -> either d a b
   | Cbz a _ -> is d a
@@ -516,6 +519,7 @@ renamed d s i = match i with
   | Msub t a b c -> Some (Msub t (as d s a) (as d s b) (as d s c))
   | Udiv t a b -> Some (Udiv t (as d s a) (as d s b))
   | Umulh t a b -> Some (Umulh t (as d s a) (as d s b))
+  | Lslv t a b -> Some (Lslv t (as d s a) (as d s b))
   | Sdiv t a b -> Some (Sdiv t (as d s a) (as d s b))
   | Csel t a b c -> Some (Csel t (as d s a) (as d s b) c)
   | Cbz a o -> Some (Cbz (as d s a) o)
@@ -533,6 +537,9 @@ as d s r = match r with
 -- A number stands second in a sum, a difference or a comparison. Register 31 would mean the stack there.
 numbered : Nat -> Nat -> Instruction -> Option Instruction
 numbered d n i = match i with
+  | Shifted And _ _ _ _ _ -> None
+  | Shifted Orr _ _ _ _ _ -> None
+  | Shifted Eor _ _ _ _ _ -> None
   | Shifted o t (X a) (X b) Lsl 0 -> if b == d then (if a == d then None else within o t a n) else (match o with
     | Add -> within o t b n
     | Adds -> within o t b n
@@ -572,6 +579,7 @@ aimed h i = match i with
   | Msub t a b c -> Msub (to h t) a b c
   | Udiv t a b -> Udiv (to h t) a b
   | Umulh t a b -> Umulh (to h t) a b
+  | Lslv t a b -> Lslv (to h t) a b
   | Sdiv t a b -> Sdiv (to h t) a b
   | Csel t a b c -> Csel (to h t) a b c
   | Memory Load z t a m o -> Memory Load z (to h t) a m o
