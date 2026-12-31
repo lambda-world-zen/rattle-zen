@@ -3,7 +3,7 @@ export (Header(..), Import(..), header, body)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import syntax.items (Item(..), Part(..), items)
-import syntax.chars (code, piece, charEnd, inName, whiteWidth)
+import syntax.chars (code, piece, charEnd, inName, whiteWidth, nameEnd)
 import syntax.lexer (lineEnd, nextLine)
 import syntax.embedded (Taken(..), taken, asModule)
 
@@ -31,9 +31,6 @@ emptyLine b i e = (
 
 comment : Bytes -> Nat -> Bool
 comment b i = if code b i == 45 then code b (i + 1) == 45 else False
-
-nameEnd : Bytes -> Nat -> Nat
-nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
 
 dotted : Bytes -> Nat -> Nat
 dotted b i = (

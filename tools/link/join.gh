@@ -9,7 +9,7 @@
 -- twelve bytes of code per macOS call, which jump through a table the loader fills; that table, on pages of its own;
 -- then what the loader reads: how to fill the table, and the names.
 export (Loose(..), join)
-import std.bytes (littleAt, noBytes, byteOf)
+import std.bytes (littleAt, noBytes, byteOf, slice)
 import std.fold (Foldable, foldl, foldr, length)
 import std.list (List(..))
 import syntax.chars (code)
@@ -30,14 +30,9 @@ up n to = to * over (n + to - 1) to
 glued : List Bytes -> Bytes
 glued pieces = foldr (\b more -> bytesConcat b more) noBytes pieces
 
-cut : Bytes -> Nat -> Nat -> Bytes
-cut b from to = match bytesSlice b from to with
-  | Some s -> s
-  | None -> noBytes
-
 -- The text from at up to its zero byte.
 nameAt : Bytes -> Nat -> Nat -> Text
-nameAt b at stop = match textFromBytes (cut b at (nameEnd b at stop)) with
+nameAt b at stop = match textFromBytes (slice b at (nameEnd b at stop)) with
   | Ok t -> t
   | Err e -> ""
 
@@ -156,9 +151,9 @@ placeAt : Part -> Nat -> Nat
 placeAt p i = if i == p.count then p.size else littleAt p.bytes (p.places + 8 * (p.count - 1 - i)) 4
 
 filled : Part -> Map Text Nat -> Nat -> Result Text Bytes
-filled p where jumps = if p.count == 0 then Ok (cut p.bytes p.from (p.from + p.size)) else (match span p (targets p where 0 arrayEmpty) jumps 0 p.count with
+filled p where jumps = if p.count == 0 then Ok (slice p.bytes p.from (p.from + p.size)) else (match span p (targets p where 0 arrayEmpty) jumps 0 p.count with
   | Err e -> Err (p.name ++ ": " ++ e)
-  | Ok done -> Ok (bytesConcat (cut p.bytes p.from (p.from + placeAt p 0)) done))
+  | Ok done -> Ok (bytesConcat (slice p.bytes p.from (p.from + placeAt p 0)) done))
 
 -- The code from the low-th place up to the high-th, by halves, so that no byte is copied more often than there are halvings.
 span : Part -> Array Nat -> Nat -> Nat -> Nat -> Result Text Bytes
@@ -178,7 +173,7 @@ one p to jumps i = (
       | None -> Err ("a place to fill names no symbol, at " ++ showNat at)
       | Some target -> match word (over how 16777216) (littleAt p.bytes (p.from + at) 4) (p.address + at) target jumps with
         | Err e -> Err (e ++ ", at " ++ showNat at)
-        | Ok w -> Ok (bytesConcat (four w) (cut p.bytes (p.from + at + 4) (p.from + next)))))
+        | Ok w -> Ok (bytesConcat (four w) (slice p.bytes (p.from + at + 4) (p.from + next)))))
 
 -- How a place is filled is told by its top byte: the kind, and that it is outside, four bytes long and, for the first
 -- two, counted from the place itself. 45: a branch. 61: a page. 76: the place in the page.

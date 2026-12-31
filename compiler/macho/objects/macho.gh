@@ -8,6 +8,7 @@
 -- section, highest address first; symbols local, then defined global, then undefined, each group by name; the
 -- string table padded to 8 bytes.
 export (Words(..), Reloc(..), Relocs(..), Sect(..), Label(..), Obj(..), Written(..), write, branch26, page21, pageoff12, textFlags)
+import std.bytes (byteAt)
 import std.list (List(..), item)
 import std.fold (append, foldl, length)
 
@@ -112,13 +113,6 @@ zerosAcc n acc = if n == 0 then acc else zerosAcc (n - 1) (acc ++ "00")
 
 zeros : Nat -> Text
 zeros n = zerosAcc n ""
-
-byteAt : Bytes -> Nat -> Nat
-byteAt b i = match bytesAt b i with
-  | None -> 0
-  | Some u -> match u8ToNat u with
-    | Ok n -> n
-    | Err e -> 0
 
 textHexFrom : Bytes -> Nat -> Text -> Text
 textHexFrom b i acc = if i < bytesLength b then textHexFrom b (i + 1) (acc ++ byteHex (byteAt b i) 0) else acc

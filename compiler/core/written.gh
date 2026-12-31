@@ -2,14 +2,11 @@
 -- to the written ones, as module.name when two files declare it. As syntax.rs's top_names and modules::shown.
 export (topNames, shown)
 import syntax.tree (List(..), reversed)
-import syntax.chars (code, piece, inName, isDigit)
+import syntax.chars (code, piece, inName, isDigit, nameEnd)
 import syntax.spans (SourceFile(..))
 import syntax.lexer (lineEnd, nextLine)
 import syntax.load (folder)
 import syntax.names (prefix, standIn)
-
-nameEnd : Bytes -> Nat -> Nat
-nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
 
 blank : Bytes -> Nat -> Nat -> Nat
 blank b i e = if i == e then e else if code b i == 32 then blank b (i + 1) e else if code b i == 9 then blank b (i + 1) e else i

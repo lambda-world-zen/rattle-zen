@@ -3,7 +3,7 @@
 export (lexFile, unescaped, lineEnd, nextLine, inOrder)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.inside (textEnd, closing, opening, valued)
-import syntax.chars (Two(..), code, piece, isDigit, startsName, inName, chars, charEnd, whiteWidth)
+import syntax.chars (Two(..), code, piece, isDigit, startsName, inName, chars, charEnd, whiteWidth, nameEnd)
 
 -- The indentations now open, the innermost first.
 data Levels = Outermost | Level Nat Levels
@@ -160,9 +160,6 @@ shown c = match c with
 
 digitsEnd : Bytes -> Nat -> Nat
 digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
-
-nameEnd : Bytes -> Nat -> Nat
-nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
 
 named : Text -> Token
 named name = match name with

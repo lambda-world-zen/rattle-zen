@@ -13,9 +13,10 @@
 --
 -- The sources are handed in by whoever read the pinned trees; each is known by Git's own id for its bytes.
 export (Dep(..), Manifest(..), Sourced(..), manifestOf, sourceLock, lockHolds, unitsOf, blobId)
+import std.bytes (allFrom)
 import std.digest (sha1, isHex)
 import store.text (Halves(..), lines, trim, trimStart, starts, dropped, halves, contains)
-import syntax.chars (code, piece)
+import syntax.chars (code, piece, isSmall)
 import syntax.tree (List(..))
 
 -- Repository, commit and tree.
@@ -190,9 +191,6 @@ isId id = if textByteLength id == 40 then isHex id else False
 isName : Text -> Bool
 isName t = let b = textBytes t in if bytesLength b == 0 then False else if isSmall (code b 0) then allInName b 1 else False
 
-isSmall : Nat -> Bool
-isSmall c = if c < 97 then False else c < 123
-
 isDigit : Nat -> Bool
 isDigit c = if c < 48 then False else c < 58
 
@@ -219,10 +217,7 @@ isNumber : Text -> Bool
 isNumber t = let b = textBytes t in (
   if bytesLength b == 0 then False
   else if code b 0 == 48 then bytesLength b == 1
-  else allDigits b 0)
-
-allDigits : Bytes -> Nat -> Bool
-allDigits b i = if i < bytesLength b then (if isDigit (code b i) then allDigits b (i + 1) else False) else True
+  else allFrom isDigit b 0)
 
 -- Git's id for a file with this text.
 blobId : Text -> Text

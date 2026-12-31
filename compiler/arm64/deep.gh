@@ -4,6 +4,7 @@
 -- of _gh_deeps, the table of those that call themselves and still have something to do after it. A program stopped for any
 -- other reason ends with the system's words as before. Only a program that is told where it stops has this (arm64/stops.gh).
 export (deepened)
+import std.bytes (textUntil)
 import std.fold (length)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
@@ -81,14 +82,11 @@ inArms i arms other = match arms with
 
 -- A routine's name ends in @ and a copy's number or the kinds of its slots; what the person wrote stands before.
 written : Text -> Text
-written name = let n = upTo (textBytes name) 0 name in let b = textBytes n in if (if code b 1 == 111 then code b 2 == 100 else False) then unmade b 3 False n else n
+written name = let n = textUntil 64 name in let b = textBytes n in if (if code b 1 == 111 then code b 2 == 100 else False) then unmade b 3 False n else n
 
 -- A name that two files share was made apart as mod4_inner (syntax/names.gh): what stands behind that is the person's.
 unmade : Bytes -> Nat -> Bool -> Text -> Text
 unmade b i number n = let c = code b i in if (if c < 48 then False else c < 58) then unmade b (i + 1) True n else if (if number then c == 95 else False) then piece b (i + 1) (bytesLength b) else if (if number then False else c == 122) then unmade b (i + 1) False n else n
-
-upTo : Bytes -> Nat -> Text -> Text
-upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
 
 rows : List Deep -> Nat -> Words -> Words
 rows own n texts = match own with

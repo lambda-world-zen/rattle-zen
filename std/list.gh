@@ -1,5 +1,5 @@
 -- The list, and what only a list can do. What holds for any container (length, find, any, concat...) is in fold.gh.
-export (List(..), filter, takeWhile, reversed, onto, toList, item, sorted, split, lines, firstAt, cut, traverse)
+export (List(..), filter, takeWhile, reversed, onto, toList, item, position, sorted, split, lines, firstAt, cut, traverse)
 import std.fold (Semigroup, Monoid, Foldable, append, empty, foldl, foldr, length, find)
 
 data List a = Nil | Cons a (List a)
@@ -71,6 +71,15 @@ item : Nat -> List a -> Option a
 item n xs = match xs with
   | Nil -> None
   | Cons x rest -> if n == 0 then Some x else item (n - 1) rest
+
+-- Where the first item that is so stands, from 0.
+position : (a -> Bool) -> List a -> Option Nat
+position so xs = positionFrom so xs 0
+
+positionFrom : (a -> Bool) -> List a -> Nat -> Option Nat
+positionFrom so xs i = match xs with
+  | Nil -> None
+  | Cons x rest -> if so x then Some i else positionFrom so rest (i + 1)
 
 -- In order, when `before a b` says that a goes before b; equals keep the order they had.
 sorted : (a -> a -> Bool) -> List a -> List a

@@ -14,7 +14,7 @@
 -- The outer layer keeps standard input open, so it gives a b, eight digits and that many hexadecimal digits of the
 -- above, and the receiver's own lines come after a line `said`. No grant here can start a program.
 import std.fold (Semigroup, append)
-import std.bytes (byteAt, byteOf, noBytes, slice)
+import std.bytes (byteAt, byteOf, noBytes, slice, digitOf)
 import remote.bytes (sameBytes, hexOf, beNat)
 import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey)
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), small)
@@ -51,11 +51,8 @@ gathered i have = match readInput i 4096 5000 with
   | Err e -> have
   | Ok b -> if bytesLength b == 0 then have else gathered i (append have b)
 
-nibble : Nat -> Nat
-nibble d = if d < 58 then d - 48 else d - 87
-
 unhex : Bytes -> Nat -> Bytes -> Bytes
-unhex t i have = if i + 1 < bytesLength t then unhex t (i + 2) (append have (byteOf (nibble (byteAt t i) * 16 + nibble (byteAt t (i + 1))))) else have
+unhex t i have = if i + 1 < bytesLength t then unhex t (i + 2) (append have (byteOf (digitOf (byteAt t i) * 16 + digitOf (byteAt t (i + 1))))) else have
 
 pairs : Bytes -> Nat -> Nat -> Peers
 pairs raw at k = if k == 0 then NoPeers else Peer (slice raw at (at + 32)) (slice raw (at + 32) (at + 64)) (pairs raw (at + 64) (k - 1))

@@ -1,5 +1,5 @@
 -- Bytes, one at a time and in ranges. Joined with append like any list or text; none is empty.
-export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf)
+export (byteAt, byteOf, noBytes, sameBytes, slice, littleAt, bigAt, hexDigit, digitOf, allFrom, textUntil)
 import std.fold (Semigroup, Monoid, append, empty)
 
 instance Semigroup Bytes
@@ -55,3 +55,16 @@ hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
 
 digitOf : Nat -> Nat
 digitOf c = if c < 58 then c - 48 else c - 87
+
+-- Whether every byte from i on is so; true past the end.
+allFrom : (Nat -> Bool) -> Bytes -> Nat -> Bool
+allFrom so b i = if i < bytesLength b then (if so (byteAt b i) then allFrom so b (i + 1) else False) else True
+
+-- The text before the first byte with this number; all of it when there is none. The number is that of an ASCII character.
+textUntil : Nat -> Text -> Text
+textUntil c t = untilFrom c (textBytes t) 0 t
+
+untilFrom : Nat -> Bytes -> Nat -> Text -> Text
+untilFrom c b i t = if i == bytesLength b then t else if byteAt b i == c then (match textSlice t 0 i with
+  | None -> t
+  | Some before -> before) else untilFrom c b (i + 1) t
