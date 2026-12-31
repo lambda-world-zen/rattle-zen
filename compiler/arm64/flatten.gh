@@ -19,6 +19,7 @@ import core.chains (chained)
 import core.versions (Versions(..), everywhere)
 import core.tails (arities)
 import core.structures (structures)
+import core.choices (choiceLines)
 import arm64.std (keyed)
 import arm64.counts (counted, countAll, reuseAll)
 import arm64.fields (columns)
@@ -557,7 +558,7 @@ flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised)
 flattenProgram unit fs result = map (\(Both rs _) -> rs) (withStructures unit fs result)
 
 withStructures : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
-withStructures unit fs result = map (\(Both rs lines) -> Both (if answers unit then answering rs else rs) (reversed lines)) (match chained (factsOf unit) fs with
+withStructures unit fs result = map (\(Both rs lines) -> Both (if answers unit then answering rs else rs) (onto (choiceLines unit fs) (reversed lines))) (match chained (factsOf unit) fs with
   | None -> copies True unit fs result
   | Some fewer -> copies True unit fewer (optimise (factsOf unit) fewer))
 
