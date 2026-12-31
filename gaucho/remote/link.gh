@@ -1,64 +1,107 @@
--- One authenticated session as a run of Remote messages (remote.protocol) over a real connection. Every message
--- is one frame, sealed with this side's key and number and opened with the other's (remote.auth): a frame altered,
--- replayed, too long or not of the protocol ends the session, and nothing in it is used.
-export (Link(..), Heard(..), Sent(..), hear, hearFor, tell, more, eof)
-import std.bytes (slice)
+-- One session with a peer as a value that knows its state. It is Fresh while the two greet each other, and Greeted once
+-- each has proved itself: only then can a Remote message be said or heard. Every message is one frame, sealed with this
+-- side's key and number and opened with the other's (remote.auth): a frame altered, replayed, too long or not of the
+-- protocol ends the session, and nothing in it is used.
+-- A link is used once: what is done with it gives back the link to go on with, or no link, and then this file has closed
+-- the connection. So nothing can be said on a connection that is closed, and none is closed twice.
+export (Link, Fresh, Greeted, Heard(..), Sent(..), Grown(..), Resting, fresh, send, more, sealed, hear, hearFor, tell, tellAs, leave, resting, woken, eof)
+import std.bytes (noBytes, slice)
 import std.fold (Semigroup, append)
 import remote.auth (Opened(..), seal, open)
 import remote.protocol (Limits, Message, Framed(..), standard, encode, readFrame, said)
 
 -- The connection, the key and number of the next frame out, those of the next frame in, and bytes come but not read.
-data Link = Link Connection Bytes Nat Bytes Nat Bytes
+once data Link (at : Fresh | Greeted) = Link Connection Bytes Nat Bytes Nat Bytes
 
-data Heard = Heard Message Link | Ended Text
+data Heard = Heard Message (Link Greeted) | Ended Text
 
-data Sent = Sent Link | Unsent Text
+data Sent = Sent (Link Greeted) | Unsent Text
+
+-- More bytes of a greeting, all that have come so far; or the connection is gone.
+data Grown = Grown (Link Fresh) Bytes | Cut
 
 eof : Text
 eof = "connection: failed to fill whole buffer"
-
-closed : Text
-closed = "connection: the other side closed"
 
 -- What a wait that ran out says: nobody closed anything.
 silent : Nat -> Text
 silent ms = "connection: no message in " ++ showNat ms ++ " ms"
 
-more : Connection -> Bytes ->{Net} Option Bytes
-more c have = moreFor c have 5000
+-- ---------------------------------------------------------------- the greeting
 
-moreFor : Connection -> Bytes -> Nat ->{Net} Option Bytes
-moreFor c have ms = match netReceive c 65536 ms with
-  | Err e -> None
-  | Ok b -> if bytesLength b == 0 then None else Some (append have b)
+fresh : Connection -> Link Fresh
+fresh c = Link c noBytes 0 noBytes 0 noBytes
+
+-- What has not gone out yet of everything this side has written.
+send : Link Fresh -> Bytes -> Nat ->{Net} Option (Link Fresh)
+send l written sent = match l with
+  | Link c a i b j have -> if bytesLength written == sent then Some (Link c a i b j have) else (match netSend c (slice written sent (bytesLength written)) 5000 with
+    | Err e -> let gone = netClose c in None
+    | Ok _ -> Some (Link c a i b j have))
+
+more : Link Fresh -> Bytes ->{Net} Grown
+more l have = match l with
+  | Link c a i b j rest -> match netReceive c 65536 5000 with
+    | Err e -> let gone = netClose c in Cut
+    | Ok come -> if bytesLength come == 0 then (let gone = netClose c in Cut) else Grown (Link c a i b j rest) (append have come)
+
+-- Both have proved themselves: the key for what goes out, the key for what comes in, and what came after the greeting.
+sealed : Link Fresh -> Bytes -> Bytes -> Bytes -> Link Greeted
+sealed l outKey inKey early = match l with
+  | Link c _ _ _ _ _ -> Link c outKey 0 inKey 0 early
+
+-- ---------------------------------------------------------------- the messages
 
 -- The next message, reading on while what came is too short to judge. 1048580: the longest frame and its length.
-hear : Link ->{Net} Heard
+hear : Link Greeted ->{Net} Heard
 hear l = hearFor l 5000
 
 -- The same, each piece awaited so many milliseconds: a caller waits while its program is built and run.
-hearFor : Link -> Nat ->{Net} Heard
+hearFor : Link Greeted -> Nat ->{Net} Heard
 hearFor l ms = match l with
-  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited l ms else (match open inKey got 1048580 have with
+  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited (Link c outKey out inKey got have) ms else (match open inKey got 1048580 have with
     | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f
-    | Shut reason -> if reason == eof then waited l ms else Ended reason)
+    | Shut reason -> let same = Link c outKey out inKey got have in if reason == eof then waited same ms else Ended (leave same reason))
 
-waited : Link -> Nat ->{Net} Heard
+waited : Link Greeted -> Nat ->{Net} Heard
 waited l ms = match l with
   | Link c outKey out inKey got have -> match netReceive c 65536 ms with
-    | Err PastDeadline -> Ended (silent ms)
-    | Err e -> Ended closed
-    | Ok b -> if bytesLength b == 0 then Ended closed else hearFor (Link c outKey out inKey got (append have b)) ms
+    | Err PastDeadline -> let gone = netClose c in Ended (silent ms)
+    | Err e -> let gone = netClose c in Ended "connection: the other side closed"
+    | Ok b -> if bytesLength b == 0 then (let gone = netClose c in Ended "connection: the other side closed") else hearFor (Link c outKey out inKey got (append have b)) ms
 
-taken : Link -> Bytes -> Heard
+taken : Link Greeted -> Bytes ->{Net} Heard
 taken l f = match readFrame standard f 0 with
-  | Err r -> Ended ("frame refused: " ++ said r)
-  | Ok (Framed m next) -> if next == bytesLength f then Heard m l else Ended "frame refused: bytes after the message"
+  | Err r -> Ended (leave l ("frame refused: " ++ said r))
+  | Ok (Framed m next) -> if next == bytesLength f then Heard m l else Ended (leave l "frame refused: bytes after the message")
 
-tell : Link -> Message ->{Net} Sent
-tell l m = match l with
+tell : Link Greeted -> Message ->{Net} Sent
+tell l m = tellAs (\frame -> frame) l m
+
+-- The same, the sealed frame changed on its way: how a check shows that a changed frame is noticed.
+tellAs : (Bytes -> Bytes) -> Link Greeted -> Message ->{Net} Sent
+tellAs way l m = match l with
   | Link c outKey out inKey got have -> match encode standard m with
-    | Err r -> Unsent ("message not sent: " ++ said r)
-    | Ok f -> match netSend c (seal outKey out f) 5000 with
-      | Err e -> Unsent "connection: could not send"
+    | Err r -> let gone = netClose c in Unsent ("message not sent: " ++ said r)
+    | Ok f -> match netSend c (way (seal outKey out f)) 5000 with
+      | Err e -> let gone = netClose c in Unsent "connection: could not send"
       | Ok u -> Sent (Link c outKey (out + 1) inKey got have)
+
+-- ---------------------------------------------------------------- the end
+
+-- Closes a link, whatever its state, and hands on the words said about it.
+leave : Link s -> Text ->{Net} Text
+leave l words = match l with
+  | Link c _ _ _ _ _ -> let gone = netClose c in words
+
+-- A greeted link laid aside in a table, which may hold only what can be used any number of times. The checker does not
+-- follow it there: whoever lays one aside takes it up once and marks its place in the table as empty.
+data Resting = Resting Connection Bytes Nat Bytes Nat Bytes
+
+resting : Link Greeted -> Resting
+resting l = match l with
+  | Link c outKey out inKey got have -> Resting c outKey out inKey got have
+
+woken : Resting -> Link Greeted
+woken r = match r with
+  | Resting c outKey out inKey got have -> Link c outKey out inKey got have

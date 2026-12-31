@@ -12,9 +12,9 @@ import std.list (List(..))
 import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
 import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Cloud(..), To(..), spread, why)
 import remote.auth (Peers(..))
-import remote.link (Link(..))
+import remote.link (fresh)
 import remote.dial (dialled)
-import remote.calls (Program, Out(..), sent, outcome, Plain(..), plainly, Ending(..), ending)
+import remote.calls (Program, Aside, aside, takenUp, dropped, sent, outcome, Plain(..), plainly, Ending(..), ending)
 
 -- Name, place, id, shared key.
 data Node = Node Text Nat Bytes Bytes
@@ -27,7 +27,7 @@ data Known = Known Text Text (List Text) Bool
 data Caller = Caller Bytes (List Node) (List Known) Bytes
 
 -- A piece that is out, with its node's name, or how it already ended.
-data Slot = Open Text Connection Out | Ended (Result Failure Value)
+data Slot = Open Text Aside | Ended (Result Failure Value)
 
 reaching : Net -> Caller -> Cloud a ->{Net} a
 reaching n caller program = match caller with
@@ -46,16 +46,16 @@ reached n me nodes known nonces slots program = match program with
       | None -> reached n me nodes known nonces slots (k (Err NotHanded))
       | Some slot -> let answer = answered slot in reached n me nodes known nonces (mapPut slots t (Ended answer)) (k answer)
 
--- Closes what is open; a cancelled piece answers Stopped from then on.
+-- Closes what is open; the slot is marked ended at once, so no call is taken up twice. A cancelled piece answers Stopped from then on.
 closed : Slot ->{Net} Failure
 closed slot = match slot with
   | Ended r -> Stopped
-  | Open node c out -> let gone = netClose c in Stopped
+  | Open node call -> let gone = dropped call "" in Stopped
 
 answered : Slot ->{Net} Result Failure Value
 answered slot = match slot with
   | Ended r -> r
-  | Open node c out -> let r = outcome out 0 in let gone = netClose c in match r with
+  | Open node call -> match outcome (takenUp call) 0 with
     | Err why -> Err (Cut (node ++ ": " ++ why))
     | Ok a -> match ending a with
       | Answer (PlainNumber k) -> Ok (Number k)
@@ -72,11 +72,11 @@ handedTo n me nodes known nonce node piece = match placeOf nodes node with
     | None -> Ended (Err (Refused node "this caller holds no such function"))
     | Some p -> if bytesLength nonce < 32 then Ended (Err (Refused node "no fresh nonce is left for this piece")) else match netConnectAt n place 5000 with
       | Err e -> Ended (Err (Cut node))
-      | Ok c -> match dialled c me (Peer id key NoPeers) id nonce (textBytes "") 0 with
-        | Err why -> let gone = netClose c in Ended (Err (Refused node why))
+      | Ok c -> match dialled (fresh c) me (Peer id key NoPeers) id nonce (textBytes "") 0 with
+        | Err why -> Ended (Err (Refused node why))
         | Ok l -> match sent l p with
-          | Err why -> let gone = netClose c in Ended (Err (Cut (node ++ ": " ++ why)))
-          | Ok out -> Open node c out
+          | Err why -> Ended (Err (Cut (node ++ ": " ++ why)))
+          | Ok out -> Open node (aside out)
 
 placeOf : List Node -> Text -> Option Node
 placeOf nodes name = match nodes with

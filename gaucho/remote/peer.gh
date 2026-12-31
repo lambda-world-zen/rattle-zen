@@ -16,10 +16,10 @@
 import std.fold (Semigroup, append)
 import std.bytes (byteAt, byteOf, noBytes, slice)
 import remote.bytes (sameBytes, hexOf, beNat)
-import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey, seal)
-import remote.protocol (Limits, Ty(..), Value(..), Message(..), standard, encode, small)
-import remote.link (Link(..), Heard(..), Sent(..), hear, tell, more, eof)
-import remote.dial (keyFor, sendNew, dialled)
+import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey)
+import remote.protocol (Limits, Ty(..), Value(..), Message(..), small)
+import remote.link (Link, Fresh, Greeted, Heard(..), Sent(..), Grown(..), fresh, send, more, sealed, hear, tell, tellAs, leave, eof)
+import remote.dial (keyFor, dialled)
 import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program, Plain(..), plain)
 import remote.cloud (handedOut)
 import remote.build (Answer(..), perform, exactly, decimal)
@@ -64,17 +64,18 @@ setup : Bytes -> Setup
 setup raw = let k = byteAt raw 33 in Setup (byteAt raw 0) (slice raw 1 33) (pairs raw 34 k) (slice raw (34 + 64 * k) (bytesLength raw))
 
 -- The receiver's side of one connection: the handshake, then the caller's messages until it closes.
-greeted : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Served
-greeted c me peers nb have sent store = match receive me peers have nb with
-  | Received written caller -> if sendNew c written sent then Served ("session with " ++ short caller ++ ": ") (serve (linkOf c me (keyFor peers caller) caller (slice have 71 103) nb (slice have 135 (bytesLength have))) store nb) else ending "connection: could not answer" store
-  | Refused written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-      | None -> ending ("refused: " ++ reason) store
-      | Some b -> greeted c me peers nb b (bytesLength written) store) else ending ("refused: " ++ reason) store) else ending ("refused: " ++ reason) store
+greeted : Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Served
+greeted l me peers nb have sent store = match receive me peers have nb with
+  | Received written caller -> (match send l written sent with
+    | None -> ending "connection: could not answer" store
+    | Some next -> let key = keyFor peers caller in let na = slice have 71 103 in Served ("session with " ++ short caller ++ ": ") (serve (sealed next (sessionKey key caller me na nb "r") (sessionKey key caller me na nb "c") (slice have 135 (bytesLength have))) store nb))
+  | Refused written reason -> let refused = "refused: " ++ reason in match send l written sent with
+    | None -> ending refused store
+    | Some next -> if reason == eof then (match more next have with
+      | Cut -> ending refused store
+      | Grown again b -> greeted again me peers nb b (bytesLength written) store) else ending (leave next refused) store
 
-linkOf : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Link
-linkOf c me key caller na nb early = Link c (sessionKey key caller me na nb "r") 0 (sessionKey key caller me na nb "c") 0 early
-
--- One connection: who it is with, and how far its session is.
+-- One connection: who it is with, and how far its session is. Over, it is closed.
 data Served = Served Text Step
 
 ending : Text -> Store -> Served
@@ -84,16 +85,16 @@ accepted : Net -> Setup -> Nat -> Store ->{Net} Accepted
 accepted n s k store = match s with
   | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then Closing ("served " ++ showNat k ++ " connections") else (match netAccept n 30000 with
     | Err e -> Closing ("accept: " ++ why e)
-    | Ok c -> Open c (greeted c me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store))
+    | Ok c -> Greeting (greeted (fresh c) me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store))
 
-data Accepted = Closing Text | Open Connection Served
+data Accepted = Closing Text | Greeting Served
 
 -- A receiver with no builder, and one with it: the same but for who does the jobs a session stops at.
 listening : Net -> Setup -> Nat -> Store ->{Net} Text
 listening n s k store = match accepted n s k store with
   | Closing line -> line
-  | Open c (Served who step) -> match alone step with
-    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ listening n s (k + 1) after
+  | Greeting (Served who step) -> match alone step with
+    | Session line after -> who ++ line ++ "\n" ++ listening n s (k + 1) after
 
 alone : Step ->{Net} Session
 alone step = match step with
@@ -103,8 +104,8 @@ alone step = match step with
 building : Input -> Net -> Setup -> Nat -> Store ->{Net, Input, Console} Text
 building i n s k store = match accepted n s k store with
   | Closing line -> line
-  | Open c (Served who step) -> match helped i step with
-    | Session line after -> let gone = netClose c in who ++ line ++ "\n" ++ building i n s (k + 1) after
+  | Greeting (Served who step) -> match helped i step with
+    | Session line after -> who ++ line ++ "\n" ++ building i n s (k + 1) after
 
 helped : Input -> Step ->{Net, Input, Console} Session
 helped i step = match step with
@@ -115,12 +116,12 @@ helped i step = match step with
 altered : Bytes -> Bytes
 altered b = append (slice b 0 14) (append (byteOf (if byteAt b 14 == 255 then 0 else byteAt b 14 + 1)) (slice b 15 (bytesLength b)))
 
-talked : Nat -> Bytes -> Link ->{Net} Text
+talked : Nat -> Bytes -> Link Greeted ->{Net} Text
 talked role given l = (
   if role == 112 then (match programOf given with
-    | None -> "the program on standard input is cut short or malformed"
+    | None -> leave l "the program on standard input is cut short or malformed"
     | Some p -> ask l p)
-  else if role == 120 then spoiled l
+  else if role == 120 then hello (tellAs altered l (Hello 1048576))
   else hello (tell l (Hello 1048576)))
 
 hello : Sent ->{Net} Text
@@ -128,17 +129,9 @@ hello sent = match sent with
   | Unsent why -> why
   | Sent l -> match hear l with
     | Ended why -> "no answer: " ++ why
-    | Heard m next -> match m with
+    | Heard m next -> leave next (match m with
       | Hello most -> "the receiver takes frames up to " ++ showNat most ++ " bytes"
-      | _ -> "a frame a caller does not expect"
-
-spoiled : Link ->{Net} Text
-spoiled l = match l with
-  | Link c outKey out inKey got have -> match encode standard (Hello 1048576) with
-    | Err r -> "message not sent"
-    | Ok f -> match netSend c (altered (seal outKey out f)) 5000 with
-      | Err e -> "connection: could not send"
-      | Ok u -> hello (Sent (Link c outKey (out + 1) inKey got have))
+      | _ -> "a frame a caller does not expect")
 
 -- The program a p caller was given.
 data Field = Field Bytes Bytes
@@ -215,9 +208,9 @@ dial n s = match s with
     | NoPeers -> "no receiver paired"
     | Peer receiver key rest -> match netConnect n 5000 with
       | Err e -> "connect: " ++ why e
-      | Ok c -> let line = (match dialled c me peers receiver (slice nonces 0 32) noBytes 0 with
+      | Ok c -> match dialled (fresh c) me peers receiver (slice nonces 0 32) noBytes 0 with
         | Err why -> why
-        | Ok l -> talked role (slice nonces 32 (bytesLength nonces)) l) in let gone = netClose c in line
+        | Ok l -> talked role (slice nonces 32 (bytesLength nonces)) l
 
 -- An s caller: the program it was given goes to every paired receiver, each at its own lent place and with its own
 -- input. After the nonces, one for each receiver, come the same fields as for a p caller, with one input for each.

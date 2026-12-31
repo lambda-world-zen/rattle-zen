@@ -1,31 +1,26 @@
 -- The caller's greeting on a connection it has opened, and what both sides of a greeting share. A caller proves
--- itself to the receiver it names with the key the two agreed on; what comes back is the sealed link, or the reason
--- in words. remote.peer dials one receiver with it, a handler of std.cloud one for each node.
-export (keyFor, sendNew, dialled)
+-- itself to the receiver it names with the key the two agreed on; what comes back is the greeted link, or the reason
+-- in words and the connection closed. remote.peer dials one receiver with it, a handler of std.cloud one for each node.
+export (keyFor, dialled)
 import std.bytes (noBytes, slice)
 import remote.bytes (sameBytes)
 import remote.auth (Peers(..), Called(..), call, sessionKey)
-import remote.link (Link(..), more, eof)
+import remote.link (Link, Fresh, Greeted, Grown(..), send, more, sealed, leave, eof)
 
 keyFor : Peers -> Bytes -> Bytes
 keyFor ps id = match ps with
   | NoPeers -> noBytes
   | Peer i k rest -> if sameBytes i id then k else keyFor rest id
 
--- What has not gone out yet of everything this side has written.
-sendNew : Connection -> Bytes -> Nat ->{Net} Bool
-sendNew c written sent = if bytesLength written == sent then True else (match netSend c (slice written sent (bytesLength written)) 5000 with
-  | Err e -> False
-  | Ok _ -> True)
-
 -- me, the paired peers, the receiver called, this call's fresh nonce, what has come in so far and how much of what
 -- this side wrote has gone out.
-dialled : Connection -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Result Text Link
-dialled c me peers receiver na have sent = match call me peers receiver na have with
-  | Called written -> if sendNew c written sent then Ok (linked c (keyFor peers receiver) me receiver na (slice have 1 33) (slice have 66 (bytesLength have))) else Err "connection: could not send"
-  | Failed written reason -> if sendNew c written sent then (if reason == eof then (match more c have with
-      | None -> Err ("refused: " ++ reason)
-      | Some b -> dialled c me peers receiver na b (bytesLength written)) else Err ("refused: " ++ reason)) else Err ("refused: " ++ reason)
-
-linked : Connection -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Link
-linked c key me receiver na nb early = Link c (sessionKey key me receiver na nb "c") 0 (sessionKey key me receiver na nb "r") 0 early
+dialled : Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Result Text (Link Greeted)
+dialled l me peers receiver na have sent = match call me peers receiver na have with
+  | Called written -> (match send l written sent with
+    | None -> Err "connection: could not send"
+    | Some next -> let key = keyFor peers receiver in let nb = slice have 1 33 in Ok (sealed next (sessionKey key me receiver na nb "c") (sessionKey key me receiver na nb "r") (slice have 66 (bytesLength have))))
+  | Failed written reason -> let refused = "refused: " ++ reason in match send l written sent with
+    | None -> Err refused
+    | Some next -> if reason == eof then (match more next have with
+      | Cut -> Err refused
+      | Grown again b -> dialled again me peers receiver na b (bytesLength written)) else Err (leave next refused)
