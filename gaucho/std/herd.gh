@@ -2,7 +2,7 @@
 -- What is not known is not there. Taking a fact away is a fact of its own, so it reaches the other side too. A program
 -- reads the facts it knows by name; the others stay as they came and go on with the rest, so an older program that
 -- changes one fact and sends the herd back loses nothing.
-export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, herdShown)
+export (Herd, Told(..), Carried(..), herdEmpty, herdPut, herdGet, herdAway, herdOver, herdNames, herdNear, herdBytes, herdFrom, Begun(..), herdBegun, herdShown)
 import std.fold (Semigroup, Monoid, Foldable, append, foldl, between)
 import std.list (List(..), reversed)
 import std.bytes (byteAt, sameBytes, slice)
@@ -150,23 +150,32 @@ pieceAt b i = bind (numberAt b i) (\r -> match r with
   | Read n end -> if byteAt b end == 58 then map (\p -> Read p (end + 1 + n)) (bytesSlice b (end + 1) (end + 1 + n)) else None)
 
 herdFrom : Bytes -> Result Text Herd
-herdFrom b = if sameBytes (slice b 0 6) (textBytes "herd1\n") then factsFrom b 6 "" True mapEmpty else Err "this is no herd"
+herdFrom b = match herdBegun b with
+  | Begun h "" -> Ok h
+  | Begun h why -> Err why
 
-factsFrom : Bytes -> Nat -> Text -> Bool -> Map Text Fact -> Result Text Herd
-factsFrom b i last first facts = if i == bytesLength b then Ok (Herd facts) else match pieceAt b i with
-  | None -> cut i
+-- The facts that stand whole in what may be cut, up to the first that does not, and why it ends there: "" when the herd
+-- is whole. Facts whose names go on upwards may be written behind a herd's bytes, without the first six.
+data Begun = Begun Herd Text
+
+herdBegun : Bytes -> Begun
+herdBegun b = if sameBytes (slice b 0 6) (textBytes "herd1\n") then factsFrom b 6 "" True mapEmpty else Begun herdEmpty "this is no herd"
+
+factsFrom : Bytes -> Nat -> Text -> Bool -> Map Text Fact -> Begun
+factsFrom b i last first facts = if i == bytesLength b then Begun (Herd facts) "" else match pieceAt b i with
+  | None -> cut facts i
   | Some (Read raw end) -> match textFromBytes raw with
-    | Err e -> Err ("the name at byte " ++ showNat i ++ " is no text")
+    | Err e -> Begun (Herd facts) ("the name at byte " ++ showNat i ++ " is no text")
     | Ok name -> if (if first then True else after last name) then (
       let sign = byteAt b end in
       if sign == 45 then factsFrom b (end + 1) name False (mapPut facts name Away)
       else if sign == 43 then (match pieceAt b (end + 1) with
-        | None -> cut (end + 1)
+        | None -> cut facts (end + 1)
         | Some (Read x next) -> factsFrom b next name False (mapPut facts name (Known x)))
-      else cut end) else Err ("the facts are out of order at " ++ name)
+      else cut facts end) else Begun (Herd facts) ("the facts are out of order at " ++ name)
 
-cut : Nat -> Result Text Herd
-cut i = Err ("this herd is cut or damaged at byte " ++ showNat i)
+cut : Map Text Fact -> Nat -> Begun
+cut facts i = Begun (Herd facts) ("this herd is cut or damaged at byte " ++ showNat i)
 
 after : Text -> Text -> Bool
 after a b = match textCompare a b with
