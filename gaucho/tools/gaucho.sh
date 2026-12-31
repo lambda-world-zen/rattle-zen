@@ -5,6 +5,8 @@
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
 #   gaucho explain WORD     the lesson an error names
 #   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
+#   gaucho add FILE.gh [as MODULE]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
+#       the code store of this folder, .gaucho/store: functions kept by what they are, names as labels over them
 #   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name. The kit is this file's folder, made by install.sh.
 set -euo pipefail
@@ -23,6 +25,7 @@ usage() {
   echo 'gaucho test [LIST|FILE.gh]        gaucho test --replay FILE.gh LINE CHOICES' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
+  echo 'gaucho add FILE.gh [as MODULE]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 selection=
 if [[ $# == 1 && $1 == test ]]; then set -- test tests; fi
@@ -46,6 +49,24 @@ if [[ $1 == breaks ]]; then # OLD.gh may stand anywhere; the others stand here o
   said=$("$kit/breaks" "$(pwd -P)" "$work")
   [[ $said != error:* ]] || { printf '%s\n' "$said" >&2; exit 1; }
   printf '%s\n' "$said"; exit 0
+fi
+plain() { [[ $1 =~ ^[A-Za-z][A-Za-z0-9_.]*(@[0-9]+)?$ ]]; } # a name in the store
+if [[ $1 == add || $1 == view || $1 == rename || ( $1 == build && -d .gaucho/store && ! -e $2 ) ]] && { [[ $1 == add ]] || plain "$2"; }; then
+  verb=$1; shift; store=$(pwd -P)/.gaucho/store; out=
+  work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT; mkdir "$work/in"; cp -R "$kit/library" "$work/in/library"
+  case $verb in
+  add) [[ $# == 1 || ( $# == 3 && $2 == as ) ]] || usage
+    [[ $1 == *.gh && -f $1 ]] || { echo "gaucho: $1 is not a .gh file here" >&2; exit 66; }
+    parted "$1"; cp "$1" "$work/in/program"; cp -R "$dir" "$work/in/files"; printf add > "$work/in/verb" # the files it imports stand beside it
+    [[ $# == 1 ]] || { plain "$3" && [[ $3 != *@* ]] || usage; printf %s "$3" > "$work/in/module"; } ;;
+  view) [[ $# == 1 ]] || usage; printf view > "$work/in/verb"; printf %s "$1" > "$work/in/name" ;;
+  rename) [[ $# == 2 ]] && plain "$2" && [[ $1$2 != *@* ]] || usage; printf rename > "$work/in/verb"; printf %s "$1" > "$work/in/name"; printf %s "$2" > "$work/in/new" ;;
+  build) [[ $# == 1 || ( $# == 3 && $2 == -o ) ]] && [[ $1 != *[.@]* ]] || usage; out=${3:-$1}; printf write > "$work/in/verb"; printf %s "$1" > "$work/in/name" ;;
+  esac
+  mkdir -p "$store"; said=$("$kit/codebase" "$work/in" "$store")
+  [[ $said != refused:* ]] || { printf 'gaucho: %s\n' "${said#refused: }" >&2; exit 1; }
+  [[ $verb == build ]] || { printf '%s\n' "$said"; exit 0; }
+  printf '%s\n' "$said" > "$work/$1.gh"; "$kit/gaucho" build "$work/$1.gh" -o "$out"; exit
 fi
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|run|test) ;; *) usage ;; esac
