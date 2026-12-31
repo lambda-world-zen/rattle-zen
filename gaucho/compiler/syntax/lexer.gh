@@ -2,6 +2,7 @@
 -- lex_file in lang/fork/gaucho/src/syntax.rs gives: the same tokens at the same places, the same refusals.
 export (lexFile, unescaped, lineEnd, nextLine, inOrder)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.inside (textEnd, closing, opening, valued)
 import syntax.chars (Two(..), code, piece, isDigit, startsName, inName, chars, charEnd, whiteWidth)
 
 -- The indentations now open, the innermost first.
@@ -104,10 +105,28 @@ scan file b e line i column depth done =
   else if comment b i then Ok (Scanned depth (chars b i e column) done)
   else if isDigit c then digits file b e line i (digitsEnd b i) column depth done
   else if startsName c then word file b e line (piece b i (nameEnd b i)) (nameEnd b i) column depth done
-  else if c == 34 then (match quoteEnd b e (i + 1) with
-    | None -> unexpected file b i line column
-    | Some j -> scan file b e line j (chars b i j column) depth (Next (Placed (At file line column) (Quoted (piece b i j))) done))
+  else if c == 34 then (match textEnd b e (i + 1) with
+    | None -> (let v = opening b e (i + 1) in if v < e then Err (Refusal (At file line (chars b i v column)) "the value that begins here has no closing bracket before the line ends") else unexpected file b i line column)
+    | Some j -> if opening b j (i + 1) < j then (match pieces file b (j - 1) line (i + 1) (column + 1) depth True (Next (Placed (At file line column) (Symbol "(")) done) with
+        | Err r -> Err r
+        | Ok (Scanned _ next more) -> scan file b e line j (next + 1) depth more)
+      else scan file b e line j (chars b i j column) depth (Next (Placed (At file line column) (Quoted (piece b i j))) done))
   else symbol file b e line i (symbolWidth c (code b (i + 1))) column depth done)
+
+-- A text with values in it, from i to its closing quote at q, as the tokens of what a person would write by hand:
+-- "a \(n) b" is ("a " ++ `text (n) show ++ " b"). An empty piece is left out. The checker settles `text (types/infer.gh).
+pieces : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> Tokens -> Result Refusal Scanned
+pieces file b q line i column depth first done =
+  let at = At file line column
+  let v = opening b q i
+  let joined = if first then done else Next (Placed at (Symbol "++")) done
+  (if i == q then Ok (Scanned depth column (Next (Placed at (Symbol ")")) done))
+  else if i < v then pieces file b q line v (chars b i v column) depth False (Next (Placed at (Quoted ("\"" ++ piece b i v ++ "\""))) joined)
+  else match closing b q (i + 2) 0 with
+    | None -> unexpected file b i line column
+    | Some c -> match scan file b c line (i + 2) (column + 2) (depth + 1) (Next (Placed (At file line (column + 1)) (Symbol "(")) (Next (Placed at (Name valued)) joined)) with
+      | Err r -> Err r
+      | Ok (Scanned _ next more) -> let end = At file line next in pieces file b q line (c + 1) (next + 1) depth False (Next (Placed end (Name "show")) (Next (Placed end (Symbol ")")) more)))
 
 digits : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
 digits file b e line i j column depth done = scan file b e line j (column + (j - i)) depth (Next (Placed (At file line column) (Number (piece b i j))) done)
@@ -144,15 +163,6 @@ digitsEnd b i = if isDigit (code b i) then digitsEnd b (i + 1) else i
 
 nameEnd : Bytes -> Nat -> Nat
 nameEnd b i = if inName (code b i) then nameEnd b (i + 1) else i
-
--- The byte after the closing quote on this line; a backslash keeps the character after it from closing.
-quoteEnd : Bytes -> Nat -> Nat -> Option Nat
-quoteEnd b e i = (
-  if i < e then (
-    if code b i == 34 then Some (i + 1)
-    else if code b i == 92 then quoteEnd b e (i + 2)
-    else quoteEnd b e (i + 1))
-  else None)
 
 named : Text -> Token
 named name = match name with

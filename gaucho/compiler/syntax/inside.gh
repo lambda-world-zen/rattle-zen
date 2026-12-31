@@ -1,0 +1,42 @@
+-- A value written inside a text, "\(name) has \(n) messages": where such a text and the values in it begin and end.
+-- The lexer reads the text as the pieces joined, each value in brackets after a name nobody can write (valued).
+export (textEnd, closing, opening, valued)
+import syntax.chars (code)
+
+-- The byte after the closing quote on this line. A backslash keeps the character after it from closing; \( begins a value,
+-- which may have texts of its own.
+textEnd : Bytes -> Nat -> Nat -> Option Nat
+textEnd b e i = (
+  if i < e then (
+    if code b i == 34 then Some (i + 1)
+    else if code b i == 92 then (
+      if code b (i + 1) == 40 then (match closing b e (i + 2) 0 with
+        | None -> None
+        | Some j -> textEnd b e (j + 1))
+      else textEnd b e (i + 2))
+    else textEnd b e (i + 1))
+  else None)
+
+-- The bracket that closes, from inside; one within a text is no bracket.
+closing : Bytes -> Nat -> Nat -> Nat -> Option Nat
+closing b e i depth = (
+  if i < e then (match code b i with
+    | 34 -> (match textEnd b e (i + 1) with
+      | None -> None
+      | Some j -> closing b e j depth)
+    | 40 | 91 | 123 -> closing b e (i + 1) (depth + 1)
+    | 41 | 93 | 125 -> if depth == 0 then Some i else closing b e (i + 1) (depth - 1)
+    | _ -> closing b e (i + 1) depth)
+  else None)
+
+-- Where the next value begins, at its backslash; e when none does.
+opening : Bytes -> Nat -> Nat -> Nat
+opening b e i = (
+  if i < e then (
+    if code b i == 92 then (if code b (i + 1) == 40 then i else opening b e (i + 2))
+    else opening b e (i + 1))
+  else e)
+
+-- What stands before a value: a name that begins with a mark no name of a person can have.
+valued : Text
+valued = "`text"

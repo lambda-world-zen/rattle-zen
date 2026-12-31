@@ -7,6 +7,7 @@ import syntax.token (At(..))
 import syntax.header (Import(..))
 import syntax.items (Item(..))
 import syntax.chars (code, piece, inName)
+import syntax.inside (textEnd, closing)
 import syntax.spans (SourceFile(..), Place(..), place)
 import std.fold (any, append)
 
@@ -72,28 +73,19 @@ said (Book path source) (At _ line col) = match place (Some (At 0 line col)) (Co
   | ByteRange _ _ from _ -> (
     let b = textBytes source in
     let i = blank b (from + 6) in
-    if code b i == 40 then oneLine (piece b (i + 1) (closed b (i + 1) 0)) else piece b i (atomEnd b i))
+    if code b i == 40 then oneLine (piece b (i + 1) (ends b (closing b (bytesLength b) (i + 1) 0))) else piece b i (atomEnd b i))
   | _ -> ""
 
 blank : Bytes -> Nat -> Nat
 blank b i = if i < bytesLength b then (if code b i < 33 then blank b (i + 1) else i) else i
 
--- The bracket that closes, from inside; one within a text is no bracket.
-closed : Bytes -> Nat -> Nat -> Nat
-closed b i depth = (
-  if i < bytesLength b then (match code b i with
-    | 34 -> closed b (quoted b (i + 1)) depth
-    | 40 | 91 -> closed b (i + 1) (depth + 1)
-    | 41 | 93 -> if depth == 0 then i else closed b (i + 1) (depth - 1)
-    | _ -> closed b (i + 1) depth)
-  else i)
-
--- After the quote that ends a text.
-quoted : Bytes -> Nat -> Nat
-quoted b i = if i < bytesLength b then (if code b i == 34 then i + 1 else if code b i == 92 then quoted b (i + 2) else quoted b (i + 1)) else i
+ends : Bytes -> Option Nat -> Nat
+ends b found = match found with
+  | Some i -> i
+  | None -> bytesLength b
 
 atomEnd : Bytes -> Nat -> Nat
-atomEnd b i = if code b i == 34 then quoted b (i + 1) else named b i
+atomEnd b i = if code b i == 34 then ends b (textEnd b (bytesLength b) (i + 1)) else named b i
 
 named : Bytes -> Nat -> Nat
 named b i = if i < bytesLength b then (if inName (code b i) then named b (i + 1) else i) else i
