@@ -1,6 +1,6 @@
 -- Types and values differ by case. A constructor can share its type's spelling.
 export (rename, lookupName, ctorKey)
-import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Decl(..))
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Decl(..), Given(..))
 import syntax.items (capital)
 
 ctorKey : Text -> Text
@@ -29,6 +29,8 @@ declaration ns d = match d with
   | DDef f -> DDef (definition ns f)
   | DLabels n p ls a -> DLabels (lookupName ns n) p (map (\l -> lookupName ns l) ls) a
   | DOnce n a -> DOnce (lookupName ns n) a
+  | DFields c names a -> DFields (constructor ns c) names a
+  | DSees c a -> DSees c a
   | DRule n c low high a -> DRule (lookupName ns n) (constructor ns c) low high a
 
 definition : Map Text Text -> Def -> Def
@@ -86,7 +88,13 @@ expression ns e = match e with
   | Expr a (EMatch x xs) -> Expr a (EMatch (expression ns x) (arms ns xs Nil))
   | Expr a (EStep p x y) -> Expr a (EStep (pattern ns p) (expression ns x) (expression ns y))
   | Expr a (ESeq x y) -> Expr a (ESeq (expression ns x) (expression ns y))
+  | Expr a (EField x n) -> Expr a (EField (expression ns x) n)
+  | Expr a (EWith x gs) -> Expr a (EWith (expression ns x) (givens ns gs))
+  | Expr a (EMake c gs) -> Expr a (EMake (constructor ns c) (givens ns gs))
   | _ -> e
+
+givens : Map Text Text -> List (Given Expr) -> List (Given Expr)
+givens ns gs = map (\(Given n at e) -> Given n at (expression ns e)) gs
 
 declarations : Map Text Text -> List Decl -> List Decl -> List Decl
 declarations ns xs out = match xs with

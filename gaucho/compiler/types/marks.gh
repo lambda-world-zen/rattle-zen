@@ -1,0 +1,10 @@
+-- What the table of constructors says beside a constructor's type, each under a key that is no constructor's name.
+export (fieldKey, seesKey)
+
+-- The names of its fields.
+fieldKey : Text -> Text
+fieldKey c = "fields of " ++ c
+
+-- That a file can name the constructor, and so its fields.
+seesKey : Nat -> Text -> Text
+seesKey file c = showNat file ++ " sees " ++ c

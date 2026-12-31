@@ -2,7 +2,7 @@
 -- file and line, the expression as it is written, and for == and < the two sides apart; here becomes the file and line
 -- it stands on. A file without that import is left as it is.
 export (Expecting(..), expecting)
-import syntax.tree (List(..), Decl(..), Def(..), Expr(..), Form(..), Arm(..))
+import syntax.tree (List(..), Decl(..), Def(..), Expr(..), Form(..), Arm(..), Given(..))
 import syntax.token (At(..))
 import syntax.header (Import(..))
 import syntax.items (Item(..))
@@ -47,6 +47,9 @@ within book (Expr at form) =
     | EIf x y z -> Expr at (EIf (go x) (go y) (go z))
     | ESeq x y -> Expr at (ESeq (go x) (go y))
     | EMatch x arms -> Expr at (EMatch (go x) (map (\(Arm p guard y) -> Arm p (map go guard) (go y)) arms))
+    | EField x n -> Expr at (EField (go x) n)
+    | EWith x gs -> Expr at (EWith (go x) (map (\(Given n p v) -> Given n p (go v)) gs))
+    | EMake c gs -> Expr at (EMake c (map (\(Given n p v) -> Given n p (go v)) gs))
     | _ -> Expr at form
 
 which : Expr -> Text

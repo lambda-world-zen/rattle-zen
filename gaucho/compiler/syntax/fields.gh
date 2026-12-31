@@ -1,0 +1,50 @@
+-- Fields with names. data Part = Part { name : Text, start : Nat } declares an ordinary constructor, whose fields can
+-- also be named. Part { start = 0, name = "a" } makes one in any order, part.start reads one, and
+-- { part | start = 4 } is a copy with one changed. What these mean depends on the type, so the checker makes of them the
+-- constructor or the match a person would write (types/named.gh).
+export (declaredFields, Named(..), givens, changed, dotted)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.tree (List(..), reversed, Ty(..), Expr(..), Form(..), Given(..))
+import syntax.cursor (Parsed(..), Word(..), refused, sees, beyond, take, lower)
+import syntax.types (type)
+import std.fold (any)
+
+-- The names and the types of a constructor's fields, in the order they are written.
+data Named = Named (List Text) (List Ty)
+
+-- After the {.
+declaredFields : Tokens -> Result Refusal (Parsed Named)
+declaredFields ts = declaredMore ts Nil Nil
+
+declaredMore : Tokens -> List Text -> List Ty -> Result Refusal (Parsed Named)
+declaredMore ts names types = match lower ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at n) a) -> if any (\m -> m == n) names then refused at ("two fields are called " ++ n) else match bind (take ":" a) (\(Parsed _ b) -> type b) with
+    | Err r -> Err r
+    | Ok (Parsed t rest) -> (
+      let all = Named (reversed (Cons n names)) (reversed (Cons t types)) in
+      if sees "," rest then declaredMore (beyond rest) (Cons n names) (Cons t types)
+      else bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed all end)))
+
+-- name = value, name = value }, given how a value is read.
+givens : (Tokens -> Result Refusal (Parsed Expr)) -> Tokens -> List (Given Expr) -> Result Refusal (Parsed (List (Given Expr)))
+givens value ts done = match lower ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at n) a) -> match bind (take "=" a) (\(Parsed _ b) -> value b) with
+    | Err r -> Err r
+    | Ok (Parsed e rest) -> (
+      let all = Cons (Given n at e) done in
+      if sees "," rest then givens value (beyond rest) all
+      else bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (reversed all) end)))
+
+-- { part | start = 4 }, after the {.
+changed : (Tokens -> Result Refusal (Parsed Expr)) -> At -> Tokens -> Result Refusal (Parsed Expr)
+changed value at ts = bind (value ts) (\(Parsed e a) ->
+  bind (take "|" a) (\(Parsed _ b) ->
+  bind (givens value b Nil) (\(Parsed all rest) -> Ok (Parsed (Expr at (EWith e all)) rest))))
+
+-- What follows an expression that ends here: any number of .name.
+dotted : Expr -> Tokens -> Parsed Expr
+dotted e ts = match ts with
+  | Next (Placed at (Symbol ".")) (Next (Placed _ (Name n)) rest) -> dotted (Expr at (EField e n)) rest
+  | _ -> Parsed e ts

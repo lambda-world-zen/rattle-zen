@@ -4,7 +4,7 @@
 -- there on a Month is the number itself, so it costs nothing when the program runs.
 export (Unwrapped(..), rulesOf, lawful, unwrapped)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..))
+import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..), Given(..))
 import syntax.rename (lookupName)
 import types.unify (TypeTerm(..), Solution(..), walk)
 import types.schemes (Poly(..))
@@ -105,6 +105,9 @@ expression rules (Expr at form) =
     | EIf c a b -> orElse (each c) (\u -> orElse (each a) (\v -> each b))
     | EMatch x arms -> orElse (each x) (\u -> first (\a -> arm rules a) arms)
     | ESeq a b -> orElse (each a) (\u -> each b)
+    | EField x _ -> each x
+    | EWith x gs -> orElse (each x) (\u -> first each (map (\(Given _ _ v) -> v) gs))
+    | EMake _ gs -> first each (map (\(Given _ _ v) -> v) gs)
     | _ -> None
 
 arm : Map Text Rule -> Arm Expr -> Option Refusal

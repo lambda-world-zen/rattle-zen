@@ -8,9 +8,10 @@ import types.names (Reference(..), lookupGlobal)
 import types.globals (Globals(..))
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.schemes (Poly(..))
+import types.named (reading, changing, making)
 import types.grants (Builtin(..))
 import types.constructors (Constructor(..), Applied(..), findConstructor, applyConstructor, constructorType)
-import types.locals (closedLambda)
+import types.locals (closedLambda, readsField)
 import types.abilities (Call(..))
 import types.applications (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
 
@@ -83,6 +84,12 @@ infer ctx scope row work (Expr at form) = match form with
     | Err e -> Err e
     | Ok (Inferred next x) -> match newMeta (stateOf next) with
       | Fresh s result -> inferArms ctx scope row (changeSolution next s) at x result (Coverage False "" setEmpty) arms Nil
+  | EField x name -> looked ctx scope row work at x (\table s t -> reading table s t at name)
+  | EWith x gs -> looked ctx scope row work at x (\table s t -> changing table s t at x gs)
+  | EMake c gs -> match ctx with
+    | Context table _ _ _ _ -> match making table at c gs with
+      | Err e -> Err e
+      | Ok made -> infer ctx scope row work made
   | EStep p value body -> match infer ctx scope row work value with
     | Err e -> Err e
     | Ok (Inferred next x) -> match stepKind (stateOf next) (typeOf x) with
@@ -94,6 +101,16 @@ infer ctx scope row work (Expr at form) = match form with
       | Unknown -> Err (Refusal (placeOf x) "the type of this step is not known here: write a signature for what it uses")
       | Neither -> Err (Refusal (placeOf x) ("a step gives a Result, an Option or something with a bind, not " ++ showType (stateOf next) (typeOf x)))
   | _ -> Err (Refusal at "expected a normalized expression")
+
+-- A match on x whose arms its type decides.
+looked : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> (DataTable -> Solution -> TypeTerm -> Result Refusal (List (Arm Expr))) -> Result Refusal Inferred
+looked ctx scope row work at x arms = match ctx with
+  | Context table _ _ _ _ -> match infer ctx scope row work x with
+    | Err e -> Err e
+    | Ok (Inferred next y) -> match arms table (stateOf next) (typeOf y) with
+      | Err e -> Err e
+      | Ok cases -> match newMeta (stateOf next) with
+        | Fresh s result -> inferArms ctx scope row (changeSolution next s) at y result (Coverage False "" setEmpty) cases Nil
 
 -- ---------------------------------------------------------------- name <- step
 -- What a step is by its type: tried, with the constructor of its failure, that one's fields and the constructor of
@@ -189,14 +206,49 @@ application ctx scope row work at h args = match infer ctx scope row work h with
   | Err e -> Err e
   | Ok (Inferred next head) -> arguments ctx scope row next at head (typeOf head) args Nil
 
-arguments : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> List Expr -> List Typed -> Result Refusal Inferred
+-- An argument already read, or a function written on the spot whose type is read from the other arguments first.
+data Slot = Read Typed | Waiting Expr TypeTerm
+
+arguments : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> List Expr -> List Slot -> Result Refusal Inferred
 arguments ctx scope row work at head t args acc = match args with
-  | Nil -> Ok (finish work at t (EApp head (reversed acc)))
-  | Cons a rest -> match infer ctx scope row work a with
-    | Err e -> Err e
-    | Ok (Inferred next x) -> match applyArgument (stateOf next) row t (typeOf x) (placeOf x) with
+  | Nil -> filled ctx scope row work at head t (reversed acc) Nil
+  | Cons a rest -> match waits a with
+    | True -> (match newMeta (stateOf work) with
+      | Fresh s own -> match applyArgument s row t own (match a with | Expr place _ -> place) with
+        | Err e -> Err e
+        | Ok (Application s1 result call) -> arguments ctx scope row (addCall work s1 call) at head result rest (Cons (Waiting a own) acc))
+    | False -> match infer ctx scope row work a with
       | Err e -> Err e
-      | Ok (Application s result call) -> arguments ctx scope row (addCall next s call) at head result rest (Cons x acc)
+      | Ok (Inferred next x) -> match applyArgument (stateOf next) row t (typeOf x) (placeOf x) with
+        | Err e -> Err e
+        | Ok (Application s result call) -> arguments ctx scope row (addCall next s call) at head result rest (Cons (Read x) acc)
+
+filled : Context -> Scope -> TypeTerm -> Work -> At -> Typed -> TypeTerm -> List Slot -> List Typed -> Result Refusal Inferred
+filled ctx scope row work at head t slots acc = match slots with
+  | Nil -> Ok (finish work at t (EApp head (reversed acc)))
+  | Cons (Read x) rest -> filled ctx scope row work at head t rest (Cons x acc)
+  | Cons (Waiting a own) rest -> match against ctx scope row work a own with
+    | Err e -> Err e
+    | Ok (Inferred next x) -> filled ctx scope row next at head t rest (Cons x acc)
+
+-- A function written on the spot that reads a named field: what it is given has to be known by then.
+waits : Expr -> Bool
+waits (Expr _ form) = match form with
+  | ELam _ body -> readsField body
+  | _ -> False
+
+-- An expression read against a type: what a function is given has its type before the body is read.
+against : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm -> Result Refusal Inferred
+against ctx scope row work (Expr at form) t = match form with
+  | ELam name body -> (match newMeta (stateOf work) with
+    | Fresh s0 arg -> match newMeta s0 with
+      | Fresh s1 result -> match newMeta s1 with
+        | Fresh s2 inner -> match unify s2 t (functionType arg result inner) at "argument: " with
+          | Err e -> Err e
+          | Ok s -> match against ctx (bindLocal scope name arg) inner (changeSolution work s) body result with
+            | Err e -> Err e
+            | Ok (Inferred done b) -> Ok (finish done at (functionType arg result inner) (ELam name b)))
+  | _ -> expect ctx scope row work (Expr at form) t "argument: "
 
 -- Matrix normalization has already removed guards and nested patterns.
 data Coverage = Coverage Bool Text (Set Text)

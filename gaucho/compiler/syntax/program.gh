@@ -1,6 +1,7 @@
 -- Files arrive in dependency order from syntax.load, following any standard library files.
 export (parseFiles)
-import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Def(..), Method(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
+import syntax.chars (code)
+import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Def(..), Method(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Given(..))
 import syntax.token (At(..), Token(..), Tokens(..), Placed(..), Refusal(..))
 import syntax.lexer (lexFile, inOrder)
 import syntax.declarations (declarations)
@@ -78,7 +79,7 @@ readAll files remaining index done = match index with
 -- the primitives. A name that only stands for an argument or a local there is free for anybody.
 reserve : Set Text -> Decl -> Set Text
 reserve taken d = match d with
-  | DRule _ _ _ _ _ | DLabels _ _ _ _ | DOnce _ _ -> taken
+  | DRule _ _ _ _ _ | DLabels _ _ _ _ | DOnce _ _ | DFields _ _ _ | DSees _ _ -> taken
   | DSig n _ _ -> setPut taken n
   | DDef f -> calledIn taken f
   | DData n _ cs _ -> foldl (\all c -> match c with | Ctor m _ _ -> setPut all (ctorKey m)) (setPut taken (typeKey n)) cs
@@ -112,6 +113,9 @@ called bound out e = match e with
   | Expr _ (EIf x y z) -> called bound (called bound (called bound out x) y) z
   | Expr _ (EMatch x arms) -> foldl (\all arm -> calledArm bound all arm) (called bound out x) arms
   | Expr _ (ESeq x y) -> called bound (called bound out x) y
+  | Expr _ (EField x _) -> called bound out x
+  | Expr _ (EWith x gs) -> foldl (\all g -> match g with | Given _ _ v -> called bound all v) (called bound out x) gs
+  | Expr _ (EMake _ gs) -> foldl (\all g -> match g with | Given _ _ v -> called bound all v) out gs
   | Expr _ (EStep p x y) -> called (binders bound p) (called bound out x) y
   | _ -> out
 
@@ -196,7 +200,23 @@ resolve ctx ms opened todo scopes out = match ctx with
           | Ok u -> (
             let visible = if setHas used i then hide pre count opened ns else ns in
             let next = if setHas used i then mapPut scopes path (Scope ex ns) else scopes in
-            resolve ctx ms opened rest next (onto (rename visible ds) out)))
+            let named = rename visible ds in
+            resolve ctx ms opened rest next (onto (seen i visible (mapKeys visible) 0 (withFields named (withFields out setEmpty)) Nil) (onto named out))))
+
+-- The constructors whose fields have names.
+withFields : List Decl -> Set Text -> Set Text
+withFields ds out = foldl (\all d -> match d with
+  | DFields c _ _ -> setPut all c
+  | _ -> all) out ds
+
+-- Those of them this file can name, by what its names stand for. A constructor's name is kept under # (ctorKey): the
+-- type of the same name says nothing of it.
+seen : Nat -> Map Text Text -> Array Text -> Nat -> Set Text -> List Decl -> List Decl
+seen file ns keys i known out = if setLength known == 0 then out else match arrayAt keys i with
+  | None -> out
+  | Some key -> seen file ns keys (i + 1) known (match mapGet ns key with
+    | Some c -> if (if code (textBytes key) 0 == 35 then setHas known c else False) then Cons (DSees c (At file 0 0)) out else out
+    | None -> out)
 
 hide : Text -> Nat -> List Text -> Map Text Text -> Map Text Text
 hide pre count names ns = match names with
