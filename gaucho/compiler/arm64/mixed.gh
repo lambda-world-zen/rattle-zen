@@ -1,0 +1,80 @@
+-- A question whose answer comes as if by chance. if v < k then v * 3 + 1 else v - m, round after round: a number that is
+-- multiplied does not stay below a bound for long, so the answer changes often, the machine guesses it wrong and throws
+-- away what it had begun. Here both sides are worked out, and one instruction takes the right one.
+-- Only when a side multiplies a value the question asks about, both sides are short, and nothing in them can stop the
+-- program: the pass before (arm64/fits.gh) has shown which sums and products always fit. Any other question stays, since
+-- one that is mostly answered alike costs the machine nothing. In a routine that calls itself.
+export (mixed)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.apart (filledIn)
+import arm64.direct (inCode)
+import arm64.tailcons (isSlot)
+import std.fold (any, foldl, length)
+
+-- A slot and the step that fills it.
+data Made = Made Nat Step
+
+-- What a side works out, the last first, and its answer.
+data Way = Way (List Made) Atom
+
+mixed : Nat -> Code -> Code
+mixed free c = match c with
+  | Do s (Native "< Nat" (Cons x (Cons y Nil))) (Join v (Choose a yes no) rest) -> (let after = mixed free rest in match (if isSlot s a then both s x y v yes no after else None) with
+    | Some better -> better
+    | None -> Do s (Native "< Nat" (Cons x (Cons y Nil))) (Join v (Choose a (mixed free yes) (mixed free no)) after))
+  | Do s (Native "< Nat" (Cons x (Cons y Nil))) (Choose a yes no) -> (
+    let answer = free + s in
+    match (if isSlot s a then both s x y answer yes no (Give (Slot answer)) else None) with
+    | Some better -> better
+    | None -> Do s (Native "< Nat" (Cons x (Cons y Nil))) (Choose a (mixed free yes) (mixed free no)))
+  | Do s step rest -> Do s step (mixed free rest)
+  | Join s first rest -> Join s (mixed free first) (mixed free rest)
+  | Choose a yes no -> Choose a (mixed free yes) (mixed free no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (mixed free body)) arms) (map (mixed free) other)
+  | _ -> c
+
+both : Nat -> Atom -> Atom -> Nat -> Code -> Code -> Code -> Option Code
+both s x y v yes no rest = bind (way Nil yes) (\one -> bind (way Nil no) (joined s x y v rest one))
+
+way : List Made -> Code -> Option Way
+way made c = match c with
+  | Do s (Same a) rest -> way (Cons (Made s (Same a)) made) rest
+  | Do s (Native op xs) rest -> if harmless op then way (Cons (Made s (Native op xs)) made) rest else None
+  | Give (Slot s) -> Some (Way made (Slot s))
+  | Give (Number n) -> Some (Way made (Number n))
+  | _ -> None
+
+-- One instruction or two, which never stop the program and touch no memory.
+harmless : Text -> Bool
+harmless op = match op with
+  | "rawAdd" | "rawSub" | "rawMul" | "-" -> True
+  | _ -> False
+
+-- The first side, the second, and the choice.
+joined : Nat -> Atom -> Atom -> Nat -> Code -> Way -> Way -> Option Code
+joined s x y v rest (Way one p) (Way two q) =
+  if length one + length two < 5 then (if (if grows x one then True else grows x two) then (
+    let left = filledIn (before one (Give p)) setEmpty in
+    let right = filledIn (before two (Give q)) setEmpty in
+    let all = before one (before two (Do v (Native "select < Nat" (Cons x (Cons y (Cons p (Cons q Nil))))) rest)) in
+    if inCode s all then None else if crossed x y p q v one two rest then None else if setLength (setBoth left right) == 0 then (if setLength (setBoth (setUnion left right) (filledIn rest (setPut setEmpty v))) == 0 then Some all else None) else None) else None) else None
+
+-- Whether a slot of a side is read where another value of that name is meant: a side's own is read in it alone, and by
+-- the choice as its answer.
+crossed : Atom -> Atom -> Atom -> Atom -> Nat -> List Made -> List Made -> Code -> Bool
+crossed x y p q v one two rest = if readsAny one (before two (Do v (Native "select" (Cons x (Cons y (Cons q Nil)))) rest)) then True else readsAny two (Do v (Native "select" (Cons x (Cons y (Cons p Nil)))) rest)
+
+before : List Made -> Code -> Code
+before made c = foldl (\rest (Made s step) -> Do s step rest) c made
+
+readsAny : List Made -> Code -> Bool
+readsAny made c = any (\(Made s _) -> inCode s c) made
+
+-- Whether a side multiplies the value that the question asks about.
+grows : Atom -> List Made -> Bool
+grows x made = match x with
+  | Slot s -> any (\(Made _ step) -> match step with
+    | Native "rawMul" (Cons a (Cons b Nil)) -> if isSlot s a then True else isSlot s b
+    | _ -> False) made
+  | _ -> False
