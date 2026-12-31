@@ -21,6 +21,10 @@ rawFcntl : Nat -> Nat -> Nat -> Nat
 rawFcntl fd what value = rawFcntl fd what value
 rawPoll : Bytes -> Nat -> Nat -> Nat
 rawPoll what n ms = rawPoll what n ms
+rawKqueue : Nat -> Nat
+rawKqueue u = rawKqueue u
+rawKevent : Nat -> Bytes -> Nat -> Bytes -> Nat -> Nat
+rawKevent queue changes n events most = rawKevent queue changes n events most
 rawGetpid : Nat -> Nat
 rawGetpid u = rawGetpid u
 rawSignal : Nat -> Nat -> Nat
@@ -530,7 +534,7 @@ wireListening port = match wireAnswer (rawSocket 2 1 0) with
   | Err e -> Err e
   | Ok fd -> let shut = rawFcntl fd 2 1 in let again = rawSetsockopt fd 65535 4 (word 1) 4 in match wireAnswer (rawBind fd (wireAddress 127 0 0 1 port) 16) with
     | Err e -> let gone = rawClose fd in Err e
-    | Ok _ -> match wireAnswer (rawListen fd 8) with
+    | Ok _ -> match wireAnswer (rawListen fd 1024) with
       | Err e -> let gone = rawClose fd in Err e
       | Ok _ -> Ok fd
 
@@ -564,12 +568,16 @@ host_netAccept w ms = match w with
         | Err e -> Err e
         | Ok c -> wireOpened c
 
+-- What went wrong while a connection was made, 0 for nothing.
+wireFault : Nat -> Nat
+wireFault fd = let room = rawSpace 4 in let got = rawGetsockopt fd 65535 4103 room (word 4) in little room 0
+
 wireJoined : Nat -> Nat -> Nat -> Result HostError Line
 wireJoined fd r ms = match failed r with
   | None -> Ok (Line fd)
   | Some 36 -> (match wireReady fd 4 ms with
     | Err e -> let gone = rawClose fd in Err e
-    | Ok _ -> let room = rawSpace 4 in let got = rawGetsockopt fd 65535 4103 room (word 4) in let e = little room 0 in if e == 0 then Ok (Line fd) else (let gone = rawClose fd in Err (wireBecause e)))
+    | Ok _ -> let e = wireFault fd in if e == 0 then Ok (Line fd) else (let gone = rawClose fd in Err (wireBecause e)))
   | Some n -> let gone = rawClose fd in Err (wireBecause n)
 
 wireDialled : Bytes -> Nat -> Result HostError Line
@@ -623,8 +631,10 @@ host_netClose c = match c with
     | Ok _ -> Ok ()
 
 -- What a fiber asks of the network, laid out as the scheduler's Want: 0 takes a connection, 1 dials the place of that
--- number, 2 receives at most so many bytes, 3 sends the bytes from there on, 4 closes, 5 was closed already. It never
--- waits. The answer is laid out as the scheduler's actions, of which it reads three: Said is a return, Numbered a new
+-- number, 2 receives at most so many bytes, 3 sends the bytes from there on, 4 closes, 5 was closed already. 9 makes the
+-- queue of what is ready; 6, 7 and 8 ask it to say when the listener, a read and a write are; 10 waits for the next one,
+-- the only step that waits; 11 ends that. 12 says
+-- whether a connection on its way is made. The answer is laid out as the scheduler's actions, of which it reads three: Said is a return, Numbered a new
 -- descriptor or how many bytes went, Later that nothing is there yet.
 data Want = Want Nat Nat Bytes Nat
 data Reached = Said (Result HostError Bytes) | Reached1 | Reached2 | Reached3 | Reached4 | Numbered Nat | Reached6 | Later
@@ -639,7 +649,7 @@ wireNew r = match r with
   | Ok (Line fd) -> Numbered fd
   | Err e -> wireSaid e
 
--- A connection on its way is a connection: what is sent or received first says whether it was made.
+-- A connection on its way; 12 of Want says when it is made.
 wireStarted : Bytes -> Result HostError Line
 wireStarted place = match wireAnswer (rawSocket 2 1 0) with
   | Err e -> Err e
@@ -663,6 +673,43 @@ wireDone r = match r with
   | Err e -> Said (Err e)
   | Ok _ -> Numbered 0
 
+-- The system is asked to say once that a descriptor can be read (255) or written (254), or that a time is over (249).
+wireTell : Nat -> Nat -> Nat -> Nat -> Reached
+wireTell queue id filter after =
+  let what = bytesConcat (word id) (bytesConcat (word 0) (bytesConcat (byte filter) (bytesConcat (byte 255) (bytesConcat (byte 17) (bytesConcat (byte 0) (bytesConcat (word 0) (bytesConcat (word after) (bytesConcat (word 0) (rawSpace 8)))))))))
+  wireNumber (rawKevent queue what 1 (rawSpace 32) 0)
+
+wireNumber : Nat -> Reached
+wireNumber r = match failed r with
+  | Some 4 -> Later
+  | Some n -> Said (Err (wireBecause n))
+  | None -> Numbered r
+
+wireAsked : Wire -> Nat -> Reached
+wireAsked w queue = match w with
+  | Wire listener _ -> match listener with
+    | None -> Said (Err NotGranted)
+    | Some fd -> wireTell queue fd 255 0
+
+wireQueue : Nat -> Reached
+wireQueue r = match failed r with
+  | Some n -> Said (Err (wireBecause n))
+  | None -> let shut = rawFcntl r 2 1 in Numbered r
+
+-- Sleeps until one is ready and says its number, 0 for the listener.
+wireTold : Wire -> Nat -> Reached
+wireTold w queue = let room = rawSpace 32 in match wireNumber (rawKevent queue room 0 room 1) with
+  | Numbered n -> if n == 0 then Later else (let id = little room 0 in match w with
+    | Wire (Some fd) _ -> if id == fd then Numbered 0 else Numbered id
+    | _ -> Numbered id)
+  | other -> other
+
+-- A connection on its way: made, not yet, or why not, and then it is closed.
+wireMade : Nat -> Reached
+wireMade fd = match wireReady fd 4 0 with
+  | Err e -> wireSaid e
+  | Ok _ -> let e = wireFault fd in if e == 0 then Numbered 0 else (let gone = rawClose fd in Said (Err (wireBecause e)))
+
 host_netAsked : Wire -> Want -> Reached
 host_netAsked w want = match want with
   | Want what fd b n -> match what with
@@ -675,6 +722,13 @@ host_netAsked w want = match want with
       | Ok got -> Said (Ok got))
     | 3 -> wirePart fd b n
     | 4 -> wireDone (host_netClose (Line fd))
+    | 6 -> wireAsked w n
+    | 7 -> wireTell n fd 255 0
+    | 8 -> wireTell n fd 254 0
+    | 9 -> wireQueue (rawKqueue 0)
+    | 10 -> wireTold w fd
+    | 11 -> wireTell fd 4294967295 249 1
+    | 12 -> wireMade fd
     | _ -> Said (Err (SystemError 9))
 
 -- The library emits no closures outside main, so main hands over the two callbacks.
