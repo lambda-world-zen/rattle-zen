@@ -7,6 +7,7 @@ export (counted, silent)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 import arm64.text (textRoutine)
+import arm64.direct (Direct(..), direct)
 import syntax.chars (code, piece)
 
 -- What each slot holds ("b" boxed, "B" a buffer of boxed elements, "u" not), and the names of the program's functions.
@@ -133,7 +134,7 @@ cleared k step c = match step with
 
 arithmetic : Text -> Bool
 arithmetic name = match name with
-  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" -> True
+  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" -> True
   | _ -> False
 
 borrows : Know -> Step -> Bool
@@ -246,8 +247,11 @@ letters k xs out = match xs with
 
 -- The routine counted; its name ends in what each of its slots holds, for its closures.
 counted : Map Nat Text -> Map Nat Text -> Routine -> Routine
-counted kinds names (Routine name params body) =
-  let k = Know kinds names
+counted kinds names (Routine name params body) = match direct body kinds with
+  | Direct short held -> countedShort (Know held names) (Routine name params short)
+
+countedShort : Know -> Routine -> Routine
+countedShort k (Routine name params body) =
   match walk k body with
     | Used c need -> Routine (name ++ "@:" ++ letters k params "") params (drops (setKeys (setMinus (paramsOf k params setEmpty) need)) 0 c)
 
