@@ -1,0 +1,23 @@
+-- Keep the user-visible name and replay command out of the compiled test.
+-- Its complete executable can then identify the same test after a rename.
+export (testCalls)
+import syntax.tree (Decl(..), Scheme(..), Ty(..), TyForm(..))
+import syntax.token (At(..))
+import std.list (List(..))
+
+-- Select declarations from the parsed source. Appending main keeps every
+-- source line intact and allows the tests to use private helpers.
+testCalls : Text -> Text -> Text -> List Decl -> Text
+testCalls path selected token ds = match ds with
+  | Nil -> ""
+  | Cons d rest -> (
+    let more = testCalls path selected token rest in
+    match d with
+      | DSig name (Scheme Nil (Ty _ (TCon "Test"))) (At _ line _) -> (
+        let n = showNat line in
+        let label = if token == "fresh" then "@test@" else path ++ ":" ++ n ++ " " ++ name in
+        let command = if token == "fresh" then "@again@" else "gaucho test --replay " ++ path ++ " " ++ n in
+        let choice = if token == "fresh" then "" else token in
+        if selected == "list" then n ++ " " ++ name ++ "\n" ++ more
+        else if (if selected == "" then True else selected == n) then "  runTest \"" ++ label ++ "\" \"" ++ command ++ "\" \"" ++ choice ++ "\" " ++ name ++ "\n" ++ more else more)
+      | _ -> more)

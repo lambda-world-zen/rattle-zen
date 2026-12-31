@@ -3,7 +3,7 @@
 -- then compare its captured output and any files written in a fresh folder.
 import link.join (Loose(..), join)
 import sign.sign (signed)
-import syntax.tree (Decl(..), Scheme(..), Ty(..), TyForm(..))
+import testcache (testCalls)
 import syntax.header (header, body)
 import syntax.declarations (parseFile)
 import syntax.token (At(..), Refusal(..))
@@ -169,6 +169,11 @@ wanted files (Asked verb path) = (
   else if verb == "examples" then (match kept files "written/examples.gh" with
     | None -> print ("no examples in " ++ path)
     | Some source -> after files (compileSource files "object" "examples.gh" source))
+  else if verb == "testList" then (match namedTests files (Cons path (Cons "list" (Cons "" Nil))) with
+    | Rejected why -> print (trimmed why)
+    | Accepted names -> ended files (match writeFile files "names" names with
+      | Err e -> Err "cannot list the tests"
+      | Ok u -> Ok ()))
   else if verb == "named" then after files (namedTests files (split " " path))
   else if verb == "compare" then ended files (compareCase files (split " " path))
   else does files verb path)
@@ -211,21 +216,6 @@ exampleSource files path = match readFile files Source path most with
     | Err e -> Err "cannot prepare the examples"
     | Ok u -> Ok ()
 
--- Select declarations from the parsed source. Appending main keeps every
--- source line intact and allows the tests to use private helpers.
-testCalls : Text -> Text -> Text -> List Decl -> Text
-testCalls path selected token ds = match ds with
-  | Nil -> ""
-  | Cons d rest -> (
-    let more = testCalls path selected token rest in
-    match d with
-      | DSig name (Scheme Nil (Ty _ (TCon "Test"))) (At _ line _) -> (
-        let n = showNat line in
-        let label = path ++ ":" ++ n ++ " " ++ name in
-        let command = "gaucho test --replay " ++ path ++ " " ++ n in
-        if (if selected == "" then True else selected == n) then "  print (runTest \"" ++ label ++ "\" \"" ++ command ++ "\" \"" ++ token ++ "\" " ++ name ++ ")\n" ++ more else more)
-      | _ -> more)
-
 namedTests : Files -> List Text ->{Files} Verdict
 namedTests files row = match row with
   | Cons path (Cons selected (Cons token Nil)) -> (match readFile files Source path most with
@@ -235,7 +225,8 @@ namedTests files row = match row with
       | Ok ds -> (
         let calls = testCalls path selected token ds in
         if calls == "" then Rejected ("no matching Test in " ++ path)
-        else compileSource files "object" path (source ++ "\nmain : Unit ->{Console} Unit\nmain =\n" ++ calls))))
+        else if selected == "list" then Accepted calls
+        else compileSource files "object" path (source ++ "\ngauchoTestResult : Unit -> Text\ngauchoTestResult ignored =\n" ++ calls ++ "main : Unit ->{Console} Unit\nmain = print (gauchoTestResult ())\n"))))
   | Cons path Nil -> namedTests files (Cons path (Cons "" (Cons "" Nil)))
   | _ -> Rejected "expected a test file or a replay"
 
