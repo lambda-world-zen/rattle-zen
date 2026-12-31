@@ -69,7 +69,7 @@ routines width table keys left (Got acc texts) = if left == 0 then Ok (placed te
         | Err e -> Err (name ++ ": " ++ e)
         | Ok rest -> routines width table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
 
--- The linker driver supplies the process entry and runtime routines.
+-- The linker driver supplies the process entry and runtime routines. A main written with its Unit gets 0 from the entry.
 emitProgram : Routines -> Result Text (List Named)
 emitProgram program = assemble 0 program Nil
 
@@ -91,10 +91,49 @@ widest table keys i width = match arrayAt keys i with
     | None -> width
     | Some (Routine _ params _) -> widest table keys (i + 1) (if width < countArgs params then countArgs params else width)
 
+-- Printing a Bool and its two words go only into programs that print one, so other objects stay as they were.
+printsBool : Code -> Bool
+printsBool c = match c with
+  | Give _ -> False
+  | Do _ (Native "print Bool" _) _ -> True
+  | Do _ _ rest -> printsBool rest
+  | Join _ first rest -> if printsBool first then True else printsBool rest
+  | Jump _ _ -> False
+  | Leap _ _ -> False
+  | Choose _ yes no -> if printsBool yes then True else printsBool no
+  | Switch _ arms other -> armsPrintBool arms other
+
+armsPrintBool : List (Case Code) -> Option Code -> Bool
+armsPrintBool arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if printsBool body then True else armsPrintBool rest other
+  | Nil -> match other with
+    | None -> False
+    | Some body -> printsBool body
+
+anyPrintsBool : Map Nat Routine -> Array Nat -> Nat -> Bool
+anyPrintsBool table keys i = match arrayAt keys i with
+  | None -> False
+  | Some key -> match mapGet table key with
+    | None -> False
+    | Some (Routine _ _ body) -> if printsBool body then True else anyPrintsBool table keys (i + 1)
+
+boolPrinting : Text -> Bool
+boolPrinting name = match name with
+  | "_gtext_say_bool" -> True
+  | "_gbool_true" -> True
+  | "_gbool_false" -> True
+  | _ -> False
+
+withoutBool : List Named -> List Named
+withoutBool xs = match xs with
+  | Nil -> Nil
+  | Cons (Named name e) rest -> if boolPrinting name then withoutBool rest else Cons (Named name e) (withoutBool rest)
+
 assemble : Nat -> Routines -> List Named -> Result Text (List Named)
-assemble width (Routines n table) runtime = match mapGet table 0 with
-  | None -> Err "missing main"
-  | Some (Routine _ Nil _) -> match sound (Routines n table) with
-    | Err e -> Err e
-    | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)
-  | Some _ -> Err "main takes arguments"
+assemble width (Routines n table) whole =
+  let runtime = if anyPrintsBool table (mapKeys table) 0 then whole else withoutBool whole
+  match mapGet table 0 with
+    | None -> Err "missing main"
+    | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
+      | Err e -> Err e
+      | Ok size -> routines width table (mapKeys table) size (Got runtime mapEmpty)

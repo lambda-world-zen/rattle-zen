@@ -19,6 +19,7 @@ textRoutine name = match name with
   | "== Text" -> Some "_gtext_same"
   | "print Text" -> Some "_gtext_say"
   | "print Nat" -> Some "_gtext_say_nat"
+  | "print Bool" -> Some "_gtext_say_bool"
   | _ -> None
 
 sixteenth : Nat -> Nat -> Nat
@@ -159,6 +160,23 @@ saidNat f =
   let c2 = invoke "_gtext_say" c1
   leave f c2
 
+-- A Bool is 1 or 0; it is printed as the frozen compiler prints it, true or false.
+saidBool : Frame -> Machine
+saidBool f =
+  let c1 = IfZero (X 0) 1 (enter f 0)
+  let c2 = address (X 0) "_gbool_true" c1
+  let c3 = Go 2 c2
+  let c4 = Mark 1 c3
+  let c5 = address (X 0) "_gbool_false" c4
+  let c6 = Mark 2 c5
+  let c7 = invoke "_gtext_say" c6
+  leave f c7
+
+-- The words of a literal under a name of its own, so a program's own "true" is not stored twice.
+renamed : Text -> Text -> Named
+renamed name t = match literalRoutine t with
+  | Named _ e -> Named name e
+
 -- The program: routine 0, then exit code 0.
 begun : Frame -> Machine
 begun f =
@@ -190,6 +208,10 @@ runtimeFor width =
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
   let r4 = named "_gtext_say" (framed 2 (\f -> said f)) r3
   let r5 = named "_gtext_say_nat" (framed 1 (\f -> saidNat f)) r4
+  let r6 = named "_gtext_say_bool" (framed 0 (\f -> saidBool f)) r5
+  let r7 = match r6 with
+    | Err why -> Err why
+    | Ok all -> Ok (Cons (renamed "_gbool_true" "true") (Cons (renamed "_gbool_false" "false") all))
   match frame 0 width with
     | Err e -> Err e
-    | Ok f -> named "_main" (begun f) r5
+    | Ok f -> named "_main" (begun f) r7
