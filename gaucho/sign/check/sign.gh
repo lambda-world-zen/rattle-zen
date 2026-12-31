@@ -1,0 +1,34 @@
+-- Signs each program named in the lent folder's file `cases` and writes it as NAME.signed, or says why not.
+import sign.sign (signed)
+import store.bytes (readAll)
+
+line : Text -> Nat -> Nat -> Text
+line t from at = match textSlice t from at with
+  | Some s -> s
+  | None -> ""
+
+each : Files -> Text -> Nat -> Nat ->{Files, Console} Unit
+each files list from at = if at < textByteLength list then (
+  if line list at (at + 1) == "\n" then next files list from at
+  else each files list from (at + 1)) else print "done"
+
+next : Files -> Text -> Nat -> Nat ->{Files, Console} Unit
+next files list from at =
+  let done = signing files (line list from at)
+  each files list (at + 1) (at + 1)
+
+signing : Files -> Text ->{Files, Console} Unit
+signing files name = match readAll files name with
+  | Ok (Some b) -> (match signed name b with
+    | Err e -> print (name ++ ": " ++ e)
+    | Ok s -> (match writeBytes files (name ++ ".signed") s with
+      | Ok u -> print (name ++ ": signed")
+      | Err e -> print (name ++ ": not written")))
+  | _ -> print (name ++ ": not read")
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles (\f -> match readFile f Source "cases" 10000 with
+  | Ok list -> each f list 0 0
+  | Err e -> print "no cases") with
+  | Ok u -> u
+  | Err e -> print "not lent"
