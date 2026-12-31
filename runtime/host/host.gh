@@ -122,9 +122,13 @@ cString from out = let v = rawPeek from in if v == 0 then out else cString (from
 granted : Nat -> Result HostError Nat
 granted i = let path = cString (rawArgument i) (textBytes "") in if bytesLength path == 0 then Err BadPath else answer (rawOpenat 4294967294 (bytesConcat path (byte 0)) (always + isFolder) 0)
 
--- The program is started as APP SOURCE OUTPUT. Without both folders there is nothing to lend.
+-- The program is started as APP SOURCE OUTPUT, and flags such as --input may follow the two folders. Without both
+-- folders, or with a flag in the place of one, there is nothing to lend.
+lendable : Nat -> Bool
+lendable n = if n < 3 then False else if rawPeek (rawArgument 1) == 45 then False else if rawPeek (rawArgument 2) == 45 then False else True
+
 host_withFiles : (Lent -> Nat) -> Result HostError Nat
-host_withFiles f = if rawArguments 0 == 3 then (match granted 1 with
+host_withFiles f = if lendable (rawArguments 0) then (match granted 1 with
   | Err e -> Err e
   | Ok source -> match granted 2 with
     | Err e -> let shut = rawClose source in Err e
