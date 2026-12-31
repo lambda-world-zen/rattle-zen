@@ -77,43 +77,66 @@ raw_clockNs x = unbound ()
 -- under the same lock. Never call a continuation while holding the queue lock.
 
 data Work = Idle | Job (Unit ->{Trusted} Unit)
-data Ready = Empty | Push (Unit ->{Trusted} Unit) Ready
+-- A pile, the newest first; or a line, Rows, whose last come stand behind, the newest of them first.
+data Ready = Empty | Push (Unit ->{Trusted} Unit) Ready | Rows Ready Ready
 -- With how many jobs were put on this queue, and how many its own worker has finished.
 data Queue = Queue Lock (Slot Ready) Parker Atom Atom
-data Pool = Pool (Array Queue) Atom Atom
+data Pool = Pool (Array Queue) Atom
 data Workers = Workers Pool (Array Thread)
 
 workerCount : Pool -> Nat
-workerCount (Pool qs stopped stolen) = arrayLength qs
-
-steals : Pool ->{Trusted} Nat
-steals (Pool qs stopped stolen) = raw_atomLoad stolen
+workerCount (Pool qs stopped) = arrayLength qs
 
 queues : Nat -> Array Queue ->{Trusted} Array Queue
 queues n qs = if n == 0 then qs else queues (n - 1) (arrayPush qs (Queue (raw_lockNew ()) (raw_slotNew Empty) (raw_parkerNew ()) (raw_atomNew 0) (raw_atomNew 0)))
 
 submit : Pool -> Nat -> (Unit ->{Trusted} Unit) ->{Trusted} Unit
-submit (Pool qs stopped stolen) i body = match arrayAt qs (if i < arrayLength qs then i else 0) with
+submit (Pool qs stopped) i body = match arrayAt qs (if i < arrayLength qs then i else 0) with
   | None -> ()
-  | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotSet s (Push body (raw_slotGet s)) in let free = raw_lockGive l in raw_parkerWake p
+  | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotSet s (Push body (raw_slotSwap s Empty)) in let free = raw_lockGive l in raw_parkerWake p
+
+-- Behind all that wait in the second queue, which is a line and is looked at after the first.
+submitLast : Pool -> (Unit ->{Trusted} Unit) ->{Trusted} Unit
+submitLast pool body = match pool with
+  | Pool qs stopped -> match arrayAt qs 1 with
+    | None -> submit pool 0 body
+    | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotSet s (behind body (raw_slotSwap s Empty)) in let free = raw_lockGive l in raw_parkerWake p
+
+behind : (Unit ->{Trusted} Unit) -> Ready -> Ready
+behind body before = match before with
+  | Rows front back -> Rows front (Push body back)
+  | _ -> Rows before (Push body Empty)
+
+-- The last come, turned round: the first of them in front.
+turnedReady : Ready -> Ready -> Ready
+turnedReady todo out = match todo with
+  | Push body rest -> turnedReady rest (Push body out)
+  | _ -> out
 
 pop : Lock -> Slot Ready ->{Trusted} Work
-pop l s = if raw_lockTry l == False then Idle else match raw_slotGet s with
+pop l s = if raw_lockTry l == False then Idle else match raw_slotSwap s Empty with
   | Empty -> let free = raw_lockGive l in Idle
   | Push body rest -> let saved = raw_slotSet s rest in let free = raw_lockGive l in Job body
+  | Rows front back -> match front with
+    | Push body rest -> let saved = raw_slotSet s (Rows rest back) in let free = raw_lockGive l in Job body
+    | _ -> match turnedReady back Empty with
+      | Push body rest -> let saved = raw_slotSet s (Rows rest Empty) in let free = raw_lockGive l in Job body
+      | _ -> let free = raw_lockGive l in Idle
 
-scan : Array Queue -> Atom -> Nat -> Nat ->{Trusted} Work
-scan qs stolen i left = if left == 0 then Idle else match arrayAt qs i with
-  | None -> scan qs stolen 0 left
+scan : Array Queue -> Nat -> Nat ->{Trusted} Work
+scan qs i left = if left == 0 then Idle else match arrayAt qs i with
+  | None -> scan qs 0 left
   | Some (Queue l s p put done) -> match pop l s with
-    | Idle -> scan qs stolen (i + 1) (left - 1)
-    | Job body -> let n = if left == arrayLength qs then 0 else raw_atomAdd stolen 1 in Job body
+    | Idle -> scan qs (i + 1) (left - 1)
+    | Job body -> Job body
 
+-- What is new or was woken goes first, a fiber that used up its steps after it; but every 64th look begins with those,
+-- so that they come to it however much is woken meanwhile.
 worker : Pool -> Nat -> Parker -> Atom ->{Trusted} Unit
-worker pool i p done = match pool with
-  | Pool qs stopped stolen -> if raw_atomLoad stopped == 1 then () else match scan qs stolen i (arrayLength qs) with
-    | Job body -> let ran = body () in let more = raw_atomAdd done 1 in worker pool i p done
-    | Idle -> let woke = raw_parkerWait p (raw_clockNs () + 1000000) in worker pool i p done
+worker pool turn p done = match pool with
+  | Pool qs stopped -> if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
+    | Job body -> let ran = body () in let more = raw_atomAdd done 1 in worker pool (if turn == 0 then 63 else turn - 1) p done
+    | Idle -> let woke = raw_parkerWait p (raw_clockNs () + 1000000) in worker pool turn p done
 
 finishedJobs : Array Queue -> Nat -> Nat ->{Trusted} Nat
 finishedJobs qs i sum = match arrayAt qs i with
@@ -129,14 +152,14 @@ givenJobs qs i sum = match arrayAt qs i with
 -- was given, so when the finished ones, read first, are as many as the given ones, read after, nothing was under way
 -- between the two readings.
 atRest : Pool ->{Trusted} Bool
-atRest (Pool qs stopped stolen) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
+atRest (Pool qs stopped) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
 
 startThread : (Unit ->{Trusted} Unit) ->{Trusted} Thread
 startThread body = raw_threadStart body
 
 launch : Pool -> Array Thread ->{Trusted} Workers
 launch pool ts = match pool with
-  | Pool qs stopped stolen -> let i = arrayLength ts in match arrayAt qs i with
+  | Pool qs stopped -> let i = arrayLength ts in match arrayAt qs i with
     | None -> Workers pool ts
     | Some (Queue l s p put done) -> let t = startThread (\u -> worker pool i p done) in launch pool (arrayPush ts t)
 
@@ -144,7 +167,7 @@ startWorkers : Nat ->{Trusted} Workers
 startWorkers n = let count = if n < 1 then 1 else if 8 < n then 8 else n in launch (newPool count) arrayEmpty
 
 newPool : Nat ->{Trusted} Pool
-newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0) (raw_atomNew 0)
+newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0)
 
 waitThreads : Array Thread -> Nat ->{Trusted} Unit
 waitThreads ts i = match arrayAt ts i with
@@ -153,7 +176,12 @@ waitThreads ts i = match arrayAt ts i with
 
 -- The caller joins all fibers before closing the pool.
 stopWorkers : Workers ->{Trusted} Unit
-stopWorkers (Workers (Pool qs stopped stolen) ts) = let stop = raw_atomStore stopped 1 in waitThreads ts 0
+stopWorkers (Workers (Pool qs stopped) ts) = let stop = raw_atomStore stopped 1 in let rung = ringAll qs 0 in waitThreads ts 0
+
+ringAll : Array Queue -> Nat ->{Trusted} Unit
+ringAll qs i = match arrayAt qs i with
+  | None -> ()
+  | Some (Queue l s p put done) -> let rung = raw_parkerWake p in ringAll qs (i + 1)
 
 poolOf : Workers -> Pool
 poolOf (Workers pool ts) = pool
@@ -498,7 +526,7 @@ launchChild : Engine -> Action -> Text ->{Trusted} Ticket
 launchChild engine body place = match engine with
   | Engine pool lock waiting bell children console reader -> (
     let held = raw_lockTake lock in
-    let before = raw_slotGet children in
+    let before = raw_slotSwap children NoChildren in
     let child = raw_ticketNew (raw_atomNew 0) 1 place (match before with
       | NoChildren -> 2
       | Child last rest -> raw_ticketNumber last + 1) in
@@ -555,13 +583,13 @@ mostSpares = 56
 
 spareWorker : Pool -> Atom -> Atom ->{Trusted} Unit
 spareWorker pool done gone = match pool with
-  | Pool qs stopped stolen -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs stolen 0 (arrayLength qs) with
+  | Pool qs stopped -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
     | Job body -> let ran = body () in let more = raw_atomAdd done 1 in spareWorker pool done gone
     | Idle -> raw_atomStore gone 1
 
 startSpare : Pool -> Spares ->{Trusted} Spares
 startSpare pool spares = match pool with
-  | Pool qs stopped stolen -> match arrayAt qs 0 with
+  | Pool qs stopped -> match arrayAt qs 0 with
     | None -> spares
     | Some (Queue l s p put done) -> let gone = raw_atomNew 0 in let t = startThread (\u -> spareWorker pool done gone) in Spare t gone spares
 
@@ -584,7 +612,7 @@ waitSpares spares = match spares with
 -- What the driver saw: when it looks again, the jobs finished by then, the spares.
 looked : Pool -> Watch ->{Trusted} Watch
 looked pool watch = match pool with
-  | Pool qs stopped stolen -> match watch with
+  | Pool qs stopped -> match watch with
     | Watch next before spares -> if raw_clockNs () < next then watch else (
       let left = atWork spares NoSpares in
       let n = countSpares left 0 in
@@ -718,7 +746,7 @@ drive : Engine -> Ticket -> Asks -> Timers -> Watch ->{Trusted} Option Action
 drive engine root asks timers watch = match engine with
   | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
       | Some x -> let stop = (match pool with
-          | Pool qs stopped stolen -> raw_atomStore stopped 1) in let done = (match watch with
+          | Pool qs stopped -> raw_atomStore stopped 1) in let done = (match watch with
           | Watch next before spares -> waitSpares spares) in x
       | None -> (
         let resting = atRest pool in
@@ -780,6 +808,11 @@ change (Cell lock slot) f =
 resume : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 resume engine h action frames mask = match engine with
   | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submit pool 0 (\u -> advance engine h action frames mask 1024)
+
+-- It has used up its steps: others go first.
+yields : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+yields engine h action frames mask = match engine with
+  | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submitLast pool (\u -> advance engine h action frames mask 1024)
 
 beginAction : Engine -> Action -> Atom -> Nat -> Text -> Nat ->{Trusted} Ticket
 beginAction engine action win side place number =
@@ -871,7 +904,7 @@ unwindAction engine h frames = match frames with
 
 advance : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
 advance engine h action frames mask fuel =
-  if fuel == 0 then resume engine h action frames mask else match action with
+  if fuel == 0 then yields engine h action frames mask else match action with
     | Ensure body fin -> advance engine h body (Cleanup fin frames) mask (fuel - 1)
     | _ -> if cancelled h mask then unwindAction engine h frames else match action with
       | Return x -> match frames with
