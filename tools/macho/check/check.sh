@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../../.." && pwd); expo
 release=${1:-/Volumes/TB4/zen-seed/candidate-838259b}; [[ -d $release ]] || { echo "no frozen seed at $release"; exit 76; }
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho-macho.XXXXXX")" && pwd -P); trap 'chmod -R u+rwX "$work"; rm -rf "$work"' EXIT
 export TMPDIR=$work; cd "$work"; mkdir copy
-(cd "$root" && tar cf - gaucho seed tools/gaucho-arm64-whole tools/gaucho-arm64-std) | tar xf - -C copy; touch copy/.disposable; bash copy/tools/gaucho-arm64-whole/lay.sh copy
+(cd "$root" && tar cf - gaucho seed tools/gaucho-arm64-whole tools/gaucho-arm64-std tools/gaucho-seed-manifest) | tar xf - -C copy; touch copy/.disposable; bash copy/tools/gaucho-arm64-whole/lay.sh copy
 bash copy/seed/build.sh "$release" copy/gaucho/compiler/main.gh "$work/one" > build.log 2>&1 || { grep -v ^note: build.log | tail -20; exit 1; }
 echo "stage one built by the seed in $SECONDS s"
 mkdir src src/library; cp -R copy/gaucho/compiler/syntax copy/gaucho/store copy/gaucho/tools/macho src/; cp copy/gaucho/std/{prelude,concurrent,host,integers,text}.gh src/library/
