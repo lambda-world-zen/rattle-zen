@@ -1,0 +1,608 @@
+-- Gaucho Remote's wire protocol, pure, over Bytes: lang/remote/protocol in Gaucho.
+--
+-- Every message is one frame: a length in four bytes, the largest first, then the body: `GHRP`, the protocol, core
+-- and codec versions (a byte each), a kind byte and the payload. A reader refuses a length over its limit before it
+-- looks at the body, and refuses bytes left over. A value is written by its type, and the type travels beside it,
+-- so the receiver can compare it with the signature of its own verified definition. A right digest or a matching
+-- type gives no permission: who is speaking, what was granted and what is compiled belong to the caller.
+--
+-- Kinds: 0 Hello, 1 Call, 2 Reply, 3 Need (definitions the receiver lacks, by hash), 4 Objects (the answer to one
+-- Need), 5 Reserve, 6 Reserved, 7 Cancel. An id is 16 bytes and a hash is 32: the writer trusts its caller for
+-- that, as the types of the seed's own module do.
+export (Refusal(..), said, hex, Limits(..), standard, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes, code, slice, noBytes)
+import std.digest (sha256Bytes)
+
+-- Why a frame was refused. The stream must be closed after any refusal.
+--   Truncated   the bytes end inside a frame
+--   Length      the frame length is under the header or over the reader's limit
+--   Version     the peer speaks another protocol, core or codec version
+--   Malformed   bytes that are not a frame of this protocol
+--   Limit       a well-formed frame over a receiver bound
+--   Mismatch    a well-formed frame that does not answer what was asked
+--   Digest      an object whose bytes do not hash to its name
+data Refusal = Truncated | Length Nat | Version Nat Nat Nat | Malformed Text | Limit Text | Mismatch Text | Digest Bytes
+
+said : Refusal -> Text
+said r = match r with
+  | Truncated -> "frame cut short"
+  | Length n -> "frame length " ++ showNat n ++ " refused"
+  | Version p c k -> "version mismatch: protocol " ++ showNat p ++ " core " ++ showNat c ++ " codec " ++ showNat k
+  | Malformed w -> "malformed: " ++ w
+  | Limit w -> "over limit: " ++ w
+  | Mismatch w -> "mismatch: " ++ w
+  | Digest h -> "object " ++ hex h ++ " does not match its bytes"
+
+-- Receiver bounds, each checked before what it bounds is built: the frame, the depth of a type, list elements plus
+-- text bytes in one value, grants, objects, all object bytes in one dependency reply, and the longest deadline.
+data Limits = Limits Nat Nat Nat Nat Nat Nat U64
+
+standard : Limits
+standard = Limits 1048576 32 65536 8 256 524288 (small 60000)
+
+frameOf : Limits -> Nat
+frameOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> frame
+
+depthOf : Limits -> Nat
+depthOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> depth
+
+itemsOf : Limits -> Nat
+itemsOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> items
+
+grantsOf : Limits -> Nat
+grantsOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> grants
+
+objectsOf : Limits -> Nat
+objectsOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> objects
+
+objectBytesOf : Limits -> Nat
+objectBytesOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> objectBytes
+
+mostOf : Limits -> U64
+mostOf l = match l with
+  | Limits frame depth items grants objects objectBytes most -> most
+
+-- The types a value may have on the wire: closed, immutable data only.
+data Ty = TUnit | TBool | TNat | TText | TPair Ty Ty | TOption Ty | TList Ty
+
+-- A list is its elements, the first one first: VItem and the rest, down to VEnd. The seed's backend takes neither
+-- an Array of a type inside that type nor two types that hold each other.
+data Value = VUnit | VBool Bool | VNat U64 | VText Text | VPair Value Value | VOption (Option Value) | VEnd | VItem Value Value
+
+-- What the receiver's verified definition says, never read from the wire: root, signature, input and output.
+data Signature = Signature Bytes Bytes Ty Ty
+
+-- Kind 1 reads one immutable object, and no other kind exists: the object, the most bytes, the milliseconds.
+data Grant = Grant Nat Bytes Nat U64
+
+-- Id, root, signature, milliseconds left, grants, the input's type and the input.
+data Call = Call Bytes Bytes Bytes U64 (Array Grant) Ty Value
+
+-- Unknown: the receiver cannot say whether the call ran.
+data Outcome = Done Ty Value | Failed Nat Text | Cancelled | Unknown
+
+data Reply = Reply Bytes Outcome
+
+-- Definitions the receiver lacks, strictly ascending, so that the request has one writing.
+data Need = Need Bytes (Array Bytes)
+
+data Object = Object Bytes Bytes
+
+-- The answer to one Need: exactly the asked objects, in the same order.
+data Objects = Objects Bytes (Array Object)
+
+-- Reserve asks for a fresh call id, which only the receiver gives; Reserved answers with one, or none when the
+-- receiver is full; Cancel stops a call, whose Reply says how it ended.
+data Message = Hello Nat | CallOf Call | ReplyOf Reply | NeedOf Need | ObjectsOf Objects | Reserve | Reserved (Option Bytes) | Cancel Bytes
+
+-- A message read from a longer run of bytes, and where the next frame starts.
+data Framed = Framed Message Nat
+
+digest : Bytes -> Bytes
+digest b = sha256Bytes b
+
+-- ---------- bytes and numbers ----------
+
+noBytes : Bytes
+noBytes = textBytes ""
+
+plus : Bytes -> Bytes -> Bytes
+plus a b = bytesConcat a b
+
+-- The byte at i, 0 past the end.
+code : Bytes -> Nat -> Nat
+code b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> match u8ToNat u with
+    | Ok n -> n
+    | Err e -> 0
+
+byteOf : Nat -> Bytes
+byteOf n = match u8FromNat n with
+  | Ok u -> bytesOne u
+  | Err e -> noBytes
+
+slice : Bytes -> Nat -> Nat -> Bytes
+slice b from to = match bytesSlice b from to with
+  | Some s -> s
+  | None -> noBytes
+
+sameBytes : Bytes -> Bytes -> Bool
+sameBytes a b = match bytesCompare a b with
+  | Less -> False
+  | Equal -> True
+  | Greater -> False
+
+-- Every number given here is below 2^64.
+small : Nat -> U64
+small n = match u64FromNat n with
+  | Ok u -> u
+  | Err e -> small 0
+
+-- The number written from one byte up to another, the largest first. It is below 2^32 wherever this is asked.
+number : Bytes -> Nat -> Nat -> Nat -> Nat
+number b i end n = if i < end then number b (i + 1) end (n * 256 + code b i) else n
+
+wide : Bytes -> Nat -> Nat -> U64 -> U64
+wide b i end n = if i < end then wide b (i + 1) end (u64BitOr (raised n) (small (code b i))) else n
+
+raised : U64 -> U64
+raised u = match u64ShiftLeft u 8 with
+  | Ok v -> v
+  | Err e -> u
+
+-- A number in eight bytes, the largest first.
+eight : U64 -> Bytes
+eight u = eightFrom u 56 noBytes
+
+eightFrom : U64 -> Nat -> Bytes -> Bytes
+eightFrom u shift out =
+  let next = plus out (lowByte u shift)
+  (if shift == 0 then next else eightFrom u (shift - 8) next)
+
+lowByte : U64 -> Nat -> Bytes
+lowByte u shift = match u64ShiftRight u shift with
+  | Err e -> noBytes
+  | Ok high -> match u64ToU8 (u64BitAnd high (small 255)) with
+    | Err e -> noBytes
+    | Ok b -> bytesOne b
+
+four : Nat -> Bytes
+four n = slice (eight (small n)) 4 8
+
+two : Nat -> Bytes
+two n = slice (eight (small n)) 6 8
+
+hexDigit : Nat -> Text
+hexDigit n = match textSlice "0123456789abcdef" n (n + 1) with
+  | Some d -> d
+  | None -> ""
+
+hexByte : Nat -> Nat -> Text
+hexByte n high = if n < 16 then hexDigit high ++ hexDigit n else hexByte (n - 16) (high + 1)
+
+-- Lower-case hexadecimal, joined by halves so that a long run is not copied for every byte.
+hex : Bytes -> Text
+hex b = hexed b 0 (bytesLength b)
+
+hexed : Bytes -> Nat -> Nat -> Text
+hexed b at count = (
+  if count == 0 then ""
+  else if count == 1 then hexByte (code b at) 0
+  else let some = halved count in hexed b at some ++ hexed b (at + some) (count - some))
+
+-- Half of n, rounded down.
+halved : Nat -> Nat
+halved n = match u64ShiftRight (small n) 1 with
+  | Err e -> 0
+  | Ok less -> match u64ToNat less with
+    | Err e -> 0
+    | Ok v -> v
+
+after : Result Refusal a -> (a -> Result Refusal b) -> Result Refusal b
+after read next = match read with
+  | Err e -> Err e
+  | Ok x -> next x
+
+-- ---------- writing ----------
+
+tyBytes : Ty -> Bytes
+tyBytes t = match t with
+  | TUnit -> byteOf 0
+  | TBool -> byteOf 1
+  | TNat -> byteOf 2
+  | TText -> byteOf 3
+  | TPair a b -> plus (byteOf 4) (plus (tyBytes a) (tyBytes b))
+  | TOption a -> plus (byteOf 5) (tyBytes a)
+  | TList a -> plus (byteOf 6) (tyBytes a)
+
+sameTy : Ty -> Ty -> Bool
+sameTy a b = sameBytes (tyBytes a) (tyBytes b)
+
+wrong : Result Refusal Bytes
+wrong = Err (Mismatch "value does not have its type")
+
+-- A length that must fit four bytes.
+lengthBytes : Nat -> Result Refusal Bytes
+lengthBytes n = if n < 4294967296 then Ok (four n) else Err (Limit "length")
+
+-- A count that must fit two bytes.
+countBytes : Nat -> Result Refusal Bytes
+countBytes n = if n < 65536 then Ok (two n) else Err (Limit "count")
+
+textOut : Text -> Result Refusal Bytes
+textOut s = after (lengthBytes (textByteLength s)) (\n -> Ok (plus n (textBytes s)))
+
+valueBytes : Ty -> Value -> Result Refusal Bytes
+valueBytes t v = match t with
+  | TUnit -> (match v with
+    | VUnit -> Ok noBytes
+    | _ -> wrong)
+  | TBool -> (match v with
+    | VBool b -> Ok (byteOf (if b then 1 else 0))
+    | _ -> wrong)
+  | TNat -> (match v with
+    | VNat n -> Ok (eight n)
+    | _ -> wrong)
+  | TText -> (match v with
+    | VText s -> textOut s
+    | _ -> wrong)
+  | TPair a b -> (match v with
+    | VPair x y -> after (valueBytes a x) (\first -> after (valueBytes b y) (\second -> Ok (plus first second)))
+    | _ -> wrong)
+  | TOption a -> (match v with
+    | VOption None -> Ok (byteOf 0)
+    | VOption (Some x) -> after (valueBytes a x) (\inner -> Ok (plus (byteOf 1) inner))
+    | _ -> wrong)
+  | TList a -> (match v with
+    | VEnd -> Ok (four 0)
+    | VItem x more -> after (lengthBytes (itemCount v 0)) (\n -> listBytes a v n)
+    | _ -> wrong)
+
+-- How many elements a list has, added to n.
+itemCount : Value -> Nat -> Nat
+itemCount xs n = match xs with
+  | VItem x more -> itemCount more (n + 1)
+  | _ -> n
+
+listBytes : Ty -> Value -> Bytes -> Result Refusal Bytes
+listBytes t xs out = match xs with
+  | VEnd -> Ok out
+  | VItem x more -> (match valueBytes t x with
+    | Err e -> Err e
+    | Ok b -> listBytes t more (plus out b))
+  | _ -> wrong
+
+header : Nat -> Bytes
+header kind = plus (textBytes "GHRP") (plus (byteOf 2) (plus (byteOf 1) (plus (byteOf 1) (byteOf kind))))
+
+grantsBytes : Array Grant -> Nat -> Bytes -> Bytes
+grantsBytes gs i out = match arrayAt gs i with
+  | None -> out
+  | Some (Grant kind object most ms) -> grantsBytes gs (i + 1) (plus out (plus (byteOf kind) (plus object (plus (four most) (eight ms)))))
+
+hashesBytes : Array Bytes -> Nat -> Bytes -> Bytes
+hashesBytes hs i out = match arrayAt hs i with
+  | None -> out
+  | Some h -> hashesBytes hs (i + 1) (plus out h)
+
+objectsBytes : Array Object -> Nat -> Bytes -> Result Refusal Bytes
+objectsBytes os i out = match arrayAt os i with
+  | None -> Ok out
+  | Some (Object h b) -> match lengthBytes (bytesLength b) with
+    | Err e -> Err e
+    | Ok n -> objectsBytes os (i + 1) (plus out (plus h (plus n b)))
+
+-- The body of a frame: the header and the payload.
+body : Limits -> Message -> Result Refusal Bytes
+body limits m = match m with
+  | Hello most -> Ok (plus (header 0) (four most))
+  | CallOf (Call id root signature ms grants t input) -> (
+    if grantsOf limits < arrayLength grants then Err (Limit "grants")
+    else after (valueBytes t input) (\v -> Ok (plus (header 1) (plus id (plus root (plus signature (plus (eight ms) (plus (byteOf (arrayLength grants)) (plus (grantsBytes grants 0 noBytes) (plus (tyBytes t) v))))))))))
+  | ReplyOf (Reply id outcome) -> (match outcome with
+    | Done t v -> after (valueBytes t v) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 0) (plus (tyBytes t) b)))))
+    | Failed failure words -> after (textOut words) (\b -> Ok (plus (header 2) (plus id (plus (byteOf 1) (plus (two failure) b)))))
+    | Cancelled -> Ok (plus (header 2) (plus id (byteOf 2)))
+    | Unknown -> Ok (plus (header 2) (plus id (byteOf 3))))
+  | NeedOf (Need id hashes) -> after (countBytes (arrayLength hashes)) (\n -> Ok (plus (header 3) (plus id (plus n (hashesBytes hashes 0 noBytes)))))
+  | ObjectsOf (Objects id objects) -> after (countBytes (arrayLength objects)) (\n -> after (objectsBytes objects 0 noBytes) (\b -> Ok (plus (header 4) (plus id (plus n b)))))
+  | Reserve -> Ok (header 5)
+  | Reserved None -> Ok (plus (header 6) (byteOf 0))
+  | Reserved (Some id) -> Ok (plus (header 6) (plus (byteOf 1) id))
+  | Cancel id -> Ok (plus (header 7) id)
+
+-- The whole frame, its length first. Refuses what a receiver with these limits would refuse, so a sender never
+-- puts a doomed frame on the wire: reading our own frame applies every receiver bound once.
+encode : Limits -> Message -> Result Refusal Bytes
+encode limits m = after (body limits m) (\b -> after (decode limits b) (\read -> (
+  if frameOf limits < bytesLength b then Err (Length (bytesLength b))
+  else Ok (plus (four (bytesLength b)) b))))
+
+-- ---------- reading ----------
+
+-- The bytes, where the reader stands, and the list elements and text bytes counted so far.
+data In = In Bytes Nat Nat
+
+data Got a = Got a In
+
+val : Got a -> a
+val g = match g with
+  | Got x i -> x
+
+rest : Got a -> In
+rest g = match g with
+  | Got x i -> i
+
+left : In -> Nat
+left i = match i with
+  | In b at items -> bytesLength b - at
+
+take : In -> Nat -> Result Refusal (Got Bytes)
+take i n = match i with
+  | In b at items -> if bytesLength b < at + n then Err Truncated else Ok (Got (slice b at (at + n)) (In b (at + n) items))
+
+oneByte : In -> Result Refusal (Got Nat)
+oneByte i = after (take i 1) (\g -> Ok (Got (code (val g) 0) (rest g)))
+
+twoBytes : In -> Result Refusal (Got Nat)
+twoBytes i = after (take i 2) (\g -> Ok (Got (number (val g) 0 2 0) (rest g)))
+
+fourBytes : In -> Result Refusal (Got Nat)
+fourBytes i = after (take i 4) (\g -> Ok (Got (number (val g) 0 4 0) (rest g)))
+
+eightBytes : In -> Result Refusal (Got U64)
+eightBytes i = after (take i 8) (\g -> Ok (Got (wide (val g) 0 8 (small 0)) (rest g)))
+
+-- n more list elements or text bytes, refused over the bound before any of them is read.
+counted : Limits -> In -> Nat -> Result Refusal In
+counted limits i n = match i with
+  | In b at items -> if itemsOf limits < items + n then Err (Limit "value items") else Ok (In b at (items + n))
+
+readText : Limits -> In -> Result Refusal (Got Text)
+readText limits i = after (fourBytes i) (\n -> after (counted limits (rest n) (val n)) (\j -> after (take j (val n)) (\s -> utf8 s)))
+
+utf8 : Got Bytes -> Result Refusal (Got Text)
+utf8 s = match textFromBytes (val s) with
+  | Err e -> Err (Malformed "text is not UTF-8")
+  | Ok t -> Ok (Got t (rest s))
+
+readType : Limits -> In -> Nat -> Result Refusal (Got Ty)
+readType limits i depth = (
+  if depth < depthOf limits then after (oneByte i) (\g -> tagged limits (rest g) depth (val g))
+  else Err (Limit "type depth"))
+
+tagged : Limits -> In -> Nat -> Nat -> Result Refusal (Got Ty)
+tagged limits i depth tag = (
+  if tag == 0 then Ok (Got TUnit i)
+  else if tag == 1 then Ok (Got TBool i)
+  else if tag == 2 then Ok (Got TNat i)
+  else if tag == 3 then Ok (Got TText i)
+  else if tag == 4 then after (readType limits i (depth + 1)) (\a -> after (readType limits (rest a) (depth + 1)) (\b -> Ok (Got (TPair (val a) (val b)) (rest b))))
+  else if tag == 5 then after (readType limits i (depth + 1)) (\a -> Ok (Got (TOption (val a)) (rest a)))
+  else if tag == 6 then after (readType limits i (depth + 1)) (\a -> Ok (Got (TList (val a)) (rest a)))
+  else Err (Malformed "unknown type"))
+
+-- A type alone, with nothing after it.
+readTy : Limits -> Bytes -> Result Refusal Ty
+readTy limits b = after (readType limits (In b 0 0) 0) (\g -> if left (rest g) == 0 then Ok (val g) else Err (Malformed "trailing bytes"))
+
+isUnit : Ty -> Bool
+isUnit t = match t with
+  | TUnit -> True
+  | _ -> False
+
+-- Follows the type, whose depth is already bounded. Every list element takes at least one byte unless its type is
+-- Unit, so a count larger than what is left is refused before any element is read.
+readValue : Limits -> In -> Ty -> Result Refusal (Got Value)
+readValue limits i t = match t with
+  | TUnit -> Ok (Got VUnit i)
+  | TBool -> after (oneByte i) (\g -> (
+    if val g == 0 then Ok (Got (VBool False) (rest g))
+    else if val g == 1 then Ok (Got (VBool True) (rest g))
+    else Err (Malformed "bool is not 0 or 1")))
+  | TNat -> after (eightBytes i) (\g -> Ok (Got (VNat (val g)) (rest g)))
+  | TText -> after (readText limits i) (\g -> Ok (Got (VText (val g)) (rest g)))
+  | TPair a b -> after (readValue limits i a) (\x -> after (readValue limits (rest x) b) (\y -> Ok (Got (VPair (val x) (val y)) (rest y))))
+  | TOption a -> after (oneByte i) (\g -> (
+    if val g == 0 then Ok (Got (VOption None) (rest g))
+    else if val g == 1 then after (readValue limits (rest g) a) (\x -> Ok (Got (VOption (Some (val x))) (rest x)))
+    else Err (Malformed "option tag is not 0 or 1")))
+  | TList a -> after (fourBytes i) (\n -> after (counted limits (rest n) (val n)) (\j -> (
+    if isUnit a then elements limits j a (val n) VEnd
+    else if left j < val n then Err Truncated
+    else elements limits j a (val n) VEnd)))
+
+-- Read last first, then turned round.
+elements : Limits -> In -> Ty -> Nat -> Value -> Result Refusal (Got Value)
+elements limits i t n out = (
+  if n == 0 then Ok (Got (turned out VEnd) i)
+  else match readValue limits i t with
+    | Err e -> Err e
+    | Ok (Got x j) -> elements limits j t (n - 1) (VItem x out))
+
+turned : Value -> Value -> Value
+turned xs out = match xs with
+  | VItem x more -> turned more (VItem x out)
+  | _ -> out
+
+readGrants : In -> Nat -> Array Grant -> Result Refusal (Got (Array Grant))
+readGrants i n out = (
+  if n == 0 then Ok (Got out i)
+  else match readGrant i with
+    | Err e -> Err e
+    | Ok (Got g j) -> readGrants j (n - 1) (arrayPush out g))
+
+readGrant : In -> Result Refusal (Got Grant)
+readGrant i = after (oneByte i) (\kind -> (
+  if val kind == 1 then after (take (rest kind) 32) (\object -> after (fourBytes (rest object)) (\most -> after (eightBytes (rest most)) (\ms -> Ok (Got (Grant 1 (val object) (val most) (val ms)) (rest ms)))))
+  else Err (Malformed "unknown grant kind")))
+
+readCall : Limits -> In -> Result Refusal (Got Message)
+readCall limits i = after (take i 16) (\id -> after (take (rest id) 32) (\root -> after (take (rest root) 32) (\signature -> after (eightBytes (rest signature)) (\ms -> after (oneByte (rest ms)) (\count -> (
+  if grantsOf limits < val count then Err (Limit "grants")
+  else after (readGrants (rest count) (val count) arrayEmpty) (\grants -> after (readType limits (rest grants) 0) (\t -> after (readValue limits (rest t) (val t)) (\v ->
+    Ok (Got (CallOf (Call (val id) (val root) (val signature) (val ms) (val grants) (val t) (val v))) (rest v)))))))))))
+
+readReply : Limits -> In -> Result Refusal (Got Message)
+readReply limits i = after (take i 16) (\id -> after (oneByte (rest id)) (\tag -> (
+  if val tag == 0 then after (readType limits (rest tag) 0) (\t -> after (readValue limits (rest t) (val t)) (\v -> Ok (Got (ReplyOf (Reply (val id) (Done (val t) (val v)))) (rest v))))
+  else if val tag == 1 then after (twoBytes (rest tag)) (\failure -> after (readText limits (rest failure)) (\words -> Ok (Got (ReplyOf (Reply (val id) (Failed (val failure) (val words)))) (rest words))))
+  else if val tag == 2 then Ok (Got (ReplyOf (Reply (val id) Cancelled)) (rest tag))
+  else if val tag == 3 then Ok (Got (ReplyOf (Reply (val id) Unknown)) (rest tag))
+  else Err (Malformed "unknown outcome"))))
+
+-- Whether a hash stands after the one before it.
+rising : Option Bytes -> Bytes -> Bool
+rising last h = match last with
+  | None -> True
+  | Some p -> match bytesCompare p h with
+    | Less -> True
+    | Equal -> False
+    | Greater -> False
+
+readHashes : In -> Nat -> Option Bytes -> Array Bytes -> Result Refusal (Got (Array Bytes))
+readHashes i n last out = (
+  if n == 0 then Ok (Got out i)
+  else match take i 32 with
+    | Err e -> Err e
+    | Ok (Got h j) -> if rising last h then readHashes j (n - 1) (Some h) (arrayPush out h) else Err (Malformed "need not strictly ascending"))
+
+readNeed : Limits -> In -> Result Refusal (Got Message)
+readNeed limits i = after (take i 16) (\id -> after (twoBytes (rest id)) (\count -> (
+  if val count == 0 then Err (Malformed "empty need")
+  else if objectsOf limits < val count then Err (Limit "objects")
+  else after (readHashes (rest count) (val count) None arrayEmpty) (\hashes -> Ok (Got (NeedOf (Need (val id) (val hashes))) (rest hashes))))))
+
+-- Each digest is verified before anything reads the object.
+readObjects : Limits -> In -> Nat -> Option Bytes -> Nat -> Array Object -> Result Refusal (Got (Array Object))
+readObjects limits i n last total out = (
+  if n == 0 then Ok (Got out i)
+  else match take i 32 with
+    | Err e -> Err e
+    | Ok (Got h j) -> (
+      if rising last h then (match fourBytes j with
+        | Err e -> Err e
+        | Ok (Got size k) -> (
+          if objectBytesOf limits < total + size then Err (Limit "object bytes")
+          else match take k size with
+            | Err e -> Err e
+            | Ok (Got bytes next) -> (
+              if sameBytes (digest bytes) h then readObjects limits next (n - 1) (Some h) (total + size) (arrayPush out (Object h bytes))
+              else Err (Digest h))))
+      else Err (Malformed "objects not strictly ascending")))
+
+readDependencies : Limits -> In -> Result Refusal (Got Message)
+readDependencies limits i = after (take i 16) (\id -> after (twoBytes (rest id)) (\count -> (
+  if objectsOf limits < val count then Err (Limit "objects")
+  else after (readObjects limits (rest count) (val count) None 0 arrayEmpty) (\objects -> Ok (Got (ObjectsOf (Objects (val id) (val objects))) (rest objects))))))
+
+readReserved : In -> Result Refusal (Got Message)
+readReserved i = after (oneByte i) (\tag -> (
+  if val tag == 0 then Ok (Got (Reserved None) (rest tag))
+  else if val tag == 1 then after (take (rest tag) 16) (\id -> Ok (Got (Reserved (Some (val id))) (rest id)))
+  else Err (Malformed "unknown reservation")))
+
+payload : Limits -> In -> Nat -> Result Refusal (Got Message)
+payload limits i kind = (
+  if kind == 0 then after (fourBytes i) (\most -> Ok (Got (Hello (val most)) (rest most)))
+  else if kind == 1 then readCall limits i
+  else if kind == 2 then readReply limits i
+  else if kind == 3 then readNeed limits i
+  else if kind == 4 then readDependencies limits i
+  else if kind == 5 then Ok (Got Reserve i)
+  else if kind == 6 then readReserved i
+  else if kind == 7 then after (take i 16) (\id -> Ok (Got (Cancel (val id)) (rest id)))
+  else Err (Malformed "unknown message kind"))
+
+versions : Limits -> In -> Result Refusal Message
+versions limits i = after (oneByte i) (\p -> after (oneByte (rest p)) (\c -> after (oneByte (rest c)) (\k -> (
+  if val p == 2 then (if val c == 1 then (if val k == 1 then kinded limits (rest k) else Err (Version (val p) (val c) (val k))) else Err (Version (val p) (val c) (val k)))
+  else Err (Version (val p) (val c) (val k))))))
+
+kinded : Limits -> In -> Result Refusal Message
+kinded limits i = after (oneByte i) (\kind -> after (payload limits (rest kind) (val kind)) (\m -> (
+  if left (rest m) == 0 then Ok (val m) else Err (Malformed "trailing bytes"))))
+
+-- One frame body, without its length.
+decode : Limits -> Bytes -> Result Refusal Message
+decode limits b = after (take (In b 0 0) 4) (\magic -> (
+  if sameBytes (val magic) (textBytes "GHRP") then versions limits (rest magic)
+  else Err (Malformed "not a Gaucho Remote frame")))
+
+-- One frame out of a run of bytes, from a position. The length is refused before the body is looked at.
+readFrame : Limits -> Bytes -> Nat -> Result Refusal Framed
+readFrame limits b at = (
+  if bytesLength b < at + 4 then Err Truncated
+  else let n = number b at (at + 4) 0 in (
+    if n < 8 then Err (Length n)
+    else if frameOf limits < n then Err (Length n)
+    else if bytesLength b < at + 4 + n then Err Truncated
+    else after (decode limits (slice b (at + 4) (at + 4 + n))) (\m -> Ok (Framed m (at + 4 + n)))))
+
+-- ---------- what a frame must answer ----------
+
+-- The receiver accepts a call only for its own verified definition, with the exact input type, and a deadline
+-- inside its bound.
+callCheck : Call -> Signature -> Limits -> Result Refusal Unit
+callCheck call expect limits = match call with
+  | Call id root signature ms grants t input -> match expect with
+    | Signature wantRoot wantSignature wantInput wantOutput -> (
+      if sameBytes root wantRoot then (
+        if sameBytes signature wantSignature then (
+          if sameTy t wantInput then (
+            if u64Same ms (small 0) then Err (Mismatch "deadline passed")
+            else if u64Less (mostOf limits) ms then Err (Limit "deadline")
+            else Ok ())
+          else Err (Mismatch "input type"))
+        else Err (Mismatch "signature hash"))
+      else Err (Mismatch "root hash"))
+
+-- The caller accepts a reply only for its own call and result type.
+replyCheck : Reply -> Bytes -> Signature -> Result Refusal Unit
+replyCheck reply call expect = match reply with
+  | Reply id outcome -> (
+    if sameBytes id call then (match outcome with
+      | Done t v -> (match expect with
+        | Signature wantRoot wantSignature wantInput wantOutput -> if sameTy t wantOutput then Ok () else Err (Mismatch "result type"))
+      | _ -> Ok ())
+    else Err (Mismatch "reply to another call"))
+
+-- The sender serves only the approved graph of this call.
+needCheck : Need -> Bytes -> Array Bytes -> Result Refusal Unit
+needCheck need call approved = match need with
+  | Need id hashes -> (
+    if sameBytes id call then (if allAmong hashes 0 approved then Ok () else Err (Mismatch "need outside the call's graph"))
+    else Err (Mismatch "need for another call"))
+
+allAmong : Array Bytes -> Nat -> Array Bytes -> Bool
+allAmong hs i approved = match arrayAt hs i with
+  | None -> True
+  | Some h -> if among approved 0 h then allAmong hs (i + 1) approved else False
+
+among : Array Bytes -> Nat -> Bytes -> Bool
+among hs i h = match arrayAt hs i with
+  | None -> False
+  | Some x -> if sameBytes x h then True else among hs (i + 1) h
+
+-- The receiver accepts exactly what it asked for. Digests were verified on reading.
+objectsCheck : Objects -> Need -> Result Refusal Unit
+objectsCheck objects need = match objects with
+  | Objects id os -> match need with
+    | Need asked hashes -> (
+      if sameBytes id asked then (
+        if arrayLength os == arrayLength hashes then (if asAsked os hashes 0 then Ok () else Err (Mismatch "objects are not the ones asked"))
+        else Err (Mismatch "objects are not the ones asked"))
+      else Err (Mismatch "objects for another call"))
+
+asAsked : Array Object -> Array Bytes -> Nat -> Bool
+asAsked os hashes i = match arrayAt os i with
+  | None -> True
+  | Some (Object h b) -> match arrayAt hashes i with
+    | None -> False
+    | Some want -> if sameBytes h want then asAsked os hashes (i + 1) else False

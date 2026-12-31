@@ -1,0 +1,255 @@
+-- Gaucho Remote's receiver ledger, pure: lang/remote/ledger in Gaucho.
+--
+-- One ledger per receiver boot, shared by all connections. Every step takes the ledger and answers the next one
+-- beside what to do, so whoever holds it applies the steps one at a time and does the action of each before the
+-- next. Times are the receiver's own milliseconds, which never go back. After each step, reservations included,
+-- arm one timer for nextDue and give Poll to the call it names. The peer is who the authenticated channel says is
+-- speaking, never something read from the call.
+export (Ledger(..), Entry(..), Phase(..), Action(..), Event(..), Step(..), Due(..), ledger, reserve, receive, nextDue, event)
+import remote.protocol (Limits(..), Message(..), Call(..), Reply(..), Outcome(..), encode, digest, small, eight)
+
+-- Kill: kill the worker and take back every handle before sending this reply.
+data Action = Fetch | Execute | Stop | Kill Reply | Answer Reply | Attached | Idle | Changed | Invalid
+
+-- Ended comes from the trusted supervisor, which has checked the output's signature and joined every child and
+-- finaliser: only a success or a failure may arrive there.
+data Event = Poll | Ready | CancelAsked | Disconnected | Reconnected | Ended Outcome | Cleaned | Lost
+
+data Phase = Held | Fetching | Running | Stopping | Settled Outcome
+
+-- The digest of the call's frame once it has arrived, the phase, when the phase runs out, and when a
+-- disconnected caller's lease runs out.
+data Entry = Entry (Option Bytes) Phase U64 (Option U64)
+
+-- The boot's epoch, the last sequence number given, how many calls it holds at most, the retry window, the
+-- cleanup window and the lease, in milliseconds, the receiver's bounds, and the calls by peer and id.
+data Ledger = Ledger U64 U64 Nat U64 U64 U64 Limits (Map Bytes Entry)
+
+data Step a = Step Ledger a
+
+-- When, and for which peer and id.
+data Due = Due U64 Bytes Bytes
+
+-- Give a fresh epoch on every restart, never one used before the receipts in memory were lost. A reservation
+-- lasts one retry window. None when the retry or the cleanup window is nothing.
+ledger : U64 -> Nat -> U64 -> U64 -> U64 -> Limits -> Option Ledger
+ledger epoch capacity retry cleanup lease limits = (
+  if u64Same retry (small 0) then None
+  else if u64Same cleanup (small 0) then None
+  else Some (Ledger epoch (small 0) capacity retry cleanup lease limits mapEmpty))
+
+most : U64
+most = u64WrappingSub (small 0) (small 1)
+
+-- The sum, or the largest number when it does not fit.
+later : U64 -> U64 -> U64
+later a b = match u64CheckedAdd a b with
+  | Ok v -> v
+  | Err e -> most
+
+least : U64 -> U64 -> U64
+least a b = if u64Less b a then b else a
+
+reached : U64 -> U64 -> Bool
+reached now when = if u64Less now when then False else True
+
+key : Bytes -> Bytes -> Bytes
+key peer id = bytesConcat peer id
+
+-- Nothing runs for a held reservation or a settled call, so only those can be dropped by time.
+resting : Phase -> Bool
+resting phase = match phase with
+  | Held -> True
+  | Settled outcome -> True
+  | _ -> False
+
+dueOf : Entry -> U64
+dueOf e = match e with
+  | Entry request phase until lease -> match lease with
+    | None -> until
+    | Some l -> least until l
+
+unknown : Bytes -> Action
+unknown id = Answer (Reply id Unknown)
+
+-- Without the reservations and receipts whose time has run out.
+swept : Map Bytes Entry -> Array Bytes -> Nat -> U64 -> Map Bytes Entry
+swept entries keys i now = match arrayAt keys i with
+  | None -> entries
+  | Some k -> match mapGet entries k with
+    | None -> swept entries keys (i + 1) now
+    | Some (Entry request phase until lease) -> (
+      if resting phase then (if u64Less now until then swept entries keys (i + 1) now else swept (mapCut entries k) keys (i + 1) now)
+      else swept entries keys (i + 1) now)
+
+-- A fresh id for a peer, or none when the ledger is full.
+reserve : Ledger -> Bytes -> U64 -> Step (Option Bytes)
+reserve l peer now = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> let kept = swept entries (mapKeys entries) 0 now in (
+    if mapLength kept < capacity then (match u64CheckedAdd sequence (small 1) with
+      | Err e -> Step (Ledger epoch sequence capacity retry cleanup lease limits kept) None
+      | Ok next -> let id = bytesConcat (eight epoch) (eight next) in
+        Step (Ledger epoch next capacity retry cleanup lease limits (mapPut kept (key peer id) (Entry None Held (later now retry) None))) (Some id))
+    else Step (Ledger epoch sequence capacity retry cleanup lease limits kept) None)
+
+stored : Ledger -> Bytes -> Entry -> Ledger
+stored l k e = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> Ledger epoch sequence capacity retry cleanup lease limits (mapPut entries k e)
+
+dropped : Ledger -> Bytes -> Ledger
+dropped l k = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> Ledger epoch sequence capacity retry cleanup lease limits (mapCut entries k)
+
+entryOf : Ledger -> Bytes -> Option Entry
+entryOf l k = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> mapGet entries k
+
+limitsOf : Ledger -> Limits
+limitsOf l = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> limits
+
+retryOf : Ledger -> U64
+retryOf l = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> retry
+
+cleanupOf : Ledger -> U64
+cleanupOf l = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> cleanup
+
+leaseOf : Ledger -> U64
+leaseOf l = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> lease
+
+longest : Limits -> U64
+longest limits = match limits with
+  | Limits frame depth items grants objects objectBytes ms -> ms
+
+-- Whether a call differs from the one first received under its id.
+changed : Option Bytes -> Bytes -> Bool
+changed request hash = match request with
+  | None -> False
+  | Some original -> match bytesCompare hash original with
+    | Less -> True
+    | Equal -> False
+    | Greater -> True
+
+-- Give the call as read and admitted. A retry must repeat the first frame exactly: it can refresh neither a
+-- deadline nor the lease of a caller that went away.
+receive : Ledger -> Bytes -> Call -> U64 -> Step Action
+receive l peer call now = match call with
+  | Call id root signature ms grants t input -> match entryOf l (key peer id) with
+    | None -> Step l (unknown id)
+    | Some (Entry request phase until lease) -> (
+      if resting phase then (if reached now until then Step l (unknown id) else arrived l peer call now)
+      else arrived l peer call now)
+
+arrived : Ledger -> Bytes -> Call -> U64 -> Step Action
+arrived l peer call now = match call with
+  | Call id root signature ms grants t input -> match entryOf l (key peer id) with
+    | None -> Step l (unknown id)
+    | Some (Entry request phase until lease) -> match encode (limitsOf l) (CallOf call) with
+      | Err r -> Step l Invalid
+      | Ok bytes -> let hash = digest bytes in (
+        if changed request hash then Step l Changed
+        else match phase with
+          | Held -> (
+            if u64Same ms (small 0) then Step l Invalid
+            else if u64Less (longest (limitsOf l)) ms then Step l Invalid
+            else Step (stored l (key peer id) (Entry (Some hash) Fetching (later now ms) lease)) Fetch)
+          | Settled outcome -> Step l (Answer (Reply id outcome))
+          | _ -> Step l Attached)
+
+-- The first call whose time comes, the smaller peer and id first among equals.
+nextDue : Ledger -> Option Due
+nextDue l = match l with
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> soonest entries (mapKeys entries) 0 None
+
+soonest : Map Bytes Entry -> Array Bytes -> Nat -> Option Due -> Option Due
+soonest entries keys i best = match arrayAt keys i with
+  | None -> best
+  | Some k -> match mapGet entries k with
+    | None -> soonest entries keys (i + 1) best
+    | Some e -> soonest entries keys (i + 1) (sooner best (dueOf e) k)
+
+sooner : Option Due -> U64 -> Bytes -> Option Due
+sooner best when k = match best with
+  | None -> Some (named when k)
+  | Some (Due t peer id) -> if u64Less when t then Some (named when k) else best
+
+named : U64 -> Bytes -> Due
+named when k = match bytesSlice k 0 32 with
+  | None -> Due when k k
+  | Some peer -> match bytesSlice k 32 (bytesLength k) with
+    | None -> Due when k k
+    | Some id -> Due when peer id
+
+-- The call ends: its outcome is kept one retry window, so that a retry is answered with it.
+settled : Ledger -> Bytes -> Bytes -> Option Bytes -> Outcome -> U64 -> Ledger
+settled l peer id request outcome expiry = stored l (key peer id) (Entry request (Settled outcome) expiry None)
+
+isCancel : Event -> Bool
+isCancel e = match e with
+  | CancelAsked -> True
+  | _ -> False
+
+-- Give Poll once for each call that is due. Asking again to stop never makes the cleanup longer. A reservation
+-- that is cancelled has fetched nothing and has no worker, so there is nothing to clean up.
+event : Ledger -> Bytes -> Bytes -> Event -> U64 -> Step Action
+event l peer id e now = match entryOf l (key peer id) with
+  | None -> Step l Idle
+  | Some (Entry request phase until lease) -> let expiry = later now (retryOf l) in (
+    if resting phase then (
+      if reached now until then Step (dropped l (key peer id)) Idle
+      else match phase with
+        | Held -> if isCancel e then Step (settled l peer id request Cancelled expiry) (Answer (Reply id Cancelled)) else Step l Idle
+        | _ -> Step l Idle)
+    else match phase with
+      | Stopping -> (
+        if reached now until then Step (settled l peer id request Unknown expiry) (Kill (Reply id Unknown))
+        else match e with
+          | Cleaned -> Step (settled l peer id request Cancelled expiry) (Answer (Reply id Cancelled))
+          | Lost -> Step (settled l peer id request Unknown expiry) (Answer (Reply id Unknown))
+          | _ -> Step l Idle)
+      | _ -> working l peer id request phase until lease e now expiry)
+
+-- A call that is fetching or running.
+working : Ledger -> Bytes -> Bytes -> Option Bytes -> Phase -> U64 -> Option U64 -> Event -> U64 -> U64 -> Step Action
+working l peer id request phase until lease e now expiry = match e with
+  | Lost -> Step (settled l peer id request Unknown expiry) (Answer (Reply id Unknown))
+  | Disconnected -> (match lease with
+    | None -> timed l peer id request phase until (Some (later now (leaseOf l))) e now expiry
+    | Some held -> timed l peer id request phase until lease e now expiry)
+  | _ -> timed l peer id request phase until lease e now expiry
+
+-- Time is looked at before a late Ready, a reconnection or a result can win. Cleanup counts from when the call was
+-- due, not from when the late event was seen.
+timed : Ledger -> Bytes -> Bytes -> Option Bytes -> Phase -> U64 -> Option U64 -> Event -> U64 -> U64 -> Step Action
+timed l peer id request phase until lease e now expiry =
+  let due = dueOf (Entry request phase until lease)
+  (if reached now due then stopping l peer id request (later due (cleanupOf l)) now expiry
+  else if isCancel e then stopping l peer id request (later now (cleanupOf l)) now expiry
+  else match e with
+    | Reconnected -> Step (stored l (key peer id) (Entry request phase until None)) Idle
+    | Ready -> (match phase with
+      | Fetching -> Step (stored l (key peer id) (Entry request Running until lease)) Execute
+      | _ -> Step (stored l (key peer id) (Entry request phase until lease)) Idle)
+    | Ended outcome -> (
+      if allowed phase outcome then (match encode (limitsOf l) (ReplyOf (Reply id outcome)) with
+        | Err r -> Step l Invalid
+        | Ok bytes -> Step (settled l peer id request outcome expiry) (Answer (Reply id outcome)))
+      else Step l Invalid)
+    | _ -> Step (stored l (key peer id) (Entry request phase until lease)) Idle)
+
+stopping : Ledger -> Bytes -> Bytes -> Option Bytes -> U64 -> U64 -> U64 -> Step Action
+stopping l peer id request until now expiry = (
+  if reached now until then Step (settled l peer id request Unknown expiry) (Kill (Reply id Unknown))
+  else Step (stored l (key peer id) (Entry request Stopping until None)) Stop)
+
+-- A failure may come at any time, a success only from a call that was running.
+allowed : Phase -> Outcome -> Bool
+allowed phase outcome = match outcome with
+  | Failed number words -> True
+  | Done t v -> (match phase with
+    | Running -> True
+    | _ -> False)
+  | _ -> False
