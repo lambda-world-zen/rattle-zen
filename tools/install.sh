@@ -29,4 +29,9 @@ for p in library:std library:host scheduler:scheduler; do drive "${p%%:*}" "$wor
 drive build "$work/src" driver.gh; chmod 755 "$work/at/program"; mv -f "$work/at/program" "$work/driver"; drive build "$work/src" driver.gh
 cmp "$work/driver" "$work/at/program" || { echo 'install: the driver does not build itself to the same bytes' >&2; exit 1; }
 cp "$work/at/program" "$kit/driver"; cp "$tools/gaucho.sh" "$kit/gaucho"; chmod 755 "$kit/driver" "$kit/gaucho"
+# gaucho build as one program (native/build.gh), which carries the library and those objects: the driver builds it, then
+# it builds itself, which must come out the same bytes.
+cp "$tools/native/build.gh" "$work/src/"; bash "$tools/native/kit.sh" "$kit" > "$work/src/kit.gh"; drive build "$work/src" build.gh
+cp "$work/at/program" "$kit/build"; chmod 755 "$kit/build"; "$kit/gaucho" build "$work/src/build.gh" -o "$work/again"
+cmp "$kit/build" "$work/again" || { echo 'install: gaucho build does not build itself to the same bytes' >&2; exit 1; }
 ready=1
