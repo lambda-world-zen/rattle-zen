@@ -3,6 +3,8 @@
 -- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
 -- and one more; and u8ToNat, which cannot fail, is the byte itself. An array is asked whether it has the place, then for
 -- what stands there, with no Some made of it.
+-- A piece of a text that is only compared or measured is no text of its own: the text is asked whether it has the piece,
+-- then whether the letters there are the same (arm64/text.gh, has and part).
 -- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
 -- answer of a join is used only by a later join, its pieces are handed to that one, up to seven.
 export (Direct(..), Arm(..), direct, arm, inArms, inCode, looked)
@@ -20,7 +22,7 @@ data Arm = Arm (Option Nat) Code
 direct : Code -> Map Nat Text -> Direct
 direct c kinds = match c with
   | Do s step rest -> (match short s step rest with
-    | Some shorter -> direct shorter (if joined step then kinds else mapPut kinds s "u")
+    | Some made -> direct made (if joined step then kinds else mapPut kinds s "u")
     | None -> match direct rest kinds with
       | Direct r ks -> Direct (Do s step r) ks)
   | Join s first rest -> (match direct first kinds with
@@ -48,9 +50,17 @@ each arms kinds = match arms with
     | Direct b ks -> match each rest ks with
       | Arms made all -> Arms (Cons (Case tag name xs b) made) all
 
--- The step and the match on its answer, written without the object.
+-- The step and the match on its answer, written without the object. A match that is itself an argument stands in a join,
+-- with the step before the join: the step goes in with it.
 short : Nat -> Step -> Code -> Option Code
-short s step rest = match step with
+short s step rest = match rest with
+  | Join j first more -> (match looked s first with
+    | None -> shorter s step rest
+    | Some c -> if inCode s more then None else map (\made -> Join j made more) (shorter s step c))
+  | _ -> shorter s step rest
+
+shorter : Nat -> Step -> Code -> Option Code
+shorter s step rest = match step with
   | Native "bytesAt" xs -> (match looked s rest with
     | None -> None
     | Some (Switch a arms other) -> (match arm "Some" arms other with
@@ -67,6 +77,7 @@ short s step rest = match step with
     | Some _ -> None)
   | Native "arrayAt/u" xs -> placed "arrayItem/u" s xs rest
   | Native "arrayAt/b" xs -> placed "arrayItem/b" s xs rest
+  | Native "textSlice" (Cons t (Cons i (Cons j Nil))) -> pieced s t i j rest
   | Native op xs -> if joins op then handed s xs rest else None
   | _ -> None
 
@@ -78,6 +89,45 @@ placed item s xs rest = match looked s rest with
       | None -> None
       | Some (Arm none past) -> Some (Do s (Native "arrayHas" xs) (Choose (Slot s) (named field (Native item xs) some) past)))
   | _ -> None
+
+-- The match on a piece of t from i to j, when each use of the piece can read t itself.
+pieced : Nat -> Atom -> Atom -> Atom -> Code -> Option Code
+pieced s t i j rest = match looked s rest with
+  | Some (Switch a arms other) -> (match arm "Some" arms other with
+    | None -> None
+    | Some (Arm field some) -> match arm "None" arms other with
+      | None -> None
+      | Some (Arm none past) -> match (match field with
+        | None -> Some some
+        | Some x -> inText x t i j some) with
+        | None -> None
+        | Some after -> Some (Do s (Native "hasPiece" (Cons t (Cons i (Cons j Nil)))) (Choose (Slot s) after past)))
+  | _ -> None
+
+-- The code with every use of the piece x reading t from i to j. None when x is used in any other way, or after a step that
+-- has t too: that step may be the last to hold t, and could change it where it stands only if nobody reads it later.
+inText : Nat -> Atom -> Atom -> Atom -> Code -> Option Code
+inText x t i j c = if inCode x c then (match c with
+  | Do n step rest -> (match (if inStep x step then readThere x t i j step else if holding t step then None else Some step) with
+    | None -> None
+    | Some there -> map (\after -> Do n there after) (inText x t i j rest))
+  | Join n first rest -> bind (inText x t i j first) (\one -> map (\two -> Join n one two) (inText x t i j rest))
+  | Choose a yes no -> bind (inText x t i j yes) (\one -> map (\two -> Choose a one two) (inText x t i j no))
+  | _ -> None) else Some c
+
+holding : Atom -> Step -> Bool
+holding t step = match t with
+  | Slot n -> inStep n step
+  | _ -> False
+
+readThere : Nat -> Atom -> Atom -> Atom -> Step -> Option Step
+readThere x t i j step = match step with
+  | Native "== Text" (Cons a (Cons b Nil)) -> if inAtoms x (Cons a Nil) then samePiece x t i j b else samePiece x t i j a
+  | Native "textByteLength" _ -> Some (Native "-" (Cons j (Cons i Nil)))
+  | _ -> None
+
+samePiece : Nat -> Atom -> Atom -> Atom -> Atom -> Option Step
+samePiece x t i j other = if inAtoms x (Cons other Nil) then None else Some (Native "isPiece" (Cons t (Cons i (Cons j (Cons other Nil)))))
 
 joins : Text -> Bool
 joins op = match op with

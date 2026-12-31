@@ -1,7 +1,7 @@
 -- The optimiser can remove a routine without renumbering the remaining calls.
 -- Keep the original numbers both in direct branches and in partial applications.
 export (emitProgram, executable, executableOf, uncounted, literals, placed)
-import syntax.tree (List(..))
+import std.list (List(..), filter)
 import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)
 import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
@@ -151,7 +151,8 @@ armsDo op arms other = match arms with
     | None -> False
     | Some body -> does op body
 
--- Printing a Bool and its two words go only into programs that print one, so other objects stay as they were.
+-- Printing a Bool and its two words, and looking at a piece of a text (arm64/direct.gh), go only into programs that do so:
+-- other objects stay as they were.
 boolPrinting : Text -> Bool
 boolPrinting name = match name with
   | "_gtext_say_bool" -> True
@@ -159,10 +160,15 @@ boolPrinting name = match name with
   | "_gbool_false" -> True
   | _ -> False
 
-withoutBool : List Named -> List Named
-withoutBool xs = match xs with
-  | Nil -> Nil
-  | Cons (Named name e) rest -> if boolPrinting name then withoutBool rest else Cons (Named name e) (withoutBool rest)
+pieceLooking : Text -> Bool
+pieceLooking name = match name with
+  | "_gtext_has" -> True
+  | "_gtext_part" -> True
+  | _ -> False
+
+-- The runtime without the routines of this kind, unless some step asks for the operation.
+unless : Text -> (Text -> Bool) -> Map Nat Routine -> List Named -> List Named
+unless op kind table runtime = if anyDoes op table (mapKeys table) 0 then runtime else filter (\(Named name _) -> if kind name then False else True) runtime
 
 -- With the routine that looks at many bytes at once, when some step asks for it.
 asked : Text -> Map Nat Routine -> List Named -> List Named
@@ -172,7 +178,7 @@ asked op table runtime = match manyRoutine op with
 
 assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assemble files width (Routines n table) whole =
-  let bools = if anyDoes "print Bool" table (mapKeys table) 0 then whole else withoutBool whole
+  let bools = unless "print Bool" boolPrinting table (unless "hasPiece" pieceLooking table whole)
   let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" (Cons "sumOfNumbers" (Cons "leastOfNumbers" (Cons "greatestOfNumbers" Nil)))))))
   match mapGet table 0 with
     | None -> Err "missing main"
