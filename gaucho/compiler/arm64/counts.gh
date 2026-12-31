@@ -10,6 +10,7 @@ import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routine
 import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.askfirst (askFirst)
+import arm64.once (once)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
 import arm64.known (known)
@@ -351,7 +352,7 @@ readied callers keys i (Ready all made) = match arrayAt keys i with
     | None -> readied callers keys (i + 1) (Ready all made)
     | Some kinds -> match mapGet made n with
       | None -> readied callers keys (i + 1) (Ready all made)
-      | Some (Routine name params body) -> match direct (askFirst (1 + highest body (highestOf params 0)) body) (match mapGet callers n with
+      | Some (Routine name params body) -> match direct (askFirst (1 + highest body (highestOf params 0)) (once body)) (match mapGet callers n with
         | None -> kinds
         | Some ks -> completed params ks 0 kinds) with
         | Direct short held -> readied callers keys (i + 1) (Ready (mapPut all n held) (mapPut made n (Routine name params short)))
