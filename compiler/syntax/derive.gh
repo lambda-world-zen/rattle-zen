@@ -1,5 +1,6 @@
 -- Deriving produces ordinary instances before names and types are resolved.
 export (derive)
+import syntax.shapes (shapeDef, var, call)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..), Decl(..))
 import std.fold (Foldable, foldl, foldr, length, any)
@@ -10,12 +11,6 @@ fields : List Ty -> Nat -> List Field
 fields ts i = match ts with
   | Nil -> Nil
   | Cons t rest -> Cons (Field (showNat i) t) (fields rest (i + 1))
-
-var : At -> Text -> Expr
-var at n = Expr at (EVar n)
-
-call : At -> Text -> List Expr -> Expr
-call at n args = Expr at (EApp (var at n) args)
 
 patternFor : At -> Text -> Text -> List Field -> Pat
 patternFor at c prefix fs = Pat at (PCon c (map (\(Field i _) -> Pat at (PVar (prefix ++ i))) fs))
@@ -84,17 +79,17 @@ methodDef at param cs method =
   let body = Expr at (EMatch (var at "a") (map (branch at method param cs) cs))
   Def method (map (\n -> Pat at (PVar n)) args) body at
 
-badField : Text -> Ty -> Bool
-badField param t = match t with
+badField : Text -> Text -> Ty -> Bool
+badField selfName param t = match t with
   | Ty _ (TFun _ _ _) -> True
   | Ty _ (TVar n) -> if param == "" then True else n == param
-  | Ty _ (TApp x y) -> if badField param x then True else badField param y
-  | _ -> False
+  | Ty _ (TApp x y) -> if badField selfName param x then True else badField selfName param y
+  | Ty _ (TCon n) -> n == selfName
 
 unsupported : Text -> Ty -> Bool
 unsupported param t = match t with
   | Ty _ (TVar _) -> param == ""
-  | _ -> badField param t
+  | _ -> badField "" param t
 
 methodsFor : Text -> List Text
 methodsFor cls = match cls with
@@ -115,7 +110,15 @@ instances at name ps cs classes = match classes with
     let fixed = if higher then (match reversed ps with | Nil -> Nil | Cons _ xs -> reversed xs) else ps in
     let head = foldl (\t p -> Ty at (TApp t (Ty at (TVar p)))) (Ty at (TCon name)) fixed in
     match methodsFor cls with
-      | Nil -> Err (Refusal at (error ++ "unknown class for deriving"))
+      | Nil -> (
+        -- Higher-kinded prelude classes need rules for type parameters.
+        if any (\n -> cls == n) (Cons "Monad" (Cons "Applicative" (Cons "MonadError" Nil))) then Err (Refusal at (error ++ "unknown class for deriving"))
+        else if any (\(Ctor _ ts _) -> any (badField name "") ts) cs then Err (Refusal at (error ++ "use concrete fields without functions or self references"))
+        else match ps with
+          | Cons _ _ -> Err (Refusal at (error ++ "a user class needs a type without parameters"))
+          | Nil -> (
+            let def = shapeDef at cls cs in
+            map (\more -> Cons (DInstance cls (Cons head Nil) (Cons def Nil) at) more) (instances at name ps cs rest)))
       | Cons m ms -> (
         if (if higher then param == "" else False) then Err (Refusal at (error ++ "a type parameter is needed"))
         else if any (\(Ctor _ ts _) -> any (unsupported param) ts) cs then Err (Refusal at (error ++ (if higher then "use the last parameter directly in a field" else "each field needs a concrete type without functions")))
