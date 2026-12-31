@@ -1,13 +1,17 @@
 export (DataTable(..), Family(..), Variant(..), loadData)
+import types.marks (fieldKey, seesKey)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy)
 import types.schemes (Variables(..), Converted(..), convert)
 import types.unify (TypeTerm(..))
+import std.fold (between)
 
 data Variant = Variant Text (List TypeTerm)
 data Family = Family (List TypeTerm) (List Variant)
 data DataTable = DataTable Kinds Nat (Map Text K) (Map Text Family) (Map Text Text)
+-- The last map says which type a constructor is of, and what types/marks.gh keeps beside it.
+
 data Params = Params Kinds Scope Variables (List K)
 data Fields = Fields Kinds (Set Text) (List TypeTerm)
 data Variants = Variants Kinds (Set Text) (List Variant) (Map Text Text)
@@ -151,6 +155,8 @@ families marks ds (DataTable state n names table owners) = match ds with
           | Ok final -> match checkUsed marks at name ps seen with
             | Err e -> Err e
             | Ok _ -> families marks rest (DataTable final next names (mapPut table name (Family own vs)) updated)
+  | Cons (DFields c fs (At file _ _)) rest -> families marks rest (DataTable state n names table (mapPut (mapPut owners (fieldKey c) (between " " fs)) (seesKey file c) c))
+  | Cons (DSees c (At file _ _)) rest -> families marks rest (DataTable state n names table (mapPut owners (seesKey file c) c))
   | Cons _ rest -> families marks rest (DataTable state n names table owners)
 
 loadData : Bool -> List Decl -> Result Refusal DataTable
