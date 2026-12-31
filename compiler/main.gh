@@ -19,6 +19,8 @@ import core.fuse (factsOf, optimiseBody)
 
 import arm64.flatten (flatten)
 import arm64.program (executable)
+import arm64.library (libraryRoutines)
+import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
 import macho.objects.macho (Written(..), write)
 
@@ -82,9 +84,9 @@ accepted files (Job verb path) (Ready definitions unit linked functions fused) =
   else if verb == "export" then (match fusedExport unit linked (optimiseBody (factsOf unit) linked) with
     | Err why -> refused files ("error: " ++ why)
     | Ok text -> written files "export" (text ++ "\n") said)
-  else if verb == "object" then (match flatten unit functions fused with
+  else if if verb == "object" then True else if verb == "library" then True else verb == "scheduler" then (match flatten unit functions fused with
     | Err why -> refused files ("error: " ++ why)
-    | Ok flat -> match executable flat with
+    | Ok flat -> match (if verb == "library" then libraryRoutines flat else if verb == "scheduler" then schedulerObject flat else executable flat) with
       | Err why -> refused files ("error: " ++ why)
       | Ok routines -> match pack routines with
         | Err why -> refused files ("error: " ++ why)
@@ -119,14 +121,14 @@ program files (Job verb path) = match read files path with
     | Ok library -> judged files (Job verb path) text library (gather files (load path text 0))
 
 known : Text -> Bool
-known verb = if verb == "check" then True else if verb == "core" then True else if verb == "object" then True else verb == "export"
+known verb = if verb == "check" then True else if verb == "core" then True else if verb == "object" then True else if verb == "library" then True else if verb == "scheduler" then True else verb == "export"
 
 begin : Files ->{Files, Console} Unit
 begin files = match read files "job" with
   | None -> refused files "error: the source folder has no file called job"
   | Some line -> let b = textBytes line in match split b 0 (lineOf b 0) with
     | None -> refused files "error: a job is check PATH, core PATH, object PATH or export PATH"
-    | Some (Job verb path) -> if known verb then program files (Job verb path) else refused files ("error: unknown job " ++ verb ++ ", it is check PATH, core PATH, object PATH or export PATH")
+    | Some (Job verb path) -> if known verb then program files (Job verb path) else refused files ("error: unknown job " ++ verb ++ ", it is check PATH, core PATH, object PATH, library PATH, scheduler PATH or export PATH")
 
 main : Unit ->{Grant, Console} Unit
 main = match withFiles (\files -> begin files) with
