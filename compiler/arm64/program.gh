@@ -11,6 +11,7 @@ import arm64.std (rawRoutine)
 import arm64.slots (countArgs)
 import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
+import arm64.deep (deepened)
 import arm64.stops (Stop, Marked(..), marked, quiet, told)
 import std.fold (foldl, length)
 import syntax.spans (SourceFile(..))
@@ -88,7 +89,7 @@ executable app = executableOf Nil app
 
 -- The files are those the program was read from: it says in which and where it stops.
 executableOf : List SourceFile -> Routines -> Result Text (List Named)
-executableOf files (Routines n table) = withRuntime files (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table)
+executableOf files (Routines n table) = map (\all -> if length files == 0 then all else deepened table all) (withRuntime files (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table))
 
 -- For the scheduler, whose objects several threads hold.
 uncounted : Routines -> Result Text (List Named)

@@ -2,7 +2,7 @@
 -- "+@3:12", and so does the call that ends the program when the answer is too large, as far as the finished machine
 -- code. There each such call becomes one of _gh_stop, and a table beside the code says for its place which file, line
 -- and sentence. Only _gh_stop reads the table: a program that does not stop runs the same instructions as without it.
-export (placedName, operation, placeOfStep, spelt, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
+export (placedName, operation, placeOfStep, spelt, kept, stopping, ending, Stop(..), Marked(..), marked, quiet, told)
 import std.bytes (byteAt, digitOf)
 import std.fold (length)
 import std.list (item)
@@ -137,6 +137,4 @@ reader = (
   "d10013d3d100c3ff9000001491000294b84046958b15129634000415b9400289934065298b090a89b940068a8b0a0129eb13013f54000080" ++
   "91004294510006b517fffff62941629753037ee09400001452800000940000129100a3e1d28000025280014a1aca0b0b1b0ae16c1100c18c" ++
   "381ffc2c910004422a0b03f835ffff585280004094000000528000009400000412000ae09400000294000000aa1603e1f8408422340000c0" ++
-  "91000c42927ef4428b0200215100040017fffffaaa1e03f95280004094000000d65f0320000000c4 1     2      1      2       0  " ++
-  "       400000098 1     2      1      2       0         200000084 1     2      1      2       0         40000000c" ++
-  " 0     2      1      4       0         300000008 1     2      1      3       0         3")
+  "91000c42927ef4428b0200215100040017fffffaaa1e03f95280004094000000d65f0320")
