@@ -7,7 +7,7 @@ import arm64.steps (Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (Encoded(..))
 import arm64.closure (routineName)
-import arm64.lower (lower)
+import arm64.lower (lowerAs)
 import arm64.std (rawRoutine)
 import arm64.host (hostRoutine)
 import arm64.program (literals, placed)
@@ -43,19 +43,19 @@ written name i =
   let b = textBytes name
   if i < bytesLength b then (if code b i == 64 then piece b 0 i else written name (i + 1)) else name
 
-native : Routine -> Result Text Encoded
-native (Routine name params body) = match rawRoutine (written name 0) with
+native : Nat -> Routine -> Result Text Encoded
+native i (Routine name params body) = match rawRoutine (written name 0) with
   | Some made -> made
   | None -> match hostRoutine (written name 0) with
    | Some call -> call
    | None -> match textSlice name 0 3 with
      | Some "raw" -> Err "no machine routine has this name"
-     | _ -> lower (Routine name params body)
+     | _ -> lowerAs 0 (Some i) (Routine name params body)
 
 each : Nat -> Nat -> Map Nat Routine -> Map Text Text -> List Named -> Result Text (List Named)
 each i end all table out = if i == end then Ok out else match mapGet all i with
   | None -> each (i + 1) end all table out
-  | Some (Routine name params body) -> match native (Routine name params body) with
+  | Some (Routine name params body) -> match native i (Routine name params body) with
     | Err why -> Err (name ++ ": " ++ why)
     | Ok (Encoded ws rs) -> each (i + 1) end all table (Cons (Named (renamed table (routineName i)) (Encoded ws (sites table rs))) out)
 
