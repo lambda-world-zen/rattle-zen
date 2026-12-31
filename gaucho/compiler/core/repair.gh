@@ -1,0 +1,172 @@
+-- A repair for a person's mistake, offered only when the program with it is right: the compiler makes the change, checks
+-- the whole program again, and shows the line as it would stand. When nothing it tries works, nothing is said. Tried: a
+-- name spelt almost right, a name another file of the program has, a number where a text is wanted, a number in quotes.
+export (Repair(..), repair, offered, Wanted(..), wanted, importings, mended)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..))
+import syntax.chars (code, piece, isDigit, digitsEnd)
+import syntax.spans (SourceFile(..), Place(..), place, atByte)
+import syntax.lexer (lineEnd, nextLine)
+import syntax.inside (textEnd, closing)
+import syntax.embedded (wordEnd)
+import syntax.items (capital)
+import core.report (lineStart, fileAt)
+import core.lessons (told, reach, moduleOf, Unknown(..), unknown)
+import core.written (topNames)
+import core.stage (right)
+import std.fold (Semigroup, append, Foldable, foldl, isSome)
+import std.list (firstAt, cut)
+
+-- In this file, from this byte to that one, this text.
+data Repair = Repair Nat Nat Nat Text
+
+-- What `told` says, and the repair before the lesson.
+offered : List SourceFile -> Refusal -> Repair -> Text
+offered files refusal r =
+  let said = told files refusal
+  let block = "\n\nWith this line the program is right:\n\n" ++ line files r
+  match firstAt "\n\nLearn more: " said 0 with
+    | None -> said ++ block
+    | Some i -> cut said 0 i ++ block ++ cut said i (textByteLength said)
+
+-- A name nobody in the program has: in which file, its path, and the name. A library module may have it.
+data Wanted = Wanted Nat Text Text
+
+wanted : List SourceFile -> Refusal -> Option Wanted
+wanted files (Refusal at message) = match place (Some at) files with
+  | ByteRange f False _ _ -> match unknown message with
+    | Some (Unknown kind name) -> if kind == "constructor" then None else map (\(SourceFile path _ _) -> Wanted f path name) (fileAt files f)
+    | None -> None
+  | _ -> None
+
+repair : List SourceFile -> Refusal -> Option Repair
+repair files (Refusal at message) = match place (Some at) files with
+  | ByteRange f False from _ -> match fileAt files f with
+    | None -> None
+    | Some (SourceFile _ text _) -> firstRight files (candidates files f text from message) 8
+  | _ -> None
+
+-- Each try checks the whole program, so there is a limit.
+firstRight : List SourceFile -> List Repair -> Nat -> Option Repair
+firstRight files rs tries = match rs with
+  | Nil -> None
+  | Cons r more -> if tries == 0 then None else if right (mended files 0 r) then Some r else firstRight files more (tries - 1)
+
+mended : List SourceFile -> Nat -> Repair -> List SourceFile
+mended files i (Repair f from to new) = match files with
+  | Nil -> Nil
+  | Cons (SourceFile path text lib) more -> (
+    if i == f then Cons (SourceFile path (cut text 0 from ++ new ++ cut text to (textByteLength text)) lib) more
+    else Cons (SourceFile path text lib) (mended more (i + 1) (Repair f from to new)))
+
+line : List SourceFile -> Repair -> Text
+line files (Repair f from to new) = match fileAt (mended files 0 (Repair f from to new)) f with
+  | None -> ""
+  | Some (SourceFile _ text _) -> match atByte 0 text from with
+    | At _ number _ -> let b = textBytes text in showNat number ++ " | " ++ piece b (lineStart b from) (lineEnd b (bytesLength b) from)
+
+candidates : List SourceFile -> Nat -> Text -> Nat -> Text -> List Repair
+candidates files f text from message =
+  let b = textBytes text
+  match unknown message with
+    | Some (Unknown kind name) -> append (imports files files 0 f text kind name) (respelt files f b from name)
+    | None -> if isSome (firstAt "expected Text, found Nat" message 0) then shown f b from else if isSome (firstAt "expected Nat, found Text" message 0) then unquoted f b from else Nil
+
+-- ---------------------------------------------------------------- names
+
+-- Another name in its place: one letter away first, then two, which is also two letters that changed places.
+respelt : List SourceFile -> Nat -> Bytes -> Nat -> Text -> List Repair
+respelt files f b from name =
+  let all = foldl (\out (SourceFile _ text _) -> foldl (\o n -> setPut o n) out (setKeys (topNames text))) (words b 0 setEmpty) files
+  let end = from + textByteLength name
+  let size = textByteLength name
+  let away = (\edits -> foldl (\out other -> if fits name other edits then Cons (Repair f from end other) out else out) Nil (setKeys all))
+  if piece b from end == name then (if size < 3 then Nil else append (away 1) (if size < 5 then Nil else away 2)) else Nil
+
+fits : Text -> Text -> Nat -> Bool
+fits name other edits = if name == other then False else if capital name == capital other then reach (textBytes name) 0 (textBytes other) 0 edits else False
+
+-- Every word of a file: the names of parameters and arms stand nowhere else.
+words : Bytes -> Nat -> Set Text -> Set Text
+words b i out = if i == bytesLength b then out else let j = wordEnd b i (bytesLength b) in if i < j then words b j (setPut out (piece b i j)) else words b (i + 1) out
+
+-- A file of the program that has the name: into the import that names the file already, or a new one.
+imports : List SourceFile -> List SourceFile -> Nat -> Nat -> Text -> Text -> Text -> List Repair
+imports files rest i f text kind name = match rest with
+  | Nil -> Nil
+  | Cons (SourceFile path other _) more -> (
+    let further = imports files more (i + 1) f text kind name in
+    if (if i == f then True else kind == "constructor") then further
+    else if setHas (topNames other) name then append (importings f text (moduleOf path) name) further
+    else further)
+
+-- A type or a class comes with its constructors or methods first, then alone.
+importings : Nat -> Text -> Text -> Text -> List Repair
+importings f text from name = let alone = Cons (importing f text from name) Nil in if capital name then Cons (importing f text from (name ++ "(..)")) alone else alone
+
+importing : Nat -> Text -> Text -> Text -> Repair
+importing f text from name =
+  let b = textBytes text
+  match clause b ("import " ++ from ++ " (") 0 with
+    | Some end -> Repair f end end (", " ++ name)
+    | None -> let i = opening b 0 in Repair f i i ("import " ++ from ++ " (" ++ name ++ ")\n")
+
+-- Where the list of an import on one line is closed.
+clause : Bytes -> Text -> Nat -> Option Nat
+clause b start i =
+  let e = lineEnd b (bytesLength b) i
+  let from = i + textByteLength start
+  if (if from < e then piece b i from == start else False) then closing b e from 0 else if e == bytesLength b then None else clause b start (nextLine b e)
+
+-- The first line that is neither empty, nor a comment, nor the export list.
+opening : Bytes -> Nat -> Nat
+opening b i =
+  let e = lineEnd b (bytesLength b) i
+  let skip = if i == e then True else if code b i == 45 then True else piece b i (wordEnd b i e) == "export"
+  if (if skip then e < bytesLength b else False) then opening b (nextLine b e) else i
+
+-- ---------------------------------------------------------------- texts and numbers
+
+-- A number where a text is wanted: what stands at the place, alone or with what it is applied to, through showNat.
+shown : Nat -> Bytes -> Nat -> List Repair
+shown f b from =
+  let e = lineEnd b (bytesLength b) from
+  let short = one b from e
+  let long = back b from (operand b from e)
+  let through = (\end -> let inside = piece b from end in Cons (Repair f from end ("showNat " ++ bracketed b from short end inside)) (Cons (Repair f from end ("(showNat " ++ bracketed b from short end inside ++ ")")) Nil))
+  if short == long then through short else append (through long) (through short)
+
+bracketed : Bytes -> Nat -> Nat -> Nat -> Text -> Text
+bracketed b from short end inside = if short == end then inside else "(" ++ inside ++ ")"
+
+-- "40" where a number is wanted.
+unquoted : Nat -> Bytes -> Nat -> List Repair
+unquoted f b from = (
+  if code b from == 34 then (
+    let end = digitsEnd b (from + 1) in
+    if (if from + 1 < end then code b end == 34 else False) then Cons (Repair f from (end + 1) (piece b (from + 1) end)) Nil else Nil)
+  else Nil)
+
+-- The end of the one thing that starts here.
+one : Bytes -> Nat -> Nat -> Nat
+one b i e = let c = code b i in (
+  if c == 34 then (match textEnd b e (i + 1) with | Some j -> j | None -> e)
+  else if (if c == 40 then True else c == 91) then (match closing b e (i + 1) 0 with | Some j -> j + 1 | None -> e)
+  else let j = wordEnd b i e in if i < j then j else i + 1)
+
+-- The end of a thing and what it is applied to: up to a sign, a comma, a closing bracket or the end of the line.
+operand : Bytes -> Nat -> Nat -> Nat
+operand b i e = (
+  if i < e then (
+    let c = code b i in
+    if c == 32 then operand b (i + 1) e
+    else if starts b i e c then (let j = one b i e in if (if piece b i j == "then" then True else piece b i j == "else") then i else operand b j e)
+    else i)
+  else e)
+
+starts : Bytes -> Nat -> Nat -> Nat -> Bool
+starts b i e c = if c == 34 then True else if c == 40 then True else if c == 91 then True else i < wordEnd b i e
+
+-- Without the spaces before the end.
+back : Bytes -> Nat -> Nat -> Nat
+back b from i = if from < i then (if code b (i - 1) == 32 then back b from (i - 1) else i) else i

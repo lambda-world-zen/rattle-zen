@@ -2,7 +2,7 @@
 -- the linker, one copy of a generic function for each set of types it is used at, and the fusion of Effects. The
 -- body of every function is checked again after the checker and after the fusion. main.gh lends it files; a back
 -- end takes Ready.
-export (Ready(..), Failure(..), libraryOf, compile)
+export (Ready(..), Failure(..), libraryOf, compile, right)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.tree (List(..), Def(..))
 import syntax.chars (piece)
@@ -126,6 +126,15 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
                   Ok (match choices files unit now with
                     | None -> Ready (definitions std unit) unit fs now (match settled with | None -> fused | Some _ -> optimise facts now)
                     | Some better -> Ready (definitions std unit) unit fs better (optimise facts better)))
+
+-- Whether a person has nothing to repair: what `compile` asks of a source, without making the program.
+right : List SourceFile -> Bool
+right files = match startsOne files 0 with
+  | Some _ -> False
+  | None -> match kinds files 0 (Kinds setEmpty setEmpty) with
+    | Kinds std infer -> match bind (parseFiles files) (\ds -> bind (checkUnit std infer ds) (\typed -> bind (match lawful ds with | Some r -> Err r | None -> Ok ()) (\_ -> usedOnce ds typed))) with
+      | Err _ -> False
+      | Ok _ -> True
 
 verified : CheckedUnit -> Result Text (Map Nat Optimised) -> Result Refusal Unit
 verified unit fused = match fused with
