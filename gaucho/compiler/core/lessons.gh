@@ -1,0 +1,132 @@
+-- An error for a person: what happened in one plain sentence, their own line with the place marked, what to do about it,
+-- and where to learn more. The compiler's passes say a short sentence of their own, which the comparisons with the
+-- frozen compiler read; here that sentence is looked up. One that is not in the table is printed as it is. The rules
+-- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
+export (told)
+import syntax.token (Refusal(..))
+import syntax.chars (code)
+import syntax.spans (SourceFile(..))
+import core.report (report, marked)
+import core.written (topNames)
+import std.fold (find, isSome)
+import std.list (List(..), firstAt, cut)
+
+-- What happened, what to do about it, and the lesson's name.
+data Lesson = Lesson Text Text Text
+
+told : List SourceFile -> Refusal -> Text
+told files (Refusal at message) = match lesson files message with
+  | None -> report files (Refusal at message)
+  | Some (Lesson what help name) -> marked files (Refusal at what) ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
+
+lesson : List SourceFile -> Text -> Option Lesson
+lesson files message = match between "this match does not cover " ": every case is handled" message with
+  | Some missing -> Some (Lesson ("this match does not say what to do with " ++ missing) ("Every case is written out: there is no hidden default. Add a line for it:\n\n    | " ++ missing ++ " -> ...") "match")
+  | None -> match unknown message with
+    | Some (Unknown kind name) -> Some (Lesson ("there is no " ++ kind ++ " called " ++ name ++ " here") (near files kind name) "names")
+    | None -> match between "expected " ", found " message with
+      | Some wanted -> fits (rest ", found " message) wanted message
+      | None -> if isSome (firstAt " needs the Console ability" message 0) then Some (Lesson "this function writes to the screen, and its type does not say so" "What a function does to the outside world stands on its arrow:\n\n    greet : Text ->{Console} Unit" "abilities") else None
+
+-- The text between two others, the first of each.
+between : Text -> Text -> Text -> Option Text
+between a b t = match firstAt a t 0 with
+  | None -> None
+  | Some i -> let from = i + textByteLength a in match firstAt b t from with
+    | None -> None
+    | Some j -> Some (cut t from j)
+
+rest : Text -> Text -> Text
+rest a t = match firstAt a t 0 with
+  | None -> ""
+  | Some i -> cut t (i + textByteLength a) (textByteLength t)
+
+-- ---------------------------------------------------------------- names
+
+data Unknown = Unknown Text Text
+
+unknown : Text -> Option Unknown
+unknown message = match firstAt "unknown " message 0 with
+  | Some 0 -> (
+    let words = cut message 8 (textByteLength message) in
+    match find (\kind -> cut words 0 (textByteLength kind + 1) == kind ++ " ") kinds with
+      | Some kind -> let name = cut words (textByteLength kind + 1) (textByteLength words) in if single name then Some (Unknown kind name) else None
+      | None -> None)
+  | _ -> None
+
+kinds : List Text
+kinds = Cons "name" (Cons "constructor" (Cons "type" (Cons "class" Nil)))
+
+single : Text -> Bool
+single name = if name == "" then False else if isSome (firstAt " " name 0) then False else if isSome (firstAt ";" name 0) then False else True
+
+-- Where the name stands, when a file of the program declares it; else the nearest one the program declares itself.
+near : List SourceFile -> Text -> Text -> Text
+near files kind name = match find (\(SourceFile path source lib) -> if lib then False else setHas (topNames source) name) files with
+  | Some (SourceFile path _ _) -> moduleOf path ++ " has one. Name it in the import:\n\n    import " ++ moduleOf path ++ " (" ++ name ++ ")"
+  | None -> match nearest files name 1 with
+    | Some other -> "The nearest name there is: " ++ other
+    | None -> match (if textByteLength name < 7 then None else nearest files name 2) with
+      | Some other -> "The nearest name there is: " ++ other
+      | None -> "Look at the spelling, or at whether the file that has it is imported."
+
+moduleOf : Text -> Text
+moduleOf path = dotted (match firstAt ".gh" path 0 with
+  | Some i -> cut path 0 i
+  | None -> path) 0
+
+dotted : Text -> Nat -> Text
+dotted t from = match firstAt "/" t from with
+  | None -> t
+  | Some i -> dotted (cut t 0 i ++ "." ++ cut t (i + 1) (textByteLength t)) (i + 1)
+
+nearest : List SourceFile -> Text -> Nat -> Option Text
+nearest files name edits = if textByteLength name < 3 then None else match files with
+  | Nil -> None
+  | Cons (SourceFile _ source lib) more -> match (if lib then None else among (setKeys (topNames source)) 0 (textBytes name) edits) with
+    | Some other -> Some other
+    | None -> nearest more name edits
+
+among : Array Text -> Nat -> Bytes -> Nat -> Option Text
+among names i name edits = match arrayAt names i with
+  | None -> None
+  | Some other -> if reach name 0 (textBytes other) 0 edits then Some other else among names (i + 1) name edits
+
+-- Whether so many letters changed, added or left out make one name of the other.
+reach : Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
+reach a i b j edits = (
+  if i == bytesLength a then bytesLength b < j + edits + 1
+  else if j == bytesLength b then bytesLength a < i + edits + 1
+  else if code a i == code b j then reach a (i + 1) b (j + 1) edits
+  else if edits == 0 then False
+  else if reach a (i + 1) b (j + 1) (edits - 1) then True
+  else if reach a (i + 1) b j (edits - 1) then True
+  else reach a i b (j + 1) (edits - 1))
+
+-- ---------------------------------------------------------------- what does not fit
+
+-- The parser's words are its own tokens; the checker's are types, and which of two is the mistaken one it cannot know.
+fits : Text -> Text -> Text -> Option Lesson
+fits found wanted message = match found with
+  | "INDENT" -> Some (Lesson "this line starts a new block, and the line above it is not finished" "To write something over several lines, put brackets round all of it:\n\n    names = (Cons \"Ana\"\n      (Cons \"Bruno\" Nil))" "lines")
+  | "NEWLINE" -> Some (Lesson ("the line ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
+  | "DEDENT" -> Some (Lesson ("the block ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
+  | "EOF" -> Some (Lesson ("the file ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
+  | _ -> if isType wanted then Some (Lesson ("two types meet here and do not fit: " ++ wanted ++ " and " ++ found) "One of the two was meant to be the other. Look at what this is given to, and at its type." "types") else if closes wanted then Some (Lesson ("a closing " ++ wanted ++ " is missing before this") onLines "lines") else Some (Lesson (thing wanted ++ " belongs here, and this is " ++ found) onLines "lines")
+
+closes : Text -> Bool
+closes t = if t == ")" then True else if t == "]" then True else t == "}"
+
+onLines : Text
+onLines = "A line that goes on below needs brackets round all of it. What belongs to a line stands under it, further right."
+
+thing : Text -> Text
+thing wanted = match wanted with
+  | "name" -> "a name or a value"
+  | "NEWLINE" -> "the end of the line"
+  | "INDENT" -> "a block, further right"
+  | "DEDENT" -> "the end of the block"
+  | _ -> wanted
+
+isType : Text -> Bool
+isType t = if t == "NEWLINE" then False else if t == "INDENT" then False else if t == "DEDENT" then False else let c = code (textBytes t) 0 in if c == 40 then 1 < textByteLength t else if 64 < c then c < 91 else False
