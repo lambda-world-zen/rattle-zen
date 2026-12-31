@@ -87,7 +87,7 @@ loads scratch index buffer limit offset fields body = match fields with
       | Some s -> (if inCode s body then (
         let pos = if offset == 0 then index else scratch in
         let read = Do s (Native ".columnRead" (Cons (Slot buffer) (Cons (Slot pos) Nil))) next in
-        if offset == 0 then read else Do scratch (Native "+" (Cons (Slot index) (Cons (Number offset) Nil))) read) else next))
+        if offset == 0 then read else Do scratch (Native ".columnPlus" (Cons (Slot index) (Cons (Number offset) Nil))) read) else next))
 
 -- The tail must be passed straight to the next iteration in the exact
 -- position of the old list. Reject even a second use in the loop body.
@@ -102,7 +102,7 @@ walker (Layout limit record cons width) old copy index params buffer code = matc
       if hidden then None else if shared then None else if inCode index done then None else if all (\b -> b) (append checks shape) then (match receives tail params args with
         | Some p -> (if p == index then (
           let test = buffer + 1 in
-          let next = Do tail (Native "+" (Cons (Slot index) (Cons (Number 1) Nil))) (Jump copy (append args (Cons (Slot buffer) Nil))) in
+          let next = Do tail (Native ".columnPlus" (Cons (Slot index) (Cons (Number 1) Nil))) (Jump copy (append args (Cons (Slot buffer) Nil))) in
           let work = Join out (loads (test + 1) index buffer limit 0 fields body) next in
           Some (Do test (Native "< Nat" (Cons (Slot index) (Cons (Number limit) Nil))) (Choose (Slot test) work done))) else None)
         | None -> None) else None)

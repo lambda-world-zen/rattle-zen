@@ -12,11 +12,12 @@ import arm64.text (textRoutine)
 import arm64.io (IoShape(..), ioShape)
 import arm64.askfirst (askFirst)
 import arm64.once (once)
+import arm64.apart (Apart(..), apart, numbers)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
 import arm64.known (known)
 import arm64.grown (grown)
-import arm64.reached (reached)
+import arm64.reached (reached, calledOnce)
 import arm64.reuse (reused, refilled, looked)
 import syntax.chars (code, piece)
 
@@ -327,12 +328,13 @@ data Ready = Ready (Map Nat (Map Nat Text)) (Map Nat Routine)
 -- its own there: its callers say what it holds, and then it is given back like any other.
 countAll : Map Nat (Map Nat Text) -> Map Nat Text -> Map Nat Text -> Map Nat Routine -> Map Nat Routine
 countAll all callers names whole = match known callers (Whole all whole) with
-  | Whole told copies -> match inlined names callers told copies with
+  | Whole told copies -> match inlined (calledOnce copies) names callers told copies with
     | Whole kinds made -> countCopied callers names kinds (reached made)
 
 countCopied : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Map Nat Routine
-countCopied callers names all whole = match readied callers (mapKeys all) 0 (Ready all whole) with
-  | Ready kindsOf made -> (
+countCopied callers names all whole = match (match readied callers (mapKeys all) 0 (Ready all whole) with
+  | Ready kinds ready -> apart kinds ready) with
+  | Apart kindsOf made -> (
     let keys = mapKeys kindsOf in
     let closed = foldEntries (\out _ (Routine _ _ body) -> closedIn body out) setEmpty made in
     let lends = settle kindsOf names made keys (candidates kindsOf made closed keys 0 mapEmpty) 0 in

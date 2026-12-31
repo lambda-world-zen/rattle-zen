@@ -1,0 +1,155 @@
+-- A question in a loop without a jump. if x < k then t + mass else t goes round with one of two totals: the machine
+-- guesses which way each question goes, and where the answers follow no order it guesses wrong half of the time. Here
+-- mass or nothing is chosen by one instruction and always added: nothing added can never be too much, so the program
+-- stops where it stopped before and nowhere else. The same for one value kept or replaced, as the greatest so far.
+-- Only in a routine that calls itself, where both sides either go round at once or meet again in one value, work out
+-- nothing else, and hand on the same but for one value. Yes and no stay a question: the next step asks it again.
+export (selected)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.stops (operation)
+import arm64.inline (highest, highestOf)
+import arm64.apart (numbers)
+import arm64.direct (inCode)
+import std.fold (any, foldl)
+
+-- A side of the question: what its slots only rename, the one sum it makes, and what it hands on.
+data Side = Side (Map Nat Atom) (Option Sum) (List Atom)
+
+-- The slot of a sum, its operation with its place, and its two values.
+data Sum = Sum Nat Text Atom Atom
+
+-- What the two sides hand on at one place: the same, or two values.
+data Pair = Pair Atom Atom
+
+selected : Routines -> Routines
+selected (Routines n table) = Routines n (foldl (\out f -> match mapGet out f with
+  | Some (Routine name params body) -> if goesRound f body then mapPut out f (Routine name params (asked f (highest body (highestOf params 0) + 1) body)) else out
+  | None -> out) table (numbers (mapKeys table) 0))
+
+goesRound : Nat -> Code -> Bool
+goesRound own c = match c with
+  | Do _ _ rest -> goesRound own rest
+  | Join _ first rest -> if goesRound own first then True else goesRound own rest
+  | Choose _ yes no -> if goesRound own yes then True else goesRound own no
+  | Switch _ arms other -> if any (\(Case _ _ _ body) -> goesRound own body) arms then True else any (goesRound own) other
+  | Jump f _ -> f == own
+  | _ -> False
+
+-- own: the routine's number; free: a slot that nothing in it has.
+asked : Nat -> Nat -> Code -> Code
+asked own free c = match c with
+  | Do s step rest -> compared s step (asked own free rest)
+  | Join s first rest -> Join s (asked own free first) (asked own free rest)
+  | Choose a yes no -> (match meet (Some own) (\xs -> Jump own xs) free a yes no with
+    | Some better -> better
+    | None -> match meet None answered free a yes no with
+      | Some better -> better
+      | None -> Choose a (asked own free yes) (asked own free no))
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (asked own free body)) arms) (map (asked own free) other)
+  | _ -> c
+
+-- A comparison that only the choice right after it reads is made by the choice itself.
+compared : Nat -> Step -> Code -> Code
+compared s step rest = match rest with
+  | Do t (Native "select" (Cons (Slot a) which)) after -> (match step with
+    | Native op (Cons x (Cons y Nil)) -> if (if a == s then (if op == "< Nat" then True else op == "== Nat") else False) then (if (if any (alike (Slot s)) which then True else inCode s after) then Do s step rest else Do t (Native ("select " ++ op) (Cons x (Cons y which))) after) else Do s step rest
+    | _ -> Do s step rest)
+  | _ -> Do s step rest
+
+-- The question without its jump, when both sides end alike and differ in one value only.
+meet : Option Nat -> (List Atom -> Code) -> Nat -> Atom -> Code -> Code -> Option Code
+meet own end free a yes no = bind (side own mapEmpty None yes) (\one -> bind (side own mapEmpty None no) (chosen end free a one))
+
+-- The value that both sides hand on.
+answered : List Atom -> Code
+answered xs = match xs with
+  | Cons a _ -> Give a
+  | Nil -> Give Nothing
+
+-- None when a side does anything else than one sum. It ends by going round to the routine given, or with a value.
+side : Option Nat -> Map Nat Atom -> Option Sum -> Code -> Option Side
+side own names made c = match c with
+  | Do s (Same a) rest -> side own (mapPut names s (meant names a)) made rest
+  | Do s (Native op (Cons a (Cons b Nil))) rest -> if operation op == "+" then (match made with
+    | None -> side own names (Some (Sum s op (meant names a) (meant names b))) rest
+    | Some _ -> None) else None
+  | Jump f xs -> (match own with
+    | Some n -> if f == n then Some (Side names made (map (meant names) xs)) else None
+    | None -> None)
+  | Give a -> (match own with
+    | Some _ -> None
+    | None -> Some (Side names made (Cons (meant names a) Nil)))
+  | _ -> None
+
+meant : Map Nat Atom -> Atom -> Atom
+meant names a = match a with
+  | Slot s -> (match mapGet names s with
+    | Some b -> b
+    | None -> a)
+  | _ -> a
+
+chosen : (List Atom -> Code) -> Nat -> Atom -> Side -> Side -> Option Code
+chosen end free a (Side _ one xs) (Side _ two ys) = match one with
+  | Some sum -> (match two with
+    | None -> added end free sum xs ys (\more -> Cons a (Cons more (Cons (Number 0) Nil)))
+    | Some _ -> None)
+  | None -> match two with
+    | Some sum -> added end free sum ys xs (\more -> Cons a (Cons (Number 0) (Cons more Nil)))
+    | None -> replaced end free a xs ys
+
+-- The side with the sum hands it on in one place, where the other hands on one of its two values.
+added : (List Atom -> Code) -> Nat -> Sum -> List Atom -> List Atom -> (Atom -> List Atom) -> Option Code
+added end free (Sum s op a b) xs ys which = match differing xs ys Nil with
+  | Cons (Pair (Slot t) old) Nil -> if t == s then map (\more ->
+      Do free (Native "select" (which more)) (Do s (Native op (Cons old (Cons (Slot free) Nil))) (end xs))) (other old a b) else None
+  | _ -> None
+
+-- The value of the sum that is not the old total.
+other : Atom -> Atom -> Atom -> Option Atom
+other old a b = if alike old a then Some b else if alike old b then Some a else None
+
+replaced : (List Atom -> Code) -> Nat -> Atom -> List Atom -> List Atom -> Option Code
+replaced end free a xs ys = match differing xs ys Nil with
+  | Cons (Pair x y) Nil -> if (if worded x then True else worded y) then None else Some (Do free (Native "select" (Cons a (Cons x (Cons y Nil)))) (end (taking xs ys free)))
+  | _ -> None
+
+taking : List Atom -> List Atom -> Nat -> List Atom
+taking xs ys free = match xs with
+  | Cons x more -> (match ys with
+    | Cons y rest -> Cons (if alike x y then x else Slot free) (taking more rest free)
+    | Nil -> xs)
+  | Nil -> Nil
+
+-- The places where the two sides hand on different values.
+differing : List Atom -> List Atom -> List Pair -> List Pair
+differing xs ys found = match xs with
+  | Cons x more -> (match ys with
+    | Cons y rest -> differing more rest (if alike x y then found else Cons (Pair x y) found)
+    | Nil -> found)
+  | Nil -> found
+
+alike : Atom -> Atom -> Bool
+alike a b = match a with
+  | Slot s -> (match b with
+    | Slot t -> s == t
+    | _ -> False)
+  | Number n -> (match b with
+    | Number m -> n == m
+    | _ -> False)
+  | Truth p -> (match b with
+    | Truth q -> p == q
+    | _ -> False)
+  | Nothing -> (match b with
+    | Nothing -> True
+    | _ -> False)
+  | Words v -> match b with
+    | Words w -> v == w
+    | _ -> False
+
+-- A text of the program or a yes or no: these stay a question.
+worded : Atom -> Bool
+worded a = match a with
+  | Words _ -> True
+  | Truth _ -> True
+  | _ -> False

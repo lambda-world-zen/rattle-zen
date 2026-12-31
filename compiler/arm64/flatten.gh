@@ -24,6 +24,7 @@ import arm64.tailcons (filling)
 import arm64.kept (kept)
 import arm64.answer (answering)
 import arm64.many (manyAtOnce)
+import arm64.select (selected)
 import arm64.stops (placedName)
 import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
@@ -610,4 +611,4 @@ flattened own (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s ch
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
     | Err e -> Err e
-    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in let rs = Routines (past (mapKeys whole) 0 n) whole in Ok (filling (manyAtOnce (reuseAll (if own then columns rs else rs)))))
+    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in let rs = Routines (past (mapKeys whole) 0 n) whole in Ok (filling (selected (manyAtOnce (reuseAll (if own then columns rs else rs))))))

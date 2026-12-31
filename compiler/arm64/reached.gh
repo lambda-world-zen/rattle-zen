@@ -1,13 +1,33 @@
 -- The routines something can still come to. A routine whose every call was given a copy of its own, or was copied in, is
 -- called by nobody, and is not written down. Starts from main and from what other programs and the runtime call by name.
-export (reached, named)
-import std.fold (foldEntries)
+export (reached, named, calledOnce)
 import syntax.tree (List(..))
 import arm64.steps (Step(..), Code(..), Case(..), Routine(..))
 import arm64.inline (entry)
+import arm64.apart (numbers)
+import std.fold (foldl)
+
+-- Routines named once so far, and those named more often.
+data Calls = Calls (Set Nat) (Set Nat)
+
+-- The routines that the program names in one place only.
+calledOnce : Map Nat Routine -> Set Nat
+calledOnce made =
+  let all = foldl (\out n -> match mapGet made n with
+    | None -> out
+    | Some (Routine _ _ body) -> named body out) Nil (numbers (mapKeys made) 0)
+  match foldl (\(Calls one more) n -> if setHas more n then Calls one more else if setHas one n then Calls one (setPut more n) else Calls (setPut one n) more) (Calls setEmpty setEmpty) all with
+    | Calls one more -> setMinus one more
 
 reached : Map Nat Routine -> Map Nat Routine
-reached made = walked made (foldEntries (\out n (Routine name _ _) -> if entry name then Cons n out else out) (Cons 0 Nil) made) mapEmpty
+reached made = walked made (starts made (mapKeys made) 0 (Cons 0 Nil)) mapEmpty
+
+starts : Map Nat Routine -> Array Nat -> Nat -> List Nat -> List Nat
+starts made keys i out = match arrayAt keys i with
+  | None -> out
+  | Some n -> starts made keys (i + 1) (match mapGet made n with
+    | Some (Routine name _ _) -> if entry name then Cons n out else out
+    | None -> out)
 
 walked : Map Nat Routine -> List Nat -> Map Nat Routine -> Map Nat Routine
 walked made next out = match next with
