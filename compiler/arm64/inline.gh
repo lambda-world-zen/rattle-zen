@@ -4,7 +4,7 @@
 -- calls are copied in is copied in the next time round. A function that is called in one place only may be larger: its
 -- copy takes the place of the original. The arguments are slots or constants, worked out once before
 -- the call; the copy reads them where the function read its own, and its other slots get numbers of their own.
-export (Whole(..), inlined, filled, completed, entry, highest, highestOf)
+export (Whole(..), inlined, filled, completed, entry, highest, highestOf, copied, taken, given)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
 

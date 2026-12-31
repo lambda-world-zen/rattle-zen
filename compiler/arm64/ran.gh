@@ -1,0 +1,363 @@
+-- An answer that is a function in a box, run at once, makes neither. Effect is such a box: bind m f makes a function that
+-- runs m, and run opens the box and calls it, so a loop of a million steps makes some five objects for each. A routine
+-- whose boxed answer is opened and called where it comes back gets a second copy that takes the call's argument too and does
+-- what the function would do. In such code what was made on the way is known: a match on it is its arm, a call of it a
+-- direct call, and a small routine that is given it is copied in. The first copy stays for whoever keeps the box.
+-- It goes by the shape of the code, not by the name of a type. A program with no routine that opens a box is left as it is.
+-- Runs before known.gh, before anything is counted.
+export (ran)
+import syntax.tree (List(..))
+import std.fold (append, length, foldl, any)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+import arm64.inline (Whole(..), entry, highest, highestOf, copied, taken, given)
+import arm64.direct (inCode)
+
+-- What a slot is known to hold: an object by its constructor and fields, or a function by its routine and what it caught.
+data Thing = Object Text (List Atom) | Lambda Nat (List Atom)
+
+-- What to do with the answer: give it, or open it, its constructor's number and name, and call what is in it with this.
+data Way = Plain | Opened Nat Text Atom
+
+-- The next routine's number, the kinds and the routines, the running copy of each routine, the copies still to be written,
+-- and the routines as they came: whatever is copied is copied from those.
+data Shop = Shop Nat (Map Nat (Map Nat Text)) (Map Nat Routine) (Map Nat Nat) (List Order) (Map Nat Routine)
+data Order = Order Nat Nat Way
+
+-- In the routine at hand: the next slot, what the slots hold, how many routines may still be copied in; and the shop.
+data Here = Here Nat (Map Nat Text) Nat Shop
+data Out = Out Code Here
+data Outs = Outs (List (Case Code)) Here
+
+-- The call that opens a box at once: the slot of its answer, none when it is the last act, the box's constructor, what the
+-- function in it is called with, and the code after it.
+data Opening = Opening (Option Nat) Nat Text Atom Code
+
+ran : Whole -> Whole
+ran (Whole all made) =
+  let keys = mapKeys made
+  let openers = foldl (\out n -> if opener made n then setPut out n else out) setEmpty keys
+  if setLength openers == 0 then Whole all made else (
+    let next = foldl (\n k -> if k < n then n else k + 1) 0 keys in
+    ordered (foldl (\shop n -> match mapGet made n with
+      | None -> shop
+      | Some (Routine name _ body) -> if entry name then shop else if asks openers body then written shop (Order n n Plain) else shop) (Shop next all made mapEmpty Nil made) keys))
+
+ordered : Shop -> Whole
+ordered (Shop next all made copies orders base) = match orders with
+  | Nil -> Whole all made
+  | Cons order rest -> ordered (written (Shop next all made copies rest base) order)
+
+-- The routine a second time, or the running copy of one, which takes the argument last.
+written : Shop -> Order -> Shop
+written (Shop next all made copies orders base) (Order from to way) = match mapGet base from with
+  | None -> Shop next all made copies orders base
+  | Some (Routine name params body) -> (
+    let kinds = (match mapGet all from with
+      | Some ks -> ks
+      | None -> mapEmpty) in
+    let top = 1 + highest body (highestOf params 0) in
+    let start = Here (top + 1) (match way with
+      | Plain -> kinds
+      | _ -> mapPut kinds top "u") 32 (Shop next all made copies orders base) in
+    match walk (match way with
+      | Plain -> Plain
+      | Opened tag called _ -> Opened tag called (Slot top)) mapEmpty body start with
+      | Out code (Here _ held _ (Shop next2 all2 made2 copies2 orders2 _)) -> Shop next2 (mapPut all2 to held) (mapPut made2 to (Routine (match way with
+        | Plain -> name
+        | _ -> name ++ " run") (match way with
+        | Plain -> params
+        | _ -> append params (Cons top Nil)) (swept code))) copies2 orders2 base)
+
+-- ---------------------------------------------------------------- the shapes
+
+-- A routine that opens the box it is given and calls what is in it, as its last act.
+opener : Map Nat Routine -> Nat -> Bool
+opener made n = match opens made n with
+  | None -> False
+  | Some _ -> True
+
+-- The box's constructor and what the function in it is called with.
+opens : Map Nat Routine -> Nat -> Option Way
+opens made n = match mapGet made n with
+  | Some (Routine name (Cons p Nil) (Switch (Slot a) (Cons (Case tag called (Cons (Some g) Nil) (Leap (Slot b) (Cons Nothing Nil))) Nil) None)) -> if entry name then None else if a == p then (if b == g then Some (Opened tag called Nothing) else None) else None
+  | _ -> None
+
+-- Whether the code calls one of these routines.
+asks : Set Nat -> Code -> Bool
+asks fs c = match c with
+  | Do _ (Call f _) rest -> if setHas fs f then True else asks fs rest
+  | Do _ _ rest -> asks fs rest
+  | Join _ first rest -> if asks fs first then True else asks fs rest
+  | Jump f _ -> setHas fs f
+  | Choose _ yes no -> if asks fs yes then True else asks fs no
+  | Switch _ arms other -> if any (\(Case _ _ _ body) -> asks fs body) arms then True else (match other with
+    | None -> False
+    | Some o -> asks fs o)
+  | _ -> False
+
+-- Whether an answer of the code is seen to be made as a box: here, or in a routine it ends in.
+boxes : Map Nat Routine -> Nat -> Set Nat -> Code -> Bool
+boxes base depth seen c = match c with
+  | Do s (Make _ _ (Cons _ Nil)) rest -> boxes base depth (setPut seen s) rest
+  | Do _ _ rest -> boxes base depth seen rest
+  | Join _ _ rest -> boxes base depth seen rest
+  | Give (Slot s) -> setHas seen s
+  | Jump f _ -> if depth == 0 then False else boxing base (depth - 1) f
+  | Choose _ yes no -> if boxes base depth seen yes then True else boxes base depth seen no
+  | Switch _ arms other -> if any (\(Case _ _ _ body) -> boxes base depth seen body) arms then True else (match other with
+    | None -> False
+    | Some o -> boxes base depth seen o)
+  | _ -> False
+
+boxing : Map Nat Routine -> Nat -> Nat -> Bool
+boxing base depth f = match mapGet base f with
+  | None -> False
+  | Some (Routine name _ body) -> if entry name then False else boxes base depth setEmpty body
+
+-- The code after a call into slot s, when the first thing it does is to open the answer, and nothing else looks at it.
+opening : Map Nat Routine -> Nat -> Code -> Option Opening
+opening base s rest = match rest with
+  | Jump h (Cons (Slot x) Nil) -> if x == s then (match opens base h with
+    | Some (Opened tag called arg) -> Some (Opening None tag called arg rest)
+    | _ -> None) else None
+  | Do r (Call h (Cons (Slot x) Nil)) more -> if x == s then (if inCode s more then None else match opens base h with
+    | Some (Opened tag called arg) -> Some (Opening (Some r) tag called arg more)
+    | _ -> None) else None
+  | _ -> None
+
+-- ---------------------------------------------------------------- the code
+
+-- Where ways meet that are only one by now, what follows goes on that way, so that what its answer is stays known.
+walk : Way -> Map Nat Thing -> Code -> Here -> Out
+walk way things c here = match c with
+  | Do s step rest -> stepped way things s step rest here
+  | Join s first rest -> (match walk Plain things first here with
+    | Out f after -> if oneWay f then walk way things (onward f s rest) after else (match walk way things rest after with
+      | Out r end -> Out (Join s f r) end))
+  | Choose a yes no -> (match walk way things yes here with
+    | Out y after -> match walk way things no after with
+      | Out n last -> Out (Choose a y n) last)
+  | Switch a arms other -> (match thing things a with
+    | Some (Object name fields) -> (match chosenArm name fields arms other with
+      | Some code -> walk way things code here
+      | None -> armsOf way things a arms other here)
+    | _ -> armsOf way things a arms other here)
+  | Jump f xs -> last way things f xs False here
+  | Leap a xs -> (match direct things a xs here with
+    | Some (Jump f ys) -> last way things f ys True here
+    | _ -> match way with
+      | Plain -> Out c here
+      | Opened _ _ _ -> kept way things (Enter a xs) here)
+  | Give a -> match way with
+    | Plain -> Out c here
+    | Opened tag name arg -> match thing things a with
+      | Some (Object _ (Cons g Nil)) -> walk Plain things (Leap g (Cons arg Nil)) here
+      | _ -> openedHere tag name arg a here
+
+armsOf : Way -> Map Nat Thing -> Atom -> List (Case Code) -> Option Code -> Here -> Out
+armsOf way things a arms other here = match eachArm way things arms here with
+  | Outs made after -> match other with
+    | None -> Out (Switch a made None) after
+    | Some o -> match walk way things o after with
+      | Out r end -> Out (Switch a made (Some r)) end
+
+eachArm : Way -> Map Nat Thing -> List (Case Code) -> Here -> Outs
+eachArm way things arms here = match arms with
+  | Nil -> Outs Nil here
+  | Cons (Case tag name xs body) rest -> match walk way things body here with
+    | Out b after -> match eachArm way things rest after with
+      | Outs made end -> Outs (Cons (Case tag name xs b) made) end
+
+thing : Map Nat Thing -> Atom -> Option Thing
+thing things a = match a with
+  | Slot s -> mapGet things s
+  | _ -> None
+
+-- The arm of this constructor with its fields named, or the code for all the other cases.
+chosenArm : Text -> List Atom -> List (Case Code) -> Option Code -> Option Code
+chosenArm name fields arms other = match arms with
+  | Nil -> other
+  | Cons (Case _ called xs body) rest -> if called == name then Some (bound xs fields body) else chosenArm name fields rest other
+
+bound : List (Option Nat) -> List Atom -> Code -> Code
+bound xs fields c = match xs with
+  | Nil -> c
+  | Cons x more -> match fields with
+    | Nil -> c
+    | Cons a rest -> match x with
+      | None -> bound more rest c
+      | Some s -> Do s (Same a) (bound more rest c)
+
+-- The call of a known function that gets all it waits for, as a jump.
+direct : Map Nat Thing -> Atom -> List Atom -> Here -> Option Code
+direct things a xs (Here _ _ _ (Shop _ _ _ _ _ base)) = match thing things a with
+  | Some (Lambda f held) -> (match mapGet base f with
+    | Some (Routine _ params _) -> if length params == length held + length xs then Some (Jump f (append held xs)) else None
+    | None -> None)
+  | _ -> None
+
+stepped : Way -> Map Nat Thing -> Nat -> Step -> Code -> Here -> Out
+stepped way things s step rest here = match step with
+  | Make _ name xs -> further way (mapPut things s (Object name xs)) s step rest here
+  | Close f xs -> further way (mapPut things s (Lambda f xs)) s step rest here
+  | Same a -> further way (match thing things a with
+    | Some known -> mapPut things s known
+    | None -> things) s step rest here
+  | Enter a xs -> (match direct things a xs here with
+    | Some (Jump f ys) -> called way things s f ys rest True here
+    | _ -> further way things s step rest here)
+  | Call f xs -> called way things s f xs rest False here
+  | _ -> further way things s step rest here
+
+further : Way -> Map Nat Thing -> Nat -> Step -> Code -> Here -> Out
+further way things s step rest here = match walk way things rest here with
+  | Out more after -> Out (Do s step more) after
+
+-- A call whose answer is opened at once is a call of the running copy; a small routine that has to do with what is known
+-- here is copied in; any other stays. sure: it was the call of a known function.
+called : Way -> Map Nat Thing -> Nat -> Nat -> List Atom -> Code -> Bool -> Here -> Out
+called way things s f xs rest sure here = match within things f xs sure here with
+  | Some (Out body after) -> (match followed body s rest after with
+    | Out code more -> walk way things code more)
+  | None -> match here with
+    | Here _ _ _ (Shop _ _ _ _ _ base) -> match (if boxing base 3 f then opening base s rest else None) with
+      | None -> further way things s (Call f xs) rest here
+      | Some (Opening answer tag name arg more) -> match running f tag name here with
+        | Out (Jump w _) after -> (match answer with
+          | None -> last way things w (append xs (Cons arg Nil)) False after
+          | Some r -> further way things r (Call w (append xs (Cons arg Nil))) more after)
+        | _ -> further way things s (Call f xs) rest here
+
+-- The last act, a call.
+last : Way -> Map Nat Thing -> Nat -> List Atom -> Bool -> Here -> Out
+last way things f xs sure here = match within things f xs sure here with
+  | Some (Out body after) -> walk way things body after
+  | None -> match way with
+    | Plain -> Out (Jump f xs) here
+    | Opened tag name arg -> match here with
+      | Here _ _ _ (Shop _ _ _ _ _ base) -> if boxing base 3 f then (match running f tag name here with
+        | Out (Jump w _) after -> Out (Jump w (append xs (Cons arg Nil))) after
+        | Out _ after -> kept way things (Call f xs) after) else kept way things (Call f xs) here
+
+-- A box that comes from elsewhere is opened when it is here.
+kept : Way -> Map Nat Thing -> Step -> Here -> Out
+kept way things step (Here next kinds left shop) = match way with
+  | Opened tag name arg -> (match openedHere tag name arg (Slot next) (Here (next + 1) (mapPut kinds next "b") left shop) with
+    | Out code after -> Out (Do next step code) after)
+  | Plain -> Out (Do next step (Give (Slot next))) (Here (next + 1) kinds left shop)
+
+openedHere : Nat -> Text -> Atom -> Atom -> Here -> Out
+openedHere tag name arg a (Here next kinds left shop) =
+  Out (Switch a (Cons (Case tag name (Cons (Some next) Nil) (Leap (Slot next) (Cons arg Nil))) Nil) None) (Here (next + 1) (mapPut kinds next "b") left shop)
+
+-- The number of the running copy of f, as a jump to it; ordered when it is the first time.
+running : Nat -> Nat -> Text -> Here -> Out
+running f tag name (Here slot kinds left (Shop next all made copies orders base)) = match mapGet copies f with
+  | Some w -> Out (Jump w Nil) (Here slot kinds left (Shop next all made copies orders base))
+  | None -> Out (Jump next Nil) (Here slot kinds left (Shop (next + 1) all made (mapPut copies f next) (Cons (Order f next (Opened tag name Nothing)) orders) base))
+
+-- ---------------------------------------------------------------- copying in
+
+-- The body of f with these arguments, when it is small, does not call itself, and has to do with what is known here: it is
+-- given such a thing, it makes a box, or it was one. None otherwise, or when this routine has had enough.
+within : Map Nat Thing -> Nat -> List Atom -> Bool -> Here -> Option Out
+within things f xs sure (Here next kinds left (Shop number all made copies orders base)) = if left == 0 then None else match mapGet base f with
+  | None -> None
+  | Some (Routine name params body) -> (
+    if entry name then None
+    else if 16 < size body then None
+    else if asks (setPut setEmpty f) body then None
+    else if (if sure then True else if any (\x -> match thing things x with
+      | None -> False
+      | Some _ -> True) xs then True else boxes base 0 setEmpty body) then (
+      let own = (match mapGet all f with
+        | Some ks -> ks
+        | None -> mapEmpty) in
+      match given params xs own kinds mapEmpty with
+        | None -> None
+        | Some table -> Some (Out (copied next table body) (Here (next + 1 + highest body (highestOf params 0)) (taken own (mapKeys own) 0 table next kinds) (left - 1) (Shop number all made copies orders base))))
+    else None)
+
+size : Code -> Nat
+size c = match c with
+  | Do _ _ rest -> 1 + size rest
+  | Join _ first rest -> 1 + size first + size rest
+  | Choose _ yes no -> 1 + size yes + size no
+  | Switch _ arms other -> foldl (\n (Case _ _ _ body) -> n + size body) (match other with
+    | None -> 1
+    | Some o -> 1 + size o) arms
+  | _ -> 1
+
+oneWay : Code -> Bool
+oneWay c = match c with
+  | Do _ _ rest -> oneWay rest
+  | Join _ _ rest -> oneWay rest
+  | Switch _ (Cons (Case _ _ _ body) Nil) None -> oneWay body
+  | Choose _ _ _ -> False
+  | Switch _ _ _ -> False
+  | _ -> True
+
+-- The copied body with its answer in slot s and the rest after it.
+followed : Code -> Nat -> Code -> Here -> Out
+followed c s rest here = if oneWay c then Out (onward c s rest) here else match plainly c s here with
+  | Out first after -> Out (Join s first rest) after
+
+onward : Code -> Nat -> Code -> Code
+onward c s rest = match c with
+  | Give a -> Do s (Same a) rest
+  | Jump f xs -> Do s (Call f xs) rest
+  | Leap a xs -> Do s (Enter a xs) rest
+  | Do t step more -> Do t step (onward more s rest)
+  | Join t first more -> Join t first (onward more s rest)
+  | Switch a (Cons (Case tag name xs body) Nil) None -> Switch a (Cons (Case tag name xs (onward body s rest)) Nil) None
+  | _ -> Join s c rest
+
+-- Code that stands in a Join makes plain calls where it would have jumped, each into a slot of its own that holds what the
+-- Join's slot s does: a slot is written in one place only.
+plainly : Code -> Nat -> Here -> Out
+plainly c s here = match c with
+  | Jump f xs -> answeredBy (Call f xs) s here
+  | Leap a xs -> answeredBy (Enter a xs) s here
+  | Do t step more -> (match plainly more s here with
+    | Out rest after -> Out (Do t step rest) after)
+  | Join t first more -> (match plainly more s here with
+    | Out rest after -> Out (Join t first rest) after)
+  | Choose a yes no -> (match plainly yes s here with
+    | Out y after -> match plainly no s after with
+      | Out n end -> Out (Choose a y n) end)
+  | Switch a arms other -> (match plainArms arms s here with
+    | Outs made after -> match other with
+      | None -> Out (Switch a made None) after
+      | Some o -> match plainly o s after with
+        | Out r end -> Out (Switch a made (Some r)) end)
+  | _ -> Out c here
+
+plainArms : List (Case Code) -> Nat -> Here -> Outs
+plainArms arms s here = match arms with
+  | Nil -> Outs Nil here
+  | Cons (Case tag name xs body) rest -> match plainly body s here with
+    | Out b after -> match plainArms rest s after with
+      | Outs made end -> Outs (Cons (Case tag name xs b) made) end
+
+answeredBy : Step -> Nat -> Here -> Out
+answeredBy step s (Here next kinds left shop) = Out (Do next step (Give (Slot next))) (Here (next + 1) (match mapGet kinds s with
+  | Some k -> mapPut kinds next k
+  | None -> kinds) left shop)
+
+-- Without the objects and functions that nobody looks at any more.
+swept : Code -> Code
+swept c = match c with
+  | Do s step rest -> (
+    let more = swept rest in
+    if idle step then (if inCode s more then Do s step more else more) else Do s step more)
+  | Join s first rest -> Join s (swept first) (swept rest)
+  | Choose a yes no -> Choose a (swept yes) (swept no)
+  | Switch a arms other -> Switch a (map (\(Case tag name xs body) -> Case tag name xs (swept body)) arms) (map swept other)
+  | _ -> c
+
+idle : Step -> Bool
+idle step = match step with
+  | Make _ _ _ -> True
+  | Close _ _ -> True
+  | Same _ -> True
+  | _ -> False
