@@ -24,6 +24,7 @@ runtime : Text -> Bool
 runtime name = match name with
   | "ioPure" | "ioBind" | "ioBoth" | "ioRace" | "ioTimeout" | "ioSleep" | "ioGuarantee" -> True
   | "ioPrint" | "ioNever" | "ioStart" | "ioJoin" | "ioCancel" | "ioRun" -> True
+  | "ioPromise" | "ioFill" | "ioAwait" | "ioShared" | "ioChange" -> True
   | _ -> False
 
 signatures : Set Nat -> Map Text K -> Set Text -> List Decl -> Globals -> Result Refusal Globals
