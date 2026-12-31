@@ -252,6 +252,8 @@ rawRoutine name = match name with
   | "rawRead" -> two 2332101632 4181723136
   | "rawSole" -> only (Cons 4166975488 (Cons 4043310111 (Cons 2594117600 Nil)))
   | "rawStore" | "rawOver" -> only (Cons 2332101641 (Cons 4177529122 (Cons 2432697377 (Cons 4181721097 (Cons 3943235647 (Cons 2592702505 (Cons 4177526793 Nil)))))))
+  | "rawPut" -> only (Cons 4181721097 (Cons 2332625930 (Cons 2332101643 (Cons 2432697641 (Cons 4177526793 (Cons 3943367007 (Cons 1409286313 (Cons 4181722444 (Cons 4177529164 (Cons 3506446666 (Cons 402653179 (Cons 4177529186 Nil))))))))))))
+  | "rawSeek" -> only (Cons 4181721097 (Cons 2432712714 (Cons 2432712716 (Cons 3019899337 (Cons 4043310399 (Cons 1409286400 (Cons 3544317227 (Cons 2332757325 (Cons 4167008686 (Cons 3942711775 (Cons 2592747946 (Cons 3406496041 (Cons 402653176 (Cons 4181721422 (Cons 3942711775 (Cons 2594121707 (Cons 2332757322 (Cons 3406561600 (Cons 3544448000 Nil)))))))))))))))))))
   | "rawOne" -> framed 1 (\f -> oneByte f)
   | "rawPiece" -> framed 4 (\f -> cutOut f)
   | "rawMatch" -> framed 0 (\f -> matching f)
