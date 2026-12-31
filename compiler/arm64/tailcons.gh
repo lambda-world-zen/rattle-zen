@@ -1,0 +1,140 @@
+-- A function whose last act is to put its own answer into a new object, as map does with Cons (f x) (map f rest), would
+-- keep a frame for every item of a list. Here the object is made first, with a hole where the answer goes, and the rest
+-- is worked out by a twin of the function that is told where the hole is and fills it. The twin ends in a jump to itself,
+-- so it is a loop, and a list may be of any length. Nobody sees the hole: the object is handed out once it is filled.
+-- Runs on counted code (arm64/counts.gh), so who gives what back is settled, and an object written over another
+-- (arm64/reuse.gh) stays so. hole and fill are the two steps, in ops.gh.
+export (filling)
+import syntax.tree (List(..))
+import std.fold (Semigroup, append)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.inline (highest, highestOf)
+
+-- The function's number, its twin's, the first slot the function does not use, and whether this is the twin, which has
+-- the place of the hole in that slot. The two slots after it are free as well.
+data Twin = Twin Nat Nat Nat Bool
+
+-- Every such function with its twin. A twin's name says that it is given one word more, which is no object.
+filling : Routines -> Routines
+filling (Routines n table) = twins (mapKeys table) 0 (Routines n table)
+
+twins : Array Nat -> Nat -> Routines -> Routines
+twins keys i (Routines n table) = match arrayAt keys i with
+  | None -> Routines n table
+  | Some f -> twins keys (i + 1) (match mapGet table f with
+    | None -> Routines n table
+    | Some (Routine name params body) -> (
+      let free = highest body (highestOf params 0) + 1 in
+      if wraps f body then Routines (n + 1) (mapPut (mapPut table f (Routine name params (walked (Twin f n free False) body))) n (Routine (name ++ "u") (append params (Cons free Nil)) (walked (Twin f n free True) body)))
+      else Routines n table))
+
+-- Whether some way through the code ends so.
+wraps : Nat -> Code -> Bool
+wraps f c = match c with
+  | Do s step rest -> (match wrapped (Twin f f 0 False) s step rest with
+    | Some _ -> True
+    | None -> wraps f rest)
+  | Join _ _ rest -> wraps f rest
+  | Choose _ yes no -> if wraps f yes then True else wraps f no
+  | Switch _ arms other -> if wrapsArm f arms then True else (match other with
+    | None -> False
+    | Some o -> wraps f o)
+  | _ -> False
+
+wrapsArm : Nat -> List (Case Code) -> Bool
+wrapsArm f arms = match arms with
+  | Nil -> False
+  | Cons (Case _ _ _ body) rest -> if wraps f body then True else wrapsArm f rest
+
+walked : Twin -> Code -> Code
+walked t c = match c with
+  | Do s step rest -> (match wrapped t s step rest with
+    | Some done -> done
+    | None -> Do s step (walked t rest))
+  | Join s first rest -> Join s first (walked t rest)
+  | Choose a yes no -> Choose a (walked t yes) (walked t no)
+  | Switch a arms other -> Switch a (walkedArms t arms) (match other with
+    | None -> None
+    | Some o -> Some (walked t o))
+  | _ -> ended t c
+
+walkedArms : Twin -> List (Case Code) -> List (Case Code)
+walkedArms t arms = match arms with
+  | Nil -> Nil
+  | Cons (Case tag name xs body) rest -> Cons (Case tag name xs (walked t body)) (walkedArms t rest)
+
+-- Any other end: the function's stays, the twin's answer goes into the hole.
+ended : Twin -> Code -> Code
+ended (Twin f g free twin) c = if twin then (match c with
+  | Give a -> filled free a (Give Nothing)
+  | Jump h xs -> if h == f then Jump g (append xs (Cons (Slot free) Nil)) else Do (free + 2) (Call h xs) (filled free (Slot (free + 2)) (Give Nothing))
+  | Leap a xs -> Do (free + 2) (Enter a xs) (filled free (Slot (free + 2)) (Give Nothing))
+  | _ -> c) else c
+
+filled : Nat -> Atom -> Code -> Code
+filled free a c = Do (free + 1) (Native "fill" (Cons (Slot free) (Cons a Nil))) c
+
+-- The code from this step on, when the step is the function's call of itself and what follows only makes objects, one of
+-- them with the answer in one place, and gives one back.
+wrapped : Twin -> Nat -> Step -> Code -> Option Code
+wrapped (Twin f g free twin) s step rest = match step with
+  | Call h xs -> if h == f then opened (Twin f g free twin) xs s None rest else None
+  | _ -> None
+
+-- The object with the hole, once it is made, and the hole's word in it. A step that may be moved before the call only
+-- makes, keeps or names something.
+data Hole = Hole Nat Nat
+
+opened : Twin -> List Atom -> Nat -> Option Hole -> Code -> Option Code
+opened t xs answer hole c = match c with
+  | Give a -> (match hole with
+    | None -> None
+    | Some h -> if stands answer (Cons a Nil) then None else Some (last t xs h a))
+  | Do s (Make tag name ys) rest -> further t xs answer hole s ys (\zs -> Make tag name zs) rest
+  | Do s (Native "remake" (Cons over (Cons number (Cons mask ys)))) rest -> further t xs answer hole s ys (\zs -> Native "remake" (Cons over (Cons number (Cons mask zs)))) rest
+  | Do s (Native "keep" ys) rest -> kept t xs answer hole s (Native "keep" ys) ys rest
+  | Do s (Native "mask" ys) rest -> kept t xs answer hole s (Native "mask" ys) ys rest
+  | Do s (Same a) rest -> kept t xs answer hole s (Same a) (Cons a Nil) rest
+  | _ -> None
+
+kept : Twin -> List Atom -> Nat -> Option Hole -> Nat -> Step -> List Atom -> Code -> Option Code
+kept t xs answer hole s step ys rest = if stands answer ys then None else match opened t xs answer hole rest with
+  | None -> None
+  | Some more -> Some (Do s step more)
+
+further : Twin -> List Atom -> Nat -> Option Hole -> Nat -> List Atom -> (List Atom -> Step) -> Code -> Option Code
+further t xs answer hole s ys make rest =
+  let word = place answer ys 1
+  if word == 0 then kept t xs answer hole s (make ys) ys rest else match hole with
+    | Some _ -> None
+    | None -> match opened t xs answer (Some (Hole s word)) rest with
+      | None -> None
+      | Some more -> let holed = without answer ys in if stands answer holed then None else Some (Do s (make holed) more)
+
+-- The end: the twin is told where the hole is. In the twin itself its own hole is filled first.
+last : Twin -> List Atom -> Hole -> Atom -> Code
+last (Twin _ g free twin) xs (Hole s word) a =
+  let hole = Native "hole" (Cons (Slot s) (Cons (Number word) Nil))
+  match twin with
+    | True -> Do (free + 1) hole (Do (free + 2) (Native "fill" (Cons (Slot free) (Cons a Nil))) (Jump g (append xs (Cons (Slot (free + 1)) Nil))))
+    | False -> Do free hole (Do (free + 1) (Call g (append xs (Cons (Slot free) Nil))) (Give a))
+
+-- Which of these the slot is, from a number on, or 0.
+place : Nat -> List Atom -> Nat -> Nat
+place s xs i = match xs with
+  | Nil -> 0
+  | Cons x rest -> if isSlot s x then i else place s rest (i + 1)
+
+stands : Nat -> List Atom -> Bool
+stands s xs = 0 < place s xs 1
+
+isSlot : Nat -> Atom -> Bool
+isSlot s a = match a with
+  | Slot x -> x == s
+  | _ -> False
+
+-- The first of these that is the slot becomes 0.
+without : Nat -> List Atom -> List Atom
+without s xs = match xs with
+  | Nil -> Nil
+  | Cons x rest -> if isSlot s x then Cons (Number 0) rest else Cons x (without s rest)
