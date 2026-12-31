@@ -1,0 +1,128 @@
+-- Deriving produces ordinary instances before names and types are resolved.
+export (derive)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..), Decl(..))
+import std.fold (Foldable, foldl, foldr, length, any)
+
+data Field = Field Text Ty
+
+fields : List Ty -> Nat -> List Field
+fields ts i = match ts with
+  | Nil -> Nil
+  | Cons t rest -> Cons (Field (showNat i) t) (fields rest (i + 1))
+
+var : At -> Text -> Expr
+var at n = Expr at (EVar n)
+
+call : At -> Text -> List Expr -> Expr
+call at n args = Expr at (EApp (var at n) args)
+
+patternFor : At -> Text -> Text -> List Field -> Pat
+patternFor at c prefix fs = Pat at (PCon c (map (\(Field i _) -> Pat at (PVar (prefix ++ i))) fs))
+
+-- For equal constructors compare each pair once, stopping at the first difference.
+pairs : At -> Text -> List Field -> Expr
+pairs at method fs = match fs with
+  | Nil -> Expr at (EBool (method == "equal"))
+  | Cons (Field i _) rest -> (
+    let args = Cons (var at ("x" ++ i)) (Cons (var at ("y" ++ i)) Nil) in
+    let different = if method == "equal" then Expr at (EBool False) else call at "lessThan" args in
+    Expr at (EIf (call at "equal" args) (pairs at method rest) different))
+
+second : At -> Text -> Text -> List Ctor -> Bool -> List (Arm Expr)
+second at method left cs past = match cs with
+  | Nil -> Nil
+  | Cons (Ctor right ts _) rest -> (
+    let fs = fields ts 0 in
+    let same = left == right in
+    let answer = if same then pairs at method fs else Expr at (EBool (if past then method == "lessThan" else False)) in
+    Cons (Arm (patternFor at right "y" fs) None answer) (second at method left rest (if same then True else past)))
+
+display : At -> Expr -> Field -> Expr
+display at before (Field i _) =
+  let part = call at "show" (Cons (var at ("x" ++ i)) Nil)
+  Expr at (EOp "++" (Expr at (EOp "++" before (Expr at (EText " ")))) part)
+
+direct : Text -> Field -> Bool
+direct param (Field _ t) = match t with
+  | Ty _ (TVar n) -> n == param
+  | _ -> False
+
+mapped : At -> Text -> Field -> Expr
+mapped at param field = match field with
+  | Field i _ -> let x = var at ("x" ++ i) in if direct param field then call at "f" (Cons x Nil) else x
+
+step : At -> Text -> Field -> Expr -> Expr
+step at method (Field i _) z =
+  let x = var at ("x" ++ i)
+  (if method == "find" then Expr at (EIf (call at "f" (Cons x Nil)) (Expr at (EApp (Expr at (ECon "Some")) (Cons x Nil))) z)
+  else if method == "foldl" then call at "f" (Cons z (Cons x Nil))
+  else call at "f" (Cons x (Cons z Nil)))
+
+branch : At -> Text -> Text -> List Ctor -> Ctor -> Arm Expr
+branch at method param cs (Ctor c ts _) =
+  let fs = fields ts 0
+  let targets = foldr (\field rest -> if direct param field then Cons field rest else rest) Nil fs
+  let value = Expr at (ECon c)
+  let answer = (if method == "show" then foldl (display at) (Expr at (EText c)) fs
+    else if method == "map" then (match fs with | Nil -> value | Cons _ _ -> Expr at (EApp value (map (mapped at param) fs)))
+    else if method == "length" then Expr at (ENat (length targets))
+    else if method == "find" then foldr (step at method) (Expr at (ECon "None")) targets
+    else if method == "foldl" then foldr (step at method) (var at "z") (reversed targets)
+    else if method == "foldr" then foldr (step at method) (var at "z") targets
+    else Expr at (EMatch (var at "b") (second at method c cs False)))
+  Arm (patternFor at c "x" fs) None answer
+
+methodDef : At -> Text -> List Ctor -> Text -> Def
+methodDef at param cs method =
+  let single = Cons "a" Nil
+  let args = (if method == "equal" then Cons "a" (Cons "b" Nil)
+    else if method == "lessThan" then Cons "a" (Cons "b" Nil)
+    else if method == "length" then single else if method == "show" then single
+    else if method == "map" then Cons "f" single else if method == "find" then Cons "f" single
+    else Cons "f" (Cons "z" single))
+  let body = Expr at (EMatch (var at "a") (map (branch at method param cs) cs))
+  Def method (map (\n -> Pat at (PVar n)) args) body at
+
+badField : Text -> Ty -> Bool
+badField param t = match t with
+  | Ty _ (TFun _ _ _) -> True
+  | Ty _ (TVar n) -> if param == "" then True else n == param
+  | Ty _ (TApp x y) -> if badField param x then True else badField param y
+  | _ -> False
+
+unsupported : Text -> Ty -> Bool
+unsupported param t = match t with
+  | Ty _ (TVar _) -> param == ""
+  | _ -> badField param t
+
+methodsFor : Text -> List Text
+methodsFor cls = match cls with
+  | "Eq" -> Cons "equal" Nil
+  | "Ord" -> Cons "lessThan" Nil
+  | "Show" -> Cons "show" Nil
+  | "Functor" -> Cons "map" Nil
+  | "Foldable" -> Cons "foldl" (Cons "foldr" (Cons "length" (Cons "find" Nil)))
+  | _ -> Nil
+
+instances : At -> Text -> List Text -> List Ctor -> List Text -> Result Refusal (List Decl)
+instances at name ps cs classes = match classes with
+  | Nil -> Ok Nil
+  | Cons cls rest -> (
+    let higher = if cls == "Functor" then True else cls == "Foldable" in
+    let error = "cannot derive " ++ cls ++ " for " ++ name ++ ": " in
+    let param = if higher then (match reversed ps with | Nil -> "" | Cons p _ -> p) else "" in
+    let fixed = if higher then (match reversed ps with | Nil -> Nil | Cons _ xs -> reversed xs) else ps in
+    let head = foldl (\t p -> Ty at (TApp t (Ty at (TVar p)))) (Ty at (TCon name)) fixed in
+    match methodsFor cls with
+      | Nil -> Err (Refusal at (error ++ "unknown class for deriving"))
+      | Cons m ms -> (
+        if (if higher then param == "" else False) then Err (Refusal at (error ++ "a type parameter is needed"))
+        else if any (\(Ctor _ ts _) -> any (unsupported param) ts) cs then Err (Refusal at (error ++ (if higher then "use the last parameter directly in a field" else "each field needs a concrete type without functions")))
+        else let defs = map (methodDef at param cs) (Cons m ms) in
+          map (\more -> Cons (DInstance cls (Cons head Nil) defs at) more) (instances at name ps cs rest)))
+
+derive : Decl -> List Text -> Result Refusal (List Decl)
+derive d classes = match d with
+  | DData n ps cs at -> instances at n ps cs classes
+  | _ -> Err (Refusal (At 0 0 0) "deriving follows a data declaration")
