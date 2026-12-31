@@ -456,17 +456,26 @@ after : Nat -> Tree k v -> Tree k v
 after n t = if n == 0 then Bare else t
 
 slow : Tree k v -> k -> v -> Nat -> Tree k v
-slow t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else rawKept t == 1) else False) then added t (rawWord k) k v else into t k v kind
+slow t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else (if rawKept t == 1 then fits t (rawWord k) k else False)) else False) then added t (rawWord k) k v else into t k v kind
 
 -- The number w, which is k and no key of t and not the highest number there is, into a map somebody else holds: each
--- piece is searched once, as a number, and a branch is told by the old one itself, which is held with all under it. A
--- child with no room and a key lower than all a branch has go the general way.
+-- piece is searched once, as a number, and a branch is told by the old one itself, which is held with all under it.
+-- fits has said that the leaf has room and that no first key must change.
 added : Tree k v -> Nat -> k -> v -> Tree k v
 added t w k v = match t with
   | Bare -> into t k v 0
   | Leaf ks vs -> let i = rawSeek ks w in Leaf (putAt ks i k) (putAt vs i v)
-  | Branch n ks ts -> let j = rawSeek ks (w + 1) in if j == 0 then into t k v 0 else (let i = rawSub j 1 in let c = rawRead ts i in if full c then into t k v 0 else Other (n + 1) i (added c w k v) t)
-  | Other n i c b -> if (if full c then False else at b k 0 == i) then Other (n + 1) i (added c w k v) b else into t k v 0
+  | Branch n ks ts -> let i = turn ks w in Other (n + 1) i (added (rawRead ts i) w k v) t
+  | Other n i c b -> Other (n + 1) i (added c w k v) b
+
+-- Whether the leaf where the number w, which is k, belongs has room for it, and no branch on the way down has a first
+-- key above it: then added needs nothing split and no first key changed. A full branch on the way is no hindrance.
+fits : Tree k v -> Nat -> k -> Bool
+fits t w k = match t with
+  | Bare -> False
+  | Leaf ks _ -> if rawTaken ks == 32 then False else True
+  | Branch _ ks ts -> let j = rawSeek ks (w + 1) in if j == 0 then False else fits (rawRead ts (rawSub j 1)) w k
+  | Other _ i c b -> if at b k 0 == i then fits c w k else False
 
 -- A new value for the number w, which is a key of t and not the highest number there is: no piece gains or loses a key, so
 -- each is searched once. A branch somebody else holds is told by the old one.
