@@ -1,4 +1,4 @@
--- Steps the grant table through the trace in the source folder, one answer a line, as grants.rs does.
+-- Steps the grant table through the trace in the source folder, one answer a line, as the receiver's own table did.
 import std.grants (Grants, Refused(..), Wanted(..), Handle(..), Answer(..), noGrants, allow, revoke, admit, issue, readGrant, close, openCalls, liveHandles)
 import std.digest (sha256)
 import store.text (lines, words)
