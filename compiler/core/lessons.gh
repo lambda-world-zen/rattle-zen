@@ -2,7 +2,7 @@
 -- and where to learn more. The compiler's passes say a short sentence of their own, which the comparisons with the
 -- frozen compiler read; here that sentence is looked up. One that is not in the table is printed as it is. The rules
 -- are in deploy/plans/lang/errors.md, the lessons in gaucho/learn.
-export (told, sentences, whole)
+export (told, sentences, whole, reach, moduleOf, Unknown(..), unknown)
 import syntax.token (At(..), Refusal(..))
 import syntax.chars (code, isDigit, digitsEnd)
 import syntax.spans (SourceFile(..))

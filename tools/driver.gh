@@ -12,8 +12,11 @@ import std.list (List(..), lines, split, cut, firstAt)
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, alone, supply, takes, give)
 import carried (carried, takenIn)
-import core.stage (Ready(..), Failure(..), libraryOf, compile)
+import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
 import core.lessons (told)
+import core.report (fileAt)
+import core.repair (Repair(..), repair, offered as withRepair, Wanted(..), wanted as nameless, importings, mended)
+import core.written (topNames)
 import core.print (showProgram)
 import arm64.flatten (flatten, flattenProgram)
 import arm64.program (executableOf)
@@ -83,9 +86,40 @@ compileSource files verb path text =
       | Loaded own -> (
         let all = append (libraryOf library text own) own in
         match compile all with
-          | Err (Mistake r) -> Rejected (told all r)
+          | Err (Mistake r) -> Rejected (advised files path library all r)
           | Err (Unlinked why) -> Rejected ("error: " ++ why)
           | Ok ready -> generated files verb path all ready)
+
+-- The error, with a change that makes the program right when there is one: in the program's own files, or the import of a
+-- library name it uses. Each is tried on the whole program first.
+advised : Files -> Text -> List SourceFile -> List SourceFile -> Refusal ->{Files} Text
+advised files path library all r = match repair all r with
+  | Some change -> withRepair all r change
+  | None -> match nameless all r with
+    | None -> told all r
+    | Some (Wanted f at name) -> match (if at == alone path then fileAt all f else None) with
+      | None -> told all r
+      | Some (SourceFile _ text _) -> match shelved files name (split " " "fold list map set order derive bytes array tree slots herd digest saga replay testing expect tries cloud receipts") f text Nil with
+        | changes -> match working files path library all changes with
+          | Some change -> withRepair all r change
+          | None -> told all r
+
+-- The modules of the library that have the name, each as the import that would bring it.
+shelved : Files -> Text -> List Text -> Nat -> Text -> List Repair ->{Files} List Repair
+shelved files name modules f text out = match modules with
+  | Nil -> out
+  | Cons m rest -> match kept files ("in/library/std/" ++ m ++ ".gh") with
+    | None -> shelved files name rest f text out
+    | Some source -> shelved files name rest f text (if setHas (topNames source) name then append out (importings f text ("std." ++ m) name) else out)
+
+working : Files -> Text -> List SourceFile -> List SourceFile -> List Repair ->{Files} Option Repair
+working files path library all changes = match changes with
+  | Nil -> None
+  | Cons (Repair f from to new) rest -> match fileAt (mended all 0 (Repair f from to new)) f with
+    | None -> None
+    | Some (SourceFile _ text _) -> match gathered files (alone path) (load path text 0) with
+      | Loaded own -> if right (append (libraryOf library text own) own) then Some (Repair f from to new) else working files path library all rest
+      | _ -> working files path library all rest
 
 generated : Files -> Text -> Text -> List SourceFile -> Ready ->{Files} Verdict
 generated files verb path all (Ready definitions unit linkedCore functions fused) = (

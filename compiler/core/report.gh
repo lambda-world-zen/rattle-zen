@@ -1,5 +1,5 @@
 -- A refusal as the seed's command prints it: the words, the place, and the line with the place marked.
-export (report, marked)
+export (report, marked, lineStart, fileAt)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import syntax.chars (piece, chars)

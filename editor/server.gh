@@ -14,6 +14,7 @@ import syntax.header (Header(..), Import(..), header)
 import core.stage (Failure(..), libraryOf, compile)
 import core.written (topNames, shown)
 import core.lessons (sentences, whole as lengthAt)
+import core.repair (Repair(..), repair)
 import types.holes (holeFills, holeReport)
 import editor.wire (Reader(..), Next(..), usual, newReader, fed, nextMessage, wireWords)
 import editor.json (Json(..), parseText, field, textOf, natOf, i64Of, items, written, quoted)
@@ -447,11 +448,28 @@ fillsAt : Kit -> Coordinator -> Document -> Position -> Bool ->{Files} Text
 fillsAt (Kit files library uses) docs doc at action = match offset (documentText doc) at with
   | Err why -> "[]"
   | Ok place -> match spotAt (textBytes (documentText doc)) place with
-    | None -> "[]"
+    | None -> if action then "[" ++ repairAt files library docs doc place ++ "]" else "[]"
     | Some (Spot k from to) -> match sourcesFor files library docs (documentUri doc) (documentText doc) with
       | Sources all user root refused -> match holeFills (libraryIndices all 0 setEmpty) (ghIndices all 0 setEmpty) all with
         | None -> "[]"
         | Some lines -> "[" ++ offered doc (Spot k from to) (fillsOf (textBytes (shown all lines)) 0 (showNat k) Nil) action ++ "]"
+
+-- On the line of the mistake: the change that makes the program right, when the compiler finds one in this document.
+repairAt : Files -> List SourceFile -> Coordinator -> Document -> Nat ->{Files} Text
+repairAt files library docs doc place = match sourcesFor files library docs (documentUri doc) (documentText doc) with
+  | Sources all user root refused -> match (match refused with | Some r -> Some r | None -> refusalOf all) with
+    | None -> ""
+    | Some (Refusal (At file line col) words) -> match rowCol user (textBytes (documentText doc)) 0 place 1 1 with
+      | At _ here _ -> (
+        if (if file == user then line == here else False) then (match repair all (Refusal (At file line col) words) with
+          | Some (Repair f from to new) -> if f == user then mending doc from to new else ""
+          | None -> "")
+        else "")
+
+refusalOf : List SourceFile -> Option Refusal
+refusalOf files = match compile files with
+  | Err (Mistake r) -> Some r
+  | _ -> None
 
 libraryIndices : List SourceFile -> Nat -> Set Nat -> Set Nat
 libraryIndices files i acc = match files with
@@ -495,12 +513,23 @@ offer doc (Spot k from to) fill action = match position (documentText doc) from 
     | Err why -> ""
     | Ok z -> match suggest doc (Range a z) (piece (textBytes (documentText doc)) from to) fill with
       | Err why -> ""
-      | Ok c -> if action then actionOf doc c fill else itemOf (Range a z) fill
+      | Ok c -> if action then actionOf doc c ("Fill with " ++ fill) else itemOf (Range a z) fill
 
 actionOf : Document -> Completion -> Text -> Text
-actionOf doc c fill = match workspaceEdit doc c with
+actionOf doc c title = match workspaceEdit doc c with
   | Err why -> ""
-  | Ok edit -> "{\"title\":" ++ quoted ("Fill with " ++ fill) ++ ",\"kind\":\"quickfix\",\"edit\":" ++ edit ++ "}"
+  | Ok edit -> "{\"title\":" ++ quoted title ++ ",\"kind\":\"quickfix\",\"edit\":" ++ edit ++ "}"
+
+-- The snapshot is the one that was checked, so the bytes are its own.
+mending : Document -> Nat -> Nat -> Text -> Text
+mending doc from to new = actionOf doc (Completion doc from to new) (if from == to then "Add " ++ added (firstLine new) else "Change to " ++ new)
+
+-- A name put into a list that is there already comes with its comma.
+added : Text -> Text
+added t = let b = textBytes t in if piece b 0 2 == ", " then piece b 2 (bytesLength b) else t
+
+firstLine : Text -> Text
+firstLine t = let b = textBytes t in piece b 0 (lineStop b 0)
 
 itemOf : Range -> Text -> Text
 itemOf r fill = "{\"label\":" ++ quoted fill ++ ",\"kind\":1,\"textEdit\":{\"range\":" ++ jsonRange r ++ ",\"newText\":" ++ quoted fill ++ "}}"
