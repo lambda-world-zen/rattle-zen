@@ -1,5 +1,5 @@
 export (Dependencies(..), dependencies)
-import syntax.tree (Def(..), List(..), Expr(..), Form(..), Arm(..))
+import syntax.tree (Def(..), List(..), Expr(..), Form(..), Arm(..), Given(..))
 import types.schemes (Poly(..))
 import types.globals (Globals(..))
 
@@ -29,6 +29,9 @@ scan polys ids (Expr _ form) acc = match form with
   | ESeq a b -> scan polys ids b (scan polys ids a acc)
   | EOp _ a b -> scan polys ids b (scan polys ids a acc)
   | EIf a b c -> scan polys ids c (scan polys ids b (scan polys ids a acc))
+  | EField x _ -> scan polys ids x acc
+  | EWith x gs -> scanList polys ids (map (\(Given _ _ v) -> v) gs) (scan polys ids x acc)
+  | EMake _ gs -> scanList polys ids (map (\(Given _ _ v) -> v) gs) acc
   | EMatch s arms -> scanArms polys ids arms (scan polys ids s acc)
   | _ -> acc
 

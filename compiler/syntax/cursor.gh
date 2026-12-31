@@ -81,11 +81,11 @@ atName ts = match ts with
   | Next (Placed at (Name s)) rest -> True
   | _ -> False
 
--- Whether a pattern or an argument starts here: a name, a number, a text or a parenthesis.
+-- Whether a pattern or an argument starts here: a name, a number, a text, a parenthesis, a list or a brace.
 atAtom : Tokens -> Bool
 atAtom ts = match ts with
   | Next (Placed at (Name s | Number s | Quoted s)) rest -> True
-  | Next (Placed at (Symbol "(")) rest -> True
+  | Next (Placed at (Symbol ("(" | "[" | "{"))) rest -> True
   | _ -> False
 
 word : Tokens -> Result Refusal (Parsed Word)

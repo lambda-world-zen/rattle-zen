@@ -4,6 +4,7 @@ import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code)
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
+import syntax.lists (items)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper)
 
 -- Alternatives. A | with nothing after it on its line is not one of them.
@@ -49,7 +50,19 @@ apattern ts = match ts with
   | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Pat at (PText (unescaped s))) rest)
   | Next (Placed at (Name s)) rest -> named (Word at s) rest
   | Next (Placed at (Symbol "(")) rest -> grouped at rest
+  | Next (Placed at (Symbol "[")) rest -> bind (items pattern rest) (\(Parsed all end) -> Ok (Parsed (chained at (reversed all) (Pat at (PCon "Nil" Nil))) end))
   | _ -> expected "name" ts
+
+-- The items, last first, each put in front of what is made of those after it. A Cons stands where the item before its own
+-- does: the checker looks at the last items first, and an item that does not fit those after it is the one it shows.
+chained : At -> List Pat -> Pat -> Pat
+chained open all made = match all with
+  | Nil -> made
+  | Cons (Pat at form) before -> (
+    let spot = match before with
+      | Nil -> open
+      | Cons (Pat last _) _ -> last in
+    chained open before (Pat spot (PCon "Cons" (Cons (Pat at form) (Cons made Nil)))))
 
 grouped : At -> Tokens -> Result Refusal (Parsed Pat)
 grouped at ts = (

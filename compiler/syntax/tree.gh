@@ -1,6 +1,6 @@
 -- What a Gaucho file says, as a tree. Each node carries its place, as in lang/fork/gaucho/src/syntax.rs, where the
 -- nodes lie in tables and refer to each other by number.
-export (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+export (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.token (At(..))
 import std.list (List(..), reversed)
 
@@ -19,7 +19,10 @@ data PatForm p = PVar Text | PWild | PNat Nat | PText Text | PCon Text (List p) 
 data Expr = Expr At (Form Expr)
 
 -- A step is p <- a and what comes after it; the checker makes it a match or a bind.
-data Form e = ENat Nat | EText Text | EBool Bool | EUnit | EVar Text | ECon Text | EApp e (List e) | EOp Text e e | ELam Text e | EPLam (List Pat) e | ELet Text e e | EPLet Pat e e | EIf e e e | EMatch e (List (Arm e)) | ESeq e e | EStep Pat e e
+data Form e = ENat Nat | EText Text | EBool Bool | EUnit | EVar Text | ECon Text | EApp e (List e) | EOp Text e e | ELam Text e | EPLam (List Pat) e | ELet Text e e | EPLet Pat e e | EIf e e e | EMatch e (List (Arm e)) | ESeq e e | EStep Pat e e | EField e Text | EWith e (List (Given e)) | EMake Text (List (Given e))
+
+-- A named field and what it is given: Part { start = 0 } and { part | start = 0 }.
+data Given e = Given Text At e
 
 -- Pattern, guard, body.
 data Arm e = Arm Pat (Option e) e
@@ -38,5 +41,7 @@ data Param = Param Text Kind
 
 -- A rule names a type, its constructor, the lowest number and the highest. The three things after it are made from it:
 -- the type itself, and the function that takes a number known only at run time, signature and definition.
--- Beside a data type: the labels one of its parameters stands for, and that a value of it is used once.
-data Decl = DRule Text Text Nat Nat At | DLabels Text Text (List Text) At | DOnce Text At | DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def
+-- Beside a data type: the labels one of its parameters stands for, and that a value of it is used
+-- once, and the names of a constructor's fields, and in
+-- which files the constructor can be named: only there can its fields.
+data Decl = DRule Text Text Nat Nat At | DLabels Text Text (List Text) At | DOnce Text At | DFields Text (List Text) At | DSees Text At | DSig Text Scheme At | DData Text (List Text) (List Ctor) At | DClass Text (List Param) (List Text) (List Method) At | DInstance Text (List Ty) (List Def) At | DDef Def

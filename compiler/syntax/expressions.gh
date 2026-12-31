@@ -4,6 +4,8 @@ import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..))
 import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atAtom, expected, isUpper)
+import syntax.lists (items)
+import syntax.fields (givens, changed, dotted)
 import syntax.patterns (pattern, apattern, apatterns, natural)
 
 expr : Tokens -> Result Refusal (Parsed Expr)
@@ -140,13 +142,40 @@ atoms ts done = (
     | Ok (Parsed e rest) -> atoms rest (Cons e done))
   else Ok (Parsed (reversed done) ts))
 
+-- One thing, and the fields read from it.
 atom : Tokens -> Result Refusal (Parsed Expr)
-atom ts = match ts with
+atom ts = match single ts with
+  | Err r -> Err r
+  | Ok (Parsed e rest) -> Ok (if sees "." rest then dotted e rest else Parsed e rest)
+
+single : Tokens -> Result Refusal (Parsed Expr)
+single ts = match ts with
   | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Expr at (ENat n)) end))
   | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Expr at (EText (unescaped s))) rest)
+  | Next (Placed at (Name s)) (Next (Placed _ (Symbol "{")) rest) -> if (if isUpper s then given rest else False) then bind (givens expr rest Nil) (\(Parsed all end) -> Ok (Parsed (Expr at (EMake s all)) end)) else Ok (Parsed (Expr at (name s)) (beyond ts))
+  | Next (Placed at (Symbol "{")) rest -> changed expr at rest
   | Next (Placed at (Name s)) rest -> Ok (Parsed (Expr at (name s)) rest)
   | Next (Placed at (Symbol "(")) rest -> grouped at rest
+  | Next (Placed at (Symbol "[")) rest -> bind (items expr rest) (\(Parsed all end) -> Ok (Parsed (chained at (reversed all) (Expr at (ECon "Nil"))) end))
   | _ -> expected "name" ts
+
+-- Whether the brace gives fields, as in Part { name = "a" }, and does not begin a changed copy, as in Some { part | name = "a" }.
+given : Tokens -> Bool
+given ts = match ts with
+  | Next (Placed _ (Name _)) (Next (Placed _ (Symbol "|")) _) -> False
+  | Next (Placed _ (Symbol _)) _ -> sees "}" ts
+  | _ -> True
+
+-- The items, last first, each put in front of what is made of those after it. A Cons stands where the item before its own
+-- does: the checker looks at the last items first, and an item that does not fit those after it is the one it shows.
+chained : At -> List Expr -> Expr -> Expr
+chained open all made = match all with
+  | Nil -> made
+  | Cons (Expr at form) before -> (
+    let spot = match before with
+      | Nil -> open
+      | Cons (Expr last _) _ -> last in
+    chained open before (Expr spot (EApp (Expr spot (ECon "Cons")) (Cons (Expr at form) (Cons made Nil)))))
 
 grouped : At -> Tokens -> Result Refusal (Parsed Expr)
 grouped at ts = (
@@ -192,8 +221,8 @@ step ts = (
 holds : Text -> Tokens -> Nat -> Nat -> Bool
 holds word ts opened closed = match ts with
   | Next (Placed at (Newline | End)) rest -> False
-  | Next (Placed at (Symbol ("(" | "{"))) rest -> holds word rest (opened + 1) closed
-  | Next (Placed at (Symbol (")" | "}"))) rest -> holds word rest opened (closed + 1)
+  | Next (Placed at (Symbol ("(" | "[" | "{"))) rest -> holds word rest (opened + 1) closed
+  | Next (Placed at (Symbol (")" | "]" | "}"))) rest -> holds word rest opened (closed + 1)
   | Next (Placed at (Keyword s | Symbol s)) rest -> if (if s == word then opened == closed else False) then True else holds word rest opened closed
   | Next t rest -> holds word rest opened closed
   | Done -> False

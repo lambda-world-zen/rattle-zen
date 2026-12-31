@@ -1,0 +1,151 @@
+-- What named fields stand for, once the type is known: the match or the constructor a person would write. The order of
+-- the values is kept: when they are written in another order than the fields, each is worked out first, in a let.
+export (reading, changing, making)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..))
+import syntax.token (At(..), Refusal(..))
+import types.unify (Solution(..), TypeTerm(..), headOf)
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.marks (fieldKey, seesKey)
+import types.diagnostics (showType)
+import types.locals (usesLocal)
+import std.fold (Foldable, find, any, all, length, between)
+import std.list (List(..), filter, split)
+
+-- A constructor and the names of its fields.
+data Shape = Shape Text (List Text)
+
+shapeOf : Map Text Text -> Text -> Shape
+shapeOf owners c = Shape c (match mapGet owners (fieldKey c) with
+  | None -> Nil
+  | Some names -> split " " names)
+
+has : Text -> List Text -> Bool
+has n names = any (\m -> m == n) names
+
+-- The constructors of the type, when each has all these fields; else why not.
+shapes : DataTable -> Solution -> TypeTerm -> At -> List (Given Expr) -> Result Refusal (List Shape)
+shapes (DataTable _ _ _ table owners) s t at names = match headOf s t with
+  | None -> Err (Refusal at "the type of what has this field is not known here: write a signature for it")
+  | Some head -> match mapGet table head with
+    | None -> Err (Refusal at (showType s t ++ " has no fields with names"))
+    | Some (Family _ variants) -> (
+      let found = map (\v -> match v with | Variant c _ -> shapeOf owners c) variants in
+      match find (\v -> match v with | Shape c fs -> hidden owners at c fs) found with
+        | Some (Shape c _) -> Err (Refusal at ("the fields of " ++ head ++ " cannot be used here: this file cannot name its constructor " ++ c))
+        | None -> match find (\g -> match g with | Given n _ _ -> all (\v -> match v with | Shape _ fs -> has n fs) found == False) names with
+          | None -> Ok found
+          | Some (Given n spot _) -> Err (Refusal spot (lacking head n found)))
+
+hidden : Map Text Text -> At -> Text -> List Text -> Bool
+hidden owners (At file _ _) c fs = match fs with
+  | Nil -> False
+  | Cons _ _ -> match mapGet owners (seesKey file c) with
+    | None -> True
+    | Some _ -> False
+
+lacking : Text -> Text -> List Shape -> Text
+lacking head n found = match filter (\v -> match v with | Shape _ fs -> has n fs) found with
+  | Cons _ _ -> "not every constructor of " ++ head ++ " has a field called " ++ n ++ ": use a match"
+  | Nil -> match found with
+    | Cons (Shape _ Nil) Nil -> head ++ " has no fields with names"
+    | Cons (Shape _ fs) Nil -> head ++ " has no field called " ++ n ++ ", it has " ++ between ", " fs
+    | _ -> "no constructor of " ++ head ++ " has a field called " ++ n
+
+-- No name a person writes starts with a quote.
+place : Text -> Text
+place n = "'" ++ n
+
+pattern : At -> Shape -> (Text -> Bool) -> Pat
+pattern at (Shape c fs) wanted = Pat at (PCon c (map (\f -> Pat at (if wanted f then PVar (place f) else PWild)) fs))
+
+var : At -> Text -> Expr
+var at n = Expr at (EVar (place n))
+
+-- part.start: the arms of a match on part.
+reading : DataTable -> Solution -> TypeTerm -> At -> Text -> Result Refusal (List (Arm Expr))
+reading table s t at n = match shapes table s t at (Cons (Given n at (Expr at EUnit)) Nil) with
+  | Err e -> Err e
+  | Ok found -> Ok (map (\v -> Arm (pattern at v (\f -> f == n)) None (var at n)) found)
+
+-- { part | start = 4 }: the arms of a match on x, the part. When x is a name, its fields read in the new values, as in
+-- { p | age = p.age + 1 }, are those the match has taken out, so p is not held and the copy is made in place.
+changing : DataTable -> Solution -> TypeTerm -> At -> Expr -> List (Given Expr) -> Result Refusal (List (Arm Expr))
+changing table s t at x given = match twice given Nil with
+  | Some r -> Err r
+  | None -> match shapes table s t at given with
+    | Err e -> Err e
+    | Ok found -> Ok (map (\v -> match v with
+      | Shape c fs -> (
+        let taken = map (\g -> match g with | Given n p e -> Given n p (own x fs given e)) given in
+        let read = \f -> any (\g -> match g with | Given _ _ e -> usesLocal (setPut setEmpty (before f)) e) taken in
+        Arm (Pat at (PCon c (map (\f -> Pat at (if named f given then (if read f then PVar (before f) else PWild) else PVar (place f))) fs))) None (ordered at fs taken (\get -> built at c fs get)))) found)
+
+-- What a changed field was, beside what it becomes.
+before : Text -> Text
+before n = "''" ++ n
+
+-- x.name in a value given for x, as the name the match has for it. What stands under a name of its own is left as it is.
+own : Expr -> List Text -> List (Given Expr) -> Expr -> Expr
+own x fs given (Expr at form) =
+  let go = \e -> own x fs given e
+  match form with
+    | EField (Expr p (EVar m)) n -> (match x with
+      | Expr _ (EVar k) -> if (if k == m then has n fs else False) then Expr at (EVar (if named n given then before n else place n)) else Expr at form
+      | _ -> Expr at form)
+    | EField e n -> Expr at (EField (go e) n)
+    | EApp f es -> Expr at (EApp (go f) (map go es))
+    | EOp op a b -> Expr at (EOp op (go a) (go b))
+    | EIf a b c -> Expr at (EIf (go a) (go b) (go c))
+    | _ -> Expr at form
+
+-- Part { name = "a", start = 0 }.
+making : DataTable -> At -> Text -> List (Given Expr) -> Result Refusal Expr
+making (DataTable _ _ _ _ owners) at c given = match twice given Nil with
+  | Some r -> Err r
+  | None -> match shapeOf owners c with
+    | Shape _ Nil -> Err (Refusal at (match mapGet owners c with
+      | None -> "unknown constructor " ++ c
+      | Some _ -> c ++ " has no fields with names"))
+    | Shape _ fs -> match find (\g -> match g with | Given n _ _ -> has n fs == False) given with
+      | Some (Given n spot _) -> Err (Refusal spot (c ++ " has no field called " ++ n ++ ", it has " ++ between ", " fs))
+      | None -> match filter (\f -> named f given == False) fs with
+        | Nil -> Ok (ordered at fs given (\get -> built at c fs get))
+        | gone -> Err (Refusal at (c ++ " needs " ++ between ", " gone ++ " too"))
+
+built : At -> Text -> List Text -> (Text -> Expr) -> Expr
+built at c fs get = Expr at (EApp (Expr at (ECon c)) (map get fs))
+
+named : Text -> List (Given Expr) -> Bool
+named f given = any (\g -> match g with | Given n _ _ -> n == f) given
+
+twice : List (Given Expr) -> List Text -> Option Refusal
+twice given seen = match given with
+  | Nil -> None
+  | Cons (Given n at _) rest -> if has n seen then Some (Refusal at ("the field " ++ n ++ " is given twice")) else twice rest (Cons n seen)
+
+-- The values where the fields want them. When values that do something are written in another order than the fields, each
+-- is worked out first, in a let.
+ordered : At -> List Text -> List (Given Expr) -> ((Text -> Expr) -> Expr) -> Expr
+ordered at fs given build = (
+  let names = map (\g -> match g with | Given n _ _ -> n) (filter (\g -> match g with | Given _ _ e -> still e == False) given) in
+  if same names (filter (\f -> has f names) fs) then build (\f -> valued at f given)
+  else lets at given (build (\f -> var at f)))
+
+-- A name or a value as it stands: when it is read makes no difference.
+still : Expr -> Bool
+still (Expr _ form) = match form with
+  | ENat _ | EText _ | EBool _ | EUnit | EVar _ | ECon _ -> True
+  | _ -> False
+
+same : List Text -> List Text -> Bool
+same a b = between " " a == between " " b
+
+valued : At -> Text -> List (Given Expr) -> Expr
+valued at f given = match find (\g -> match g with | Given n _ _ -> n == f) given with
+  | Some (Given _ _ e) -> e
+  | None -> var at f
+
+lets : At -> List (Given Expr) -> Expr -> Expr
+lets at given body = match given with
+  | Nil -> body
+  | Cons (Given n _ e) rest -> Expr at (ELet (place n) e (lets at rest body))

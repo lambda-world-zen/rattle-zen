@@ -1,0 +1,19 @@
+-- A list as it is written, [a, b, c], in an expression and in a pattern: what stands between the brackets, first to last.
+-- The parser makes of it the Cons and Nil a person would write, so the list is whichever List the file has in scope.
+export (items)
+import syntax.token (Refusal(..), Tokens(..))
+import syntax.tree (List(..), reversed)
+import syntax.cursor (Parsed(..), sees, beyond, take)
+
+-- Read after the [; one reads an item.
+items : (Tokens -> Result Refusal (Parsed a)) -> Tokens -> Result Refusal (Parsed (List a))
+items one ts = if sees "]" ts then Ok (Parsed Nil (beyond ts)) else more one ts Nil
+
+more : (Tokens -> Result Refusal (Parsed a)) -> Tokens -> List a -> Result Refusal (Parsed (List a))
+more one ts done = match one ts with
+  | Err r -> Err r
+  | Ok (Parsed x rest) -> (
+    if sees "," rest then more one (beyond rest) (Cons x done)
+    else match take "]" rest with
+      | Err r -> Err r
+      | Ok (Parsed _ end) -> Ok (Parsed (reversed (Cons x done)) end))

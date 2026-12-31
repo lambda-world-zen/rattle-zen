@@ -1,5 +1,5 @@
 export (normalize)
-import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..))
+import syntax.tree (List(..), reversed, Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Given(..))
 import syntax.token (At(..), Refusal(..))
 import types.patterns (Index(..))
 import types.rows (rowsOf)
@@ -53,7 +53,21 @@ normalize ix (Expr at form) n = match form with
       | Ok (Emitted b1 kb) -> match normalize ix c kb with
         | Err e -> Err e
         | Ok (Emitted c1 kc) -> Ok (Emitted (Expr at (EIf a1 b1 c1)) kc)
+  | EField x f -> match normalize ix x n with
+    | Err e -> Err e
+    | Ok (Emitted y k) -> Ok (Emitted (Expr at (EField y f)) k)
+  | EWith x gs -> match normalize ix x n with
+    | Err e -> Err e
+    | Ok (Emitted y k) -> given ix gs Nil k (\all -> Expr at (EWith y all))
+  | EMake c gs -> given ix gs Nil n (\all -> Expr at (EMake c all))
   | _ -> Ok (Emitted (Expr at form) n)
+
+given : Index -> List (Given Expr) -> List (Given Expr) -> Nat -> (List (Given Expr) -> Expr) -> Result Refusal Emitted
+given ix gs done n made = match gs with
+  | Nil -> Ok (Emitted (made (reversed done)) n)
+  | Cons (Given f at x) rest -> match normalize ix x n with
+    | Err e -> Err e
+    | Ok (Emitted y k) -> given ix rest (Cons (Given f at y) done) k made
 
 arguments : Index -> At -> Expr -> List Expr -> List Expr -> Nat -> Result Refusal Emitted
 arguments ix at h Nil acc n = Ok (Emitted (Expr at (EApp h (reversed acc))) n)

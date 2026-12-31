@@ -2,7 +2,7 @@
 export (showDecl)
 import syntax.token (At(..))
 import syntax.chars (code, piece)
-import syntax.tree (List(..), Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.tree (List(..), Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..), Given(..))
 
 place : At -> Text
 place at = match at with
@@ -95,6 +95,12 @@ exprForm form = match form with
   | EMatch value arms -> "match " ++ showExpr value ++ " " ++ several (\x -> showArm x) arms
   | EStep p value body -> "step " ++ showPat p ++ " " ++ showExpr value ++ " " ++ showExpr body
   | ESeq a b -> "seq " ++ showExpr a ++ " " ++ showExpr b
+  | EField e n -> "field " ++ showExpr e ++ " " ++ n
+  | EWith e gs -> "with " ++ showExpr e ++ " " ++ several (\x -> showGiven x) gs
+  | EMake c gs -> "make " ++ c ++ " " ++ several (\x -> showGiven x) gs
+
+showGiven : Given Expr -> Text
+showGiven (Given n at e) = "(given " ++ n ++ " " ++ showExpr e ++ place at ++ ")"
 
 showArm : Arm Expr -> Text
 showArm (Arm p guard body) = "(arm " ++ showPat p ++ " " ++ (match guard with
@@ -122,4 +128,6 @@ showDecl d = match d with
   | DDef def -> showDef def
   | DLabels name p labels at -> "(labels " ++ name ++ " " ++ p ++ " " ++ several (\x -> x) labels ++ place at ++ ")"
   | DOnce name at -> "(once " ++ name ++ place at ++ ")"
+  | DSees c at -> "(sees " ++ c ++ place at ++ ")"
+  | DFields c names at -> "(fields " ++ c ++ " " ++ several (\x -> x) names ++ place at ++ ")"
   | DRule name c low high at -> "(rule " ++ name ++ " " ++ c ++ " " ++ showNat low ++ " " ++ showNat high ++ place at ++ ")"

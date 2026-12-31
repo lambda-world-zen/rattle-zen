@@ -122,11 +122,11 @@ symbol file b e line i width column depth done = (
   if width == 0 then unexpected file b i line column
   else scan file b e line (i + width) (column + width) (nesting (code b i) depth) (Next (Placed (At file line column) (Symbol (piece b i (i + width)))) done))
 
--- The brackets open after this character: ( and { open one, ) and } close one.
+-- The brackets open after this character: ( [ and { open one, ) ] and } close one.
 nesting : Nat -> Nat -> Nat
 nesting c depth = match c with
-  | 40 | 123 -> depth + 1
-  | 41 | 125 -> if depth == 0 then 0 else depth - 1
+  | 40 | 91 | 123 -> depth + 1
+  | 41 | 93 | 125 -> if depth == 0 then 0 else depth - 1
   | _ -> depth
 
 unexpected : Nat -> Bytes -> Nat -> Nat -> Nat -> Result Refusal Scanned
@@ -160,10 +160,12 @@ named name = match name with
   | _ -> Name name
 
 -- -> <- => ++ == take two characters; - + * < : = | \ ( ) , { } @ take one; anything else is no symbol.
+-- A dot stands only before the name of a field.
 symbolWidth : Nat -> Nat -> Nat
 symbolWidth c d = match Two c d with
+  | Two 46 n -> if 96 < n then (if n < 123 then 1 else 0) else 0
   | Two 45 62 | Two 60 45 | Two 61 62 | Two 43 43 | Two 61 61 -> 2
-  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 123 | 125 | 64) _ -> 1
+  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 91 | 93 | 123 | 125 | 64) _ -> 1
   | _ -> 0
 
 -- What a quoted text stands for: \n is a new line, \t a tab, a backslash before anything else is dropped.
