@@ -1,6 +1,6 @@
 export (checkCaptures)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), Ty(..), TyForm(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Decl(..), Def(..), Scheme(..), Method(..))
+import syntax.tree (List(..), Ty(..), TyForm(..), Expr(..), Form(..), Arm(..), Pat(..), PatForm(..), Decl(..), Def(..), Scheme(..), Method(..), Given(..))
 
 -- Values carry live grants and the abilities needed when called.
 data Shape = Plain | Capability | Closure | Fiber
@@ -307,6 +307,9 @@ visit ctx state (Expr at form) = match form with
     | Failed e -> Failed e
     | Done s v -> arms ctx s v cases plain
   | ESeq a b -> guarded ctx state (Some a) b
+  | EField x _ -> visit ctx state x
+  | EWith x gs -> call ctx state at (Expr at EUnit) (Cons x (map (\(Given _ _ v) -> v) gs))
+  | EMake c gs -> call ctx state at (Expr at (ECon c)) (map (\(Given _ _ v) -> v) gs)
   | _ -> Done state plain
 
 -- Only the machine grants and fiber names yield to user declarations.
