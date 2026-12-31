@@ -542,6 +542,12 @@ copies own unit fs result = match everywhere (factsOf unit) fs with
 apart : Bool -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
 apart own unit fs result = if own then flattened unit (map unlike fs) (map (\kept -> unlikeAll kept (mapKeys kept) 0) result) else flattened unit fs result
 
+-- One past the highest number: copies made while counting come after the program's own.
+past : Array Nat -> Nat -> Nat -> Nat
+past keys i n = match arrayAt keys i with
+  | None -> n
+  | Some k -> past keys (i + 1) (if k < n then n else k + 1)
+
 flattened : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text Routines
 flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
   let builds = families table (mapKeys table) 0 mapEmpty
@@ -552,4 +558,4 @@ flattened (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checke
     | Ok kept -> fusedOnes (Facts s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
     | Err _ -> plain (Facts s builds known texts False) fs 0 start) with
     | Err e -> Err e
-    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> Ok (Routines n (countAll all callers texts made))
+    | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (let whole = countAll all callers texts made in Ok (Routines (past (mapKeys whole) 0 n) whole))
