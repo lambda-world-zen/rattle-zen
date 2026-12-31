@@ -3,6 +3,7 @@
 -- The flat checker establishes that every read has a dominating definition.
 export (Homes(..), homes, homesFor, countArgs)
 import syntax.tree (List(..))
+import arm64.counts (silent)
 import arm64.steps (Routine(..), Code(..), Step(..), Case(..))
 import arm64.frame (Frame, frame)
 
@@ -47,7 +48,7 @@ scan code acc = match code with
   | Give _ -> acc
   | Jump _ xs -> reserve (countArgs xs) acc
   | Leap _ _ -> acc
-  | Do s step next -> scan next (place s (calls step acc))
+  | Do s step next -> scan next (if silent step then calls step acc else place s (calls step acc))
   | Join s first next -> scan next (place s (scan first acc))
   | Choose _ yes no -> scan no (scan yes acc)
   | Switch _ arms other -> branches arms other acc

@@ -1,11 +1,11 @@
 -- Only for the compiler-owned scheduler source. The application path always
--- uses executable directly, even if a program declares these same names.
+-- uses executable of arm64.program directly, even if a program declares these same names.
 export (scheduler, schedulerObject)
 import syntax.tree (List(..))
 import syntax.chars (code, piece)
 import arm64.steps (Routines(..), Routine(..))
 import arm64.closure (routineName)
-import arm64.program (executable)
+import arm64.program (uncounted)
 import arm64.workers (workerRoutines, actionRoutines)
 import arm64.frame (Encoded(..))
 import macho.objects.macho (Reloc(..), Relocs(..))
@@ -44,7 +44,7 @@ scheduler app = withWorkers app workerRoutines
 withWorkers : Routines -> Result Text (List Named) -> Result Text (List Named)
 withWorkers (Routines n table) available = match available with
   | Err why -> Err why
-  | Ok workers -> match executable (Routines n table) with
+  | Ok workers -> match uncounted (Routines n table) with
     | Err why -> Err why
     | Ok app -> Ok (replaceBodies (bindings table (mapKeys table) 0 workers mapEmpty) app workers)
 

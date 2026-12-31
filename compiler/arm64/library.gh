@@ -25,7 +25,7 @@ exported name = match textSlice name 0 4 with
 symbols : Text -> Nat -> Nat -> Map Nat Routine -> Map Text Text -> Map Text Text
 symbols own i end all out = if i == end then out else match mapGet all i with
   | None -> symbols own (i + 1) end all out
-  | Some (Routine name _ _) -> symbols own (i + 1) end all (mapPut out (routineName i) (if exported name then "_g" ++ name else "_gl" ++ own ++ showNat i))
+  | Some (Routine name _ _) -> symbols own (i + 1) end all (mapPut out (routineName i) (if exported name then "_g" ++ written name 0 else "_gl" ++ own ++ showNat i))
 
 renamed : Map Text Text -> Text -> Text
 renamed table name = match mapGet table name with
@@ -77,8 +77,8 @@ textsOf i end all out = if i == end then out else match mapGet all i with
 -- Two libraries never share a name: the second's own begin with an h.
 owner : Nat -> Nat -> Map Nat Routine -> Text
 owner i end all = if i == end then "" else match mapGet all i with
-  | Some (Routine "host_withFiles" _ _) -> "h"
-  | _ -> owner (i + 1) end all
+  | Some (Routine name _ _) -> if written name 0 == "host_withFiles" then "h" else owner (i + 1) end all
+  | None -> owner (i + 1) end all
 
 ownTexts : Text -> Array Text -> Nat -> Map Text Text -> Map Text Text
 ownTexts own names i table = match arrayAt names i with

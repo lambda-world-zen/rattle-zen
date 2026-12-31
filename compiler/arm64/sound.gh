@@ -2,7 +2,8 @@
 -- another, calls bring exactly the slots asked for, closures fewer, and nothing jumps out of a Join.
 export (sound)
 import syntax.tree (List(..))
-import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.counts (silent)
+import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 
 -- The routines, this one's name, and every slot written so far in it on any path.
 data Watch = Watch (Map Nat Routine) Text
@@ -13,7 +14,7 @@ length xs n = match xs with
   | Cons _ rest -> length rest (n + 1)
 
 fault : Watch -> Text -> Result Text a
-fault (Watch _ name) why = Err (name ++ ": " ++ why)
+fault (Watch _ name) why = Err (titled name ++ ": " ++ why)
 
 read : Watch -> Set Nat -> List Atom -> Result Text Unit
 read w seen xs = match xs with
@@ -43,7 +44,7 @@ gives (Watch routines name) f n all = match mapGet routines f with
   | None -> fault (Watch routines name) ("there is no routine " ++ showNat f)
   | Some (Routine callee params _) -> (
     let has = length params 0 in
-    if (if all then n == has else n < has) then Ok () else fault (Watch routines name) (callee ++ " has " ++ showNat has ++ " slots and is given " ++ showNat n))
+    if (if all then n == has else n < has) then Ok () else fault (Watch routines name) (titled callee ++ " has " ++ showNat has ++ " slots and is given " ++ showNat n))
 
 then2 : Result Text Unit -> Result Text Unit -> Result Text Unit
 then2 a b = match a with
@@ -64,7 +65,7 @@ code w leaves seen c = match c with
   | Give a -> read w seen (Cons a Nil)
   | Do s made rest -> (match step w seen made with
     | Err e -> Err e
-    | Ok _ -> match write w seen s with
+    | Ok _ -> match (if silent made then Ok seen else write w seen s) with
       | Err e -> Err e
       | Ok more -> code w leaves more rest)
   | Join s first rest -> (match code w False seen first with

@@ -1,5 +1,5 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
--- then spills, then saved registers. FP always points at the previous FP and LR.
+-- then spills, then saved registers, x19 to x27; x28 is the heap's (arm64/memory.gh). FP always points at the previous FP and LR.
 export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, leave, readSlot, writeSlot, argument, address, release, finish)
 import arm64.words (Reg(..), Instruction(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
@@ -27,9 +27,9 @@ frame slots outgoing =
 
 sized : Nat -> Nat -> Result Text Frame
 sized slots outgoing =
-    let saved = if slots < 10 then slots else 10
+    let saved = if slots < 9 then slots else 9
     let base = rounded (extra outgoing 8)
-    let area = base + rounded (extra slots 10)
+    let area = base + rounded (extra slots 9)
     let size = area + rounded saved
     if size < 4096 then Ok (Frame slots outgoing base size) else Err "frame exceeds immediate range"
 
@@ -41,11 +41,11 @@ access op reg base offset code = Ins (Memory op Full reg base Plain (Plus offset
 
 readSlot : Frame -> Nat -> Reg -> Machine -> Machine
 readSlot f i dst code = match f with
-  | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg dst (X (19 + i)) code else access Load dst SP (base + (i - 10) * 8) code else Invalid "unallocated local read"
+  | Frame slots _ base _ -> if i < slots then if i < 9 then copyReg dst (X (19 + i)) code else access Load dst SP (base + (i - 9) * 8) code else Invalid "unallocated local read"
 
 writeSlot : Frame -> Nat -> Reg -> Machine -> Machine
 writeSlot f i src code = match f with
-  | Frame slots _ base _ -> if i < slots then if i < 10 then copyReg (X (19 + i)) src code else access Store src SP (base + (i - 10) * 8) code else Invalid "unallocated local write"
+  | Frame slots _ base _ -> if i < slots then if i < 9 then copyReg (X (19 + i)) src code else access Store src SP (base + (i - 9) * 8) code else Invalid "unallocated local write"
 
 argument : Frame -> Nat -> Reg -> Machine -> Machine
 argument f i src code = match f with
@@ -72,7 +72,7 @@ prologue f arity slots size =
     let start = Ins (PairMem Store (X 29) (X 30) SP Pre (Minus 16)) Empty
     let fp = Ins (Immediate Add (X 29) SP 0 0) start
     let stack = Ins (Immediate Sub SP SP size 0) fp
-    if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 10 then slots else 10) size stack)
+    if slots < arity then Invalid "missing parameter slots" else incoming f arity (preserve Store (if slots < 9 then slots else 9) size stack)
 
 leave : Frame -> Machine -> Machine
 leave f code = Ins (Ret (X 30)) (release f code)
@@ -83,7 +83,7 @@ release f code = match f with
 
 epilogue : Nat -> Nat -> Machine -> Machine
 epilogue slots size code =
-    let restored = preserve Load (if slots < 10 then slots else 10) size code
+    let restored = preserve Load (if slots < 9 then slots else 9) size code
     let stack = Ins (Immediate Add SP SP size 0) restored
     Ins (PairMem Load (X 29) (X 30) SP Post (Plus 16)) stack
 

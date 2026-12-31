@@ -1,7 +1,7 @@
 -- Text for the ARM64 back end. A text is one word: the address of its length in bytes (8 bytes), then the bytes.
 -- Literals lie in the object's read-only code section under a name made of their bytes, so equal ones are stored
--- once. The routines take and give words as every Gaucho routine does and stand on malloc, memcpy, memcmp, write
--- and abort of libSystem. Nothing is given back: memory is T657's. The numbers of slots given to frame are the
+-- once. The routines take and give words as every Gaucho routine does and stand on memcpy, memcmp, write
+-- and abort of libSystem; arm64/memory.gh gives their memory and takes it back. The numbers of slots given to frame are the
 -- saved registers used, X19 first.
 export (textRoutine, literalName, literalRoutine, textRoutines, runtimeFor)
 import syntax.tree (List(..))
@@ -9,6 +9,7 @@ import syntax.chars (code, piece)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
 import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, emit, invoke, literal, address, finish)
 import macho.objects.macho (Words(..), Relocs(..))
+import arm64.memory (memoryRoutines)
 import macho.pack (Named(..))
 
 -- The routine for a built-in on texts, by the name the flat steps give it.
@@ -48,7 +49,7 @@ quarters : Nat -> Nat -> Nat
 quarters n q = if n < 1 then q else quarters (n - 4) (q + 1)
 
 literalRoutine : Text -> Named
-literalRoutine t = let b = textBytes t in Named (literalName t) (Encoded (Word (bytesLength b) (Word 0 (stored b (quarters (bytesLength b) 0)))) REnd)
+literalRoutine t = let b = textBytes t in Named (literalName t) (Encoded (Word 0 (Word 0 (Word 0 (Word 0 (Word (bytesLength b) (Word 0 (stored b (quarters (bytesLength b) 0)))))))) REnd)
 
 -- Same length and the same bytes.
 same : Frame -> Machine
@@ -76,7 +77,7 @@ join f =
   let c2 = emit (Memory Load Full (X 10) (X 20) Plain (Plus 0)) c1
   let c3 = emit (Shifted Add (X 21) (X 9) (X 10) Lsl 0) c2
   let c4 = emit (Immediate Add (X 0) (X 21) 8 0) c3
-  let c5 = invoke "_malloc" c4
+  let c5 = invoke "_gh_new" c4
   let c6 = emit (Cbnz (X 0) (Plus 8)) c5
   let c7 = invoke "_abort" c6
   let c8 = emit (Shifted Add (X 22) XZR (X 0) Lsl 0) c7
@@ -107,7 +108,7 @@ shown f =
   let c8 = Go 1 c7
   let c9 = Mark 2 c8
   let c10 = emit (Immediate Add (X 0) (X 20) 8 0) c9
-  let c11 = invoke "_malloc" c10
+  let c11 = invoke "_gh_new" c10
   let c12 = emit (Cbnz (X 0) (Plus 8)) c11
   let c13 = invoke "_abort" c12
   let c14 = emit (Memory Store Full (X 20) (X 0) Plain (Plus 0)) c13
@@ -145,7 +146,7 @@ said f =
   let c15 = Mark 2 c14
   let c16 = literal (X 0) 1 c15
   let c17 = address (X 1) (literalName "\n") c16
-  let c18 = emit (Immediate Add (X 1) (X 1) 8 0) c17
+  let c18 = emit (Immediate Add (X 1) (X 1) 24 0) c17
   let c19 = literal (X 2) 1 c18
   let c20 = invoke "_write" c19
   let c21 = emit (Immediate Subs XZR (X 0) 1 0) c20
@@ -157,17 +158,17 @@ said f =
 saidNat : Frame -> Machine
 saidNat f =
   let c1 = invoke "_gtext_show" (enter f 1)
-  let c2 = invoke "_gtext_say" c1
-  leave f c2
+  let c2 = invoke "_gtext_say" (emit (Shifted Add (X 19) XZR (X 0) Lsl 0) c1)
+  leave f (literal (X 0) 0 (invoke "_gh_drop" (emit (Shifted Add (X 0) XZR (X 19) Lsl 0) c2)))
 
 -- A Bool is 1 or 0; it is printed as the frozen compiler prints it, true or false.
 saidBool : Frame -> Machine
 saidBool f =
   let c1 = IfZero (X 0) 1 (enter f 0)
-  let c2 = address (X 0) "_gbool_true" c1
+  let c2 = emit (Immediate Add (X 0) (X 0) 16 0) (address (X 0) "_gbool_true" c1)
   let c3 = Go 2 c2
   let c4 = Mark 1 c3
-  let c5 = address (X 0) "_gbool_false" c4
+  let c5 = emit (Immediate Add (X 0) (X 0) 16 0) (address (X 0) "_gbool_false" c4)
   let c6 = Mark 2 c5
   let c7 = invoke "_gtext_say" c6
   leave f c7
@@ -177,13 +178,16 @@ renamed : Text -> Text -> Named
 renamed name t = match literalRoutine t with
   | Named _ e -> Named name e
 
--- The program: routine 0, then exit code 0.
+-- The program: the heap's table, routine 0, then exit code 0. X28 is given back as it was.
 begun : Frame -> Machine
 begun f =
-  let c1 = literal (X 0) 0 (enter f 0)
-  let c2 = invoke "_gh0" c1
-  let c3 = literal (X 0) 0 c2
-  leave f c3
+  let c1 = emit (Shifted Add (X 19) XZR (X 28) Lsl 0) (enter f 0)
+  let c2 = invoke "_calloc" (literal (X 1) 1024 (literal (X 0) 1 c1))
+  let c3 = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) c2)
+  let c4 = emit (Shifted Add (X 28) XZR (X 0) Lsl 0) c3
+  let c5 = invoke "_gh0" (literal (X 0) 0 c4)
+  let c6 = emit (Shifted Add (X 28) XZR (X 19) Lsl 0) c5
+  leave f (literal (X 0) 0 c6)
 
 framed : Nat -> (Frame -> Machine) -> Machine
 framed n body = match frame n 0 with
@@ -199,10 +203,11 @@ named name c rest = match rest with
 
 -- Every routine here, the entry point and the end of a line.
 textRoutines : Unit -> Result Text (List Named)
-textRoutines u = runtimeFor 0
+textRoutines u = runtimeFor False 0
 
-runtimeFor : Nat -> Result Text (List Named)
-runtimeFor width =
+-- io: whether the program runs an Io.
+runtimeFor : Bool -> Nat -> Result Text (List Named)
+runtimeFor io width =
   let r1 = named "_gtext_same" (framed 0 (\f -> same f)) (Ok (Cons (literalRoutine "\n") Nil))
   let r2 = named "_gtext_join" (framed 4 (\f -> join f)) r1
   let r3 = named "_gtext_show" (framed 2 (\f -> shown f)) r2
@@ -212,6 +217,8 @@ runtimeFor width =
   let r7 = match r6 with
     | Err why -> Err why
     | Ok all -> Ok (Cons (renamed "_gbool_true" "true") (Cons (renamed "_gbool_false" "false") all))
-  match frame 0 width with
+  match frame 1 width with
     | Err e -> Err e
-    | Ok f -> named "_main" (begun f) r7
+    | Ok f -> match named "_main" (begun f) r7 with
+      | Err e -> Err e
+      | Ok all -> memoryRoutines io all

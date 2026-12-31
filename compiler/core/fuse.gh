@@ -5,7 +5,7 @@
 export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise)
 import syntax.token (At(..))
 import syntax.tree (List(..), reversed, Def(..))
-import syntax.chars (code)
+import syntax.chars (code, piece)
 import types.unify (TypeTerm(..), Solution(..), walk)
 import types.schemes (Poly(..))
 import types.signed (Bodies(..), Checked(..))
@@ -89,8 +89,14 @@ library name = match name with
 method : Bytes -> Nat -> Bool
 method b i = if i == bytesLength b then False else if code b i == 32 then True else method b (i + 1)
 
+origin : Text -> Text
+origin name = upTo (textBytes name) 0 name
+
+upTo : Bytes -> Nat -> Text -> Text
+upTo b i name = if i == bytesLength b then name else if code b i == 64 then piece b 0 i else upTo b (i + 1) name
+
 roleOf : Facts -> Text -> Option Role
-roleOf (Facts s types prelude) name = match (if setHas prelude name then library name else None) with
+roleOf (Facts s types prelude) name = match (if setHas prelude (origin name) then library (origin name) else None) with
   | Some r -> Some r
   | None -> (
     if name == "main" then None

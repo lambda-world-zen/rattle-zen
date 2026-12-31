@@ -1,6 +1,6 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
-export (Versions(..), concrete, nodeType, nodes)
+export (Versions(..), concrete, everywhere, nodeType, nodes)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.unify (TypeTerm(..), Solution(..), functionType, resolve)
@@ -122,10 +122,11 @@ data Queue = Queue (Set Nat) (List Nat)
 data Work = Work Made Queue (Map Nat Function)
 data Step = Step Work (Map Nat Nat)
 
-generic : Facts -> Text -> List Nat -> Option TypeTerm
-generic (Facts s types lib) name ids = match ids with
+-- every: also functions given class instances, and the instances' own methods.
+generic : Bool -> Facts -> Text -> List Nat -> Option TypeTerm
+generic every (Facts s types lib) name ids = match (if every then Nil else ids) with
   | Cons _ _ -> None
-  | Nil -> if name == "main" then None else if (if name == "run" then setHas lib name else False) then None else if method (textBytes name) 0 then None else match mapGet types name with
+  | Nil -> if name == "main" then None else if (if name == "run" then setHas lib name else False) then None else if (if every then False else method (textBytes name) 0) then None else match mapGet types name with
     | None -> None
     | Some t -> let ty = resolve s t in if closed ty then None else Some ty
 
@@ -135,12 +136,49 @@ method b i = if i == bytesLength b then False else match code b i with
   | _ -> method b (i + 1)
 
 concrete : Facts -> List Function -> Result Text Versions
-concrete facts fs = prepare facts fs fs 0 mapEmpty False
+concrete facts fs = prepare False facts fs fs 0 mapEmpty False
 
-prepare : Facts -> List Function -> List Function -> Nat -> Map Nat Source -> Bool -> Result Text Versions
-prepare facts all fs n table any = match fs with
+-- For machine code, which must know what every slot holds: no function is left with an open type. None when none is.
+everywhere : Facts -> List Function -> Result Text (Option Versions)
+everywhere (Facts s types lib) fs =
+  let facts = Facts s (copyTypes s fs (functionNames fs 0 mapEmpty) types) lib
+  if anyOpen facts fs then (match prepare True facts fs fs 0 mapEmpty False with
+    | Err e -> Err e
+    | Ok made -> Ok (Some made)) else Ok None
+
+anyOpen : Facts -> List Function -> Bool
+anyOpen facts fs = match fs with
+  | Nil -> False
+  | Cons (Function name ids _ _) rest -> match generic True facts name ids with
+    | Some _ -> True
+    | None -> anyOpen facts rest
+
+functionNames : List Function -> Nat -> Map Nat Text -> Map Nat Text
+functionNames fs i out = match fs with
+  | Nil -> out
+  | Cons (Function name _ _ _) rest -> functionNames rest (i + 1) (mapPut out i name)
+
+-- A copy already made has the type it is called at.
+copyTypes : Solution -> List Function -> Map Nat Text -> Map Text TypeTerm -> Map Text TypeTerm
+copyTypes s fs names types = match fs with
+  | Nil -> types
+  | Cons (Function _ _ (Body _ _ root) calls) rest -> copyTypes s rest names (calledTypes s (nodes root Nil) calls names types)
+
+calledTypes : Solution -> List Core -> Map Nat Nat -> Map Nat Text -> Map Text TypeTerm -> Map Text TypeTerm
+calledTypes s xs calls names types = match xs with
+  | Nil -> types
+  | Cons (Core i _ t _) rest -> calledTypes s rest calls names (match mapGet calls i with
+    | None -> types
+    | Some target -> match mapGet names target with
+      | None -> types
+      | Some name -> match mapGet types name with
+        | Some _ -> types
+        | None -> mapPut types name (nodeType s t))
+
+prepare : Bool -> Facts -> List Function -> List Function -> Nat -> Map Nat Source -> Bool -> Result Text Versions
+prepare every facts all fs n table any = match fs with
   | Nil -> if any then visit (Table facts table) (Cons 0 Nil) (Work (Made n mapEmpty mapEmpty mapEmpty) (Queue (setPut setEmpty 0) Nil) mapEmpty) else Ok (Versions facts all)
-  | Cons (Function name ids body calls) rest -> let scheme = generic facts name ids in prepare facts all rest (n + 1) (mapPut table n (Source (Function name ids body calls) scheme)) (match scheme with | None -> any | Some _ -> True)
+  | Cons (Function name ids body calls) rest -> let scheme = generic every facts name ids in prepare every facts all rest (n + 1) (mapPut table n (Source (Function name ids body calls) scheme)) (match scheme with | None -> any | Some _ -> True)
 
 reach : Nat -> Nat -> Work -> Map Nat Nat -> Step
 reach head target (Work made (Queue seen fresh) graph) calls =
@@ -155,10 +193,10 @@ choose s head target t (Source f scheme) work calls = match scheme with
       | Some binding -> make s head target f ty binding work calls
 
 make : Solution -> Nat -> Nat -> Function -> TypeTerm -> Binding -> Work -> Map Nat Nat -> Result Text Step
-make s head target (Function name _ (Body ps slots root) links) ty (Binding sub tag) (Work (Made n known groups types) queue graph) calls = match mapGet known tag with
+make s head target (Function name ids (Body ps slots root) links) ty (Binding sub tag) (Work (Made n known groups types) queue graph) calls = match mapGet known tag with
   | Some i -> Ok (reach head i (Work (Made n known groups types) queue graph) calls)
   | None -> if 19999 < n then Err "generic functions used at more than 20000 sets of types" else (let label = name ++ "@" ++ showNat n ++ "@"
-    in let copy = Function label Nil (Body ps slots (version s sub root)) links
+    in let copy = Function label ids (Body ps slots (version s sub root)) links
     in let prior = (match mapGet groups target with | None -> Nil | Some xs -> xs)
     in let made = Made (n + 1) (mapPut known tag n) (mapPut groups target (Cons n prior)) (mapPut types label (substitute sub ty))
     in Ok (reach head n (Work made queue (mapPut graph n copy)) calls)

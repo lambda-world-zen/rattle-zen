@@ -41,7 +41,7 @@ stage=$1; source=$2
 emitted "$stage" "$source" "$work/program.o"
 names() { nm "$1" "$2" | sort -u; }
 # A program that calls macOS alone needs none of the three.
-if names -uj "$work/program.o" | grep -Ev '^_(abort|malloc|memcmp|memcpy|write)$' > "$work/asks"; then
+if names -uj "$work/program.o" | grep -Ev '^_(abort|calloc|free|malloc|memcmp|memcpy|write)$' > "$work/asks"; then
   stock std library & a=$!; stock host library & b=$!; stock scheduler scheduler & c=$!
   wait $a; wait $b; wait $c
 fi
@@ -68,12 +68,12 @@ codesign --verify --strict "$bin"
 codesign -dv "$bin" 2>&1 | grep -x 'Signature=adhoc' >/dev/null
 [[ $(lipo -archs "$bin") == arm64 ]]
 [[ $(otool -L "$bin" | awk 'NR>1 {print $1}') == /usr/lib/libSystem.B.dylib ]]
-allowed='abort|malloc|memcmp|memcpy|write'
-[[ " ${objects[*]} " != *"/host.o "* ]] || allowed+='|_NSGetArgc|_NSGetArgv|__error|calloc|close|closedir|fcntl|fdopendir|fstat|getpid|mkdirat|openat|poll|pread|read|readdir|renameat|signal|unlinkat|socket|bind|listen|accept|connect|setsockopt|getsockopt'
-[[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|calloc|clock_gettime_nsec_np|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
+allowed='abort|calloc|free|malloc|memcmp|memcpy|write'
+[[ " ${objects[*]} " != *"/host.o "* ]] || allowed+='|_NSGetArgc|_NSGetArgv|__error|close|closedir|fcntl|fdopendir|fstat|getpid|mkdirat|openat|poll|pread|read|readdir|renameat|signal|unlinkat|socket|bind|listen|accept|connect|setsockopt|getsockopt'
+[[ " ${objects[*]} " != *"/scheduler.o "* ]] || allowed+='|clock_gettime_nsec_np|dispatch_semaphore_(create|signal|wait)|dispatch_time|pthread_(create|join)|sched_yield'
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
-grep -Ev '^(_main|_gh_apply|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
+grep -Ev '^(_main|_gh_(apply|new|chunk|large|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join|same|say|say_nat|show))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 sort -u "$work/own" "$work/defined" > "$work/known"; echo __mh_execute_header >> "$work/known"
 names -Uj "$bin" | grep -Fvx -f "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad" || true
 [[ ! -s $work/bad ]] || { cat "$work/bad" >&2; exit 1; }

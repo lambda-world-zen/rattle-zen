@@ -52,7 +52,7 @@ wordsOf xs = match xs with
 -- X19 how many bytes, X20 the bytes.
 space : Frame -> Machine
 space f =
-  let made = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_calloc" (literal (X 1) 1 (plus 0 19 9 (enter f 1)))))
+  let made = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_gh_zeroed" (literal (X 1) 1 (plus 0 19 9 (enter f 1)))))
   emit (Memory Store Full (X 19) (X 0) Plain (Plus 0)) made
 
 argument : Frame -> Machine

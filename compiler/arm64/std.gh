@@ -96,28 +96,46 @@ kindOf name = match name with
   | "Text" | "Bytes" -> Some 2
   | _ -> None
 
-ordered : Text -> Text -> Machine -> Option Machine
-ordered name key c = match kindOf key with
+ordered : Text -> Text -> Text -> Machine -> Option Machine
+ordered ks name key c = match kindOf key with
   | None -> Some (Invalid ("keys of type " ++ key ++ " have no order in " ++ name))
   | Some kind -> match name with
-    | "mapGet" -> Some (more 2 kind name c)
-    | "mapPut" -> Some (more 3 kind name c)
-    | "mapCut" -> Some (more 2 kind name c)
-    | "setCut" -> Some (more 2 kind "mapCut" c)
-    | "arrayDistinct" -> Some (more 1 kind name c)
-    | _ -> Some (more 2 kind name c)
+    | "mapGet" -> Some (more 2 kind (name ++ "_" ++ ks) c)
+    | "mapPut" -> Some (more 3 kind (name ++ "_" ++ ks) c)
+    | "mapCut" -> Some (more 2 kind (name ++ "_" ++ ks) c)
+    | "setCut" -> Some (more 2 kind ("mapCut_" ++ ks ++ "u") c)
+    | "arrayDistinct" -> Some (more 1 kind (name ++ "_" ++ ks) c)
+    | _ -> Some (more 2 kind (name ++ "_" ++ ks) c)
 
 data Split = Split Text Text
 
 spaced : Text -> Nat -> Option Split
-spaced name i =
+spaced name i = parted 32 name i
+
+parted : Nat -> Text -> Nat -> Option Split
+parted mark name i =
   let b = textBytes name
   let n = bytesLength b
-  if i < n then (if code b i == 32 then Some (Split (piece b 0 i) (piece b (i + 1) n)) else spaced name (i + 1)) else None
+  if i < n then (if code b i == mark then Some (Split (piece b 0 i) (piece b (i + 1) n)) else parted mark name (i + 1)) else None
 
 -- The call for a built-in, its arguments already in registers; None when the library has no such built-in.
 stdCall : Text -> Machine -> Option Machine
-stdCall name c = match name with
+stdCall name c = match parted 47 name 0 with
+  | Some (Split op ks) -> held op ks c
+  | None -> plainCall name c
+
+-- A built-in on an array, a map or a set, in the copy for what it holds.
+held : Text -> Text -> Machine -> Option Machine
+held op ks c = match spaced op 0 with
+  | Some (Split name key) -> ordered ks name key c
+  | None -> match op with
+    | "setEmpty" -> Some (plain ("mapEmpty_" ++ ks ++ "u") c)
+    | "setLength" -> Some (plain ("mapLength_" ++ ks ++ "u") c)
+    | "setKeys" -> Some (plain ("mapKeys_" ++ ks ++ "u") c)
+    | _ -> Some (plain (op ++ "_" ++ ks) c)
+
+plainCall : Text -> Machine -> Option Machine
+plainCall name c = match name with
   | "bytesOne" -> Some (plain "one" c)
   | "bytesLength" | "textByteLength" -> Some (plain "length" c)
   | "bytesAt" -> Some (plain "byteAt" c)
@@ -131,7 +149,7 @@ stdCall name c = match name with
   | "setLength" -> Some (plain "mapLength" c)
   | "setKeys" -> Some (plain "mapKeys" c)
   | _ -> match spaced name 0 with
-    | Some (Split op key) -> if keyed op then ordered op key c else None
+    | Some (Split op key) -> None
     | None -> match widthOf name with
       | None -> None
       | Some (Width most n) -> let op = piece (textBytes name) n (textByteLength name) in if most == 0 then signed op c else unsigned most op c
@@ -176,7 +194,7 @@ sum d a b s c = emit (Shifted Add (X d) (X a) (X b) Lsl s) c
 
 -- Memory for X0 bytes, or the program stops.
 memory : Machine -> Machine
-memory c = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_malloc" c))
+memory c = invoke "_abort" (emit (Cbnz (X 0) (Plus 8)) (invoke "_gh_new" c))
 
 oneByte : Frame -> Machine
 oneByte f = store 19 0 8 (store 9 0 0 (literal (X 9) 1 (memory (literal (X 0) 16 (enter f 1)))))
@@ -224,7 +242,8 @@ rawRoutine name = match name with
   | "rawRoom" -> one 4181722112
   | "rawByte" -> two 2332098560 960503808
   | "rawRead" -> two 2332101632 4181723136
-  | "rawStore" -> only (Cons 2332101641 (Cons 4177529122 (Cons 2432697377 (Cons 4181721097 (Cons 3943235647 (Cons 2592702505 (Cons 4177526793 Nil)))))))
+  | "rawSole" -> only (Cons 4166975488 (Cons 4043310111 (Cons 2594117600 Nil)))
+  | "rawStore" | "rawOver" -> only (Cons 2332101641 (Cons 4177529122 (Cons 2432697377 (Cons 4181721097 (Cons 3943235647 (Cons 2592702505 (Cons 4177526793 Nil)))))))
   | "rawOne" -> framed 1 (\f -> oneByte f)
   | "rawPiece" -> framed 4 (\f -> cutOut f)
   | "rawMatch" -> framed 0 (\f -> matching f)

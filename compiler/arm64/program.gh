@@ -1,10 +1,10 @@
 -- The optimiser can remove a routine without renumbering the remaining calls.
 -- Keep the original numbers both in direct branches and in partial applications.
-export (emitProgram, executable, literals, placed)
+export (emitProgram, executable, uncounted, literals, placed)
 import syntax.tree (List(..))
 import arm64.text (literalName, literalRoutine, runtimeFor)
 import arm64.io (callback)
-import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.steps (titled, Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.sound (sound)
 import arm64.frame (finish)
 import arm64.slots (countArgs)
@@ -12,10 +12,10 @@ import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerFor)
 import macho.pack (Named(..))
 
-prefixes : Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
-prefixes width i arity left acc = if left == 0 then Ok acc else match finish (wrapperFor width i arity (left - 1)) with
+prefixes : Text -> Nat -> Nat -> Nat -> Nat -> List Named -> Result Text (List Named)
+prefixes name width i arity left acc = if left == 0 then Ok acc else match finish (wrapperFor name width i arity (left - 1)) with
   | Err e -> Err e
-  | Ok code -> prefixes width i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
+  | Ok code -> prefixes name width i arity (left - 1) (Cons (Named (entryName i (left - 1)) code) acc)
 
 atoms : List Atom -> Map Text Text -> Map Text Text
 atoms xs out = match xs with
@@ -64,9 +64,9 @@ routines width table keys left (Got acc texts) = if left == 0 then Ok (placed te
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
     | Some (Routine name params body) -> match lowerFor width (Routine name params body) with
-      | Err e -> Err (name ++ ": " ++ e)
-      | Ok code -> match prefixes width i (countArgs params) (countArgs params) acc with
-        | Err e -> Err (name ++ ": " ++ e)
+      | Err e -> Err (titled name ++ ": " ++ e)
+      | Ok code -> match prefixes name width i (countArgs params) (countArgs params) acc with
+        | Err e -> Err (titled name ++ ": " ++ e)
         | Ok rest -> routines width table keys (left - 1) (Got (Cons (Named (routineName i) code) rest) (literals body texts))
 
 -- The linker driver supplies the process entry and runtime routines. A main written with its Unit gets 0 from the entry.
@@ -74,9 +74,16 @@ emitProgram : Routines -> Result Text (List Named)
 emitProgram program = assemble 0 program Nil
 
 executable : Routines -> Result Text (List Named)
-executable (Routines n table) =
+executable (Routines n table) = withRuntime (anyRunsIo table (mapKeys table) 0) (Routines n table)
+
+-- For the scheduler, whose objects several threads hold.
+uncounted : Routines -> Result Text (List Named)
+uncounted app = withRuntime True app
+
+withRuntime : Bool -> Routines -> Result Text (List Named)
+withRuntime io (Routines n table) =
   let width = widest table (mapKeys table) 0 0
-  match runtimeFor width with
+  match runtimeFor io width with
     | Err e -> Err e
     | Ok runtime -> match callback width with
       | Err e -> Err e
@@ -116,6 +123,29 @@ anyPrintsBool table keys i = match arrayAt keys i with
   | Some key -> match mapGet table key with
     | None -> False
     | Some (Routine _ _ body) -> if printsBool body then True else anyPrintsBool table keys (i + 1)
+
+runsIo : Code -> Bool
+runsIo c = match c with
+  | Do _ (Native "ioRun" _) _ -> True
+  | Do _ _ rest -> runsIo rest
+  | Join _ first rest -> if runsIo first then True else runsIo rest
+  | Choose _ yes no -> if runsIo yes then True else runsIo no
+  | Switch _ arms other -> armsRunIo arms other
+  | _ -> False
+
+armsRunIo : List (Case Code) -> Option Code -> Bool
+armsRunIo arms other = match arms with
+  | Cons (Case _ _ _ body) rest -> if runsIo body then True else armsRunIo rest other
+  | Nil -> match other with
+    | None -> False
+    | Some body -> runsIo body
+
+anyRunsIo : Map Nat Routine -> Array Nat -> Nat -> Bool
+anyRunsIo table keys i = match arrayAt keys i with
+  | None -> False
+  | Some key -> match mapGet table key with
+    | None -> False
+    | Some (Routine _ _ body) -> if runsIo body then True else anyRunsIo table keys (i + 1)
 
 boolPrinting : Text -> Bool
 boolPrinting name = match name with

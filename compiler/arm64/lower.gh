@@ -1,5 +1,6 @@
 export (lower, lowerFor)
 import syntax.tree (List(..))
+import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
 import arm64.slots (Homes(..), homesFor, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
@@ -7,7 +8,7 @@ import arm64.words (Reg(..))
 import arm64.ops (primitive, transfer, fetch, copyValue)
 import arm64.text (literalName)
 import arm64.io (IoShape(..), ioShape)
-import arm64.closure (entryName, routineName, allocate, field, applyOne)
+import arm64.closure (past, entryName, routineName, allocate, field, applyOne)
 
 data Built = Built Nat Machine
 
@@ -19,7 +20,7 @@ load (Homes f _ table) a r c = match a with
   | Number n -> literal r n c
   | Truth b -> literal r (if b then 1 else 0) c
   | Nothing -> literal r 0 c
-  | Words t -> address r (literalName t) c
+  | Words t -> past r (address r (literalName t) c)
 
 save : Homes -> Nat -> Reg -> Machine -> Machine
 save (Homes f _ table) s r c = match mapGet table s with
@@ -68,7 +69,7 @@ compile (Homes f n t) dest body (Built k c) =
   let h = Homes f n t
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
-    | Do s step rest -> compile h dest rest (Built k (save h s (X 0) (perform h step c)))
+    | Do s step rest -> compile h dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
     | Jump i xs -> Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
     | Leap a xs -> Built k (applyArgs h True xs (load h a (X 0) c))
     | Join s first rest -> match compile h (Some k) first (Built (k + 1) c) with
