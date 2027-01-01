@@ -8,17 +8,19 @@
 --              A text or a shape from a file that may use other forms of syntax begins with the line that says so, syntax
 --              braces, so each is read by itself; a program written out begins with one line for all of them, which
 --              changes nothing for the others, since such a line only allows
+--              A function that only an instance calls has no identity of the checker's: its own is the SHA-256 of its text
+--              and of the texts of those like it that it calls.
 --   names      a line `LABEL ID` for each name; shapes, a line for each shape of the last program added
 --   history    a line `LABEL OLD NEW` each time a name came to point at another function; nothing is ever removed
 -- The identity is the one gaucho/store/identity.gh gives: no name of the function, of its variables or of what it calls
 -- is in it. So the same function under another name, or with other variable names, is one object with two labels, and
 -- a rename writes `names` and nothing else. Only what main reaches has an identity, so a source without main, or a
 -- function main never reaches, is said and not stored. A file the source imports is read from files/ in the request, and
--- the types of tuples, which syntax tuples brings in, from library/. What files/gaucho.syntax says counts for the program's own.
+-- a module of the library that is not there, such as std/list.gh, from library/. What files/gaucho.syntax says counts for the program's own.
 -- A module is added on its own when the request names it in `module`: every public function of it is reached, as if
 -- a program used them all, and each one that has no comment above it is said.
 import std.list (List(..), reversed, filter, takeWhile, split)
-import std.fold (append, concat, foldMap, foldl, any)
+import std.fold (append, concat, foldMap, foldl, any, isSome)
 import std.digest (sha256)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (Decl(..), Def(..))
@@ -79,7 +81,7 @@ fetched : Files -> List SourceFile -> (Text -> Text) -> Text -> Text -> Text -> 
 fetched files offered change text alone source loading = match loading with
   | Need path pending -> if (if alone == "" then False else moduleAt "" path == alone) then fetched files offered change text alone source (supply pending (Some source)) else (match readFile files Source ("files/" ++ path) 60000000 with
     | Ok t -> fetched files offered change text alone source (supply pending (Some (if takes pending then t else change t)))
-    | Err e -> match (if path == "std/tuple.gh" then readFile files Source ("library/" ++ path) 60000000 else Err e) with
+    | Err e -> match (if starts path "std/" then readFile files Source ("library/" ++ path) 60000000 else Err e) with
       | Err e -> Err ("the source imports " ++ path ++ ", which was not given with it")
       | Ok t -> fetched files offered change text alone source (supply pending (Some t)))
   | Stopped (Refusal at message) read -> Err message
@@ -306,7 +308,7 @@ added files offered text alone source = match together files offered text alone 
       | Err why -> Err why
       | Ok found -> match put files "shapes" "" with
         | Err why -> Err why
-        | Ok u -> match filedAll files all 0 ds (known all 0 ds setEmpty) (identities found mapEmpty) alone with
+        | Ok u -> match filedAll files all 0 ds (known all 0 ds setEmpty) (helped all ds (known all 0 ds setEmpty) (identities found mapEmpty)) alone with
           | Err why -> Err why
           | Ok said -> beside files found (concat (kept files "shapes")) said
 
@@ -368,6 +370,39 @@ filedAll files all i ds names ids alone = match all with
     | Err why -> Err why
     | Ok done -> filedAll files rest (i + 1) ds names ids alone
 
+-- The stretches of a file, with identities where names stood, in the bodies of instances too.
+blocksOf : Text -> List Decl -> Set Text -> Map Text Text -> List Block
+blocksOf text mine names ids =
+  let spots = byLine (append (usesOf names mine Nil) (usesOf names (inInstances mine) Nil)) mapEmpty
+  cut (markedAll (lines text) 1 spots ids Nil) 1 (starting mine "" mapEmpty) "" Nil False Nil
+
+inInstances : List Decl -> List Decl
+inInstances ds = foldMap (\d -> match d with
+  | DInstance name types defs at -> map DDef defs
+  | _ -> Nil) ds
+
+-- The identities, and one for each function that only instances reach. Its names come from the texts themselves, so a
+-- changed helper is another object, as a changed function is.
+helped : List SourceFile -> List Decl -> Set Text -> Map Text Text -> Map Text Text
+helped all ds names ids =
+  let lacks = \(Use owner name at) -> if setHas names name then (if isSome (mapGet ids name) then False else (owner == name) == False) else False
+  let calls = foldl (\m (Use owner name at) -> mapPut m owner (append (foldMap (\ns -> ns) (mapGet m owner)) (Cons name Nil))) mapEmpty (filter lacks (usesOf names ds Nil))
+  let texts = helpTexts all 0 ds names ids mapEmpty
+  let wanted = onward calls (map (\(Use owner name at) -> name) (filter lacks (usesOf names (inInstances ds) Nil))) Nil
+  let content = \name -> foldMap (\n -> bare n ++ "\n" ++ concat (mapGet texts n) ++ "\n") (onward calls (Cons name Nil) Nil)
+  foldl (\m name -> mapPut m name (sha256 (textBytes (content name)))) ids wanted
+
+-- These names and all they call, each once, in the order they are met.
+onward : Map Text (List Text) -> List Text -> List Text -> List Text
+onward calls todo seen = match todo with
+  | Nil -> reversed seen
+  | Cons name rest -> if any (\n -> n == name) seen then onward calls rest seen else onward calls (append (foldMap (\ns -> ns) (mapGet calls name)) rest) (Cons name seen)
+
+helpTexts : List SourceFile -> Nat -> List Decl -> Set Text -> Map Text Text -> Map Text Text -> Map Text Text
+helpTexts all i ds names ids out = match all with
+  | Nil -> out
+  | Cons (SourceFile path text lib) rest -> helpTexts rest (i + 1) ds names ids (if lib then out else foldl (\m (Block name ls) -> mapPut m name (joinedWith "\n" ls)) out (blocksOf text (ours i ds) names ids))
+
 -- The forms of syntax a file may use, by its own line, its project and the command: braces, tuples.
 formsOf : Text -> Text
 formsOf text = match header 0 text with
@@ -379,8 +414,7 @@ listed forms = joinedWith ", " (filter (\f -> setHas forms f) (Cons "braces" (Co
 
 filed : Files -> Text -> Text -> List Decl -> Set Text -> Map Text Text ->{Files, Console} Result Text Text
 filed files text given mine names ids =
-  let spots = byLine (usesOf names mine Nil) mapEmpty
-  let blocks = cut (markedAll (lines text) 1 spots ids Nil) 1 (starting mine "" mapEmpty) "" Nil False Nil
+  let blocks = blocksOf text mine names ids
   let forms = formsOf text
   storedAll files given (if forms == "" then blocks else map (\(Block name ls) -> Block name (Cons ("syntax " ++ forms) ls)) blocks) ids (labels (concat (kept files "names"))) (concat (kept files "shapes"))
 
@@ -496,13 +530,13 @@ wrote files cut entry name =
   let ls = labels (concat (kept files "names"))
   match pointed ls name with
     | None -> Err ("no function is called " ++ name)
-    | Some root -> match gathered files (Cons root Nil) Nil Nil with
+    | Some root -> match shapesOf files (lines (shapesWith files root)) Nil with
       | Err why -> Err why
-      | Ok ts -> match shapesOf files (lines (shapesWith files root)) Nil with
+      | Ok shapes -> match gathered files (Cons root (foldl (\out t -> reached (textBytes t) 0 out) Nil shapes)) Nil Nil with
         | Err why -> Err why
-        | Ok shapes -> (
+        | Ok ts -> (
           let forms = allForms (append shapes ts) in
-          Ok ((if forms == "" then "" else cut ++ "syntax " ++ forms ++ "\n\n") ++ texts shapes cut (\t -> t) ++ texts ts cut (\t -> named (textBytes t) 0 0 (plain entry root))))
+          Ok ((if forms == "" then "" else cut ++ "syntax " ++ forms ++ "\n\n") ++ texts (append shapes ts) cut (\t -> named (textBytes t) 0 0 (plain entry root))))
 
 -- A function stored before functions had shapes beside them is written with those of the last program added.
 shapesWith : Files -> Text ->{Files} Text

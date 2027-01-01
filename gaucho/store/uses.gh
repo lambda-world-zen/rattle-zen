@@ -4,8 +4,9 @@
 -- From these places a definition's text is rewritten with identities where names stood, and back.
 export (Use(..), usesOf, defined)
 import std.list (List(..), reversed)
+import std.fold (Foldable, foldl)
 import syntax.token (At(..))
-import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Decl(..))
+import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Def(..), Decl(..))
 
 -- The definition a place belongs to, the name that stands there, and the place.
 data Use = Use Text Text At
@@ -57,7 +58,14 @@ inside owner tops hidden e out = match e with
     | EMatch value arms -> armed owner tops hidden arms (inside owner tops hidden value out)
     | ESeq a b -> inside owner tops hidden b (inside owner tops hidden a out)
     | EStep p value body -> inside owner tops (bound p hidden) body (inside owner tops hidden value (stood owner tops (Cons p Nil) out))
+    | EField value name -> inside owner tops hidden value out
+    | EWith value fields -> given owner tops hidden fields (inside owner tops hidden value out)
+    | EMake c fields -> given owner tops hidden fields (if setHas tops c then Cons (Use owner c at) out else out)
     | _ -> out
+
+-- The uses in what named fields are given.
+given : Text -> Set Text -> Set Text -> List (Given Expr) -> List Use -> List Use
+given owner tops hidden fields out = foldl (\found (Given name at value) -> inside owner tops hidden value found) out fields
 
 each : Text -> Set Text -> Set Text -> List Expr -> List Use -> List Use
 each owner tops hidden es out = match es with
