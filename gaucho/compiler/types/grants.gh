@@ -53,10 +53,10 @@ of2 s x y answer = match newMeta s with
   | Fresh t r -> match of1 t y answer with
     | Builtin next inner loan -> Builtin next (functionType x inner r) loan
 
--- A plain callback borrows its grant only until it answers.
-onGrant : Solution -> At -> Text -> Builtin
-onGrant s at cap = match newMeta s with
-  | Fresh next a -> match of1 next (functionType (Con cap) a (Apply (Con cap) (Con "pure"))) (later a) with
+-- A plain callback borrows its grant only until it answers, and may do no more than that and what is said beside it.
+onGrant : Solution -> At -> Text -> TypeTerm -> Builtin
+onGrant s at cap also = match newMeta s with
+  | Fresh next a -> match of1 next (functionType (Con cap) a (Apply (Con cap) also)) (later a) with
     | Builtin after t none -> Builtin after t (Some (Loan a cap at))
 
 -- A plain callback borrows an open file until it answers.
@@ -67,9 +67,13 @@ onOpen s at = match newMeta s with
 
 -- Only the last argument starts the run and needs the effects.
 runLent : Solution -> List Text -> Builtin
-runLent s reversed = match newMeta s with
+runLent s reversed = runLentAnd s reversed (\row -> row)
+
+-- The same, and the run does more than it is lent for.
+runLentAnd : Solution -> List Text -> (TypeTerm -> TypeTerm) -> Builtin
+runLentAnd s reversed also = match newMeta s with
   | Fresh t a -> match newMeta t with
-    | Fresh u r -> let row = foldl (\rest cap -> Apply (Con cap) rest) r reversed in operation u "" reversed (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) row)
+    | Fresh u r -> let row = foldl (\rest cap -> Apply (Con cap) rest) (also r) reversed in operation u "" reversed (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) row)
 
 -- Beside the seed's operations, two that read bytes:
 --   readPart : Files -> Place -> Text -> Nat -> Nat ->{Files} Result HostError Bytes   from a place, at most so many;
@@ -95,6 +99,9 @@ runLent s reversed = match newMeta s with
 --   ioSend : Socket -> Bytes -> Nat -> Io (Result HostError Nat)   the bytes from there on; how many went
 --   ioCloseSocket : Socket -> Io (Result HostError Unit)
 --   ioRunNet : Net -> Io a ->{Net} Option a
+--   ioRunInputNet : Input -> Net -> Io a ->{Input, Net, Console} Option a   the run prints what ioOnInput prints
+--   ioOnInput : (Input ->{Input, Console} a) -> Io (Result HostError a)   plain code that prints and reads what the program is
+--                                                                         told; one at a time, or their lines mix
 --   ioOnNet : (Net ->{Net} a) -> Io (Result HostError a)   plain code lent the network while it runs; it holds a thread
 -- and queues for fibers. A choice is taken by the first step of each side, a take, a give, a sleep or a value at hand;
 -- one side happens and the other has done nothing. A value at hand is taken only when no queue is ready:
@@ -126,7 +133,7 @@ hostOperation s at name = match name with
       | Builtin final t _ -> Some (Builtin final t loan))
   | "wallMillis" | "steadyNanos" -> Some (operation s "Clock" (Cons "Clock" Nil) (Con "Nat"))
   | "ioRunClock" -> Some (runLent s (Cons "Clock" Nil))
-  | "ioOnClock" -> Some (onGrant s at "Clock")
+  | "ioOnClock" -> Some (onGrant s at "Clock" (Con "pure"))
   | "withInput" -> Some (lend s at "Input" (Con "HostError"))
   | "withNet" -> Some (lend s at "Net" (Con "HostError"))
   | "readInput" -> Some (operation s "Input" (Cons "Nat" (Cons "Nat" (Cons "Input" Nil))) (hostResult (Con "Bytes")))
@@ -141,13 +148,15 @@ hostOperation s at name = match name with
   | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (later (Con "Bytes")))
   | "ioRunFiles" -> Some (runLent s (Cons "Files" Nil))
   | "ioRunNet" -> Some (runLent s (Cons "Net" Nil))
+  | "ioRunInputNet" -> Some (runLentAnd s (Cons "Net" (Cons "Input" Nil)) (Apply (Con "Console")))
   | "ioRunFilesNet" -> Some (runLent s (Cons "Net" (Cons "Files" Nil)))
   | "ioRunFilesNetClock" -> Some (runLent s (Cons "Clock" (Cons "Net" (Cons "Files" Nil))))
-  | "ioOnFiles" -> Some (onGrant s at "Files")
+  | "ioOnFiles" -> Some (onGrant s at "Files" (Con "pure"))
   | "ioOpenBehind" -> Some (operation s "" (Cons "Text" Nil) (later (Con "Adding")))
   | "ioOnBehind" -> Some (onOpen s at)
   | "ioCloseBehind" -> Some (operation s "" (Cons "Adding" Nil) (later (Con "Unit")))
-  | "ioOnNet" -> Some (onGrant s at "Net")
+  | "ioOnNet" -> Some (onGrant s at "Net" (Con "pure"))
+  | "ioOnInput" -> Some (onGrant s at "Input" (Apply (Con "Console") (Con "pure")))
   | "ioAccept" -> Some (operation s "" Nil (later (Con "Socket")))
   | "ioDial" -> Some (operation s "" (Cons "Nat" Nil) (later (Con "Socket")))
   | "ioReceive" -> Some (operation s "" (Cons "Nat" (Cons "Socket" Nil)) (later (Con "Bytes")))

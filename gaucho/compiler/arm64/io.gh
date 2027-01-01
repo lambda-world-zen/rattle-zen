@@ -48,6 +48,8 @@ ioShape name = match name with
   | "ioCloseBehind" -> Some (Descriptor 35 1)
   | "ioServeClock" -> Some (Descriptor 36 2)
   | "ioOnClock/b" | "ioOnClock/u" -> Some (Descriptor 37 1)
+  | "ioServeInput" -> Some (Descriptor 38 2)
+  | "ioOnInput/b" | "ioOnInput/u" -> Some (Descriptor 39 1)
   | "ioRun" -> Some RunIo
   | _ -> None
 

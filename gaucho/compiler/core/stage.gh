@@ -41,6 +41,8 @@ asks ts = match ts with
   | Next (Placed _ (Name "steadyNanos")) _ -> True
   | Next (Placed _ (Name "ioOnClock")) _ -> True
   | Next (Placed _ (Name "ioRunFilesNetClock")) _ -> True
+  | Next (Placed _ (Name "ioRunInputNet")) _ -> True
+  | Next (Placed _ (Name "ioOnInput")) _ -> True
   | Next (Placed _ (Name "ioRunClock")) _ -> True
   | Next (Placed _ (Name "withInput")) _ -> True
   | Next (Placed _ (Name "withNet")) _ -> True

@@ -134,7 +134,7 @@ finishGrant state opener cap at scope (Value k scopes ab) effects = if setHas sc
 
 -- A fiber's step on an open file may add to it, whoever runs the fiber: that run was lent the folders, or it is refused.
 granted : Text -> Set Text -> Set Text
-granted opener effects = if opener == "ioOnBehind" then setCut effects "Files" else effects
+granted opener effects = if opener == "ioOnBehind" then setCut effects "Files" else if opener == "ioOnInput" then setCut effects "Console" else effects
 
 escapeMessage : Shape -> Text -> Text -> Text
 escapeMessage k cap opener = match k with
@@ -266,8 +266,8 @@ namedCall ctx state at head args builtin sig = match builtin with
     | Cons _ (Cons _ (Cons _ (Cons _ Nil))) -> arguments ctx state (Operation (setPut (setPut (one "Files") "Net") "Clock") 4) args setEmpty
     | _ -> Failed (Refusal at "ioRunFilesNetClock takes files, net, clock and an action together"))
   | "ioRunFilesNet" -> arguments ctx state (Operation (setPut (one "Files") "Net") 3) args setEmpty
-  | "ioOnFiles" | "ioOnNet" | "ioOnClock" -> (match args with
-    | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else if builtin == "ioOnClock" then "Clock" else "Net") cb
+  | "ioOnFiles" | "ioOnNet" | "ioOnClock" | "ioOnInput" -> (match args with
+    | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else if builtin == "ioOnClock" then "Clock" else if builtin == "ioOnInput" then "Input" else "Net") cb
     | _ -> Failed (Refusal at (builtin ++ " takes a callback")))
   | "ioOnBehind" -> (match args with
     | Cons open (Cons cb Nil) -> (match arguments ctx state (Operation setEmpty 1) (Cons open Nil) setEmpty with
@@ -275,6 +275,9 @@ namedCall ctx state at head args builtin sig = match builtin with
       | Done s _ -> callback ctx s builtin "Behind" cb)
     | _ -> Failed (Refusal at "ioOnBehind takes a file and a callback"))
   | "ioRunNet" -> arguments ctx state (Operation (one "Net") 2) args setEmpty
+  | "ioRunInputNet" -> (match args with
+    | Cons _ (Cons _ (Cons _ Nil)) -> arguments ctx state (Operation (setPut (setPut (one "Input") "Net") "Console") 3) args setEmpty
+    | _ -> Failed (Refusal at "ioRunInputNet takes input, net and an action together"))
   | "fileSize" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
   | "listFolder" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
   | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
@@ -349,7 +352,7 @@ declare own n = match n with
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioRunFilesNetClock" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
-  | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
+  | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "ioRunInputNet" | "ioOnInput" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
   | _ -> own
 
 methods : Set Text -> List Method -> Set Text
