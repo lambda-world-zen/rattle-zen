@@ -117,6 +117,13 @@ hostOperation s at name = match name with
   | "readAt" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "FileReader" Nil))) (hostResult (Con "Bytes")))
   | "writeOn" -> Some (operation s "Files" (Cons "Bytes" (Cons "Behind" Nil)) (hostResult (Con "Unit")))
   | "orderOn" | "forceOn" -> Some (operation s "Files" (Cons "Behind" Nil) (hostResult (Con "Unit")))
+  | "withClock" -> Some (lend s at "Clock")
+  | "withClockAt" -> (match lend s at "Clock" with
+    | Builtin next cb loan -> match of2 next (Con "Nat") (Con "Nat") cb with
+      | Builtin final t _ -> Some (Builtin final t loan))
+  | "wallMillis" | "steadyNanos" -> Some (operation s "Clock" (Cons "Clock" Nil) (Con "Nat"))
+  | "ioRunClock" -> Some (runLent s "Clock" False)
+  | "ioOnClock" -> Some (onGrant s at "Clock")
   | "withInput" -> Some (lend s at "Input")
   | "withNet" -> Some (lend s at "Net")
   | "readInput" -> Some (operation s "Input" (Cons "Nat" (Cons "Nat" (Cons "Input" Nil))) (hostResult (Con "Bytes")))

@@ -25,7 +25,7 @@ nonData families seen stack = match stack with
     | Apply (Apply (Apply (Con "->") _) _) _ -> Some "a function"
     | Apply f a -> nonData families seen (Cons (Inspect f field) (Cons (Inspect a field) rest))
     | Con name -> match name with
-      | "Files" | "Process" | "Input" | "Net" | "Connection" | "Behind" | "FileReader" -> Some ("the " ++ name ++ " capability")
+      | "Files" | "Process" | "Clock" | "Input" | "Net" | "Connection" | "Behind" | "FileReader" -> Some ("the " ++ name ++ " capability")
       | "Io" | "Fiber" | "Shared" | "Promise" | "Socket" | "Adding" | "Channel" -> Some ("a value of type " ++ name ++ ", which runs later")
       | _ -> if setHas seen name then nonData families seen rest else match mapGet families name with
         | None -> nonData families seen rest

@@ -78,7 +78,7 @@ argument (Ty at form) app =
 isCap : Text -> Bool
 isCap n = match n with
   | "Files" -> True
-  | "Input" -> True
+  | "Clock" | "Input" -> True
   | "Net" -> True
   | "Behind" | "FileReader" -> True
   | _ -> False
@@ -245,6 +245,14 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "withBehind" -> behind ctx state at args
   | "writeOn" -> arguments ctx state (Operation (one "Files") 2) args setEmpty
   | "orderOn" | "forceOn" -> arguments ctx state (Operation (one "Files") 1) args setEmpty
+  | "withClock" -> grant ctx state at builtin "Clock" args
+  | "withClockAt" -> (match args with
+    | Cons wall (Cons steady (Cons cb Nil)) -> (match arguments ctx state (Operation setEmpty 2) (Cons wall (Cons steady Nil)) setEmpty with
+      | Failed e -> Failed e
+      | Done s _ -> grant ctx s at builtin "Clock" (Cons cb Nil))
+    | _ -> Failed (Refusal at "withClockAt takes wall milliseconds, steady nanoseconds and a callback"))
+  | "wallMillis" | "steadyNanos" -> arguments ctx state (Operation (one "Clock") 1) args setEmpty
+  | "ioRunClock" -> arguments ctx state (Operation (one "Clock") 2) args setEmpty
   | "withInput" -> grant ctx state at builtin "Input" args
   | "withNet" -> grant ctx state at builtin "Net" args
   | "readInput" -> arguments ctx state (Operation (one "Input") 3) args setEmpty
@@ -255,8 +263,8 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "readPart" -> arguments ctx state (Operation (one "Files") 5) args setEmpty
   | "ioRunFiles" -> arguments ctx state (Operation (one "Files") 2) args setEmpty
   | "ioRunFilesNet" -> arguments ctx state (Operation (setPut (one "Files") "Net") 3) args setEmpty
-  | "ioOnFiles" | "ioOnNet" -> (match args with
-    | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else "Net") cb
+  | "ioOnFiles" | "ioOnNet" | "ioOnClock" -> (match args with
+    | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else if builtin == "ioOnClock" then "Clock" else "Net") cb
     | _ -> Failed (Refusal at (builtin ++ " takes a callback")))
   | "ioOnBehind" -> (match args with
     | Cons open (Cons cb Nil) -> (match arguments ctx state (Operation setEmpty 1) (Cons open Nil) setEmpty with
@@ -338,7 +346,7 @@ declare own n = match n with
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
-  | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
+  | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
   | _ -> own
 
 methods : Set Text -> List Method -> Set Text

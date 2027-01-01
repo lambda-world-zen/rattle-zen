@@ -69,7 +69,7 @@ tracked label = match label with
   | "Files" -> True
   | "Grant" -> True
   | "Process" -> True
-  | "Input" -> True
+  | "Clock" | "Input" -> True
   | "Net" -> True
   | _ -> False
 
