@@ -3,7 +3,7 @@
 -- and optimise_body in lower.rs. Only code entered through the library's run is touched, so nothing moves or
 -- runs twice. A body that cannot be fused is refused with the reason; its unfused form still means the same.
 export (Plan(..), Optimised(..), Facts(..), factsOf, optimiseBody, optimise, children)
-import std.derive (isIn)
+import std.classes (isIn)
 import core.places (numbered)
 import std.bytes (textUntil)
 import syntax.token (At(..))

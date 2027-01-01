@@ -1,7 +1,7 @@
 -- What named fields stand for, once the type is known: the match or the constructor a person would write. The order of
 -- the values is kept: when they are written in another order than the fields, each is worked out first, in a let.
 export (reading, changing, making, without)
-import std.derive (isIn)
+import std.classes (isIn)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.facts (factName, mayLack)

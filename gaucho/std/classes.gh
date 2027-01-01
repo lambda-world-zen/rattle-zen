@@ -1,0 +1,38 @@
+-- Eq, Ord and Show with their plain instances. Programs import them from std.derive, which has the tuples too; the
+-- compiler imports this file, which the step compiler can read: that one knows no instance that asks for others.
+export (Eq, Show, Ord, equal, show, lessThan, isIn)
+import std.order (Ordered(..))
+import std.fold (Foldable, any)
+
+class Eq (a : Type)
+  equal : a -> a -> Bool
+class Show (a : Type)
+  show : a -> Text
+class Ord (a : Type) extends Eq
+  lessThan : a -> a -> Bool
+
+instance Eq Nat
+  equal a b = a == b
+
+instance Eq Text
+  equal a b = a == b
+
+instance Show Nat
+  show a = showNat a
+
+instance Show Text
+  show a = a
+
+instance Ord Nat
+  lessThan a b = match compare a b with
+    | Less -> True
+    | _ -> False
+
+instance Ord Text
+  lessThan a b = match compare a b with
+    | Less -> True
+    | _ -> False
+
+-- Whether the value is among these.
+isIn : (Eq a, Foldable t) => a -> t a -> Bool
+isIn x xs = any (\y -> equal y x) xs

@@ -4,7 +4,7 @@
 -- numbers into the caller's table; each knows its type and field count, and each type lists its constructors in
 -- declaration order, which is the order witnesses are tried in.
 export (Ctor(..), Sigs(..), Lit(..), Pattern(..), Row(..), MatchError(..), Test(..), Bind(..), Case(..), Node(..), Decision(..), Step(..), Bound(..), Selected(..), Ran(..), useful, plain, check, same, select, compile, run, valueAt)
-import std.derive (isIn)
+import std.classes (isIn)
 import syntax.tree (List(..), reversed)
 import std.fold (append, Foldable)
 import std.list (item, itemOr, others)
