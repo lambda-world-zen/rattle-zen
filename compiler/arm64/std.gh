@@ -275,7 +275,7 @@ copied f =
   move 0 19 (invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 22) Lsl 3) from))
 
 -- X19 the piece at hand, X20 the remaining path, X21 the value, X22 the word that waits for the next new piece (0 at the top), X23
--- the new top, X24 the byte offset of the chosen slot after the length, X25 the piece below or the old values, X26 the new ones.
+-- the new top, X24 the byte offset from the first entry, X25 the piece below or the old values, X26 the new ones.
 told : Frame -> Machine
 told f =
   let c0 = literal (X 22) 0 (enter f 3)
@@ -284,14 +284,13 @@ told f =
   let c1 = Mark 1 slots
   let high = emit (Shifted Add (X 24) XZR (X 20) Lsl 59) c1
   let offset = emit (Shifted Add (X 24) XZR (X 24) Lsr 56) high
-  let slot = plus 24 24 8 offset
-  let path = emit (Shifted Add (X 20) XZR (X 20) Lsr 5) slot
+  let path = emit (Shifted Add (X 20) XZR (X 20) Lsr 5) offset
   let c24 = load 9 19 0 path
   let c25 = emit (Immediate Sub (X 9) (X 9) 1 0) c24
   let c26 = IfZero (X 9) 4 c25
   let c27 = load 11 19 24 c26
   let c28 = sum 11 11 24 0 c27
-  let c29 = load 25 11 8 c28
+  let c29 = load 25 11 16 c28
   let c30 = literal (X 0) 40 c29
   let c31 = memory c30
   let c32 = literal (X 9) 3 c31
@@ -299,8 +298,7 @@ told f =
   let c34 = load 10 19 8 c33
   let c35 = store 10 0 8 c34
   let c36 = emit (Shifted Add (X 9) XZR (X 24) Lsr 3) c35
-  let c37 = emit (Immediate Sub (X 9) (X 9) 1 0) c36
-  let c38 = store 9 0 16 c37
+  let c38 = store 9 0 16 c36
   let c39 = store 19 0 32 c38
   let c40 = emit (Immediate Sub (X 9) (X 0) 16 0) c39
   let c41 = load 10 9 8 c40
@@ -337,7 +335,7 @@ told f =
   let c72 = plus 1 25 16 c71
   let c73 = invoke "_memcpy" c72
   let c74 = sum 9 26 24 0 c73
-  let c75 = store 21 9 8 c74
+  let c75 = store 21 9 16 c74
   let c76 = emit (Immediate Sub (X 9) (X 25) 16 0) c75
   let c77 = load 9 9 8 c76
   let c78 = emit (Shifted Add (X 9) XZR (X 9) Lsl 63) c77
@@ -460,6 +458,6 @@ hashSetRoutine name = match name with
 -- does, and not key by key.
 searchRoutine : Text -> Option (Result Text Encoded)
 searchRoutine name = match name with
-  | "rawFits" -> only (Cons 3531604066 (Cons 3531604035 (Cons 4181721097 (Cons 4043310399 (Cons 1409287360 (Cons 4043311423 (Cons 1409288385 (Cons 4181723146 (Cons 4181724171 (Cons 4181721420 (Cons 3019900940 (Cons 2432713034 (Cons 2332822861 (Cons 4167008688 (Cons 3942711839 (Cons 1409286633 (Cons 2852783085 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592969165 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594146287 (Cons 2333019565 (Cons 3943301549 (Cons 1409287520 (Cons 2332754350 (Cons 4181722560 (Cons 4043367551 (Cons 1409287458 (Cons 3544448429 (Cons 3506439597 (Cons 2596479405 (Cons 2852978754 (Cons 2432701539 (Cons 402653145 (Cons 4181722122 (Cons 4181721425 (Cons 3019899761 (Cons 2333150541 (Cons 4181722544 (Cons 3942711839 (Cons 1409286883 (Cons 2853241836 (Cons 2432713037 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592944589 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594121711 (Cons 2333019565 (Cons 2333150542 (Cons 2432713166 (Cons 3943563711 (Cons 1409286272 (Cons 4181721520 (Cons 3942711839 (Cons 1409286400 (Cons 4043342399 (Cons 2594113504 (Cons 3596551104 (Cons 3531603968 (Cons 3596551104 (Cons 3531604032 (Cons 3596551104 (Cons 3406430637 (Cons 3506454957 (Cons 3544448429 (Cons 2596479405 (Cons 2852978752 Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  | "rawFits" -> only (Cons 3531604066 (Cons 3531604035 (Cons 4181721097 (Cons 4043310399 (Cons 1409288224 (Cons 4043311423 (Cons 1409289569 (Cons 4181723146 (Cons 4181724171 (Cons 4181721420 (Cons 3019902124 (Cons 2432713034 (Cons 2332822861 (Cons 4167008688 (Cons 3942711839 (Cons 1409287497 (Cons 4043325855 (Cons 1409286979 (Cons 3506569646 (Cons 4181721552 (Cons 3942711839 (Cons 2592772557 (Cons 4181729712 (Cons 2432762286 (Cons 3942711839 (Cons 2592969165 (Cons 4181725616 (Cons 2432729518 (Cons 3942711839 (Cons 2592969165 (Cons 4181723568 (Cons 2432713134 (Cons 3942711839 (Cons 2592969165 (Cons 4181722544 (Cons 2432704942 (Cons 3942711839 (Cons 2592969165 (Cons 4181721520 (Cons 3942711839 (Cons 1409288424 (Cons 2432704941 (Cons 335544335 (Cons 2852783085 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592969165 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594146287 (Cons 2333019565 (Cons 3943301549 (Cons 1409287840 (Cons 2332754350 (Cons 4181722560 (Cons 4043367551 (Cons 1409287778 (Cons 3544448429 (Cons 3506439597 (Cons 2596479405 (Cons 2852978754 (Cons 2432701539 (Cons 402653118 (Cons 4181722122 (Cons 4181721425 (Cons 3019900081 (Cons 2333150541 (Cons 4181722544 (Cons 3942711839 (Cons 1409287203 (Cons 2853241836 (Cons 2432713037 (Cons 4181721520 (Cons 3406823470 (Cons 3943760351 (Cons 1409286370 (Cons 2332954031 (Cons 4181721584 (Cons 3942711839 (Cons 1409286241 (Cons 2853110765 (Cons 335544348 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592944589 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594121711 (Cons 2333019565 (Cons 2333150542 (Cons 2432713166 (Cons 3943563711 (Cons 1409286272 (Cons 4181721520 (Cons 3942711839 (Cons 1409286400 (Cons 4043342399 (Cons 2594113504 (Cons 3596551104 (Cons 3531603968 (Cons 3596551104 (Cons 3531604032 (Cons 3596551104 (Cons 3406430637 (Cons 3506454957 (Cons 3544448429 (Cons 2596479405 (Cons 2852978752 Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   | "rawTold" -> framed 8 (\f -> told f)
   | _ -> None
