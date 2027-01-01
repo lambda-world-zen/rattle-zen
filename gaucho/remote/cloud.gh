@@ -12,7 +12,7 @@
 -- so asking twice is safe, and the node gives a kept answer back without a second run. A refusal is never asked again.
 -- A step (once) touches the world, so it is asked again only while it is sure that it never left here. Once the call has
 -- been written and the connection goes before the answer, or what ran there failed, it is NotKnown and stays so.
-export (Node(..), Known(..), Caller(..), Reached(..), reaching, handedOut)
+export (Node(..), Known(..), Caller(..), Reached(..), reaching, reachingOnce, handedOut)
 import std.bytes (slice, sameBytes)
 import std.list (List(..), reversed, cut)
 import std.digest (sha256Bytes)
@@ -45,26 +45,34 @@ data Reached a = Reached a (List Nat)
 
 -- None when the run itself was stopped.
 reaching : Net -> Caller -> Cloud a ->{Net} Option (Reached a)
-reaching n caller program = match caller with
-  | Caller me nodes known nonces -> ioRunNet n (reached me nodes known nonces mapEmpty program)
+reaching n caller program = withAttempts 4 n caller program
 
-reached : Bytes -> List Node -> List Known -> Bytes -> Map Nat (Fiber Tried) -> Cloud a -> Io (Reached a)
-reached me nodes known nonces slots program = match program with
+-- One attempt with two seconds to dial. A connected node still gets the
+-- normal greeting and execution deadlines.
+reachingOnce : Net -> Caller -> Cloud a ->{Net} Option (Reached a)
+reachingOnce n caller program = withAttempts 1 n caller program
+
+withAttempts : Nat -> Net -> Caller -> Cloud a ->{Net} Option (Reached a)
+withAttempts attempts n caller program = match caller with
+  | Caller me nodes known nonces -> ioRunNet n (reached attempts me nodes known nonces mapEmpty program)
+
+reached : Nat -> Bytes -> List Node -> List Known -> Bytes -> Map Nat (Fiber Tried) -> Cloud a -> Io (Reached a)
+reached attempts me nodes known nonces slots program = match program with
   | Done a -> ioBind (tries slots 0 Nil) (\asked -> ioPure (Reached a asked))
-  | At node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking True me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Handed ticket)))
-  | Once node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking False me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Step ticket)))
+  | At node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking attempts True me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached attempts me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Handed ticket)))
+  | Once node piece k -> let ticket = mapLength slots in ioBind (ioStart (asking attempts False me nodes known (slice nonces 0 32) node piece 1)) (\f -> reached attempts me nodes known (slice nonces 32 (bytesLength nonces)) (mapPut slots ticket f) (k (Step ticket)))
   | Cancel h k -> (match h with
     | Handed t -> match mapGet slots t with
-      | None -> reached me nodes known nonces slots (k ())
-      | Some f -> ioBind (ioCancel f) (\u -> reached me nodes known nonces slots (k ())))
+      | None -> reached attempts me nodes known nonces slots (k ())
+      | Some f -> ioBind (ioCancel f) (\u -> reached attempts me nodes known nonces slots (k ())))
   | Await h k -> match h with
     | Handed t -> match mapGet slots t with
-      | None -> reached me nodes known nonces slots (k (Err NotHanded))
-      | Some f -> ioBind (ioJoin f) (\r -> reached me nodes known nonces slots (k (ended r)))
+      | None -> reached attempts me nodes known nonces slots (k (Err NotHanded))
+      | Some f -> ioBind (ioJoin f) (\r -> reached attempts me nodes known nonces slots (k (ended r)))
   | Settle s k -> match s with
     | Step t -> match mapGet slots t with
-      | None -> reached me nodes known nonces slots (k (NothingHappened NotHanded))
-      | Some f -> ioBind (ioJoin f) (\r -> reached me nodes known nonces slots (k (match r with
+      | None -> reached attempts me nodes known nonces slots (k (NothingHappened NotHanded))
+      | Some f -> ioBind (ioJoin f) (\r -> reached attempts me nodes known nonces slots (k (match r with
         | None -> NotKnown "a step whose fiber was stopped"
         | Some (Tried n answer) -> answer)))
 
@@ -88,13 +96,13 @@ count r = match r with
 
 -- One asking, on a fresh socket, and another after a pause when the connection was lost. pure says that
 -- what runs may run twice.
-asking : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Io Tried
-asking pure me nodes known nonce node piece try = handedTo me nodes known (nonceOf nonce try) node piece (\slot ->
-  ioBind (answered pure slot) (again pure me nodes known nonce node piece try))
+asking : Nat -> Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Io Tried
+asking attempts pure me nodes known nonce node piece try = handedTo (if attempts == 1 then 2000 else 5000) me nodes known (nonceOf nonce try) node piece (\slot ->
+  ioBind (answered pure slot) (again attempts pure me nodes known nonce node piece try))
 
-again : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Settled -> Io Tried
-again pure me nodes known nonce node piece try answer =
-  if (if try < 4 then safe pure answer else False) then ioBind (ioSleep (pause try)) (\u -> asking pure me nodes known nonce node piece (try + 1)) else ioPure (Tried try answer)
+again : Nat -> Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Settled -> Io Tried
+again attempts pure me nodes known nonce node piece try answer =
+  if (if try < attempts then safe pure answer else False) then ioBind (ioSleep (pause try)) (\u -> asking attempts pure me nodes known nonce node piece (try + 1)) else ioPure (Tried try answer)
 
 -- Whether asking again can help and can do no harm.
 safe : Bool -> Settled -> Bool
@@ -133,12 +141,12 @@ failed pure node words = if pure then NothingHappened (Broke node words) else No
 bare : Text -> Text
 bare words = if begins (textBytes words) (textBytes "refused: ") then cut words 9 (textByteLength words) else words
 
-handedTo : Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> (Slot -> Io a) -> Io a
-handedTo me nodes known nonce node piece nextStep = match placeOf nodes node with
+handedTo : Nat -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> (Slot -> Io a) -> Io a
+handedTo dialMs me nodes known nonce node piece nextStep = match placeOf nodes node with
   | None -> nextStep (Ended (NothingHappened (Refused node "no agreement with this node")))
   | Some (Node name place id key) -> match programOf known piece with
     | None -> nextStep (Ended (NothingHappened (Refused node "this caller holds no such function")))
-    | Some p -> if bytesLength nonce < 32 then nextStep (Ended (NothingHappened (Refused node "no fresh nonce is left for this piece"))) else ioBind (ioTimeout 5000 (ioDial place)) (\connected -> match connected with
+    | Some p -> if bytesLength nonce < 32 then nextStep (Ended (NothingHappened (Refused node "no fresh nonce is left for this piece"))) else ioBind (ioTimeout dialMs (ioDial place)) (\connected -> match connected with
       | None -> nextStep (Ended (NothingHappened (Cut node)))
       | Some (Err e) -> nextStep (Ended (NothingHappened (Cut node)))
       | Some (Ok c) -> dialled (fresh c) me (Peer id key NoPeers) id nonce (textBytes "") 0 (\greeting -> match greeting with
