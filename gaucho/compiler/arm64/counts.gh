@@ -17,6 +17,7 @@ import arm64.apart (Apart(..), apart, numbers)
 import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
 import arm64.known (known)
+import arm64.unchanged (unchanged)
 import arm64.grown (grown)
 import arm64.ran (ran)
 import arm64.reached (reached, calledOnce)
@@ -341,6 +342,7 @@ numbered (Whole all made) n (Routine name params body) = match body with
       | None -> mapEmpty
       | Some kinds -> kinds) with
     | Direct short held -> Whole (mapPut all n held) (mapPut made n (Routine name params short)))
+  | Switch (Slot input) _ _ -> if unchanged n params body then Whole all (mapPut made n (Routine name params (Give (Slot input)))) else Whole all made
   | _ -> Whole all made
 
 countCopied : Map Nat Text -> Map Nat Text -> Map Nat (Map Nat Text) -> Map Nat Routine -> Map Nat Routine

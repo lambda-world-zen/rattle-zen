@@ -1,0 +1,21 @@
+-- A change of list type alone needs no walk. Before ownership counting,
+-- matching fields are fresh slots. Using the head unchanged preserves its
+-- representation, and the recursive result occupies the same boxed tail.
+-- flatten.full encodes a fieldless constructor as one space per tag number.
+export (unchanged)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+
+unchanged : Nat -> List Nat -> Code -> Bool
+unchanged self params body = match body with
+  | Switch (Slot input) (Cons (Case 0 _ Nil empty) (Cons (Case 1 _ (Cons (Some head) (Cons (Some tail) Nil)) step) Nil)) None -> (match params with
+    | Cons arg Nil -> if arg == input then (match empty with
+      | Give (Words "") -> sameCell self head tail step
+      | _ -> False) else False
+    | _ -> False)
+  | _ -> False
+
+sameCell : Nat -> Nat -> Nat -> Code -> Bool
+sameCell self head tail step = match step with
+  | Do next (Call target (Cons (Slot rest) Nil)) (Do cell (Make 1 _ (Cons (Slot x) (Cons (Slot xs) Nil))) (Give (Slot result))) -> if target == self then if rest == tail then if x == head then if xs == next then cell == result else False else False else False else False
+  | _ -> False
