@@ -244,10 +244,11 @@ host_readFile lent place path limit = let most = smaller limit 46116860184273879
   | Ok fd -> let got = contents fd most in let shut = rawClose fd in got
 
 -- A part of a file as bytes, never more than the file holds, so nothing is set aside for what is not there.
-portion : Nat -> Nat -> Nat -> Result HostError Bytes
-portion fd from count = match plainFile fd with
-  | Err e -> Err e
-  | Ok size -> let wanted = (if from < size then smaller count (size - from) else 0) in if wanted == 0 then Ok (textBytes "") else gathered fd (rawSpace wanted) 0 from
+data Reading = Reading Nat Nat
+
+host_readAt : Reading -> Nat -> Nat -> Result HostError Bytes
+host_readAt (Reading fd size) from count =
+  let wanted = (if from < size then smaller count (size - from) else 0) in if wanted == 0 then Ok (textBytes "") else gathered fd (rawSpace wanted) 0 from
 
 -- macOS refuses to read 2 GiB at once.
 gathered : Nat -> Bytes -> Nat -> Nat -> Result HostError Bytes
@@ -261,7 +262,16 @@ gathered fd room have from =
 host_readPart : Lent -> Place -> Text -> Nat -> Nat -> Result HostError Bytes
 host_readPart lent place path from count = match openLast (walk lent place path False) (noLink + 4) with
   | Err e -> Err e
-  | Ok fd -> let got = portion fd from count in let shut = rawClose fd in got
+  | Ok fd -> match plainFile fd with
+    | Err e -> let shut = rawClose fd in Err e
+    | Ok size -> let got = host_readAt (Reading fd size) from count in let shut = rawClose fd in got
+
+host_withReader : Lent -> Place -> Text -> (Reading -> Nat) -> Result HostError Nat
+host_withReader lent place path f = match openLast (walk lent place path False) (noLink + 4) with
+  | Err e -> Err e
+  | Ok fd -> match plainFile fd with
+    | Err e -> let shut = rawClose fd in Err e
+    | Ok size -> let done = rawLend f (Reading fd size) in let shut = rawClose fd in Ok done
 
 -- What a fiber asks for, laid out as the scheduler's Part, and the answer, laid out as its Return.
 data Part = Part Place Text Nat Nat | OpenPart Text | ShutPart Nat
@@ -427,7 +437,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) 0)))))))))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withReader l Source "" (\f -> 0)) (kept (host_readAt (Reading 0 0) 0 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) 0)))))))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

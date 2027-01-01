@@ -19,13 +19,16 @@ lend state at cap = match newMeta state with
   | Fresh s a -> match newMeta s with
     | Fresh next rest -> let callback = functionType (Con cap) a (Apply (Con cap) rest) in Builtin next (functionType callback (hostResult a) (Apply (Con "Grant") rest)) (Some (Loan a cap at))
 
--- One file of the output folder, open for as long as the callback runs. What the callback needs, its caller has.
-lendBehind : Solution -> At -> Builtin
-lendBehind state at = match newMeta state with
+-- One file of the chosen folder, open for as long as the callback runs. What the callback needs, its caller has.
+lendFile : Solution -> At -> Text -> Builtin
+lendFile state at cap = match newMeta state with
   | Fresh s a -> match newMeta s with
-    | Fresh t rest -> let row = Apply (Con "Files") rest in match newMeta t with
-      | Fresh u q -> match newMeta u with
-        | Fresh next p -> Builtin next (functionType (Con "Files") (functionType (Con "Text") (functionType (functionType (Con "Behind") a row) (hostResult a) row) q) p) (Some (Loan a "Behind" at))
+    | Fresh t rest -> (
+      let row = Apply (Con "Files") rest in
+      let cb = functionType (Con cap) a row in
+      let args = if cap == "Behind" then Cons "Text" (Cons "Files" Nil) else Cons "Text" (Cons "Place" (Cons "Files" Nil)) in
+      match operation t "" args (functionType cb (hostResult a) row) with
+        | Builtin next ty _ -> Builtin next ty (Some (Loan a cap at)))
 
 -- Allocate rows from the last argument back to the first. Only the
 -- saturated operation uses the grant.
@@ -109,7 +112,9 @@ runLent s cap both = match newMeta s with
 hostOperation : Solution -> At -> Text -> Option Builtin
 hostOperation s at name = match name with
   | "withFiles" -> Some (lend s at "Files")
-  | "withBehind" -> Some (lendBehind s at)
+  | "withBehind" -> Some (lendFile s at "Behind")
+  | "withReader" -> Some (lendFile s at "FileReader")
+  | "readAt" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "FileReader" Nil))) (hostResult (Con "Bytes")))
   | "writeOn" -> Some (operation s "Files" (Cons "Bytes" (Cons "Behind" Nil)) (hostResult (Con "Unit")))
   | "orderOn" | "forceOn" -> Some (operation s "Files" (Cons "Behind" Nil) (hostResult (Con "Unit")))
   | "withInput" -> Some (lend s at "Input")
