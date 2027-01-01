@@ -10,13 +10,18 @@ import types.classes (ClassTable(..), ClassInfo(..), Member(..))
 import types.instances (Instances(..), Dictionary(..), dictionaryKey)
 import types.signed (Checked(..), Bodies(..))
 import types.typed (Pending(..))
-import types.evidence (Wanted(..), Evidence(..))
+import types.datatypes (DataTable)
+import types.evidence (parentProof, Wanted(..), Evidence(..))
 import store.identityBody (Part(..), bodyParts)
 
 data Target = Definition Text | MethodOf Text Nat
 data Function = Function Target Checked (Array Text) (Array Part)
-data Index = Index (Map Text Checked) (Map Nat Text) (Map Text Dictionary) (Map Text ClassInfo) (Map Text Text)
-data Entry = Entry Text Target (Array Text)
+data Index = Index DataTable (Map Text Checked) (Map Nat Text) (Map Text Dictionary) (Map Text ClassInfo) (Map Text Text)
+-- Keep the chosen methods of the parts until the enclosing method is called.
+-- The queue uses a label for the whole tree. The identity table expects
+-- individual class and head pairs, with each part following its parent.
+data Pick = Pick Text (Array Pick) Text Nat
+data Entry = Entry Text Target (Array Pick)
 data Queue = Queue (Array Entry) (Map Text Nat)
 data Edges = Edges Queue (Array Part)
 
@@ -33,23 +38,39 @@ parent : List Text -> Nat -> Option Text
 parent Nil i = None
 parent (Cons x xs) i = if i == 0 then Some x else parent xs (i - 1)
 
-project : Index -> Text -> List Nat -> Option Text
-project index key Nil = Some key
-project index key (Cons i rest) = match index with
-  | Index _ _ ds classes _ -> match mapGet ds key with
+project : Index -> Pick -> List Nat -> Option Pick
+project index selected Nil = Some selected
+project index (Pick key parts _ _) (Cons i rest) = match index with
+  | Index dataTable _ _ ds classes _ -> match mapGet ds key with
     | None -> None
-    | Some (Dictionary _ cls h _ _ _ _) -> match mapGet classes cls with
-      | None -> None
-      | Some (ClassInfo _ supers _) -> match parent supers i with
+    | Some dict -> match dict with
+      | Dictionary _ cls _ _ _ _ _ -> match mapGet classes cls with
         | None -> None
-        | Some name -> project index (dictionaryKey name h) rest
+        | Some (ClassInfo _ supers _) -> match parent supers i with
+          | None -> None
+          | Some name -> match parentProof dataTable classes ds dict name with
+            | Err _ -> None
+            | Ok proof -> match choice index parts (Some proof) with
+              | None -> None
+              | Some next -> project index next rest
 
-choice : Index -> Array Text -> Option Evidence -> Option Text
+picked : Text -> Array Pick -> Pick
+picked key parts = (
+  let label = if arrayLength parts == 0 then key else foldl (\out (Pick _ _ name _) -> out ++ "(" ++ name ++ ")") key parts in
+  Pick key parts label (foldl (\n (Pick _ _ _ count) -> n + count) 1 parts))
+
+choice : Index -> Array Pick -> Option Evidence -> Option Pick
 choice index args None = None
-choice (Index _ ids _ _ _) args (Some (Instance i)) = mapGet ids i
+choice (Index _ _ ids _ _ _) args (Some (Instance i)) = map (\key -> picked key arrayEmpty) (mapGet ids i)
+choice index args (Some (WithParts i needs)) = match choice index args (Some (Instance i)) with
+  | None -> None
+  | Some (Pick key _ _ _) -> match arguments index args (map Some needs) arrayEmpty with
+    | Err _ -> None
+    | Ok parts -> match picked key parts with
+      | Pick k ps label size -> if 64 < size then None else Some (Pick k ps label size)
 choice index args (Some (Given i path)) = match arrayAt args i with
   | None -> None
-  | Some key -> project index key path
+  | Some selected -> project index selected path
 
 uses : List Wanted -> Map Nat (List (Option Evidence)) -> Map Nat (List (Option Evidence))
 uses Nil acc = acc
@@ -57,10 +78,10 @@ uses (Cons (Wanted node _ proof) rest) acc = match mapGet acc node with
   | None -> uses rest (mapPut acc node (Cons proof Nil))
   | Some prior -> uses rest (mapPut acc node (Cons proof prior))
 
-arguments : Index -> Array Text -> List (Option Evidence) -> Array Text -> Result Text (Array Text)
+arguments : Index -> Array Pick -> List (Option Evidence) -> Array Pick -> Result Text (Array Pick)
 arguments index args Nil out = Ok out
 arguments index args (Cons e es) out = match choice index args e with
-  | None -> Err "missing dictionary"
+  | None -> Err "missing dictionary or instance beyond the limit of 64 steps"
   | Some key -> arguments index args es (arrayPush out key)
 
 slot : List Member -> Text -> Nat -> Option Nat
@@ -72,9 +93,9 @@ proofsAt saved node = match mapGet saved node with
   | None -> Nil
   | Some xs -> reversed xs
 
-target : Index -> Text -> Array Text -> Map Nat (List (Option Evidence)) -> Nat -> Result Text Entry
+target : Index -> Text -> Array Pick -> Map Nat (List (Option Evidence)) -> Nat -> Result Text Entry
 target index name args saved node = match index with
-  | Index _ _ ds classes owners -> let proofs = proofsAt saved node in match mapGet owners name with
+  | Index _ _ _ ds classes owners -> let proofs = proofsAt saved node in match mapGet owners name with
     | None -> match arguments index args proofs arrayEmpty with
       | Err e -> Err e
       | Ok tuple -> Ok (Entry name (Definition name) tuple)
@@ -82,41 +103,44 @@ target index name args saved node = match index with
       | Nil -> Err ("missing dictionary for " ++ name)
       | Cons e rest -> match choice index args e with
         | None -> Err "missing method instance"
-        | Some key -> match mapGet ds key with
+        | Some (Pick key parts _ _) -> match mapGet ds key with
           | None -> Err ("unknown instance " ++ key)
           | Some (Dictionary _ owner _ _ _ _ _) -> if (if owner == cls then False else True) then Err ("wrong class for " ++ name) else match mapGet classes cls with
             | None -> Err "missing class"
             | Some (ClassInfo _ _ members) -> match slot members name 0 with
               | None -> Err "member not in class"
-              | Some i -> match arguments index args rest arrayEmpty with
+              | Some i -> match arguments index args rest parts with
                 | Err why -> Err why
                 | Ok tuple -> Ok (Entry (key ++ "." ++ name) (MethodOf key i) tuple)
 
 edge : Entry -> Text -> Queue -> Array Part -> Edges
 edge entry name (Queue queue known) parts = match entry with
-  | Entry label _ args -> let key = foldl (\out key -> out ++ ":" ++ key) label args in match mapGet known key with
+  | Entry label _ args -> let key = foldl (\out (Pick _ _ key _) -> out ++ ":" ++ key) label args in match mapGet known key with
     | Some n -> Edges (Queue queue known) (arrayPush parts (Use n name))
     | None -> let n = arrayLength queue in Edges (Queue (arrayPush queue entry) (mapPut known key n)) (arrayPush parts (Use n name))
 
-connect : Index -> Array Text -> Map Nat (List (Option Evidence)) -> Edges -> Part -> Result Text Edges
+connect : Index -> Array Pick -> Map Nat (List (Option Evidence)) -> Edges -> Part -> Result Text Edges
 connect index args saved (Edges q out) part = match part with
   | Literal b -> Ok (Edges q (arrayPush out (Literal b)))
   | Use node name -> map (\entry -> edge entry name q out) (target index name args saved node)
+
+instanceKeys : Array Text -> Pick -> Array Text
+instanceKeys out (Pick key parts _ _) = foldl instanceKeys (arrayPush out key) parts
 
 visit : Map Text Bytes -> Index -> Queue -> Array Function -> Result Text (Array Function)
 visit ctors index (Queue queue known) out = match arrayAt queue (arrayLength out) with
   | None -> Ok out
   | Some (Entry label kind args) -> match index with
-    | Index defs _ _ _ _ -> match mapGet defs label with
+    | Index _ defs _ _ _ _ -> match mapGet defs label with
       | None -> Err ("missing definition " ++ label)
       | Some c -> match bodyParts ctors c with
         | Err why -> Err why
         | Ok parts -> match c with
           | Checked _ _ _ _ (Pending _ _ _ wants _ _) -> match foldM (connect index args (uses wants mapEmpty)) (Edges (Queue queue known) arrayEmpty) parts with
             | Err why -> Err why
-            | Ok (Edges next linked) -> visit ctors index next (arrayPush out (Function kind c args linked))
+            | Ok (Edges next linked) -> visit ctors index next (arrayPush out (Function kind c (foldl instanceKeys arrayEmpty args) linked))
 
 link : Map Text Bytes -> CheckedUnit -> Result Text (Array Function)
-link ctors (CheckedUnit _ (Instances _ _ ds all) _ (Program (Globals (ClassTable _ _ _ classes owners) _ _) (Bodies _ bodies))) =
-  let index = Index (definitions bodies mapEmpty) (keys all mapEmpty) ds classes owners
+link ctors (CheckedUnit dataTable (Instances _ _ ds all) _ (Program (Globals (ClassTable _ _ _ classes owners) _ _) (Bodies _ bodies))) =
+  let index = Index dataTable (definitions bodies mapEmpty) (keys all mapEmpty) ds classes owners
   visit ctors index (Queue (arrayPush arrayEmpty (Entry "main" (Definition "main") arrayEmpty)) (mapPut mapEmpty "main" 0)) arrayEmpty

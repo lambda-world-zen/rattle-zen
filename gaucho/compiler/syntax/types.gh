@@ -1,5 +1,5 @@
 -- Types, their constraints and kinds.
-export (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize)
+export (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize, given)
 import syntax.token (At(..), Refusal(..), Token(..), Tokens(..), Placed(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
 import syntax.patterns (natural, tupled, tuple)

@@ -3,9 +3,9 @@ export (parseFile, declarations)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
-import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), InstanceClass(..), Decl(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
-import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize)
+import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize, given)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
@@ -294,11 +294,14 @@ methods ts done = (
     | Ok (Parsed m rest) -> methods rest (Cons m done))
 
 instanceOf : At -> Tokens -> Result Refusal (Parsed Decl)
-instanceOf at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
-  bind (atype a) (\(Parsed t b) ->
-  bind (atypes b (Cons t Nil)) (\(Parsed args c) ->
-  bind (newline c) (\(Parsed _ d) ->
-  bind (members d) (\(Parsed all rest) -> Ok (Parsed (DInstance s args all at) rest))))))
+instanceOf at ts = (
+  let prefix = match given ts with | Err _ -> Parsed Nil ts | Ok found -> found in
+  match prefix with
+  | Parsed cs start -> bind (upper start) (\(Parsed (Word _ s) a) ->
+    bind (atype a) (\(Parsed t b) ->
+    bind (atypes b (Cons t Nil)) (\(Parsed args c) ->
+    bind (newline c) (\(Parsed _ d) ->
+    bind (members d) (\(Parsed all rest) -> Ok (Parsed (DInstance (InstanceClass cs s) args all at) rest)))))))
 
 members : Tokens -> Result Refusal (Parsed (List Def))
 members ts = match indent ts with

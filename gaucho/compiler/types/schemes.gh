@@ -139,7 +139,7 @@ substituteArgs bindings xs = match xs with
   | Nil -> Nil
   | Cons x rest -> Cons (substitute bindings x) (substituteArgs bindings rest)
 
-data InstanceHead = InstanceHead Kinds Nat Text (List TypeTerm) (List TypeTerm)
+data InstanceHead = InstanceHead Kinds Nat Text (List TypeTerm) (List TypeTerm) (List Predicate)
 
 headName : At -> Text -> TypeTerm -> Result Refusal Text
 headName at name t = match t with
@@ -149,19 +149,23 @@ headName at name t = match t with
   | Rigid _ n -> Ok n
   | Meta _ -> Err (Refusal at ("an instance of " ++ name ++ " names a type constructor, not a variable"))
 
-instanceHead : Kinds -> Map Text K -> Nat -> At -> Text -> List K -> List Ty -> Result Refusal InstanceHead
-instanceHead state names n at name ks xs =
+instanceHead : Kinds -> Map Text K -> Map Text (List K) -> Nat -> At -> Text -> List K -> List Ty -> List Constraint -> Result Refusal InstanceHead
+instanceHead state names classes n at name ks xs cs =
   let arity = Refusal at (name ++ " takes " ++ showNat (count ks) ++ " type argument(s)")
-  if count xs == count ks then checkedHead state names n at name ks xs arity else Err arity
+  if count xs == count ks then checkedHead state names classes n at name ks xs cs arity else Err arity
 
-checkedHead : Kinds -> Map Text K -> Nat -> At -> Text -> List K -> List Ty -> Refusal -> Result Refusal InstanceHead
-checkedHead state names n at name ks xs arity = match xs with
+checkedHead : Kinds -> Map Text K -> Map Text (List K) -> Nat -> At -> Text -> List K -> List Ty -> List Constraint -> Refusal -> Result Refusal InstanceHead
+checkedHead state names classes n at name ks xs cs arity = match xs with
   | Nil -> Err arity
   | Cons (Ty _ (TVar _)) _ -> Err (Refusal at ("an instance of " ++ name ++ " names a type constructor, not a variable"))
   | Cons _ _ -> match checkArgs (Inferred state (Scope names mapEmpty) Star) at ks xs with
     | Err e -> Err e
     | Ok (Inferred next (Scope _ locals) _) -> match arguments (Variables n mapEmpty Nil) xs Nil with
       | Arguments _ Nil -> Err arity
-      | Arguments (Variables end _ own) (Cons t rest) -> match headName at name t with
+      | Arguments (Variables end fixed own) (Cons t rest) -> match headName at name t with
         | Err e -> Err e
-        | Ok h -> Ok (InstanceHead (defaults next locals own) end h (reversed own) (Cons t rest))
+        | Ok h -> match checkGivens classes (Inferred next (Scope names locals) Star) cs with
+          | Err e -> Err e
+          | Ok (Inferred solved _ _) -> match givens (Variables end fixed Nil) cs Nil with
+            | Givens (Variables _ _ (Cons _ _)) _ -> Err (Refusal at "an instance can only require variables named in its head")
+            | Givens _ needs -> Ok (InstanceHead (defaults solved locals own) end h (reversed own) (Cons t rest) needs)
