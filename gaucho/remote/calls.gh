@@ -79,23 +79,31 @@ arrayOf hs out = match hs with
   | Nil -> out
   | Cons h rest -> arrayOf rest (arrayPush out h)
 
--- The caller may be busy with another node's answer when this one asks, so what was asked for is awaited as long as
+-- What a message may not hold at once is asked for in parts: 256 names in one Need, and the caller answers with the first of
+-- them, as many as fit. The caller may be busy with another node's answer when this one asks, so each part is awaited as long as
 -- a call may take, not the five seconds of a message in a conversation.
-fetch : Store -> Link Greeted -> Bytes -> List Bytes ->{Net} Fetched
-fetch s l id hs = match hs with
-  | Nil -> Fetched s l 0
-  | Cons h rest -> let need = Need id (arrayOf hs arrayEmpty) in match tell l (NeedOf need) with
+fetch : Store -> Link Greeted -> Bytes -> List Bytes -> Nat ->{Net} Fetched
+fetch s l id hs n = match hs with
+  | Nil -> Fetched s l n
+  | Cons h rest -> let part = firsts 256 hs in match tell l (NeedOf (Need id (arrayOf part arrayEmpty))) with
     | Unsent why -> Broken s why
     | Sent after -> match hearFor after 60000 with
       | Ended why -> Broken s why
-      | Heard m next -> supplied s next need m
+      | Heard m next -> match supplied s next id part m with
+        | Broken kept why -> Broken kept why
+        | Fetched kept last came -> fetch kept last id (lacking kept hs Nil) (n + came)
 
-supplied : Store -> Link Greeted -> Need -> Message ->{Net} Fetched
-supplied s l need m = match m with
-  | ObjectsOf objects -> (match objectsCheck objects need with
+-- The first so many.
+firsts : Nat -> List Bytes -> List Bytes
+firsts n hs = if n == 0 then Nil else match hs with
+  | Nil -> Nil
+  | Cons h rest -> Cons h (firsts (n - 1) rest)
+
+supplied : Store -> Link Greeted -> Bytes -> List Bytes -> Message ->{Net} Fetched
+supplied s l id part m = match m with
+  | ObjectsOf (Objects same os) -> if arrayLength os == 0 then Broken s (leave l "objects refused: none came") else (match objectsCheck (Objects same os) (Need id (arrayOf (firsts (arrayLength os) part) arrayEmpty)) with
     | Err r -> Broken s (leave l ("objects refused: " ++ said r))
-    | Ok u -> match objects with
-      | Objects id os -> Fetched (keep s os 0) l (arrayLength os))
+    | Ok u -> Fetched (keep s os 0) l (arrayLength os))
   | _ -> Broken s (leave l "a frame a receiver does not expect")
 
 -- The id this session gives for its k-th call: the receiver's nonce is fresh, so no other session gives it.
@@ -181,7 +189,7 @@ number b i n = (
 -- root comes from the caller; of its sources the builder is asked first, which keeps those of programs it built.
 fetched : Turn -> Bool ->{Net} Step
 fetched turn builds = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s (Cons root Nil) Nil) with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s (Cons root Nil) Nil) 0 with
     | Broken kept why -> Over (Session (did ++ "call ended: " ++ why) kept)
     | Fetched kept next n -> match rootOf kept root with
       | Err why -> unfit (Turn next kept nonce k did call) why
@@ -192,7 +200,7 @@ fetched turn builds = match turn with
 -- The sources still lacking come from the caller; `n` objects came before them.
 sourced : Turn -> Nat -> Bool -> Root ->{Net} Step
 sourced turn n builds (Root entry identity sources) = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s sources Nil) with
+  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in match fetch s l id (lacking s sources Nil) 0 with
     | Broken all why -> Over (Session (did ++ "call ended: " ++ why) all)
     | Fetched all last more -> arrived (Turn last all nonce k did call) (n + more) builds (whole all entry identity sources "" 0) (lacking s sources Nil)
 
@@ -241,10 +249,11 @@ arrived turn n builds ready came = match ready with
       if builds then Wanting (Make root entry identity text signature) (Making same n came)
       else let line = entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat n ++ " objects fetched" in answer same (Failed 2 ("not built: " ++ line ++ "; this receiver has no builder")) line)
 
+-- A program of at most 4,096 sources. The builder takes 256 KB of text, which most programs reach first.
 rootOf : Store -> Bytes -> Result Text Root
 rootOf s h = match held s h with
   | None -> Err "the root object did not arrive"
-  | Some b -> parseRoot b 256
+  | Some b -> parseRoot b 4096
 
 -- Every source is there and is a source: their texts, each ended by a newline of its own.
 whole : Store -> Text -> Text -> List Bytes -> Text -> Nat -> Ready
@@ -398,9 +407,9 @@ outcome out given = match out with
         | NeedOf need -> (match needCheck need id (hashes objects 0 arrayEmpty) with
           | Err r -> Err (leave next ("refused the receiver's request: " ++ said r))
           | Ok u -> match need with
-            | Need same wanted -> match tell next (ObjectsOf (Objects id (chosen objects wanted 0 arrayEmpty))) with
+            | Need same wanted -> let some = chosen objects wanted 0 0 arrayEmpty in match tell next (ObjectsOf (Objects id some)) with
               | Unsent why -> Err why
-              | Sent after -> outcome (Out after p id) (given + arrayLength wanted))
+              | Sent after -> outcome (Out after p id) (given + arrayLength some))
         | ReplyOf reply -> (match replyCheck reply id signature with
           | Err r -> Err (leave next ("refused the receiver's reply: " ++ said r))
           | Ok u -> match reply with
@@ -412,16 +421,19 @@ hashes os i out = match arrayAt os i with
   | None -> out
   | Some (Object h b) -> hashes os (i + 1) (arrayPush out h)
 
--- The objects asked for, in the order asked.
-chosen : Array Object -> Array Bytes -> Nat -> Array Object -> Array Object
-chosen os wanted i out = match arrayAt wanted i with
+-- The first of the objects asked for, in the order asked, as many as a message may hold: 512 KB of them. The receiver asks again for
+-- the others.
+chosen : Array Object -> Array Bytes -> Nat -> Nat -> Array Object -> Array Object
+chosen os wanted i size out = match arrayAt wanted i with
   | None -> out
-  | Some h -> chosen os wanted (i + 1) (found os h 0 out)
+  | Some h -> match found os h 0 with
+    | None -> out
+    | Some (Object x b) -> let now = size + bytesLength b in if (if 524288 < now then 0 < arrayLength out else False) then out else chosen os wanted (i + 1) now (arrayPush out (Object x b))
 
-found : Array Object -> Bytes -> Nat -> Array Object -> Array Object
-found os h i out = match arrayAt os i with
-  | None -> out
-  | Some (Object x b) -> if sameBytes x h then arrayPush out (Object x b) else found os h (i + 1) out
+found : Array Object -> Bytes -> Nat -> Option Object
+found os h i = match arrayAt os i with
+  | None -> None
+  | Some (Object x b) -> if sameBytes x h then Some (Object x b) else found os h (i + 1)
 
 ended : Outcome -> Text
 ended o = match o with

@@ -7,7 +7,7 @@
 --   caller calls the first), then fresh 32-byte nonces: the caller uses one, the receiver one for each connection
 --   it serves (an s or o caller one for each paired receiver). After its nonce a p caller gives its program, each field a length in four bytes and its bytes: the
 --   entry, its identity, the output type (n or t), one byte counting inputs (1 or 2), each input (n and eight
---   bytes, or t and text), then one byte counting sources and each source's text.
+--   bytes, or t and text), then two bytes counting sources and each source's text.
 -- The handshake and the sealing are remote.auth's, the messages remote.protocol's, and the call remote.calls':
 -- the receiver fetches the program's objects it lacks and keeps them. Started by its outer layer, launch.sh, it has
 -- programs checked, built and run and answers too (see remote.build); started alone it says that it has no builder.
@@ -147,6 +147,10 @@ fields b n = if n == 0 then Some (Fields Nil b) else match field b with
     | None -> None
     | Some (Fields fs last) -> Some (Fields (Cons f fs) last)
 
+-- The sources: how many, in two bytes, and each.
+counted : Bytes -> Option Fields
+counted b = if bytesLength b < 2 then None else fields (slice b 2 (bytesLength b)) (beNat (slice b 0 2) 0 0)
+
 data Given = Given Ty Value
 
 -- One input: its type and value.
@@ -188,7 +192,7 @@ programOf b = match fields b 3 with
   | None -> None
   | Some (Fields named rest) -> if bytesLength rest == 0 then None else match fields (slice rest 1 (bytesLength rest)) (byteAt rest 0) with
     | None -> None
-    | Some (Fields given last) -> if bytesLength last == 0 then None else match fields (slice last 1 (bytesLength last)) (byteAt last 0) with
+    | Some (Fields given last) -> match counted last with
       | None -> None
       | Some (Fields sources over) -> if bytesLength over == 0 then published named (inputs given) (texts sources) else None
 
@@ -219,7 +223,7 @@ spreading n s = match s with
     | None -> unread
     | Some (Fields named after) -> if bytesLength after == 0 then unread else match fields (slice after 1 (bytesLength after)) (byteAt after 0) with
       | None -> unread
-      | Some (Fields given last) -> if bytesLength last == 0 then unread else match fields (slice last 1 (bytesLength last)) (byteAt last 0) with
+      | Some (Fields given last) -> match counted last with
         | None -> unread
         | Some (Fields sources over) -> match texts named with
           | Some (Cons entry (Cons identity (Cons out Nil))) -> (match texts sources with
