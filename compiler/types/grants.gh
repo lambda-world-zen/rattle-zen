@@ -91,12 +91,15 @@ runLent s cap = match newMeta s with
 --   writeBehind : Files -> Text -> Bytes ->{Files} Result HostError Unit, behind what the file holds, or a new file
 --   withBehind : Files -> Text -> (Behind ->{Files} a) ->{Files} Result HostError a   the same file kept open meanwhile
 --   writeOn : Behind -> Bytes ->{Files} Result HostError Unit      behind what it holds, one write and nothing else
+--   orderOn : Behind ->{Files} Result HostError Unit   what was written before is on the disk before anything written after
+--   forceOn : Behind ->{Files} Result HostError Unit   what was written is on the disk itself, not in its memory: much slower
 --   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
 hostOperation : Solution -> At -> Text -> Option Builtin
 hostOperation s at name = match name with
   | "withFiles" -> Some (lend s at "Files")
   | "withBehind" -> Some (lendBehind s at)
   | "writeOn" -> Some (operation s "Files" (Cons "Bytes" (Cons "Behind" Nil)) (hostResult (Con "Unit")))
+  | "orderOn" | "forceOn" -> Some (operation s "Files" (Cons "Behind" Nil) (hostResult (Con "Unit")))
   | "withInput" -> Some (lend s at "Input")
   | "withNet" -> Some (lend s at "Net")
   | "readInput" -> Some (operation s "Input" (Cons "Nat" (Cons "Nat" (Cons "Input" Nil))) (hostResult (Con "Bytes")))

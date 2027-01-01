@@ -234,6 +234,7 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "withFiles" -> grant ctx state at builtin "Files" args
   | "withBehind" -> behind ctx state at args
   | "writeOn" -> arguments ctx state (Operation "Files" 2) args setEmpty
+  | "orderOn" | "forceOn" -> arguments ctx state (Operation "Files" 1) args setEmpty
   | "withInput" -> grant ctx state at builtin "Input" args
   | "withNet" -> grant ctx state at builtin "Net" args
   | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
@@ -320,7 +321,7 @@ declare own n = match n with
   | "readFile" -> setPut own n
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" -> setPut own n
   | "listFolder" -> setPut own n
-  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" -> setPut own n
+  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
   | _ -> own
 
