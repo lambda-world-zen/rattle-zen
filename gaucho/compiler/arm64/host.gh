@@ -8,7 +8,7 @@ import macho.objects.macho (Words(..), Relocs(..))
 
 hostCall : Text -> Machine -> Option Machine
 hostCall name c = match name with
-  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" | "writeProgram" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readAsked" | "netAsked" -> Some (invoke ("_ghost_" ++ name) c)
+  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" | "writeProgram" | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readAsked" | "netAsked" -> Some (invoke ("_ghost_" ++ name) c)
   | _ -> None
 
 plus : Nat -> Nat -> Nat -> Machine -> Machine
@@ -62,6 +62,8 @@ argument f =
 
 hostRoutine : Text -> Option (Result Text Encoded)
 hostRoutine name = match name with
+  | "rawWallMillis" -> framed 0 9 (\f -> emit (Udiv (X 0) (X 0) (X 9)) (literal (X 9) 1000000 (invoke "_clock_gettime_nsec_np" (literal (X 0) 0 (enter f 0)))))
+  | "rawSteadyNanos" -> framed 0 9 (\f -> invoke "_clock_gettime_nsec_np" (literal (X 0) 8 (enter f 0)))
   | "rawOpenat" -> called "_openat" 4 (\c -> plus 1 1 8 (stacked 3 c))
   | "rawFcntl" -> called "_fcntl" 3 (\c -> stacked 2 c)
   | "rawMkdirat" -> called "_mkdirat" 3 (\c -> plus 1 1 8 c)

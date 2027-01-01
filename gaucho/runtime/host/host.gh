@@ -437,7 +437,9 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withReader l Source "" (\f -> 0)) (kept (host_readAt (Reading 0 0) 0 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) 0)))))))))))))))))
+  let clock = Fixed 0 0
+  let keepClock = kept (host_withClock (\t -> 0)) (kept (host_withClockAt 0 0 (\t -> 0)) (kept (host_wallMillis clock) (kept (host_steadyNanos clock) 0)))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withReader l Source "" (\f -> 0)) (kept (host_readAt (Reading 0 0) 0 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) keepClock)))))))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;
@@ -795,3 +797,27 @@ wireKept reading wiring n =
   let w = Wire None None
   let c = Line 0
   kept (host_withInput reading) (kept (host_readInput (Reader 0) 0 0) (kept (host_withNet wiring) (kept (host_netAccept w 0) (kept (host_netConnect w 0) (kept (host_netConnectAt w 0 0) (kept (host_netAsked w (Want 0 0 (textBytes "") 0)) (kept (host_netSend c (textBytes "") 0) (kept (host_netReceive c 0 0) (kept (host_netClose c) n)))))))))
+
+-- A fixed source travels through the same callback as the machine clock.
+data TimeSource = SystemTime Nat | Fixed Nat Nat
+
+rawWallMillis : Nat -> Nat
+rawWallMillis n = rawWallMillis n
+rawSteadyNanos : Nat -> Nat
+rawSteadyNanos n = rawSteadyNanos n
+
+host_withClock : (TimeSource -> Nat) -> Result HostError Nat
+host_withClock f = Ok (f (SystemTime 0))
+
+host_withClockAt : Nat -> Nat -> (TimeSource -> Nat) -> Result HostError Nat
+host_withClockAt wall steady f = Ok (f (Fixed wall steady))
+
+host_wallMillis : TimeSource -> Nat
+host_wallMillis t = match t with
+  | SystemTime n -> rawWallMillis n
+  | Fixed wall _ -> wall
+
+host_steadyNanos : TimeSource -> Nat
+host_steadyNanos t = match t with
+  | SystemTime n -> rawSteadyNanos n
+  | Fixed _ steady -> steady

@@ -158,7 +158,9 @@ hostNames ds names = match hostName "Files" ds names with
           | Err e -> Err e
           | Ok each -> match hostName "Behind" ds each with
             | Err e -> Err e
-            | Ok opened -> hostName "FileReader" ds opened
+            | Ok opened -> match hostName "FileReader" ds opened with
+              | Err e -> Err e
+              | Ok readers -> hostName "Clock" ds readers
 
 parameters : Set Text -> Text -> At -> List Text -> Params -> Result Refusal Params
 parameters marks name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with
