@@ -74,6 +74,14 @@ checkDefinition ctx dictionaries s label (Def _ args body at) (Poly vars given t
       | Err e -> Err (if blames ctx then blamed ctx scope row (begin s) body result (label ++ ": ") at e else e)
       | Ok done -> Ok done
 
+-- Each Nat parameter has its own size within this body. Use the parameter
+-- position in a range below the local sizes from infer and branch sizes
+-- from cases. withIndex replaces the first size for an explicit binder.
 bindOne : Text -> Solution -> TypeTerm -> List Pat -> Scope -> Set Text -> At -> Text -> TypeTerm -> TypeTerm -> TypeTerm -> Result Refusal Bound
 bindOne label s original rest scope names at name arg result effect =
-  if setHas names name then Err (Refusal at ("parameter " ++ name ++ " is named twice")) else bindArgs label s original rest (Bound (bindLocal scope name arg) result effect)
+  if setHas names name then Err (Refusal at ("parameter " ++ name ++ " is named twice")) else match bindLocal scope name arg with
+    | Scope mono copies locals -> (
+      let indexed = (match walk s arg with
+        | Con "Nat" -> mapPut mono (" index " ++ name) (Rigid (576460752303423488 + setLength names) name)
+        | _ -> mono) in
+      bindArgs label s original rest (Bound (Scope indexed copies locals) result effect))
