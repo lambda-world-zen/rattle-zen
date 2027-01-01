@@ -1,0 +1,60 @@
+-- Source checks run before parsing. Typed checks see declarations and the checked program.
+export (Check(..), standard, beforeParsing, afterChecking)
+import syntax.token (Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.tree (List(..), Decl(..))
+import syntax.spans (SourceFile(..))
+import syntax.header (header, body)
+import syntax.lexer (lexFile)
+import types.check (CheckedUnit(..))
+import core.written (topNames)
+import core.once (usedOnce)
+import core.ruled (lawful)
+import core.verify (verifyUnit)
+
+data Check = SourceCheck Text (List SourceFile -> Option Refusal) | TypedCheck Text (List Decl -> CheckedUnit -> Result Refusal Unit)
+
+-- The editor skips verification of the compiler's own output.
+standard : Bool -> List Check -> List Check
+standard full extra = (
+  let once = Cons (TypedCheck "usedOnce" usedOnce) extra in
+  let verified = if full then Cons (TypedCheck "verifyUnit" (\_ unit -> verifyUnit "type checking" unit)) once else once in
+  Cons (SourceCheck "startsOne" (\files -> startsOne files 0)) (Cons (TypedCheck "lawful" (\ds _ -> match lawful ds with | Some r -> Err r | None -> Ok ())) verified))
+
+beforeParsing : List Check -> List SourceFile -> Option Refusal
+beforeParsing checks files = match checks with
+  | Nil -> None
+  | Cons (TypedCheck _ _) rest -> beforeParsing rest files
+  | Cons (SourceCheck _ run) rest -> match run files with
+    | Some r -> Some r
+    | None -> beforeParsing rest files
+
+afterChecking : List Check -> List Decl -> CheckedUnit -> Result Refusal Unit
+afterChecking checks ds unit = match checks with
+  | Nil -> Ok ()
+  | Cons (SourceCheck _ _) rest -> afterChecking rest ds unit
+  | Cons (TypedCheck _ run) rest -> match run ds unit with
+    | Err r -> Err r
+    | Ok _ -> afterChecking rest ds unit
+
+-- What lent a program another program to run, until 31 December 2026. A Gaucho program starts none: the names are
+-- refused where they are written, unless the file declares them itself. The sentence is the one the compiler through
+-- Rust says (lang/fork/gaucho/src/check.rs).
+gone : Text -> Bool
+gone n = if n == "withProcess" then True else if n == "runProgram" then True else n == "runProgramAt"
+
+starting : Tokens -> Set Text -> Option Refusal
+starting ts own = match ts with
+  | Done -> None
+  | Next (Placed at (Name n)) rest -> if gone n then (if setHas own n then starting rest own else Some (Refusal at (n ++ " would start another program, and a Gaucho program starts no other program: what it needs is written in Gaucho"))) else starting rest own
+  | Next _ rest -> starting rest own
+
+startsOne : List SourceFile -> Nat -> Option Refusal
+startsOne files i = match files with
+  | Nil -> None
+  | Cons (SourceFile _ source lib) rest -> if lib then startsOne rest (i + 1) else match header i source with
+    | Err _ -> startsOne rest (i + 1)
+    | Ok h -> match lexFile i (body h source) with
+      | Err _ -> startsOne rest (i + 1)
+      | Ok ts -> match starting ts (topNames source) with
+        | Some r -> Some r
+        | None -> startsOne rest (i + 1)

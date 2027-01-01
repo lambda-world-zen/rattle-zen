@@ -2,7 +2,7 @@
 -- the linker, one copy of a generic function for each set of types it is used at, and the fusion of Effects. The
 -- body of every function is checked again after the checker and after the fusion. main.gh lends it files; a back
 -- end takes Ready.
-export (Ready(..), Failure(..), libraryOf, compile, right)
+export (Ready(..), Failure(..), libraryOf, compile, right, compileWith, rightWith)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.tree (List(..), Def(..))
 import syntax.chars (piece)
@@ -16,13 +16,12 @@ import types.globals (Globals(..))
 import core.linked (Function(..), link)
 import core.fuse (Optimised, factsOf, optimise)
 import core.versions (Versions(..), concrete)
-import core.verify (verifyUnit)
+import core.checks (Check(..), standard, beforeParsing, afterChecking)
 import core.again (verifyFused)
-import core.written (topNames, shown)
-import core.once (usedOnce)
+import core.written (shown)
 import core.choices (choices)
 import core.constants (constants)
-import core.ruled (Unwrapped(..), rulesOf, lawful, unwrapped)
+import core.ruled (Unwrapped(..), rulesOf, unwrapped)
 
 -- How many definitions are the program's own, what the checker settled, what main reaches as written (the proofs
 -- read this), the same with a copy of each generic function per set of types, and that fused or why it is not.
@@ -77,41 +76,21 @@ own std ds n = match ds with
   | Nil -> n
   | Cons (Def _ _ _ (At file _ _)) rest -> own std rest (if setHas std file then n else n + 1)
 
--- What lent a program another program to run, until 31 December 2026. A Gaucho program starts none: the names are
--- refused where they are written, unless the file declares them itself. The sentence is the one the compiler through
--- Rust says (lang/fork/gaucho/src/check.rs).
-gone : Text -> Bool
-gone n = if n == "withProcess" then True else if n == "runProgram" then True else n == "runProgramAt"
-
-starting : Tokens -> Set Text -> Option Refusal
-starting ts own = match ts with
-  | Done -> None
-  | Next (Placed at (Name n)) rest -> if gone n then (if setHas own n then starting rest own else Some (Refusal at (n ++ " would start another program, and a Gaucho program starts no other program: what it needs is written in Gaucho"))) else starting rest own
-  | Next _ rest -> starting rest own
-
-startsOne : List SourceFile -> Nat -> Option Refusal
-startsOne files i = match files with
-  | Nil -> None
-  | Cons (SourceFile _ source lib) rest -> if lib then startsOne rest (i + 1) else match header i source with
-    | Err _ -> startsOne rest (i + 1)
-    | Ok h -> match lexFile i (body h source) with
-      | Err _ -> startsOne rest (i + 1)
-      | Ok ts -> match starting ts (topNames source) with
-        | Some r -> Some r
-        | None -> startsOne rest (i + 1)
-
 compile : List SourceFile -> Result Failure Ready
-compile files = match startsOne files 0 with
-  | Some r -> Err (Mistake r)
-  | None -> compiled files
+compile files = compileWith Nil files
 
-compiled : List SourceFile -> Result Failure Ready
-compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
+compileWith : List Check -> List SourceFile -> Result Failure Ready
+compileWith extra files = let checks = standard True extra in match beforeParsing checks files with
+  | Some r -> Err (Mistake r)
+  | None -> compiled checks files
+
+compiled : List Check -> List SourceFile -> Result Failure Ready
+compiled checks files = match kinds files 0 (Kinds setEmpty setEmpty) with
   | Kinds std infer -> match parseFiles files with
     | Err r -> Err (mistake files r)
     | Ok ds -> match checkUnit std infer ds with
       | Err r -> Err (mistake files (toBlame std infer ds r))
-      | Ok typed -> match (match lawful ds with | Some r -> Err r | None -> bind (verifyUnit "type checking" typed) (\_ -> usedOnce ds typed)) with
+      | Ok typed -> match afterChecking checks ds typed with
         | Err r -> Err (mistake files r)
         | Ok _ -> match link typed with
           | Err why -> Err (Unlinked (shown files why))
@@ -129,10 +108,13 @@ compiled files = match kinds files 0 (Kinds setEmpty setEmpty) with
 
 -- Whether a person has nothing to repair: what `compile` asks of a source, without making the program.
 right : List SourceFile -> Bool
-right files = match startsOne files 0 with
+right files = rightWith Nil files
+
+rightWith : List Check -> List SourceFile -> Bool
+rightWith extra files = let checks = standard False extra in match beforeParsing checks files with
   | Some _ -> False
   | None -> match kinds files 0 (Kinds setEmpty setEmpty) with
-    | Kinds std infer -> match bind (parseFiles files) (\ds -> bind (checkUnit std infer ds) (\typed -> bind (match lawful ds with | Some r -> Err r | None -> Ok ()) (\_ -> usedOnce ds typed))) with
+    | Kinds std infer -> match bind (parseFiles files) (\ds -> bind (checkUnit std infer ds) (\typed -> afterChecking checks ds typed)) with
       | Err _ -> False
       | Ok _ -> True
 
