@@ -1132,16 +1132,21 @@ std_hsetHas_u a0 a1 = if rawLook a0 a1 == 0 then False else True
 std_hsetPut_u : Table Nat Nat -> Nat -> Table Nat Nat
 std_hsetPut_u t k = if rawAddKey t k == 1 then t else (if rawLook t k == 0 then addKey t k else t)
 
--- Shared or full. Only widen a full, uniquely owned key buffer.
+-- Each index word holds two slots. Large sets fill at most 13 of
+-- every 16 slots. Cuts close gaps, so only live keys occupy slots.
 addKey : Table Nat Nat -> Nat -> Table Nat Nat
 addKey t k =
   let n = hashLengthOf t
-  let held = rawRight (places (rawAdd n 1) 8) 1
-  let wider = (if n < 8192 then 0 else (if rawAdd n n == held then rawWiden t 3 n held else 0))
+  let room = rawRight (places (rawAdd n 1) 8) 1
+  let smaller = rawRight room 1
+  let words = (if room < 16384 then room else (if n < rawMul (rawRight smaller 3) 13 then smaller else room))
+  let held = (if words < 8192 then words else rawMul (rawRight words 3) 13)
+  let wider = (if n < 8192 then 0 else rawWiden t 3 n held)
+  let reindex = (if wider == 1 then rawWiden t 2 (rawRight words 1) words else 0)
   match t with
     | Table live ix ks vs -> if (if wider == 1 then False else live < rawRoom ks) then (let i = rawFind ix ks k in Table (rawAdd live 1) (spotted (alone ix) i (rawAdd live 2)) (rawStore (alone ks) live k) vs) else (
       let keys = rawStore (if wider == 1 then ks else rawCopy (rawBuffer held) ks 0 live) live k in
-      let index = rawBuffer held in Table (rawIndex index keys) index keys vs)
+      let index = (if reindex == 1 then ix else rawBuffer words) in Table (rawIndex index keys) index keys vs)
 
 std_hsetCut_u : Table Nat Nat -> Nat -> Table Nat Nat
 std_hsetCut_u t k = if rawDropKey t k == 1 then t else (if rawLook t k == 0 then t else (match t with
