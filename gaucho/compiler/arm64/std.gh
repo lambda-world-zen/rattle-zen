@@ -298,6 +298,7 @@ rawRoutine name = match name with
   | "rawMatch" -> framed 0 (\f -> matching f)
   | "rawBuffer" -> framed 1 (\f -> buffer f)
   | "rawCopy" -> framed 4 (\f -> copied f)
+  | "rawStop" -> framed 0 (\f -> invoke "_abort" (invoke "_write" (literal (X 0) 2 (plus 1 0 8 (load 2 0 0 (enter f 0))))))
   | "rawWiden" -> framed 0 (\f -> invoke "_gh_widen" (enter f 0))
   | _ -> sortRoutine name
 
