@@ -1,0 +1,78 @@
+-- File-local equations disappear before names are resolved. Their input is
+-- a tag such as End or a tag with one tail such as (Name rest).
+export (Equation(..), reckon)
+import syntax.token (At(..), Refusal(..))
+import syntax.tree (Decl(..), Scheme(..), Ty(..), TyForm(..))
+import std.list (List(..), traverse)
+import std.fold (Foldable, any, find, foldM)
+
+data Equation = Equation Text Ty Ty At
+data Rule = Rule Text Text Text Ty
+data Reduced = Reduced Ty Nat
+
+reckon : List Equation -> List Decl -> Result Refusal (List Decl)
+reckon equations ds = match equations with
+  | Nil -> Ok ds
+  | Cons _ _ -> bind (foldM addRule Nil equations) (\rules -> traverse (signatureOf rules) ds)
+
+lookupRule : List Rule -> Text -> Text -> Option Rule
+lookupRule rules f tag = find (\(Rule g name _ _) -> if g == f then name == tag else False) rules
+
+addRule : List Rule -> Equation -> Result Refusal (List Rule)
+addRule rules (Equation f input output at) = (
+  let add = \tag variable -> (match lookupRule rules f tag with
+    | Some _ -> Err (Refusal at ("two equations for " ++ f ++ " on " ++ tag))
+    | None -> bind (uses variable output) (\n ->
+      if 1 < n then Err (Refusal at ("use " ++ variable ++ " at most once in a type equation"))
+      else Ok (Cons (Rule f tag variable output) rules))) in
+  match input with
+  | Ty _ (TCon tag) -> add tag ""
+  | Ty _ (TApp (Ty _ (TCon tag)) (Ty _ (TVar variable))) -> add tag variable
+  | _ -> Err (Refusal at ("give " ++ f ++ " a pattern like End or (Name rest)")))
+
+-- A step cannot duplicate the input tree or capture a signature variable.
+uses : Text -> Ty -> Result Refusal Nat
+uses variable (Ty at form) = match form with
+  | TVar s -> if s == variable then Ok 1 else Err (Refusal at ("the left side of this type equation does not bind " ++ s))
+  | TCon _ -> Ok 0
+  | TApp a b | TFun a b _ -> bind (uses variable a) (\n -> map (\m -> n + m) (uses variable b))
+
+replaceTail : Text -> Ty -> Ty -> Ty
+replaceTail variable value (Ty at form) = match form with
+  | TVar s -> if s == variable then value else Ty at form
+  | TCon _ -> Ty at form
+  | TApp a b -> Ty at (TApp (replaceTail variable value a) (replaceTail variable value b))
+  | TFun a b ab -> Ty at (TFun (replaceTail variable value a) (replaceTail variable value b) ab)
+
+applyRule : List Rule -> Text -> Ty -> At -> Result Refusal Ty
+applyRule rules f input at = (
+  let missing = \tag -> Err (Refusal at ("no equation for " ++ f ++ " on " ++ tag)) in
+  match input with
+  | Ty _ (TCon tag) -> (match lookupRule rules f tag with
+    | Some (Rule _ _ "" output) -> Ok output
+    | Some _ -> Err (Refusal at (tag ++ " needs a type argument in " ++ f))
+    | None -> missing tag)
+  | Ty _ (TApp (Ty _ (TCon tag)) tail) -> (match lookupRule rules f tag with
+    | Some (Rule _ _ "" _) -> Err (Refusal at (tag ++ " takes no argument in " ++ f))
+    | Some (Rule _ _ variable output) -> Ok (replaceTail variable tail output)
+    | None -> missing tag)
+  | _ -> Err (Refusal at ("give " ++ f ++ " a known input type")))
+
+-- Both sides share the same budget. One step is one equation applied.
+reduceType : List Rule -> Nat -> Ty -> Result Refusal Reduced
+reduceType rules fuel (Ty at form) = match form with
+  | TApp a b -> bind (reduceType rules fuel a) (\(Reduced x n) ->
+    bind (reduceType rules n b) (\(Reduced y m) -> match x with
+      | Ty place (TCon f) -> if any (\(Rule g _ _ _) -> g == f) rules then (
+        if m == 0 then Err (Refusal place ("type function " ++ f ++ " reached the limit of 64 steps in one signature"))
+        else bind (applyRule rules f y place) (reduceType rules (m - 1)))
+        else Ok (Reduced (Ty at (TApp x y)) m)
+      | _ -> Ok (Reduced (Ty at (TApp x y)) m)))
+  | TFun a b ab -> bind (reduceType rules fuel a) (\(Reduced x n) ->
+    bind (reduceType rules n b) (\(Reduced y m) -> Ok (Reduced (Ty at (TFun x y ab)) m)))
+  | _ -> Ok (Reduced (Ty at form) fuel)
+
+signatureOf : List Rule -> Decl -> Result Refusal Decl
+signatureOf rules d = match d with
+  | DSig name (Scheme cs t) at -> map (\(Reduced answer _) -> DSig name (Scheme cs answer) at) (reduceType rules 64 t)
+  | _ -> Ok d

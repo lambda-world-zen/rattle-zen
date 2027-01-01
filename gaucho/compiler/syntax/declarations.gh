@@ -3,13 +3,14 @@ export (parseFile, declarations)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
-import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
 import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
 import syntax.context (contexts)
+import types.reckon (Equation(..), reckon)
 import syntax.derive (derive)
 import syntax.fields (declaredFields, Named(..))
 import syntax.open (opens, extending, opened, extended)
@@ -21,29 +22,67 @@ parseFile file source = match lexFile file source with
   | Ok ts -> declarations ts
 
 declarations : Tokens -> Result Refusal (List Decl)
-declarations ts = declared (newlines ts) Nil
+declarations ts = declared (newlines ts) Nil Nil
 
-declared : Tokens -> List Decl -> Result Refusal (List Decl)
-declared ts done = (
-  if atEnd ts then contexts (reversed done)
+-- The colon disambiguates a family from a function such as type Flag n = n.
+familyHeader : Tokens -> Bool
+familyHeader ts = match ts with
+  | Next (Placed _ (Name "type")) (Next (Placed _ (Name _)) more) -> sees ":" more
+  | _ -> False
+
+family : Tokens -> List Equation -> Result Refusal (Parsed (List Equation))
+family ts rules = bind (upper ts) (\(Parsed (Word at f) a) ->
+  bind (kind (beyond a)) (\(Parsed k b) -> match k with
+    | KArrow KType KType -> bind (newline b) (\(Parsed _ more) ->
+      let start = newlines more in
+      if equationFor f start then equations f start rules
+      else refused (here start) ("expected an equation for type " ++ f))
+    | _ -> refused at ("write type " ++ f ++ " : Type -> Type")))
+
+equationFor : Text -> Tokens -> Bool
+equationFor f ts = match ts with
+  | Next (Placed _ (Name "type")) (Next (Placed _ (Name g)) more) -> if g == f then atType more else False
+  | _ -> False
+
+equations : Text -> Tokens -> List Equation -> Result Refusal (Parsed (List Equation))
+equations f ts rules = match equation (beyond ts) with
+  | Err r -> Err r
+  | Ok (Parsed rule rest) -> (
+    let more = newlines rest in
+    let all = Cons rule rules in
+    if equationFor f more then equations f more all else Ok (Parsed all more))
+
+equation : Tokens -> Result Refusal (Parsed Equation)
+equation ts = bind (upper ts) (\(Parsed (Word at f) a) ->
+  bind (atype a) (\(Parsed input b) ->
+  bind (take "=" b) (\(Parsed _ c) ->
+  bind (type c) (\(Parsed output e) ->
+  bind (newline e) (\(Parsed _ rest) -> Ok (Parsed (Equation f input output at) rest))))))
+
+declared : Tokens -> List Equation -> List Decl -> Result Refusal (List Decl)
+declared ts rules done = (
+  if atEnd ts then bind (reckon (reversed rules) (reversed done)) contexts
+  else if familyHeader ts then (match family (beyond ts) rules with
+    | Err r -> Err r
+    | Ok (Parsed all rest) -> declared rest all done)
   else if ranged ts then (match ruled (beyond ts) with
     | Err r -> Err r
-    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
+    | Ok (Parsed ds rest) -> declared (newlines rest) rules (onto ds done))
   else if singly ts then (match dataType (here ts) (beyond (beyond ts)) with
     | Err r -> Err r
-    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds (Cons (DOnce (typeName ts) (here ts)) done)))
+    | Ok (Parsed ds rest) -> declared (newlines rest) rules (onto ds (Cons (DOnce (typeName ts) (here ts)) done)))
   else if sees "data" ts then (match dataType (here ts) (beyond ts) with
     | Err r -> Err r
-    | Ok (Parsed ds rest) -> declared (newlines rest) (onto ds done))
+    | Ok (Parsed ds rest) -> declared (newlines rest) rules (onto ds done))
   else if opens ts then (match signature (beyond ts) with
     | Err r -> Err r
-    | Ok (Parsed (Method s t at) rest) -> declared (newlines rest) (onto (opened s t at) done))
+    | Ok (Parsed (Method s t at) rest) -> declared (newlines rest) rules (onto (opened s t at) done))
   else if extending ts then (match extension (beyond ts) with
     | Err r -> Err r
-    | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
+    | Ok (Parsed d rest) -> declared (newlines rest) rules (Cons d done))
   else match declaration ts with
     | Err r -> Err r
-    | Ok (Parsed d rest) -> declared (newlines rest) (Cons d done))
+    | Ok (Parsed d rest) -> declared (newlines rest) rules (Cons d done))
 
 -- NAME with what is added, after the word extend.
 extension : Tokens -> Result Refusal (Parsed Decl)
