@@ -235,7 +235,7 @@ ordinary ctx state head args = match visit ctx state head with
 
 namedCall : Context -> State -> At -> Expr -> List Expr -> Text -> Option Ty -> Outcome
 namedCall ctx state at head args builtin sig = match builtin with
-  | "withFiles" -> grant ctx state at builtin "Files" args
+  | "withFiles" | "withFileGrants" -> grant ctx state at builtin "Files" args
   | "withReader" -> (match args with
     | Cons files (Cons place (Cons name (Cons cb Nil))) -> (match arguments ctx state (Operation (one "Files") 3) (Cons files (Cons place (Cons name Nil))) setEmpty with
       | Failed e -> Failed e
@@ -341,7 +341,7 @@ declare : Set Text -> Text -> Set Text
 declare own n = match n with
   | "fork" -> setPut own n
   | "await" -> setPut own n
-  | "withFiles" -> setPut own n
+  | "withFiles" | "withFileGrants" -> setPut own n
   | "readFile" -> setPut own n
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" -> setPut own n
   | "listFolder" -> setPut own n

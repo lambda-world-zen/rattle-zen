@@ -120,6 +120,9 @@ noLink = 256
 
 data Lent = Lent Nat Nat
 
+-- Same layout as public FailedGrant. The seed host library predates that type.
+data FolderFailure = FolderFailure Place HostError
+
 cString : Nat -> Bytes -> Bytes
 cString from out = let v = rawPeek from in if v == 0 then out else cString (from + 1) (bytesConcat out (byte v))
 
@@ -128,15 +131,23 @@ granted i = let path = cString (rawArgument i) (textBytes "") in if bytesLength 
 
 -- The program is started as APP SOURCE OUTPUT, and flags such as --input may follow the two folders. Without both
 -- folders, or with a flag in the place of one, there is nothing to lend.
-lendable : Nat -> Bool
-lendable n = if n < 3 then False else if rawPeek (rawArgument 1) == 45 then False else if rawPeek (rawArgument 2) == 45 then False else True
+host_withFileGrants : (Lent -> Nat) -> Result FolderFailure Nat
+host_withFileGrants f =
+  let n = rawArguments 0
+  (if n < 2 then Err (FolderFailure Source NotGranted)
+  else if rawPeek (rawArgument 1) == 45 then Err (FolderFailure Source NotGranted)
+  else if n < 3 then Err (FolderFailure Output NotGranted)
+  else if rawPeek (rawArgument 2) == 45 then Err (FolderFailure Output NotGranted)
+  else match granted 1 with
+    | Err e -> Err (FolderFailure Source e)
+    | Ok source -> match granted 2 with
+      | Err e -> let shut = rawClose source in Err (FolderFailure Output e)
+      | Ok output -> let done = rawLend f (Lent source output) in let one = rawClose source in let two = rawClose output in Ok done)
 
 host_withFiles : (Lent -> Nat) -> Result HostError Nat
-host_withFiles f = if lendable (rawArguments 0) then (match granted 1 with
-  | Err e -> Err e
-  | Ok source -> match granted 2 with
-    | Err e -> let shut = rawClose source in Err e
-    | Ok output -> let done = rawLend f (Lent source output) in let one = rawClose source in let two = rawClose output in Ok done) else Err NotGranted
+host_withFiles f = match host_withFileGrants f with
+  | Err (FolderFailure _ e) -> Err e
+  | Ok done -> Ok done
 
 root : Lent -> Place -> Result HostError Nat
 root lent place = match lent with
