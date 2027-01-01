@@ -18,11 +18,11 @@ import std.bytes (byteAt, byteOf, noBytes, slice, digitOf)
 import remote.bytes (sameBytes, hexOf, beNat)
 import remote.auth (Peers(..), Received(..), Called(..), receive, call, sessionKey)
 import remote.protocol (Limits, Ty(..), Value(..), Message(..), small)
-import remote.link (Link, Fresh, Greeted, Heard(..), Sent(..), Grown(..), fresh, send, more, sealed, hear, tell, tellAs, leave, eof)
-import remote.dial (keyFor, dialled)
-import remote.calls (Program, Store, Session(..), Step(..), empty, serve, resume, ask, program, Plain(..), plain)
+import remote.link (Link, Fresh, Greeted, Heard(..), Sent(..), Posted(..), Grown(..), fresh, send, more, sealed, hear, tell, tellAs, leave, eof)
+import remote.dial (Greeting(..), keyFor, dialled)
+import remote.calls (Program, Store, Session(..), empty, merged, serve, ask, program, Plain(..), plain)
 import remote.cloud (handedOut)
-import remote.build (Answer(..), perform, exactly, decimal)
+import remote.build (Job, Answer(..), perform, exactly, decimal)
 import syntax.tree (List(..))
 
 data Setup = Setup Nat Bytes Peers Bytes
@@ -61,76 +61,89 @@ setup : Bytes -> Setup
 setup raw = let k = byteAt raw 33 in Setup (byteAt raw 0) (slice raw 1 33) (pairs raw 34 k) (slice raw (34 + 64 * k) (bytesLength raw))
 
 -- The receiver's side of one connection: the handshake, then the caller's messages until it closes.
-greeted : Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store ->{Net} Served
-greeted l me peers nb have sent store = match receive me peers have nb with
-  | Received written caller -> (match send l written sent with
-    | None -> ending "connection: could not answer" store
-    | Some next -> let key = keyFor peers caller in let na = slice have 71 103 in Served ("session with " ++ short caller ++ ": ") (serve (sealed next (sessionKey key caller me na nb "r") (sessionKey key caller me na nb "c") (slice have 135 (bytesLength have))) store nb))
-  | Refused written reason -> let refused = "refused: " ++ reason in match send l written sent with
-    | None -> ending refused store
-    | Some next -> if reason == eof then (match more next have with
+greeted : Channel Request -> Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Nat -> Store -> Io Served
+greeted queue l me peers nb have sent store = match receive me peers have nb with
+  | Received written caller -> send l written sent (\result -> match result with
+    | Lost -> ending "connection: could not answer" store
+    | Posted next -> let key = keyFor peers caller in let na = slice have 71 103 in ioBind (serve (helped queue) (sealed next (sessionKey key caller me na nb "r") (sessionKey key caller me na nb "c") (slice have 135 (bytesLength have))) store nb) (\step -> ioPure (Served ("session with " ++ short caller ++ ": ") step)))
+  | Refused written reason -> let refused = "refused: " ++ reason in send l written sent (\result -> match result with
+    | Lost -> ending refused store
+    | Posted next -> if reason == eof then more next have (\grown -> match grown with
       | Cut -> ending refused store
-      | Grown again b -> greeted again me peers nb b (bytesLength written) store) else ending (leave next refused) store
+      | Grown again b -> greeted queue again me peers nb b (bytesLength written) store) else ioBind (leave next refused) (\why -> ending why store))
 
--- One connection: who it is with, and how far its session is. Over, it is closed.
-data Served = Served Text Step
+data Served = Served Text Session
 
-ending : Text -> Store -> Served
-ending line store = Served "" (Over (Session line store))
+ending : Text -> Store -> Io Served
+ending line store = ioPure (Served "" (Session line store))
 
-accepted : Net -> Setup -> Nat -> Store ->{Net} Accepted
-accepted n s k store = match s with
-  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then Closing ("served " ++ showNat k ++ " connections") else (match netAccept n 30000 with
-    | Err e -> Closing ("accept: " ++ why e)
-    | Ok c -> Greeting (greeted (fresh c) me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 store))
+-- Only this fiber writes jobs and reads replies on the launcher's pipe.
+data Request = Request Job (Promise Answer) | Finish
 
-data Accepted = Closing Text | Greeting Served
+builder : Channel Request -> Io Unit
+builder queue = ioBind (ioTake queue) (\request -> match request with
+  | Finish -> ioPure ()
+  | Request job reply -> ioBind (ioOnInput (\i -> perform i job)) (\result ->
+    ioBind (ioFill reply (ioPure (match result with
+      | Err e -> NotLent
+      | Ok answer -> answer))) (\filled -> builder queue)))
 
--- A receiver with no builder, and one with it: the same but for who does the jobs a session stops at.
-listening : Net -> Setup -> Nat -> Store ->{Net} Text
-listening n s k store = match accepted n s k store with
-  | Closing line -> line
-  | Greeting (Served who step) -> match alone step with
-    | Session line after -> who ++ line ++ "\n" ++ listening n s (k + 1) after
+helped : Channel Request -> Job -> Io Answer
+helped queue job = ioBind ioPromise (\reply -> ioBind (ioGive queue (ioPure (Request job reply))) (\u ->
+  ioBind (ioAwait reply) (\result -> ioPure (match result with
+    | None -> NotLent
+    | Some answer -> answer))))
 
-alone : Step ->{Net} Session
-alone step = match step with
-  | Over session -> session
-  | Wanting job pause -> alone (resume pause NotLent)
+connected : Socket -> Setup -> Nat -> Shared Store -> Channel Request -> Io Text
+connected socket setup k cache queue = match setup with
+  | Setup role me peers nonces -> ioBind (ioChange cache (\s -> ioPure s)) (\snapshot ->
+    ioBind (greeted queue (fresh socket) me peers (slice nonces (32 * k) (32 * k + 32)) noBytes 0 snapshot) (\served -> match served with
+      | Served who session -> match session with
+        | Session line after -> ioBind (ioChange cache (\s -> ioPure (merged after s))) (\old -> ioPure (who ++ line))))
 
-building : Input -> Net -> Setup -> Nat -> Store ->{Net, Input, Console} Text
-building i n s k store = match accepted n s k store with
-  | Closing line -> line
-  | Greeting (Served who step) -> match helped i step with
-    | Session line after -> who ++ line ++ "\n" ++ building i n s (k + 1) after
+-- Start each session as soon as it arrives. Join in reverse accept order,
+-- prepending each report to keep the receiver's output in accept order.
+reports : List (Fiber Text) -> Text -> Io Text
+reports pending lines = match pending with
+  | Nil -> ioPure lines
+  | Cons f rest -> ioBind (ioJoin f) (\result -> reports rest ((match result with
+    | None -> "session stopped"
+    | Some line -> line) ++ "\n" ++ lines))
 
-helped : Input -> Step ->{Net, Input, Console} Session
-helped i step = match step with
-  | Over session -> session
-  | Wanting job pause -> helped i (resume pause (perform i job))
+listening : Setup -> Nat -> Shared Store -> Channel Request -> List (Fiber Text) -> Io Text
+listening s k cache queue pending = match s with
+  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then reports pending ("served " ++ showNat k ++ " connections") else ioBind (ioTimeout 30000 ioAccept) (\result -> match result with
+    | None -> reports pending ("accept: " ++ why PastDeadline)
+    | Some (Err e) -> reports pending ("accept: " ++ why e)
+    | Some (Ok socket) -> ioBind (ioStart (connected socket s k cache queue)) (\f -> listening s (k + 1) cache queue (Cons f pending)))
+
+receiver : Setup -> Io Text
+receiver s = ioBind (ioShared (ioPure empty)) (\cache -> ioBind (ioChannel 16) (\queue ->
+  ioBind (ioStart (builder queue)) (\worker -> ioBind (listening s 0 cache queue Nil) (\lines ->
+    ioBind (ioGive queue (ioPure Finish)) (\u -> ioBind (ioJoin worker) (\done -> ioPure lines))))))
 
 -- The caller's side: the handshake, then a hello or a call.
 altered : Bytes -> Bytes
 altered b = append (slice b 0 14) (append (byteOf (if byteAt b 14 == 255 then 0 else byteAt b 14 + 1)) (slice b 15 (bytesLength b)))
 
-talked : Nat -> Bytes -> Link Greeted ->{Net} Text
+talked : Nat -> Bytes -> Link Greeted -> Io Text
 talked role given l = (
   if role == 112 then (match programOf given with
     | None -> leave l "the program on standard input is cut short or malformed"
     | Some p -> ask l p)
-  else if role == 107 then hello (tell l AskKept)
-  else if role == 120 then hello (tellAs altered l (Hello 1048576))
-  else hello (tell l (Hello 1048576)))
+  else if role == 107 then tell l AskKept hello
+  else if role == 120 then tellAs altered l (Hello 1048576) hello
+  else tell l (Hello 1048576) hello)
 
-hello : Sent ->{Net} Text
-hello sent = match sent with
-  | Unsent why -> why
-  | Sent l -> match hear l with
-    | Ended why -> "no answer: " ++ why
+hello : Sent -> Io Text
+hello result = match result with
+  | Unsent why -> ioPure why
+  | Sent l -> hear l (\heard -> match heard with
+    | Ended why -> ioPure ("no answer: " ++ why)
     | Heard m next -> leave next (match m with
       | KeptAnswers line -> line
       | Hello most -> "the receiver takes frames up to " ++ showNat most ++ " bytes"
-      | _ -> "a frame a caller does not expect")
+      | _ -> "a frame a caller does not expect"))
 
 -- The program a p caller was given.
 data Field = Field Bytes Bytes
@@ -205,15 +218,16 @@ published named given sources = match texts named with
       | Some ts -> if out == "n" then Some (program entry identity ts t TNat v) else if out == "t" then Some (program entry identity ts t TText v) else None)
   | _ -> None
 
-dial : Net -> Setup ->{Net} Text
-dial n s = match s with
+dial : Setup -> Io Text
+dial s = match s with
   | Setup role me peers nonces -> match peers with
-    | NoPeers -> "no receiver paired"
-    | Peer receiver key rest -> match netConnect n 5000 with
-      | Err e -> "connect: " ++ why e
-      | Ok c -> match dialled (fresh c) me peers receiver (slice nonces 0 32) noBytes 0 with
-        | Err why -> why
-        | Ok l -> talked role (slice nonces 32 (bytesLength nonces)) l
+    | NoPeers -> ioPure "no receiver paired"
+    | Peer receiver key rest -> ioBind (ioTimeout 5000 (ioDial 0)) (\result -> match result with
+      | None -> ioPure ("connect: " ++ why PastDeadline)
+      | Some (Err e) -> ioPure ("connect: " ++ why e)
+      | Some (Ok c) -> dialled (fresh c) me peers receiver (slice nonces 0 32) noBytes 0 (\greeting -> match greeting with
+        | GreetingFailed why -> ioPure why
+        | ConnectedTo l -> talked role (slice nonces 32 (bytesLength nonces)) l))
 
 -- An s or o caller: the program it was given goes to every paired receiver, each at its own lent place and with its own
 -- input. After the nonces, one for each receiver, come the same fields as for a p caller, with one input for each.
@@ -248,7 +262,9 @@ plains fs = match fs with
 
 role : Input -> Bool -> Net -> Setup ->{Net, Input, Console} Text
 role i outer n s = match s with
-  | Setup r me peers nonces -> if r == 114 then (if outer then building i n s 0 empty else listening n s 0 empty) else if (if r == 115 then True else r == 111) then spreading n s else dial n s
+  | Setup r me peers nonces -> if (if r == 115 then True else r == 111) then spreading n s else match (if r == 114 then (if outer then ioRunInputNet i n (receiver s) else ioRunNet n (receiver s)) else ioRunNet n (dial s)) with
+    | None -> "the run was stopped"
+    | Some line -> line
 
 started : Input ->{Input, Grant, Console} Text
 started i = match exactly i noBytes 1 with

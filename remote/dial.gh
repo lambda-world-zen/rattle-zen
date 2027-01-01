@@ -1,11 +1,13 @@
 -- The caller's greeting on a connection it has opened, and what both sides of a greeting share. A caller proves
 -- itself to the receiver it names with the key the two agreed on; what comes back is the greeted link, or the reason
 -- in words and the connection closed. remote.peer dials one receiver with it, a handler of std.cloud one for each node.
-export (keyFor, dialled)
+export (Greeting(..), keyFor, dialled)
 import std.bytes (noBytes, slice)
 import remote.bytes (sameBytes)
 import remote.auth (Peers(..), Called(..), call, sessionKey)
-import remote.link (Link, Fresh, Greeted, Grown(..), send, more, sealed, leave, eof)
+import remote.link (Link, Fresh, Greeted, Posted(..), Grown(..), send, more, sealed, leave, eof)
+
+data Greeting = ConnectedTo (Link Greeted) | GreetingFailed Text
 
 keyFor : Peers -> Bytes -> Bytes
 keyFor ps id = match ps with
@@ -14,13 +16,13 @@ keyFor ps id = match ps with
 
 -- me, the paired peers, the receiver called, this call's fresh nonce, what has come in so far and how much of what
 -- this side wrote has gone out.
-dialled : Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat ->{Net} Result Text (Link Greeted)
-dialled l me peers receiver na have sent = match call me peers receiver na have with
-  | Called written -> (match send l written sent with
-    | None -> Err "connection: could not send"
-    | Some next -> let key = keyFor peers receiver in let nb = slice have 1 33 in Ok (sealed next (sessionKey key me receiver na nb "c") (sessionKey key me receiver na nb "r") (slice have 66 (bytesLength have))))
-  | Failed written reason -> let refused = "refused: " ++ reason in match send l written sent with
-    | None -> Err refused
-    | Some next -> if reason == eof then (match more next have with
-      | Cut -> Err refused
-      | Grown again b -> dialled again me peers receiver na b (bytesLength written)) else Err (leave next refused)
+dialled : Link Fresh -> Bytes -> Peers -> Bytes -> Bytes -> Bytes -> Nat -> (Greeting -> Io a) -> Io a
+dialled l me peers receiver na have sent nextStep = match call me peers receiver na have with
+  | Called written -> send l written sent (\sentLink -> match sentLink with
+    | Lost -> nextStep (GreetingFailed "connection: could not send")
+    | Posted next -> let key = keyFor peers receiver in let nb = slice have 1 33 in nextStep (ConnectedTo (sealed next (sessionKey key me receiver na nb "c") (sessionKey key me receiver na nb "r") (slice have 66 (bytesLength have)))))
+  | Failed written reason -> let refused = "refused: " ++ reason in send l written sent (\sentLink -> match sentLink with
+    | Lost -> nextStep (GreetingFailed refused)
+    | Posted next -> if reason == eof then more next have (\grown -> match grown with
+      | Cut -> nextStep (GreetingFailed refused)
+      | Grown again b -> dialled again me peers receiver na b (bytesLength written) nextStep) else ioBind (leave next refused) (\why -> nextStep (GreetingFailed why)))
