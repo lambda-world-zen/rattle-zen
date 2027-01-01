@@ -1,5 +1,5 @@
 -- Values by key, in the order of the keys. Putting a key again replaces its value.
-export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
+export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapBetween, mapUnion, mapBoth, mapMinus)
 import std.order (Ordered(..), placeOf, choiceOf)
 import std.tree (Tree(..), size, balanced, joined, together)
 import std.array (Array(..), arrayPush)
@@ -99,6 +99,50 @@ keysOf : Tree (Entry k v) -> Tree k
 keysOf t = match t with
   | Leaf -> Leaf
   | Node h n l (Entry k v) r -> Node h n (keysOf l) k (keysOf r)
+
+-- Folds over the keys from one up to another, which is not among them, in order, with their values:
+--   mapBetween (\n k v -> n + v) 0 10 20 m
+-- Only the way down to the first key and those in between are looked at.
+mapBetween : Ordered k => (b -> k -> v -> b) -> b -> k -> k -> Map k v -> b
+mapBetween f z from to m = match m with
+  | Map t -> spanned f z from to t
+  | Table s -> overPlaces f z s (placeOf from) (placeOf to)
+
+-- Until a key lies in between, one side of each node is left out whole. From there on each side has one end only.
+spanned : Ordered k => (b -> k -> v -> b) -> b -> k -> k -> Tree (Entry k v) -> b
+spanned f z from to t = match t with
+  | Leaf -> z
+  | Node h n l (Entry k v) r -> match compare k from with
+    | Less -> spanned f z from to r
+    | _ -> match compare k to with
+      | Less -> upTo f (f (fromOn f z from l) k v) to r
+      | _ -> spanned f z from to l
+
+fromOn : Ordered k => (b -> k -> v -> b) -> b -> k -> Tree (Entry k v) -> b
+fromOn f z from t = match t with
+  | Leaf -> z
+  | Node h n l (Entry k v) r -> match compare k from with
+    | Less -> fromOn f z from r
+    | _ -> overAll f (f (fromOn f z from l) k v) r
+
+upTo : Ordered k => (b -> k -> v -> b) -> b -> k -> Tree (Entry k v) -> b
+upTo f z to t = match t with
+  | Leaf -> z
+  | Node h n l (Entry k v) r -> match compare k to with
+    | Less -> upTo f (f (overAll f z l) k v) to r
+    | _ -> upTo f z to l
+
+overAll : (b -> k -> v -> b) -> b -> Tree (Entry k v) -> b
+overAll f z t = match t with
+  | Leaf -> z
+  | Node h n l (Entry k v) r -> overAll f (f (overAll f z l) k v) r
+
+overPlaces : Ordered k => (b -> k -> v -> b) -> b -> Slots v -> Nat -> Nat -> b
+overPlaces f z s i end = if i < end then (match choiceOf i with
+  | None -> z
+  | Some k -> match slotAt s i with
+    | None -> overPlaces f z s (i + 1) end
+    | Some v -> overPlaces f (f z k v) s (i + 1) end) else z
 
 parts : Ordered k => Tree (Entry k v) -> k -> Parts k v
 parts t k = match t with
