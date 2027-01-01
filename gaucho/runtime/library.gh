@@ -78,15 +78,16 @@ rawSeek b w = rawSeek b w
 rawKept : a -> Nat
 rawKept t = rawKept t
 
--- Whether a new key w goes into a leaf with room, by one walk that counts no holder: 0 no, 1 yes, 2 ask fits, 3 the key is there already.
+-- Whether a new key w goes into a leaf with room, by one walk that counts no holder: 0 no, 1 yes, 2 ask fits.
+-- A hit returns 3 plus up to twelve five-bit positions starting at bit two, root first. Deeper paths return 2.
 rawFits : a -> Nat -> Nat
 rawFits t w = rawFits t w
 
--- A map whose keys are plain numbers, with v under w in place of what stands there, when rawFits has answered 3: every
+-- A map whose keys are plain numbers, with v at the path returned by rawFits on a hit: every
 -- branch on the way is told by an Other of its own over the old one, and only the leaf has its values copied, one holder
 -- more for each boxed one. Nothing of t is written.
 rawTold : Tree k v -> Nat -> v -> Tree k v
-rawTold t w v = rawTold t w v
+rawTold t path v = rawTold t path v
 
 rawLower : a -> Nat -> Nat
 rawLower t w = rawLower t w
@@ -522,7 +523,7 @@ slow t k v kind = if kind == 0 then (if rawWord k == 18446744073709551615 then u
 
 -- A put of a number into a map somebody else holds, told by one walk what it finds: the key there, or a leaf with room.
 shared : Tree k v -> k -> v -> Nat -> Tree k v
-shared t k v found = if found == 3 then rawTold t (rawWord k) v else if found == 1 then (if full t then unshared t k v 0 else added t (rawWord k) k v) else unshared t k v 0
+shared t k v found = if 2 < found then rawTold t found v else if found == 1 then (if full t then unshared t k v 0 else added t (rawWord k) k v) else unshared t k v 0
 
 unshared : Tree k v -> k -> v -> Nat -> Tree k v
 unshared t k v kind = if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else setHasOf t k 0) else False) then renewed t (rawWord k) v else if tight t k kind then into (Branch (mapLengthOf t) (rawStore (single (first t k)) 1 (middle t k)) (rawStore (single (halfOf t 0)) 1 (halfOf t 16))) k v kind else if (if kind == 0 then (if rawWord k == 18446744073709551615 then False else (if rawKept t == 1 then room t (rawWord k) k else False)) else False) then added t (rawWord k) k v else into t k v kind
