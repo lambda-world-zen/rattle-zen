@@ -159,7 +159,7 @@ named name = match name with
   | "data" | "class" | "instance" | "extends" | "match" | "with" | "if" | "then" | "else" | "let" | "in" -> Keyword name
   | _ -> Name name
 
--- -> <- => ++ == take two characters; - + * < : = | \ ( ) , { } @ take one; anything else is no symbol.
+-- -> <- => ++ == take two characters; - + * < : = | \ ( ) , { } @ ; take one; anything else is no symbol.
 -- A dot stands only before the name of a field.
 -- A ? is a sign only before a colon: address? : Text, a fact that may be missing.
 question : Bytes -> Nat -> Nat
@@ -172,7 +172,7 @@ symbolWidth : Nat -> Nat -> Nat
 symbolWidth c d = match Two c d with
   | Two 46 n -> if 96 < n then (if n < 123 then 1 else 0) else 0
   | Two 45 62 | Two 60 45 | Two 61 62 | Two 43 43 | Two 61 61 -> 2
-  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 91 | 93 | 123 | 125 | 64) _ -> 1
+  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 91 | 93 | 123 | 125 | 64 | 59) _ -> 1
   | _ -> 0
 
 -- What a quoted text stands for: \n is a new line, \t a tab, a backslash before anything else is dropped.

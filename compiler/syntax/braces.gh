@@ -1,0 +1,143 @@
+-- A block in braces, as the block by indentation that says the same: f x = { let a = x + 1; a * 2 }. Here the tokens of
+-- the one become the tokens of the other, before anything is parsed, so the parser knows of no braces.
+-- A brace begins a block where a body may stand: behind =, ->, then, else and with. There { part | start = 4 } stays a
+-- changed copy, and in a type Unit ->{Console} Unit names abilities. In a block a line end or a ; parts two steps, outside
+-- brackets; how far a line is indented says nothing.
+export (blocks)
+import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
+import syntax.cursor (beyond, sees, atNewline, isUpper)
+import syntax.lexer (inOrder)
+
+-- What is open around a token, the innermost first: a block in braces, whether of the arms of a match, or brackets.
+-- The last says whether those brackets are braces, in which an = gives a field.
+data Open = Outside | Block At Bool Open | Bracket Bool Open
+
+-- What the tokens before say: whether a body may stand here, whether they write a type, and the line of the last one.
+data Said = Said Token Bool Nat
+
+-- Whether the file may use braces, and take a record apart with { name } (syntax/left.gh).
+blocks : Bool -> Bool -> Tokens -> Result Refusal Tokens
+blocks allowed records ts = walked allowed records ts Outside (Said Newline False 0) Done
+
+-- done comes last first.
+walked : Bool -> Bool -> Tokens -> Open -> Said -> Tokens -> Result Refusal Tokens
+walked allowed records ts open said done = match ts with
+  | Done -> Ok (inOrder Done done)
+  | Next (Placed at t) rest -> (
+    let now = heard said at t rest in
+    let next = if parts open at t said done then Next (Placed at Newline) done else done in
+    let plain = Next (Placed at t) next in
+    match t with
+      | Symbol "{" -> (
+        if begins open said rest then (
+          if allowed then walked allowed records rest (Block at (isWith said) open) (Said Newline False (lineOf at)) (Next (Placed at Indent) (Next (Placed at Newline) next))
+          else Err (Refusal at "a block in braces needs this line at the top of the file: syntax braces"))
+        else if (if takes said rest then records == False else False) then Err (Refusal at "taking a record apart needs this line at the top of the file: syntax records")
+        else walked allowed records rest (Bracket True open) now plain)
+      | Symbol ("(" | "[") -> walked allowed records rest (Bracket False open) now plain
+      | Symbol "}" -> (match open with
+        | Block _ _ out -> walked allowed records (if atNewline rest then beyond rest else rest) out now (Next (Placed at Dedent) (closed at done))
+        | Bracket _ out -> walked allowed records rest out now plain
+        | Outside -> walked allowed records rest open now plain)
+      | Symbol (")" | "]") -> (match open with
+        | Block from _ _ -> unclosed from
+        | Bracket _ out -> walked allowed records rest out now plain
+        | Outside -> walked allowed records rest open now plain)
+      | Symbol ";" -> (match open with
+        | Block _ _ _ -> walked allowed records rest open (Said Newline False (lineOf at)) (closed at done)
+        | _ -> Err (Refusal at (if allowed then "a ; stands between two steps of a block in braces" else "unexpected character ';'")))
+      | End -> (match open with
+        | Block from _ _ -> unclosed from
+        | _ -> Ok (inOrder ts done))
+      | _ -> walked allowed records rest open now plain)
+
+-- Whether the brace with this behind it takes a record apart: it gives no fields, as Part { start = 0 } does, it is no
+-- changed copy and no part of a type.
+takes : Said -> Tokens -> Bool
+takes (Said before typed _) rest = if typed then False else if (match before with
+  | Name n -> isUpper n
+  | _ -> False) then False else changed rest == False
+
+unclosed : At -> Result Refusal Tokens
+unclosed from = Err (Refusal from "this block in braces is not closed")
+
+lineOf : At -> Nat
+lineOf (At _ line _) = line
+
+heard : Said -> At -> Token -> Tokens -> Said
+heard (Said before typed _) at t rest = Said t (match t with
+  | Newline -> False
+  | Name "type" -> if typed then True else equation before rest
+  | Symbol ":" | Keyword ("data" | "class" | "instance") -> True
+  | _ -> typed) (lineOf at)
+
+-- type Answer rest = ... on a line of its own writes a type.
+equation : Token -> Tokens -> Bool
+equation before rest = match before with
+  | Newline -> (match rest with
+    | Next (Placed _ (Name n)) _ -> isUpper n
+    | _ -> False)
+  | _ -> False
+
+-- Whether the brace with this behind it begins a block.
+begins : Open -> Said -> Tokens -> Bool
+begins open (Said before typed _) rest = if typed then False else if gives open before then False else if bodyFollows before then changed rest == False else False
+
+-- Whether this is the = behind the name of a field, { place = { x, y } }.
+gives : Open -> Token -> Bool
+gives open before = match open with
+  | Bracket True _ -> (match before with
+    | Symbol "=" -> True
+    | _ -> False)
+  | _ -> False
+
+bodyFollows : Token -> Bool
+bodyFollows t = match t with
+  | Symbol ("=" | "->") -> True
+  | Keyword ("then" | "else" | "with") -> True
+  | _ -> False
+
+isWith : Said -> Bool
+isWith (Said before _ _) = match before with
+  | Keyword "with" -> True
+  | _ -> False
+
+-- Whether a step of a block begins with this token: it stands on a later line than the one before it, and neither of the
+-- two says that the step goes on.
+parts : Open -> At -> Token -> Said -> Tokens -> Bool
+parts open at t (Said before _ line) done = match open with
+  | Block _ arms _ -> if line < lineOf at then (if ended done then False else if bodyFollows before then False else goesOn arms t == False) else False
+  | _ -> False
+
+-- Whether a line that begins so goes on with the step above. A | does, save where it begins an arm of its own.
+goesOn : Bool -> Token -> Bool
+goesOn arms t = match t with
+  | Keyword ("then" | "else" | "in" | "with") -> True
+  | Symbol "|" -> arms == False
+  | Symbol ("+" | "++" | "-" | "*" | "==" | "<" | "->" | "=" | "}" | ";") -> True
+  | _ -> False
+
+-- Whether the step above is over already: nothing of the next stands there yet.
+ended : Tokens -> Bool
+ended done = match done with
+  | Next (Placed _ (Newline | Indent | Dedent)) _ -> True
+  | _ -> False
+
+closed : At -> Tokens -> Tokens
+closed at done = if ended done then done else Next (Placed at Newline) done
+
+-- Whether the brace holds a changed copy: a | behind its first value, { part | start = 4 }. One that begins with a |
+-- holds the arms of a match.
+changed : Tokens -> Bool
+changed ts = if sees "|" ts then False else copies ts 0
+
+copies : Tokens -> Nat -> Bool
+copies ts depth = match ts with
+  | Next (Placed _ (Symbol ("(" | "[" | "{"))) rest -> copies rest (depth + 1)
+  | Next (Placed _ (Symbol (")" | "]" | "}"))) rest -> if depth == 0 then False else copies rest (depth - 1)
+  | Next (Placed _ (Symbol (";" | "=" | "<-"))) rest -> if depth == 0 then False else copies rest depth
+  | Next (Placed _ (Keyword ("match" | "let"))) rest -> if depth == 0 then False else copies rest depth
+  | Next (Placed _ (Symbol "|")) rest -> if depth == 0 then True else copies rest depth
+  | Next (Placed _ End) _ -> False
+  | Next _ rest -> copies rest depth
+  | Done -> False

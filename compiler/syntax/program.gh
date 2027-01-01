@@ -6,7 +6,9 @@ import syntax.token (At(..), Token(..), Tokens(..), Placed(..), Refusal(..))
 import syntax.lexer (lexFile, inOrder)
 import syntax.declarations (declarations)
 import syntax.spans (SourceFile(..))
-import syntax.header (header, body, Header(..), Import(..))
+import syntax.header (header, body, forms, Header(..), Import(..))
+import syntax.braces (blocks)
+import syntax.left (apart)
 import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
 import syntax.expect (Expecting(..), expecting)
@@ -66,9 +68,10 @@ readAll files remaining index done = match index with
       | Err e -> Err e
       | Ok (Header exports imports lines start) -> (
         let h = Header exports imports lines start in
-        match lexFile i (body h source) with
+        let may = if lib then setEmpty else forms i source h in
+        match (if lib then lexFile i source else bind (lexFile i (body h source)) (\ts -> blocks (setHas may "braces") (setHas may "records") ts)) with
           | Err e -> Err e
-          | Ok ts -> match declarations (if lib then ts else blockMain ts) with
+          | Ok ts -> match map (\ds -> if setHas may "records" then apart ds else ds) (declarations (if lib then ts else blockMain ts)) with
             | Err e -> Err e
             | Ok read -> match (if lib then Expecting imports read else expecting path source imports read) with | Expecting named ds -> (
               let dir = if standIn path then root else folder path in
