@@ -963,7 +963,22 @@ hashHasOf t k = if rawLook t (rawWord k) == 0 then False else True
 
 hashPutOf : Table k v -> k -> v -> Table k v
 hashPutOf t k v = match t with
-  | Table live ix ks vs -> if rawTaken ks == rawRoom ks then hashPutOf (anew live ix ks vs 1) k v else hashPutIn live ix ks vs k v
+  | Table live ix ks vs -> if rawTaken ks == rawRoom ks then hashPutOf (grown t) k v else hashPutIn live ix ks vs k v
+
+-- Rebuild the index even if the two full buffers can grow in place.
+-- After a cut, taken exceeds live and both attempts leave the buffers alone.
+grown : Table k v -> Table k v
+grown t =
+  let n = hashLengthOf t
+  let held = rawAdd n n
+  let keys = (if n < 256 then 0 else rawWiden t 3 n held)
+  let values = (if n < 256 then 0 else rawWiden t 4 n held)
+  match t with
+    | Table live ix ks vs -> if rawAdd keys values == 0 then anew live ix ks vs 1 else (
+      let nix = rawBuffer held in
+      let nextKeys = (if keys == 1 then ks else rawCopy (rawBuffer held) ks 0 live) in
+      let nextValues = (if values == 1 then vs else rawCopy (rawBuffer held) vs 0 live) in
+      Table (rawIndex nix nextKeys) nix nextKeys nextValues)
 
 -- The same for a table with room for one more key.
 hashPutIn : Nat -> Buffer Nat -> Buffer k -> Buffer v -> k -> v -> Table k v
