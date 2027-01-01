@@ -1118,12 +1118,38 @@ std_hashPut_uu a0 a1 a2 = if rawSet a0 a1 a2 == 1 then a0 else hashPutOf a0 a1 a
 std_hashCut_uu : Table Nat Nat -> Nat -> Table Nat Nat
 std_hashCut_uu a0 a1 = if rawDrop a0 a1 == 1 then a0 else hashCutOf a0 a1
 
--- A set of plain numbers as a hash table: the table with 0 under every key. Empty, length, cut and keys are the table's own.
+-- A hash set keeps the empty value buffer for its whole life. Its keys
+-- stay dense even on a shared cut, so the last key can always fill a gap.
+rawAddKey : Table Nat Nat -> Nat -> Nat
+rawAddKey t k = rawAddKey t k
+
+rawDropKey : Table Nat Nat -> Nat -> Nat
+rawDropKey t k = rawDropKey t k
+
 std_hsetHas_u : Table Nat Nat -> Nat -> Bool
 std_hsetHas_u a0 a1 = if rawLook a0 a1 == 0 then False else True
 
 std_hsetPut_u : Table Nat Nat -> Nat -> Table Nat Nat
-std_hsetPut_u a0 a1 = if rawSet a0 a1 0 == 1 then a0 else hashPutOf a0 a1 0
+std_hsetPut_u t k = if rawAddKey t k == 1 then t else (if rawLook t k == 0 then addKey t k else t)
+
+-- Shared or full. Only widen a full, uniquely owned key buffer.
+addKey : Table Nat Nat -> Nat -> Table Nat Nat
+addKey t k =
+  let n = hashLengthOf t
+  let held = rawRight (places (rawAdd n 1) 8) 1
+  let wider = (if n < 8192 then 0 else (if rawAdd n n == held then rawWiden t 3 n held else 0))
+  match t with
+    | Table live ix ks vs -> if (if wider == 1 then False else live < rawRoom ks) then (let i = rawFind ix ks k in Table (rawAdd live 1) (spotted (alone ix) i (rawAdd live 2)) (rawStore (alone ks) live k) vs) else (
+      let keys = rawStore (if wider == 1 then ks else rawCopy (rawBuffer held) ks 0 live) live k in
+      let index = rawBuffer held in Table (rawIndex index keys) index keys vs)
+
+std_hsetCut_u : Table Nat Nat -> Nat -> Table Nat Nat
+std_hsetCut_u t k = if rawDropKey t k == 1 then t else (if rawLook t k == 0 then t else (match t with
+  | Table live ix ks vs -> (
+    let held = rawRight (places (rawSub live 1) 8) 1 in
+    let i = rawFind ix ks k in
+    let keys = stillIn (spotted (alone ix) i 1) ks 0 live (rawBuffer held) in
+    let index = rawBuffer held in Table (rawIndex index keys) index keys vs)))
 
 std_hashKeys_uu : Table Nat Nat -> Vec Nat
 std_hashKeys_uu a0 = hashKeysOf a0
@@ -1151,7 +1177,7 @@ std_hashKeys_ub : Table Nat Held -> Vec Nat
 std_hashKeys_ub a0 = hashKeysOf a0
 
 held6 : Nat -> Nat
-held6 n = kept (std_hsetHas_u std_hashEmpty_uu n) (kept (std_hsetPut_u std_hashEmpty_uu n) (kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n))))))))))))))
+held6 n = kept (std_hsetCut_u std_hashEmpty_uu n) (kept (std_hsetHas_u std_hashEmpty_uu n) (kept (std_hsetPut_u std_hashEmpty_uu n) (kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n)))))))))))))))
 
 main : Unit ->{Console} Unit
 main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0)
