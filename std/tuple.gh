@@ -1,6 +1,7 @@
 -- Values kept together without a type of one's own: (3, "three") is Tuple2 3 "three", and its type is (Nat, Text). The line
 -- syntax tuples at the top of a file brings these in and allows the brackets (deploy/plans/lang/syntax-choices.md). More
--- than four values want names: a record. They have no Eq, Ord or Show yet: an instance cannot ask for those of its parts.
+-- than four values want names. Import equal, lessThan and show from std.derive to compare tuples from left to right
+-- and print them with the same brackets and commas.
 export (Tuple2(..), Tuple3(..), Tuple4(..))
 
 data Tuple2 a b = Tuple2 { first : a, second : b }
