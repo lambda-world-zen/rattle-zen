@@ -98,10 +98,10 @@ submit (Pool qs stopped awake live) h action frames mask = match arrayAt qs 0 wi
   | None -> ()
   | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (Turn h action frames mask (raw_slotTurn s Empty)) in let free = raw_lockGive l in raw_parkerWake p
 
--- A peer often has its next request ready just after a reply. Give up to two
--- such continuations a head start. Every sixth goes to the ordinary line.
--- Periodically put the whole pile behind that line and admit no more ahead
--- until a worker has taken the oldest turn. Outside a burst ordinary yields stay in order.
+-- A send starts a burst. A fiber that used up its steps during the burst
+-- can also take one of the five places, so a busy receiver can keep up.
+-- Every twelfth arrival during a burst joins the ordinary line. Every 128th
+-- drains the pile behind that line and lets the oldest turn go first.
 submitLast : Pool -> Ticket -> Action -> Frames -> Nat -> Bool ->{Trusted} Unit
 submitLast (Pool qs stopped awake live) h action frames mask sent = match arrayAt qs 1 with
   | None -> ()
@@ -111,13 +111,14 @@ submitLast (Pool qs stopped awake live) h action frames mask sent = match arrayA
     let saved = raw_slotTurn s (match raw_slotTurn s Empty with
       | Cooling front back -> Cooling front (Turn h action frames mask back)
       | Recent pile front back -> if periodic more 128 then Cooling front (Turn h action frames mask (turnedReady pile back)) else (
-        if (periodic more 6) then Recent pile front (Turn h action frames mask back) else match pile with
-          | Turn _ _ _ _ (Turn _ _ _ _ _) -> Recent pile front (Turn h action frames mask back)
+        if periodic more 12 then Recent pile front (Turn h action frames mask back) else match pile with
+          | Turn _ _ _ _ (Turn _ _ _ _ (Turn _ _ _ _ (Turn _ _ _ _ (Turn _ _ _ _ _)))) -> Recent pile front (Turn h action frames mask back)
           | _ -> Recent (Turn h action frames mask pile) front back)
       | Rows front back -> if sent then Recent (Turn h action frames mask Empty) front back else Rows front (Turn h action frames mask back)
       | before -> if sent then Recent (Turn h action frames mask Empty) before Empty else Rows before (Turn h action frames mask Empty)) in
     let free = raw_lockGive l in
-    raw_parkerWake p)
+    -- The worker that sent the reply is about to look for another turn.
+    if sent then () else raw_parkerWake p)
 
 periodic : Nat -> Nat -> Bool
 periodic n period = match u64FromNat n with
@@ -173,13 +174,14 @@ worker live engine qs stopped awake turn left since p bed done = if raw_atomLoad
 
 -- A turn of a microsecond or two costs more to fetch from another worker than to run. When 64 of them took less than 128
 -- microseconds the worker leaves them to those that are up, if there is one, and rests for a millisecond.
--- With up to sixteen live sockets the same check allows 224 microseconds.
 -- Above two live sockets per worker, check every 32 turns. If they averaged
 -- at most ten microseconds, rest for four milliseconds to limit queue contention.
+-- If only one worker remains and the last 32 turns took over 70 microseconds,
+-- come back after 150 microseconds to help it.
 rested : Nat -> Atom -> Parker -> Nat ->{Trusted} Nat
 rested count awake bed since =
   let now = raw_clockNs ()
-  let slept = if since + (if 16 < count then 320000 else if count == 0 then 128000 else 224000) < now then () else if raw_atomSub awake 1 < 2 then alone (raw_atomAdd awake 1) else (let woke = raw_parkerWait bed (now + (if 16 < count then 4000000 else 1000000)) in alone (raw_atomAdd awake 1))
+  let slept = if since + (if 16 < count then 320000 else 128000) < now then () else if raw_atomSub awake 1 < 2 then alone (raw_atomAdd awake 1) else (let woke = raw_parkerWait bed (now + (if 16 < count then (if raw_atomLoad awake < 2 then (if since + 70000 < now then 150000 else 4000000) else 4000000) else 1000000)) in alone (raw_atomAdd awake 1))
   raw_clockNs ()
 
 alone : Nat -> Unit
@@ -1324,14 +1326,14 @@ wakened engine h all frames mask win result time = match raw_slotGet result with
     | At when after -> if raw_clockNs () < when then False else if raw_atomCas win 0 3 then (let left = leaveAll all in let sent = resume engine h (Return 0) after mask in True) else False
 
 -- ---------------------------------------------------------------- the network
--- A step on the network never waits in the system. When nothing is there yet the worker goes on with other fibers, and
--- the step is tried again a little later, each time after twice as long, up to 20 ms.
+-- Wait for readiness on a blocked socket. After a send, give other ready fibers
+-- a turn while the peer prepares its next request.
 reaching : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 reaching engine h action frames mask =
   if cancelled h mask then unwindAction engine h frames else match reached engine action with
     | Forever -> untilReady engine h action frames mask
     | got -> match action with
-      | Send _ _ _ -> (match engine with | Engine (Pool qs stopped awake live) lock waiting bell children console reader -> if 16 < raw_atomLoad live then yields True engine h got frames mask else advance engine h got frames mask turnSteps)
+      | Send _ _ _ -> yields True engine h got frames mask
       | _ -> advance engine h got frames mask turnSteps
 
 -- The fiber is laid up by its connection's number, then the system is asked to say when that is ready. Should it never
