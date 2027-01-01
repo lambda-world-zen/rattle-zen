@@ -15,7 +15,7 @@ bash docs/gaucho/from-source.sh . ../gaucho-built
 ../gaucho-built/kit/gaucho run lang/examples/hello.gh
 ```
 
-It took about seven minutes on a Mac mini. The full history is needed: a shallow clone lacks the older sources of steps 1 and 2.
+It took about eight minutes on a Mac mini. The full history is needed: a shallow clone lacks the older sources of steps 1 and 2.
 
 ## What the script does
 
