@@ -135,20 +135,20 @@ putInPlace k c =
   Ins (Memory Store Full (X 2) (X 10) Plain (Plus 16)) (Ins (Shifted Add (X 10) (X 10) (X 1) Lsl 3) alone)
 
 -- X1 behind the last item of the array X0: where it stands when nobody else holds the array, no longer one has taken the
--- next place of the buffer and there is room.
+-- next place of the buffer and there is room. The three are asked with one jump, since a Mac takes few jumps in a cycle; what
+-- is read for them is there whatever the answer.
 -- n is the register that has the length: X9, read here, or another that the caller has filled (arm64/lengths.gh).
 pushInPlace : Nat -> Nat -> Machine -> Machine
 pushInPlace k n c =
-  let alone = When (Cond 1) k (heldBy 9 0 c)
+  let alone = Ins (Immediate Subs XZR (X 11) 1 0) (fetch (X 13) (X 10) 1 (fetch (X 12) (X 10) 0 (fetch (X 10) (X 0) 2 (Ins (Memory Load Full (X 11) (X 0) Plain (Minus 16)) c))))
   let length = if n == 9 then fetch (X 9) (X 0) 1 alone else alone
-  let last = When (Cond 1) k (Ins (Shifted Subs XZR (X 11) (X n) Lsl 0) (fetch (X 11) (X 10) 0 (fetch (X 10) (X 0) 2 length)))
-  let room = When (Cond 2) k (Ins (Shifted Subs XZR (X n) (X 11) Lsl 0) (fetch (X 11) (X 10) 1 last))
+  let room = When (Cond 2) k (Ins (Ccmp (X n) (X 13) 2 (Cond 0)) (Ins (Ccmp (X 12) (X n) 0 (Cond 0)) length))
   let put = Ins (Memory Store Full (X 1) (X 11) Plain (Plus 16)) (Ins (Shifted Add (X 11) (X 10) (X n) Lsl 3) room)
   Ins (Memory Store Full (X 9) (X 0) Plain (Plus 8)) (Ins (Memory Store Full (X 9) (X 10) Plain (Plus 0)) (Ins (Immediate Add (X 9) (X n) 1 0) put))
 
--- Whether one holds the object in the second register, asked with the first.
+-- Whether one holds the object in the second register, asked with the first. The count stands two words before it.
 heldBy : Nat -> Nat -> Machine -> Machine
-heldBy by at c = Ins (Immediate Subs XZR (X by) 1 0) (fetch (X by) (X by) 0 (Ins (Immediate Sub (X by) (X at) 16 0) c))
+heldBy by at c = Ins (Immediate Subs XZR (X by) 1 0) (Ins (Memory Load Full (X by) (X at) Plain (Minus 16)) c)
 
 copyValue : Machine -> Machine
 copyValue c = Ins (Shifted Add (X 0) XZR (X 10) Lsl 0) c

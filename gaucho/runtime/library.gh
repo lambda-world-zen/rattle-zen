@@ -85,7 +85,8 @@ rawLower t w = rawLower t w
 
 -- Cuts the number w out of a map where it stands and answers 1: when nobody else holds any piece on the way, the
 -- values are plain, w is in its leaf but not the first there, and the leaf keeps nine keys or more, so no first key
--- changes and no piece wants joining. Else 0, and nothing is written: the general way decides.
+-- changes and no piece wants joining. Else 0, and nothing is written: the general way decides. A set's leaf, whose
+-- value block has no room, has only its keys moved.
 rawCut : a -> Nat -> Nat
 rawCut t w = rawCut t w
 -- Two walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
@@ -98,6 +99,10 @@ rawLeaf t w = rawLeaf t w
 -- it: the leaf's address and 1 when w stands there, 2 when a place was made for it.
 rawEnter : a -> Nat -> b -> Nat
 rawEnter t w v = rawEnter t w v
+
+-- The same walk for a set, whose leaves keep no values: the key is put in or found there, 1; else 0 and nothing written.
+rawEnterSet : a -> Nat -> Nat
+rawEnterSet t w = rawEnterSet t w
 -- The object at such an address, whatever its last two bits.
 rawHeld : Nat -> a
 rawHeld n = rawHeld n
@@ -421,6 +426,23 @@ without b i = behind b (i + 1) (rawTaken b) (rawCopy (rawBuffer (rawRoom b)) b 0
 single : a -> Buffer a
 single x = rawStore (rawBuffer 4) 0 x
 
+-- A leaf's values. The leaves of a set share one block with no room and keep none: these leave that block as it is, and
+-- do for a map's block what the plain step does.
+valuePut : Buffer a -> Nat -> a -> Buffer a
+valuePut vs i v = if rawRoom vs == 0 then vs else putAt vs i v
+
+valueOver : Buffer a -> Nat -> a -> Buffer a
+valueOver vs i v = if rawRoom vs == 0 then vs else rawOver (alone vs) i v
+
+valueWithout : Buffer a -> Nat -> Buffer a
+valueWithout vs i = if rawRoom vs == 0 then vs else without vs i
+
+valueHalf : Buffer a -> Nat -> Buffer a
+valueHalf vs i = if rawRoom vs == 0 then vs else half vs i
+
+valueJoined : Buffer a -> Buffer a -> Buffer a
+valueJoined vs ws = if rawRoom vs == 0 then vs else joinedTo vs ws
+
 -- As many as a piece may hold, and whether this one does.
 full : Tree k v -> Bool
 full t = match t with
@@ -437,7 +459,7 @@ half b i = rawCopy (rawBuffer 32) b i 16
 halfOf : Tree k v -> Nat -> Tree k v
 halfOf t i = match t with
   | Bare -> Bare
-  | Leaf ks vs -> Leaf (half ks i) (half vs i)
+  | Leaf ks vs -> Leaf (half ks i) (valueHalf vs i)
   | Branch _ ks ts -> let below = half ts i in Branch (lengths below 0 0) (half ks i) below
   | Other _ _ _ _ -> halfOf (whole t) i
 
@@ -499,7 +521,7 @@ unshared t k v kind = if (if kind == 0 then (if rawWord k == 1844674407370955161
 added : Tree k v -> Nat -> k -> v -> Tree k v
 added t w k v = match t with
   | Bare -> into t k v 0
-  | Leaf ks vs -> let i = rawSeek ks w in Leaf (putAt ks i k) (putAt vs i v)
+  | Leaf ks vs -> let i = rawSeek ks w in Leaf (putAt ks i k) (valuePut vs i v)
   | Branch n ks ts -> let i = turn ks w in Other (n + 1) i (added (rawRead ts i) w k v) t
   | Other n i c b -> Other (n + 1) i (added c w k v) b
 
@@ -520,7 +542,7 @@ fits t w k = match t with
 renewed : Tree k v -> Nat -> v -> Tree k v
 renewed t w v = match t with
   | Bare -> Bare
-  | Leaf ks vs -> Leaf ks (rawOver (alone vs) (rawSeek ks w) v)
+  | Leaf ks vs -> Leaf ks (valueOver vs (rawSeek ks w) v)
   | Branch n ks ts -> let i = turn ks w in let c = rawRead ts i in if rawSole ts then Branch n ks (renewedIn (rawOver (alone ts) i Bare) i c w v) else Other n i (renewed c w v) (Branch n ks ts)
   | Other n i c b -> if turnOf b w == i then Other n i (renewed c w v) b else renewed (whole t) w v
 
@@ -546,7 +568,7 @@ tight t k kind = if full t then (if setHasOf t k kind then False else True) else
 into : Tree k v -> k -> v -> Nat -> Tree k v
 into t k v kind = match t with
   | Bare -> Leaf (single k) (single v)
-  | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Leaf ks (rawOver (alone vs) i v) else Leaf (putAt ks i k) (putAt vs i v)
+  | Leaf ks vs -> let i = place ks k kind in if stands ks i k kind then Leaf ks (valueOver vs i v) else Leaf (putAt ks i k) (valuePut vs i v)
   | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in if tight t k kind then into (Branch n (putAt ks (i + 1) (middle t k)) (putAt (rawOver (alone ts) i (halfOf t 0)) (i + 1) (halfOf t 16))) k v kind else if (if rawSole ts then False else if i == 0 then (if place ks k kind == 0 then stands ks 0 k kind else True) else True) then told n i t (Branch n ks ts) k v kind else under n (if i == 0 then lowered ks k kind else ks) (rawOver (alone ts) i Bare) i (mapLengthOf t) t k v kind
 
   | Other n i c b -> if (if tight c k kind then False else at b k kind == i) then told n i c b k v kind else into (whole t) k v kind
@@ -580,7 +602,7 @@ top t = match t with
 cutFrom : Tree k v -> k -> Nat -> Tree k v
 cutFrom t k kind = match t with
   | Bare -> Bare
-  | Leaf ks vs -> if rawTaken ks == 1 then Bare else let i = place ks k kind in Leaf (without ks i) (without vs i)
+  | Leaf ks vs -> if rawTaken ks == 1 then Bare else let i = place ks k kind in Leaf (without ks i) (valueWithout vs i)
   | Branch n ks ts -> let i = child ks k kind in let t = rawRead ts i in lessened (rawSub n 1) ks (rawOver (alone ts) i Bare) i (cutFrom t k kind)
   | Other _ _ _ _ -> cutFrom (whole t) k kind
 
@@ -609,7 +631,7 @@ joined : Tree k v -> Tree k v -> k -> Tree k v
 joined a b k = match a with
   | Bare -> b
   | Leaf ks vs -> (match b with
-    | Leaf js ws -> Leaf (joinedTo ks js) (joinedTo vs ws)
+    | Leaf js ws -> Leaf (joinedTo ks js) (valueJoined vs ws)
     | _ -> a)
   | Branch n ks ts -> match b with
     | Branch m js us -> Branch (n + m) (behind js 1 (rawTaken js) (rawStore (roomy ks) (rawTaken ks) k)) (joinedTo ts us)
@@ -636,7 +658,14 @@ keysFrom : Buffer (Tree k v) -> Nat -> Buffer k -> Buffer k
 keysFrom ts i out = if i < rawTaken ts then keysFrom ts (i + 1) (keys (rawRead ts i) out) else out
 
 setPutOf : Tree k Nat -> k -> Nat -> Tree k Nat
-setPutOf t k kind = mapPutOf t k 0 kind
+setPutOf t k kind = if kind == 0 then (if rawEnterSet t (rawWord k) == 1 then t else if rawLower t (rawWord k) == 1 then (if rawEnterSet t (rawWord k) == 1 then t else setSlow t k 0) else setSlow t k 0) else setSlow t k kind
+
+-- The key by the general way. The first leaf of a set is given the block with no room that all its leaves share; the
+-- map's own walk, which writes a value, is never asked for a set.
+setSlow : Tree k Nat -> k -> Nat -> Tree k Nat
+setSlow t k kind = match t with
+  | Bare -> Leaf (single k) (rawBuffer 0)
+  | _ -> slow t k 0 kind
 
 -- Every key of the second, put into or cut out of the first.
 setUnionOf : Tree k Nat -> Tree k Nat -> Nat -> Tree k Nat

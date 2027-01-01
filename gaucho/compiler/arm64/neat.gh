@@ -6,10 +6,11 @@
 --   a small number stands in the instruction that uses it,
 --   where two ways meet, a copy of what both worked out is made on each way, where it mostly goes,
 --   a comparison that is only asked for once jumps by itself, with no 1 or 0 made of it.
+-- brief goes over it once more when its jumps stand where they stay.
 -- What is not known here counts as read: a call reads every register that may hold an argument, x0 to x8, a jump back every
 -- place of a slot. No routine takes anything in x9 to x18, where the back end works things out. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
 -- where that cannot be done is left as it is.
-export (neat, plain, loops, highestMark, earlier, behind, turnedBack, opposite, writes)
+export (neat, brief, plain, loops, highestMark, earlier, behind, turnedBack, opposite, writes)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
 import arm64.stops (ending)
@@ -67,6 +68,49 @@ neat code = if refused code then code else if plain code False then met code els
 -- With the copies behind each meeting of two ways made on the ways themselves.
 met : Machine -> Machine
 met code = tidied (turnedBack (raised (carried (landed code setEmpty) code mapEmpty) code Empty) Empty)
+
+-- The same code with two steps made one where that needs no more than the steps behind: a comparison with 0 and the jump
+-- when they are the same; and a sum in d that register s is soon to hold anyway, made in s at once.
+brief : Machine -> Machine
+brief code = turnedBack (shorter code Empty) Empty
+
+shorter : Machine -> Machine -> Machine
+shorter code after = match code with
+  | Empty -> after
+  | When (Cond 0) k (Ins (Immediate Subs XZR (X a) 0 0) rest) -> if compares after then shorter (Ins (Immediate Subs XZR (X a) 0 0) rest) (When (Cond 0) k after) else shorter rest (IfZero (X a) k after)
+  | Ins (Immediate Add (X d) (X s) n 0) rest -> shorter rest (match (if d < 9 then None else if d < 19 then soon d s n after 12 else None) with
+    | Some more -> Ins (Immediate Add (X s) (X s) n 0) more
+    | None -> Ins (Immediate Add (X d) (X s) n 0) after)
+  | _ -> shorter (earlier code) (behind code after)
+
+compares : Machine -> Bool
+compares after = match after with
+  | When _ _ _ -> True
+  | Ins (Csel _ _ _ _) _ -> True
+  | Ins (Ccmp _ _ _ _) _ -> True
+  | Ins (BranchIf _ _) _ -> True
+  | _ -> False
+
+-- The code behind d = s + n without the step that makes s itself s + n, the readers of d until there reading s: when that
+-- step is near, nothing but plain steps comes before it, none of them reads the old s, and nobody reads d behind it.
+soon : Nat -> Nat -> Nat -> Machine -> Nat -> Option Machine
+soon d s n after far = if far == 0 then None else match after with
+  | Ins i rest -> if sums s n i then (if idled d rest then Some rest else None) else if (if control i then True else if asks s i then True else if spoils (From s) i then True else spoils (From d) i) then None else (match read d (From s) i with
+    | None -> None
+    | Some j -> map (\more -> Ins j more) (soon d s n rest (far - 1)))
+  | _ -> None
+
+sums : Nat -> Nat -> Instruction -> Bool
+sums s n i = match i with
+  | Immediate Add (X a) (X b) m 0 -> if a == s then (if b == s then m == n else False) else False
+  | _ -> False
+
+-- Whether d, one of x9 to x18, is made anew or the routine begun again before anyone reads it.
+idled : Nat -> Machine -> Bool
+idled d code = match code with
+  | Ins i rest -> if asks d i then False else if control i then False else if spoils (From d) i then True else idled d rest
+  | Go k _ -> k == 0
+  | _ -> False
 
 -- Whether the code holds a refusal: such code is left as it is, so that the refusal is told and not walked past.
 refused : Machine -> Bool
@@ -407,6 +451,7 @@ reads i s = match i with
   | Lslv _ a b -> also a (also b s)
   | Sdiv _ a b -> also a (also b s)
   | Csel _ a b _ -> also a (also b s)
+  | Ccmp a b _ _ -> also a (also b s)
   | Cbz a _ -> also a s
   | Cbnz a _ -> also a s
   | Memory Load _ _ a _ _ -> also a s
@@ -434,6 +479,7 @@ asks d i = match i with
   | Lslv _ a b -> either d a b
   | Sdiv _ a b -> either d a b
   | Csel _ a b _ -> either d a b
+  | Ccmp a b _ _ -> either d a b
   | Cbz a _ -> is d a
   | Cbnz a _ -> is d a
   | Memory Load _ _ a _ _ -> is d a
@@ -522,6 +568,7 @@ renamed d s i = match i with
   | Lslv t a b -> Some (Lslv t (as d s a) (as d s b))
   | Sdiv t a b -> Some (Sdiv t (as d s a) (as d s b))
   | Csel t a b c -> Some (Csel t (as d s a) (as d s b) c)
+  | Ccmp a b f c -> Some (Ccmp (as d s a) (as d s b) f c)
   | Cbz a o -> Some (Cbz (as d s a) o)
   | Cbnz a o -> Some (Cbnz (as d s a) o)
   | Memory Load z t a m o -> Some (Memory Load z t (as d s a) m o)

@@ -12,7 +12,7 @@ data Arithmetic = Add | Sub | Adds | Subs | And | Orr | Eor
 data WideMove = Movz | Movk | Movn
 -- Architectural code from EQ (0) through AL (14).
 data Condition = Cond Nat
-data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Umulh Reg Reg Reg | Lslv Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset
+data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Umulh Reg Reg Reg | Lslv Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Ccmp Reg Reg Nat Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset
 
 wide : Reg -> Bool
 wide r = match r with
@@ -160,8 +160,14 @@ singleOffset : Nat -> Nat -> Mode -> Offset -> Result Text Nat
 singleOffset base scale mode off = match mode with
   | Plain -> match off with
     | Plus v -> insert (base + 956301312) 1024 (scaled v scale 4096)
-    | Minus v -> if v == 0 then Ok (base + 956301312) else Err "negative unsigned offset"
+    | Minus v -> if v == 0 then Ok (base + 956301312) else insert (base + 939524096) 4096 (signedField off 1 256)
   | _ -> insert (base + 939524096 + modeBits mode * 1024) 4096 (signedField off 1 256)
+
+-- A comparison of two X registers made only when c holds of the last one; else what it says is f, four bits: 4 the same,
+-- 2 not lower.
+asked : Reg -> Reg -> Nat -> Condition -> Result Text Nat
+asked n m f c = match c with
+  | Cond k -> if (if wide n then (if wide m then (if f < 16 then k < 16 else False) else False) else False) then Ok (4198498304 + number m * 65536 + k * 4096 + number n * 32 + f) else Err "invalid conditional comparison"
 
 memory : Transfer -> Size -> Reg -> Reg -> Mode -> Offset -> Result Text Nat
 memory op size t n mode off =
@@ -208,6 +214,7 @@ encode ins = match ins with
   | Br n -> indirect 3592355840 n
   | Blr n -> indirect 3594452992 n
   | Ret n -> indirect 3596550144 n
+  | Ccmp n m f c -> asked n m f c
   | Memory op size t n mode off -> memory op size t n mode off
   | PairMem op t u n mode off -> pairMemory op t u n mode off
   | Adrp d off -> page d off
