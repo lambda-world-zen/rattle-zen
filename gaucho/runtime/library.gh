@@ -971,8 +971,8 @@ grown : Table k v -> Table k v
 grown t =
   let n = hashLengthOf t
   let held = rawAdd n n
-  let keys = (if n < 256 then 0 else rawWiden t 3 n held)
-  let values = (if n < 256 then 0 else rawWiden t 4 n held)
+  let keys = (if n < 8192 then 0 else rawWiden t 3 n held)
+  let values = (if n < 8192 then 0 else rawWiden t 4 n held)
   match t with
     | Table live ix ks vs -> if rawAdd keys values == 0 then anew live ix ks vs 1 else (
       let nix = rawBuffer held in
