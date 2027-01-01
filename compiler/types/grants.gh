@@ -55,6 +55,12 @@ onGrant s at cap = match newMeta s with
   | Fresh next a -> match of1 next (functionType (Con cap) a (Apply (Con cap) (Con "pure"))) (later a) with
     | Builtin after t none -> Builtin after t (Some (Loan a cap at))
 
+-- A plain callback borrows an open file until it answers.
+onOpen : Solution -> At -> Builtin
+onOpen s at = match newMeta s with
+  | Fresh next a -> match of2 next (Con "Adding") (functionType (Con "Behind") a (Apply (Con "Files") (Con "pure"))) (later a) with
+    | Builtin after t none -> Builtin after t (Some (Loan a "Behind" at))
+
 -- Only the last argument starts the run and needs the effects.
 runLent : Solution -> Text -> Bool -> Builtin
 runLent s cap both = match newMeta s with
@@ -69,6 +75,11 @@ runLent s cap both = match newMeta s with
 -- lent none answers NotGranted:
 --   ioReadPart : Place -> Text -> Nat -> Nat -> Io (Result HostError Bytes)
 --   ioOnFiles : (Files ->{Files} a) -> Io (Result HostError a)
+-- and a file of the output folder that stays open from one step to the next, closed by ioCloseBehind or when the run ends;
+-- one that was closed answers a failure. What is done on it is plain code that holds a worker, one piece at a time:
+--   ioOpenBehind : Text -> Io (Result HostError Adding)
+--   ioOnBehind : Adding -> (Behind ->{Files} a) -> Io (Result HostError a)
+--   ioCloseBehind : Adding -> Io (Result HostError Unit)
 --   ioRunFilesNet : Files -> Net -> Io a ->{Files, Net} Option a
 --   ioRunFiles : Files -> Io a ->{Files} Option a
 -- and for fibers on the network, done by the run that was lent it. A socket is a connection of that run, closed when it
@@ -117,6 +128,9 @@ hostOperation s at name = match name with
   | "ioRunNet" -> Some (runLent s "Net" False)
   | "ioRunFilesNet" -> Some (runLent s "Net" True)
   | "ioOnFiles" -> Some (onGrant s at "Files")
+  | "ioOpenBehind" -> Some (operation s "" (Cons "Text" Nil) (later (Con "Adding")))
+  | "ioOnBehind" -> Some (onOpen s at)
+  | "ioCloseBehind" -> Some (operation s "" (Cons "Adding" Nil) (later (Con "Unit")))
   | "ioOnNet" -> Some (onGrant s at "Net")
   | "ioAccept" -> Some (operation s "" Nil (later (Con "Socket")))
   | "ioDial" -> Some (operation s "" (Cons "Nat" Nil) (later (Con "Socket")))

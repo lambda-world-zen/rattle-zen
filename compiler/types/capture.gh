@@ -130,7 +130,11 @@ lookupValue (Context (Globals sigs _) locals depth) (State frames effects) name 
 data Mode = Deferred | Granted Text Text At Nat
 
 finishGrant : State -> Text -> Text -> At -> Nat -> Value -> Set Text -> Outcome
-finishGrant state opener cap at scope (Value k scopes ab) effects = if setHas scopes scope then Failed (Refusal at (escapeMessage k cap opener)) else Done (need state (setCut effects cap)) (Value k scopes ab)
+finishGrant state opener cap at scope (Value k scopes ab) effects = if setHas scopes scope then Failed (Refusal at (escapeMessage k cap opener)) else Done (need state (granted opener (setCut effects cap))) (Value k scopes ab)
+
+-- A fiber's step on an open file may add to it, whoever runs the fiber: that run was lent the folders, or it is refused.
+granted : Text -> Set Text -> Set Text
+granted opener effects = if opener == "ioOnBehind" then setCut effects "Files" else effects
 
 escapeMessage : Shape -> Text -> Text -> Text
 escapeMessage k cap opener = match k with
@@ -248,6 +252,11 @@ namedCall ctx state at head args builtin sig = match builtin with
   | "ioOnFiles" | "ioOnNet" -> (match args with
     | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else "Net") cb
     | _ -> Failed (Refusal at (builtin ++ " takes a callback")))
+  | "ioOnBehind" -> (match args with
+    | Cons open (Cons cb Nil) -> (match arguments ctx state (Operation setEmpty 1) (Cons open Nil) setEmpty with
+      | Failed e -> Failed e
+      | Done s _ -> callback ctx s builtin "Behind" cb)
+    | _ -> Failed (Refusal at "ioOnBehind takes a file and a callback"))
   | "ioRunNet" -> arguments ctx state (Operation (one "Net") 2) args setEmpty
   | "fileSize" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
   | "listFolder" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
@@ -320,7 +329,7 @@ declare own n = match n with
   | "await" -> setPut own n
   | "withFiles" -> setPut own n
   | "readFile" -> setPut own n
-  | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioOnFiles" -> setPut own n
+  | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n

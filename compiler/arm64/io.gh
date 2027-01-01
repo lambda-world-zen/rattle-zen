@@ -43,6 +43,9 @@ ioShape name = match name with
   | "ioOnNet/b" -> Some (Descriptor 29 1)
   | "ioOnNet/u" -> Some (Descriptor 29 1)
   | "ioOnFiles/b" | "ioOnFiles/u" -> Some (Descriptor 32 1)
+  | "ioOpenBehind" -> Some (Descriptor 33 1)
+  | "ioOnBehind/b" | "ioOnBehind/u" -> Some (Descriptor 34 2)
+  | "ioCloseBehind" -> Some (Descriptor 35 1)
   | "ioRun" -> Some RunIo
   | _ -> None
 
