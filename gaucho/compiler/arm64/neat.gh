@@ -70,9 +70,11 @@ met : Machine -> Machine
 met code = tidied (turnedBack (raised (carried (landed code setEmpty) code mapEmpty) code Empty) Empty)
 
 -- The same code with two steps made one where that needs no more than the steps behind: a comparison with 0 and the jump
--- when they are the same; and a sum in d that register s is soon to hold anyway, made in s at once.
+-- when they are the same; and a sum in d that register s is soon to hold anyway, made in s at once. Code that holds a refusal
+-- is left as it is, as neat leaves it: shorter walks with behind, which knows no refusal and would drop it with all
+-- the code before it, and the program would be built.
 brief : Machine -> Machine
-brief code = turnedBack (shorter code Empty) Empty
+brief code = if refused code then code else turnedBack (shorter code Empty) Empty
 
 shorter : Machine -> Machine -> Machine
 shorter code after = match code with
