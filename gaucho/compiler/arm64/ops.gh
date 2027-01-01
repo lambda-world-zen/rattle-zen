@@ -1,4 +1,4 @@
-export (primitive, transfer, fetch, copyValue)
+export (primitive, quick, transfer, fetch, copyValue)
 import arm64.frame (Machine(..), Frame, literal, address, release, leave, invoke)
 import arm64.text (textRoutine)
 import arm64.std (stdCall)
@@ -56,10 +56,9 @@ primitive name c = match operation name with
   | "arrayLength/u" | "arrayLength/b" -> fetch (X 0) (X 0) 1 c
   | "arrayHas" -> compareWords 3 (moved 1 9 (moved 0 1 (fetch (X 9) (X 0) 1 c)))
   | "arrayItem/u" | "arrayItem/b" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) (fetch (X 0) (X 0) 2 c))
-  | "arrayPut/u" -> putInPlace c
-  | "arrayPush/u" | "arrayPush/b" -> pushInPlace name 9 c
-  | "arrayPushAt/u" -> pushInPlace "arrayPush/u" 2 c
-  | "arrayPushAt/b" -> pushInPlace "arrayPush/b" 2 c
+  | "arrayPut/u" -> invoke "_gstd_arrayPut_u" c
+  | "arrayPush/u" | "arrayPushAt/u" -> invoke "_gstd_arrayPush_u" c
+  | "arrayPush/b" | "arrayPushAt/b" -> invoke "_gstd_arrayPush_b" c
   | "hole" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 3) c
   | "fill" -> Ins (Memory Store Full (X 1) (X 0) Plain (Plus 0)) c
   | "kept once" -> invoke "_gh_once" c
@@ -118,35 +117,38 @@ primitive name c = match operation name with
         | Some lent -> lent
         | None -> Invalid ("unsupported primitive " ++ name)
 
+-- A change to an array that is mostly made where it stands: that way, which goes to label k when it cannot be taken and
+-- has changed nothing then. What primitive makes of the same name is the library's call. The two ways fetch their values
+-- each for itself (arm64/lower.gh), so that the quick one reads them where they are and copies none for a call.
+quick : Text -> Nat -> Option (Machine -> Machine)
+quick name k = match name with
+  | "arrayPut/u" -> Some (putInPlace k)
+  | "arrayPush/u" | "arrayPush/b" -> Some (pushInPlace k 9)
+  | "arrayPushAt/u" | "arrayPushAt/b" -> Some (pushInPlace k 2)
+  | _ -> None
+
 -- Number X2 at place X1, which is there, of the array X0: where it stands when nobody else holds the array or its
--- buffer, else by the library, which copies. The array is the answer.
-putInPlace : Machine -> Machine
-putInPlace c =
-  let alone = unless 1 4 (heldBy 9 10 (fetch (X 10) (X 0) 2 (unless 1 9 (heldBy 9 0 c))))
-  let done = Ins (Branch (Plus 8)) (Ins (Memory Store Full (X 2) (X 10) Plain (Plus 16)) (Ins (Shifted Add (X 10) (X 10) (X 1) Lsl 3) alone))
-  invoke "_gstd_arrayPut_u" done
+-- buffer. The array is the answer.
+putInPlace : Nat -> Machine -> Machine
+putInPlace k c =
+  let alone = When (Cond 1) k (heldBy 9 10 (fetch (X 10) (X 0) 2 (When (Cond 1) k (heldBy 9 0 c))))
+  Ins (Memory Store Full (X 2) (X 10) Plain (Plus 16)) (Ins (Shifted Add (X 10) (X 10) (X 1) Lsl 3) alone)
 
 -- X1 behind the last item of the array X0: where it stands when nobody else holds the array, no longer one has taken the
--- next place of the buffer and there is room, else by the library.
+-- next place of the buffer and there is room.
 -- n is the register that has the length: X9, read here, or another that the caller has filled (arm64/lengths.gh).
-pushInPlace : Text -> Nat -> Machine -> Machine
-pushInPlace name n c =
-  let read = n == 9
-  let alone = unless 1 (if read then 15 else 14) (heldBy 9 0 c)
-  let length = if read then fetch (X 9) (X 0) 1 alone else alone
-  let last = unless 1 10 (Ins (Shifted Subs XZR (X 11) (X n) Lsl 0) (fetch (X 11) (X 10) 0 (fetch (X 10) (X 0) 2 length)))
-  let room = unless 2 7 (Ins (Shifted Subs XZR (X n) (X 11) Lsl 0) (fetch (X 11) (X 10) 1 last))
+pushInPlace : Nat -> Nat -> Machine -> Machine
+pushInPlace k n c =
+  let alone = When (Cond 1) k (heldBy 9 0 c)
+  let length = if n == 9 then fetch (X 9) (X 0) 1 alone else alone
+  let last = When (Cond 1) k (Ins (Shifted Subs XZR (X 11) (X n) Lsl 0) (fetch (X 11) (X 10) 0 (fetch (X 10) (X 0) 2 length)))
+  let room = When (Cond 2) k (Ins (Shifted Subs XZR (X n) (X 11) Lsl 0) (fetch (X 11) (X 10) 1 last))
   let put = Ins (Memory Store Full (X 1) (X 11) Plain (Plus 16)) (Ins (Shifted Add (X 11) (X 10) (X n) Lsl 3) room)
-  let longer = Ins (Memory Store Full (X 9) (X 0) Plain (Plus 8)) (Ins (Memory Store Full (X 9) (X 10) Plain (Plus 0)) (Ins (Immediate Add (X 9) (X n) 1 0) put))
-  invoke (if name == "arrayPush/u" then "_gstd_arrayPush_u" else "_gstd_arrayPush_b") (Ins (Branch (Plus 8)) longer)
+  Ins (Memory Store Full (X 9) (X 0) Plain (Plus 8)) (Ins (Memory Store Full (X 9) (X 10) Plain (Plus 0)) (Ins (Immediate Add (X 9) (X n) 1 0) put))
 
 -- Whether one holds the object in the second register, asked with the first.
 heldBy : Nat -> Nat -> Machine -> Machine
 heldBy by at c = Ins (Immediate Subs XZR (X by) 1 0) (fetch (X by) (X by) 0 (Ins (Immediate Sub (X by) (X at) 16 0) c))
-
--- To the library's call, so many instructions on, when the condition holds.
-unless : Nat -> Nat -> Machine -> Machine
-unless cond ahead c = Ins (BranchIf (Cond cond) (Plus (4 * ahead))) c
 
 copyValue : Machine -> Machine
 copyValue c = Ins (Shifted Add (X 0) XZR (X 10) Lsl 0) c
