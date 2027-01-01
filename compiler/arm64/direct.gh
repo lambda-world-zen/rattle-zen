@@ -72,9 +72,11 @@ shorter s step rest = match step with
   | Native "u8ToNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64FromNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64ToNat" (Cons x Nil) -> asItIs s x rest
-  | Native "bytesU64At" xs -> placed "eightItem" s xs rest
-  | Native "arrayAt/u" xs -> placed "arrayItem/u" s xs rest
-  | Native "arrayAt/b" xs -> placed "arrayItem/b" s xs rest
+  | Native "u64ShiftLeft" (Cons x (Cons n Nil)) -> placed "rawLeft" (Some n) s (Cons x (Cons n Nil)) rest
+  | Native "u64ShiftRight" (Cons x (Cons n Nil)) -> placed "rawRight" (Some n) s (Cons x (Cons n Nil)) rest
+  | Native "bytesU64At" xs -> placed "eightItem" None s xs rest
+  | Native "arrayAt/u" xs -> placed "arrayItem/u" None s xs rest
+  | Native "arrayAt/b" xs -> placed "arrayItem/b" None s xs rest
   | Native "textSlice" (Cons t (Cons i (Cons j Nil))) -> pieced s t i j rest
   | Native op xs -> if joins op then handed s xs rest else None
   | _ -> None
@@ -87,13 +89,26 @@ asItIs s x rest = match looked s rest with
     | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
   | _ -> None
 
-placed : Text -> Nat -> List Atom -> Code -> Option Code
-placed item s xs rest = match looked s rest with
-  | Some (Switch a arms other) -> (match arm "Some" arms other with
-    | None -> None
-    | Some (Arm field some) -> match arm "None" arms other with
+-- Both a read and a shift check a position before taking a word. Only a shift
+-- has an error field. ShiftTooLarge has tag 2 in NumberError, represented as
+-- two spaces like every nullary constructor of tag 2 in flatten.
+placed : Text -> Option Atom -> Nat -> List Atom -> Code -> Option Code
+placed item count s xs rest = match looked s rest with
+  | Some (Switch a arms other) -> (
+    let shift = (match count with
+      | Some _ -> True
+      | None -> False) in
+    match arm (if shift then "Ok" else "Some") arms other with
       | None -> None
-      | Some (Arm none past) -> Some (Do s (Native (if item == "eightItem" then "eightFit" else "arrayHas") xs) (Choose (Slot s) (named field (Native item xs) some) past)))
+      | Some (Arm field some) -> match arm (if shift then "Err" else "None") arms other with
+        | None -> None
+        | Some (Arm error past) -> (
+          let yes = named field (Native item xs) some in
+          let no = named error (Same (Words "  ")) past in
+          match count with
+            | None -> Some (Do s (Native (if item == "eightItem" then "eightFit" else "arrayHas") xs) (Choose (Slot s) yes past))
+            | Some (Number n) -> Some (if n < 64 then yes else no)
+            | Some n -> Some (Do s (Native "< Nat" (Cons n (Cons (Number 64) Nil))) (Choose (Slot s) yes no))))
   | _ -> None
 
 -- The match on a piece of t from i to j, when each use of the piece can read t itself.
