@@ -115,7 +115,38 @@ hinted known message = match known with
   | Cons (Lesson part help name) more -> if isSome (firstAt part message 0) then Some (Lesson message help name) else hinted more message
 
 hints : List Lesson
-hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signature says Using lang Language hands lang on by itself to those it calls. Whoever has no such line says the value at the call:\n\n    request 31 (using spanish)" "using") (
+hints = (Cons (Lesson "a block in braces needs this line at the top of the file" "Or write the block without braces, each step on a line of its own and all of them as far in. A project turns the form on for every file with that line in gaucho.syntax." "lines") (
+  Cons (Lesson "a tuple needs this line at the top of the file" "Or write the type out, as Tuple2 from std.tuple. A project turns the form on for every file with that line in gaucho.syntax." "types") (
+  Cons (Lesson "taking a record apart needs this line at the top of the file" "Or match on the record with its fields in order. A project turns the form on for every file with that line in gaucho.syntax." "match") (
+  Cons (Lesson "only syntax lines stand here" "The file gaucho.syntax says which forms the whole project writes, and nothing else:\n\n    syntax braces, records" "lines") (
+  Cons (Lesson "say which forms: " "Name at least one form after syntax:\n\n    syntax braces, records" "lines") (
+  Cons (Lesson "the forms of a syntax line are parted by commas" "Write them on one line, as in syntax braces, records." "lines") (
+  Cons (Lesson "there is no form of syntax called " "Take one of these three, or leave the line out." "lines") (
+  Cons (Lesson "this block in braces is not closed" "Put a } after its last step." "lines") (
+  Cons (Lesson "a ; stands between two steps of a block in braces" "Steps on lines of their own need no ; between them." "lines") (
+  Cons (Lesson "a size in a type is at most " "Take a smaller number, or keep this length as an ordinary Nat." "types") (
+  Cons (Lesson "a size learned in this branch cannot leave it" "What a case says of a length holds in that case alone. Let the function's signature name the length, or answer with something that does not speak of it." "types") (
+  Cons (Lesson "dependent arguments belong on a function outside a class" "Write it as a function of its own, with its signature, and let the method call it." "types") (
+  Cons (Lesson "the result must name its Nat field" "The name of the field stands in what the constructor makes:\n\n    data Fin (n : Size) = Place (i : Nat) : Fin (i + 1 + n)" "types") (
+  Cons (Lesson "expected a named Nat field" "Give the field a name and the type Nat:\n\n    data Fin (n : Size) = Place (i : Nat) : Fin (i + 1 + n)" "types") (
+  Cons (Lesson "a constructor with a named Nat field i makes" "Write it so:\n\n    data Fin (n : Size) = Place (i : Nat) : Fin (i + 1 + n)" "types") (
+  Cons (Lesson " is above zero" "Ask in an if before this: in the else of if n == 0 the compiler knows that n - 1 is a number." "types") (
+  Cons (Lesson "give the length as a number or a bound size argument" "A length is a number written here, or the name of an argument of this function, with 1 taken from it if need be." "types") (
+  Cons (Lesson " has no known size in this scope" "Only an argument of type Nat that the signature names, as in (n : Nat), can stand for a length." "types") (
+  Cons (Lesson " a known input type" "The function works on a type that is known here. Write the signature, so that it is." "types") (
+  Cons (Lesson " a pattern like End or (Name rest)" "The left side of such an equation names one type, alone or with one variable in brackets." "types") (
+  Cons (Lesson "no equation for " "Write the equation for this type under the others." "types") (
+  Cons (Lesson "two equations for " "Keep one of them: a type has one answer." "types") (
+  Cons (Lesson "the left side of this type equation does not bind " "The right side may only use the variable that the left side names." "types") (
+  Cons (Lesson " at most once in a type equation" "Used twice, a type could grow without end." "types") (
+  Cons (Lesson "in one signature" "The function from types to types goes on and on for this type. Look for the equation that does not get nearer to its end." "types") (
+  Cons (Lesson " needs a type argument in " "Its equation is written with a variable in brackets, so give it one here too." "types") (
+  Cons (Lesson " takes no argument in " "Its equation is written without one, so leave the argument out here too." "types") (
+  Cons (Lesson "the pattern has no place for this" "Take the argument out, or add a place to the pattern: %s for a Text, %d for a Nat." "types") (
+  Cons (Lesson " needs its pattern written here" "Write the text itself after the name, not a name that stands for it." "types") (
+  Cons (Lesson " takes the written pattern and the text to hold against it" "Give it these two. What goes in the places comes after its Ok:\n\n    match formatOf \"%s=%d\" text with\n      | Ok say -> say \"age\" 7\n      | Err why -> why" "types") (
+  Cons (Lesson "what a constructor makes is written without a variable that is not a parameter of " "Name the variable after the type, before the =, or write a type in its place." "match") (
+  Cons (Lesson ". Add (using value) to this call" "A function whose signature says Using lang Language hands lang on by itself to those it calls. Whoever has no such line says the value at the call:\n\n    request 31 (using spanish)" "using") (
   Cons (Lesson " match. Choose one with (using " "Two values of this type are at hand here, and the compiler does not choose between them." "using") (
   Cons (Lesson "give one (using value) for each Using parameter" "Say all of them at the call, in the order of the signature, or none and let them be handed on." "using") (
   Cons (Lesson "write Using followed by a name and a type" "It stands before the arrow of the constraints:\n\n    request : Using lang Language => Nat -> Text" "using") (
@@ -167,7 +198,7 @@ hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signa
   Cons (Lesson "what this case gives has to be known" "Give the function a signature, and let the match be its whole answer. A step before it can go in a function of its own." "match") (
   Cons (Lesson "the type of what is matched has to be known" "Write the signature of the function: what each case says of the type is read against it." "match") (
   Cons (Lesson "so it cannot make a " "What stands after the : of a case is its own type with the kind filled in, such as Term Nat." "match") (
-  Cons (Lesson "what a constructor makes is written without a variable" "Fill the kind in, such as Term Nat. A case that fits every kind says nothing after its fields." "match") (
+  Cons (Lesson "what a constructor makes names a parameter once" "Give each place a parameter of its own or a type, such as Term Nat or Format (Nat -> f). A case that fits every type says nothing after its fields." "match") (
   Cons (Lesson "this alternative can never match" "Take it out, or move it before the one that takes it." "match") (
   Cons (Lesson "both sides of | must name the same values" "Whichever side fits, the line after it uses the same names." "match") (
   Cons (Lesson "one column mixes " "All the lines of a match look at one value, and so at one type." "match") (
@@ -225,7 +256,8 @@ hints = (Cons (Lesson ". Add (using value) to this call" "A function whose signa
   Cons (Lesson ": write a signature for " "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " needs a signature" "The line above it says its type, for example:\n\n    double : Nat -> Nat" "types") (
   Cons (Lesson " ability, which its signature does not give" "Name it on the arrow, beside the others:\n\n    greet : Text ->{Console} Unit" "abilities") (
-  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  Cons (Lesson "indentation does not match any outer line" "Start it exactly under the line it belongs with." "lines") (
+  Cons (Lesson " is refused " "This form is turned off there. Write the lines without it, or turn it on in the same place." "lines") Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 -- The text between two others, the first of each.
 between : Text -> Text -> Text -> Option Text
@@ -330,7 +362,10 @@ unlike label found wanted =
   let a = plainType wanted 0 0 ""
   let b = plainType found 0 0 ""
   let pair = " do not fit: " ++ a ++ " and " ++ b
-  (if tooMany label found wanted then Lesson "this function is given one thing too many" ("What stands before this is complete already, so the two do not fit: " ++ a ++ " takes nothing more. Take this away, or put brackets round what belongs together.") "types"
+  (if (if begins "Fin " wanted then begins "Fin " found else False) then
+    Lesson ("this position was checked for length " ++ rest "Fin " b ++ ", but length " ++ rest "Fin " a ++ " is needed here")
+      ("Check the index with position " ++ rest "Fin " a ++ " before using it here, or use the length you checked.") "types"
+  else if tooMany label found wanted then Lesson "this function is given one thing too many" ("What stands before this is complete already, so the two do not fit: " ++ a ++ " takes nothing more. Take this away, or put brackets round what belongs together.") "types"
   else match label with
     | "argument: " -> Lesson ("what is wanted here and what is given" ++ pair) (a ++ " is wanted, and this is " ++ b ++ "." ++ turned found wanted) "types"
     | "both branches have one type: " -> Lesson ("the two branches of this if" ++ pair) ("Both have to give the same type. The first gives " ++ a ++ ", and the second, marked here, gives " ++ b ++ "." ++ turned found wanted) "types"
