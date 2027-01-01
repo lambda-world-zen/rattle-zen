@@ -7,6 +7,7 @@ import syntax.tree (List(..))
 import std.list (split)
 import std.fold (foldl, foldEntries)
 import std.shape (Both(..))
+import core.followed (Role(..), Groups, followed, planAt, anyHashed)
 import core.structureProfile (Counts(..), choice)
 
 data Need = Infer | Reads | Writes | OrderedWalk | Few
@@ -160,13 +161,31 @@ lookups c (Both counts ready) = match c with
       | Some body -> (match lookups body (Both counts done) with | Both _ found -> Both counts found))
   | _ -> Both counts ready
 
-replace : Uses -> Nat -> Step -> Step
-replace (Uses roots plans hints) s step = match step with
+-- What a step does to a number map, for following one through the functions of the program. Sets stay as they are.
+role : Text -> Role
+role name = match preference name with
+  | Both need plain -> (match operation plain with
+    | Starts _ -> (match plain with
+      | "setEmpty/u" -> Foreign
+      | _ -> Empty (match need with | Few | OrderedWalk -> 0 | Infer -> 1 | _ -> 2))
+    | Changes _ -> Edit
+    | ReadsKey _ -> Probe
+    | Walks -> Ordered
+    | Lengths _ -> Size
+    | Other -> Foreign)
+
+shared : Groups -> Nat -> Nat -> Option Storage
+shared groups f s = map (\(Both hashed why) -> if hashed then Hashed why else Tree why) (planAt groups f s)
+
+replace : Groups -> Nat -> Uses -> Nat -> Step -> Step
+replace groups f (Uses roots plans hints) s step = match step with
   | Native _ (Cons (Words _) Nil) -> step
   | Native original args -> (
     let name = match mapGet hints s with | Some (Both _ plain) -> plain | None -> original in
     let x = match args with | Nil -> Some s | Cons (Slot i) _ -> Some i | _ -> None in
-    match bind (bind x (\i -> mapGet roots i)) (\(Both r _) -> mapGet plans r) with
+    match (match bind x (\i -> shared groups f i) with
+      | Some plan -> Some plan
+      | None -> bind (bind x (\i -> mapGet roots i)) (\(Both r _) -> mapGet plans r)) with
       | Some (Hashed _) -> (match operation name with
         | Starts op -> Native op args
         | Changes op -> Native op args
@@ -176,12 +195,12 @@ replace (Uses roots plans hints) s step = match step with
       | _ -> Native name args)
   | _ -> step
 
-rewrite : Uses -> Code -> Code
-rewrite u c = match c with
-  | Do s step rest -> Do s (replace u s step) (rewrite u rest)
-  | Join s a b -> Join s (rewrite u a) (rewrite u b)
-  | Choose a yes no -> Choose a (rewrite u yes) (rewrite u no)
-  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (rewrite u body)) arms) (map (\b -> rewrite u b) other)
+rewrite : Groups -> Nat -> Uses -> Code -> Code
+rewrite groups f u c = match c with
+  | Do s step rest -> Do s (replace groups f u s step) (rewrite groups f u rest)
+  | Join s a b -> Join s (rewrite groups f u a) (rewrite groups f u b)
+  | Choose a yes no -> Choose a (rewrite groups f u yes) (rewrite groups f u no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (rewrite groups f u body)) arms) (map (\b -> rewrite groups f u b) other)
   | _ -> c
 
 -- The decision and the rewritten operations share the same plans. A slot
@@ -199,7 +218,9 @@ data Report = Report (List Text) (Map Text Nat)
 -- code, and only there: a map that is handed on or walked in order stays a tree whatever the run says.
 -- Counting puts a step before each one on such a place, which arm64/tally.gh makes a counter of.
 structures : Bool -> Map Text Counts -> Map Nat Routine -> Both (Map Nat Routine) Report
-structures counting recorded routines = chooseAll counting recorded routines (mapKeys routines) 0 (Report Nil mapEmpty)
+structures counting recorded routines = (
+  let groups = followed role routines in
+  chooseAll groups (anyHashed groups) counting recorded routines (mapKeys routines) 0 (Report Nil mapEmpty))
 
 -- The code with such a step before each one on a place that is counted, in a slot of its own: past own, which no slot
 -- reaches, by the slot of the step it stands before. Two places never share a name, and a copy of this code made later
@@ -256,15 +277,15 @@ stepsOn roots c found = match c with
     match other with | None -> seen | Some body -> stepsOn roots body seen)
   | _ -> found
 
-chooseAll : Bool -> Map Text Counts -> Map Nat Routine -> Array Nat -> Nat -> Report -> Both (Map Nat Routine) Report
-chooseAll counting recorded routines keys i (Report lines places) = match arrayAt keys i with
+chooseAll : Groups -> Bool -> Bool -> Map Text Counts -> Map Nat Routine -> Array Nat -> Nat -> Report -> Both (Map Nat Routine) Report
+chooseAll groups hashed counting recorded routines keys i (Report lines places) = match arrayAt keys i with
   | None -> Both routines (Report lines places)
   | Some k -> (match mapGet routines k with
-    | None -> chooseAll counting recorded routines keys (i + 1) (Report lines places)
+    | None -> chooseAll groups hashed counting recorded routines keys (i + 1) (Report lines places)
     | Some (Routine name ps body) -> (
       let u = inspect body (Uses mapEmpty mapEmpty mapEmpty) in
       match u with
-        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll counting recorded routines keys (i + 1) (Report lines places) else (
+        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll groups hashed counting recorded (if hashed then mapPut routines k (Routine name ps (rewrite groups k u body)) else routines) keys (i + 1) (Report lines places) else (
           -- At 17 puts the first resize past 16 still lost to the tree.
           -- Apply the cost decision once for both the report and the code.
           let often = match lookups body (Both mapEmpty mapEmpty) with | Both _ found -> found in
@@ -277,17 +298,19 @@ chooseAll counting recorded routines keys i (Report lines places) = match arrayA
               | _ -> " map " in
             mapPut out root (unshared places (titled name ++ kind ++ showNat root) 1))) mapEmpty candidates in
           let placeOf = (\root -> match mapGet titles root with | Some t -> t | None -> titled name) in
-          let plans = foldEntries (\acc root plan -> mapPut acc root (match plan with
+          let plans = foldEntries (\acc root plan -> mapPut acc root (match shared groups k root with
+            | Some whole -> whole
+            | None -> (match plan with
             | Tree _ -> plan
             | Hashed _ -> (match bind (mapGet recorded (placeOf root)) choice with
-              | Some (Both hashed why) -> if hashed then Hashed why else Tree why
+              | Some (Both yes why) -> if yes then Hashed why else Tree why
               | None -> (match mapGet large root with
               | None -> Tree "fewer than 24 successive puts"
               | Some False -> Hashed "at least 4 lookups on one version"
               | Some True -> (match mapGet hints root with
                 | Some (Both Infer _) -> plan
                 | Some (Both need _) -> storage need False False False False
-                | None -> plan))))) mapEmpty candidates in
+                | None -> plan)))))) mapEmpty candidates in
           let more = foldEntries (\out root plan -> Cons (describe (placeOf root) plan) out) lines plans in
           let steps = stepsOn roots body mapEmpty in
           let known = foldEntries (\out root plan -> match plan with
@@ -297,4 +320,4 @@ chooseAll counting recorded routines keys i (Report lines places) = match arrayA
             | Tree _ -> out
             | Hashed _ -> mapPut out root (placeOf root)) mapEmpty candidates else mapEmpty in
           let seen = if mapLength names == 0 then body else tallied roots names (highestOf ps (highest body 0) + 1) body in
-          chooseAll counting recorded (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) seen))) keys (i + 1) (Report more known))))
+          chooseAll groups hashed counting recorded (mapPut routines k (Routine name ps (rewrite groups k (Uses roots plans hints) seen))) keys (i + 1) (Report more known))))

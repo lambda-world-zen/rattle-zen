@@ -1,0 +1,203 @@
+-- A number map that goes from function to function. Every place it reaches, through known calls and what they answer,
+-- must keep it in one form, so those places are one group and the group is given one form (core/structures.gh).
+-- A group becomes a hash table only when nothing else can see the map, its keys are not walked in order, it is looked
+-- up, its changes go round in a loop, and no change is made while an older version is still to be used: a tree shares
+-- what did not change, a hash table would be copied whole.
+export (Role(..), Groups, followed, planAt, anyHashed)
+import arm64.direct (inCode)
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..))
+import arm64.inline (entry)
+import syntax.tree (List(..))
+import std.fold (foldl, foldEntries, isSome, length)
+import std.shape (Both(..))
+
+-- What a step does to the map it works on. Empty makes one: 0 when a tree was asked for, 1 when nothing was, 2 when a
+-- hash table was.
+data Role = Empty Nat | Edit | Probe | Ordered | Size | Foreign
+data Fact = Origin Nat | Outside | Walk | Looked | Across
+
+-- From one place to another: the same version, or with True a changed one. Then the slot it was read from and what
+-- still runs after, which says whether the older version is used again.
+data Edge = Edge Nat Nat Bool Atom (List Code)
+data Links = Links (Map Nat Nat) (List (Both Nat Fact)) (List Edge)
+data Frame = Frame (Map Nat Routine) (Text -> Role) Nat
+
+-- A place is a slot of a routine, or with nothing added the answer of the routine.
+answer : Nat -> Nat
+answer f = f * 4294967296
+
+place : Nat -> Nat -> Nat
+place f s = answer f + s + 1
+
+leader : Map Nat Nat -> Nat -> Nat
+leader parents x = match mapGet parents x with
+  | None -> x
+  | Some y -> leader parents y
+
+note : Nat -> Fact -> Links -> Links
+note x what (Links parents facts edges) = Links parents (Cons (Both x what) facts) edges
+
+flow : Nat -> Nat -> Bool -> Atom -> List Code -> Links -> Links
+flow from to changed a after (Links parents facts edges) =
+  let x = leader parents from
+  let y = leader parents to
+  Links (if x == y then parents else if x < y then mapPut parents y x else mapPut parents x y) facts (Cons (Edge from to changed a after) edges)
+
+outside : Frame -> Links -> Atom -> Links
+outside (Frame _ _ f) graph a = match a with
+  | Slot s -> note (place f s) Outside graph
+  | _ -> graph
+
+source : Frame -> Nat -> Atom -> List Code -> Links -> Links
+source (Frame _ _ f) target a after graph = match a with
+  | Slot s -> flow (place f s) target False a after graph
+  | _ -> note target Outside graph
+
+times : Atom -> List Atom -> Nat
+times a xs = match a with
+  | Slot s -> foldl (\n x -> match x with | Slot t -> if s == t then n + 1 else n | _ -> n) 0 xs
+  | _ -> 0
+
+-- A map given twice to one call is still used when either of the two is changed.
+arguments : Frame -> Nat -> List Nat -> List Atom -> List Atom -> List Code -> Links -> Links
+arguments frame g ps xs all after graph = match ps with
+  | Nil -> graph
+  | Cons p more -> (match xs with
+    | Nil -> graph
+    | Cons a rest -> arguments frame g more rest all after (source frame (place g p) a (if 1 < times a all then Cons (Give a) after else after) (note (place g p) Across graph)))
+
+-- The answer of a routine without arguments may be kept for the whole run (arm64/kept.gh), so it is always used again.
+connect : Frame -> Nat -> Nat -> List Atom -> List Code -> Links -> Links
+connect frame target g xs after graph = match frame with
+  | Frame routines _ _ -> (
+    let strange = foldl (outside frame) (note target Outside graph) xs in
+    match mapGet routines g with
+      | Some (Routine _ ps _) -> if length ps == length xs then arguments frame g ps xs xs after (flow (answer g) target False (Slot 0) (match xs with | Nil -> Cons (Give (Slot 0)) Nil | _ -> Nil) (note target Across graph)) else strange
+      | None -> strange)
+
+binding : Frame -> Nat -> Step -> List Code -> Links -> Links
+binding frame target step after graph = match frame with
+  | Frame routines role f -> (
+    let unknown = note target Outside graph in
+    match step with
+      | Same a -> source frame target a after graph
+      | Call g xs -> connect frame target g xs after graph
+      | Close g xs -> (
+        let blocked = foldl (outside frame) unknown xs in
+        match mapGet routines g with
+          | None -> blocked
+          | Some (Routine _ ps _) -> foldl (\out p -> note (place g p) Outside out) (note (answer g) Outside blocked) ps)
+      | Make _ _ xs -> foldl (outside frame) unknown xs
+      | Enter a xs -> foldl (outside frame) (outside frame unknown a) xs
+      | Native name xs -> (match xs with
+        | Nil -> (match role name with | Empty need -> note target (Origin need) graph | _ -> unknown)
+        | Cons (Slot s) rest -> (
+          let x = place f s in
+          let others = foldl (outside frame) graph rest in
+          match role name with
+            | Edit -> flow x target True (Slot s) after others
+            | Probe -> note target Outside (note x Looked others)
+            | Ordered -> note target Outside (note x Walk others)
+            | Size -> note target Outside others
+            | _ -> note target Outside (note x Outside others))
+        | _ -> foldl (outside frame) unknown xs))
+
+trace : Frame -> Nat -> List Code -> Code -> Links -> Links
+trace frame target after c graph = match frame with
+  | Frame _ _ f -> (match c with
+    | Give a -> source frame target a after graph
+    | Jump g xs -> connect frame target g xs after graph
+    | Leap a xs -> foldl (outside frame) (outside frame (note target Outside graph) a) xs
+    | Do s step rest -> trace frame target after rest (binding frame (place f s) step (Cons rest after) graph)
+    | Join s first rest -> trace frame target after rest (trace frame (place f s) (Cons rest after) first graph)
+    | Choose a yes no -> trace frame target after no (trace frame target after yes (outside frame graph a))
+    | Switch a arms other -> (
+      let seen = foldl (\out (Case _ _ fields body) -> trace frame target after body (foldl (\acc p -> match p with | Some s -> note (place f s) Outside acc | None -> acc) out fields))
+        (outside frame graph a) arms in
+      match other with | None -> seen | Some body -> trace frame target after body seen))
+
+links : (Text -> Role) -> Map Nat Routine -> Links
+links role routines = foldEntries (\out f (Routine name ps body) -> (
+  let initial = if f == 0 then True else entry name in
+  let start = if initial then foldl (\acc p -> note (place f p) Outside acc) (note (answer f) Outside out) ps else out in
+  trace (Frame routines role f) (answer f) Nil body start)) (Links mapEmpty Nil Nil) routines
+
+-- Made here, what was asked for, goes through a call, seen by something unknown, walked in order, looked up.
+-- Nothing found later takes a reason for the tree back.
+data Group = Group Bool Nat Bool Bool Bool Bool
+
+include : Fact -> Group -> Group
+include fact (Group made need across blocked walk probe) = match fact with
+  | Origin n -> Group True (if need == 0 then 0 else if n == 1 then need else n) across blocked walk probe
+  | Outside -> Group made need across True walk probe
+  | Walk -> Group made need across blocked True probe
+  | Looked -> Group made need across blocked walk True
+  | Across -> Group made need True blocked walk probe
+
+-- The leader of every place, and for each group that goes through a call its form, True for a hash table, and why.
+data Groups = Groups (Map Nat Nat) (Map Nat (Both Bool Text))
+
+followed : (Text -> Role) -> Map Nat Routine -> Groups
+followed role routines = match links role routines with
+  | Links parents facts edges -> (
+    let groups = foldl (\out (Both x fact) -> (
+      let key = leader parents x in
+      mapPut out key (include fact (match mapGet out key with
+        | Some g -> g
+        | None -> Group False 1 False False False False)))) mapEmpty facts in
+    let first = foldEntries (\out key g -> match early g with | Some plan -> mapPut out key plan | None -> out) mapEmpty groups in
+    let inside = foldl (\out e -> match e with
+      | Edge from _ _ _ _ -> (
+        let key = leader parents from in
+        match mapGet first key with
+          | Some (Both True _) -> mapPut out key (Cons e (match mapGet out key with | Some more -> more | None -> Nil))
+          | _ -> out)) mapEmpty edges in
+    Groups parents (foldEntries (\out key es -> match mapGet groups key with
+      | Some (Group _ need _ _ _ _) -> mapPut out key (versions need es)
+      | None -> out) first inside))
+
+-- What the facts alone decide. True is not the last word: the versions are looked at next.
+early : Group -> Option (Both Bool Text)
+early (Group made need across blocked walk probe) = (
+  if (if made then across else False) then (
+    if walk then Some (Both False "keys are walked in order")
+    else if blocked then Some (Both False "a use needs the original representation")
+    else if need == 0 then Some (Both False "a tree was requested where it is made")
+    else if probe then Some (Both True "") else Some (Both False "no function looks up a key"))
+  else None)
+
+-- Places reached from some over the edges given.
+reached : Map Nat (List Nat) -> List Nat -> Map Nat Bool -> Map Nat Bool
+reached next work seen = match work with
+  | Nil -> seen
+  | Cons x more -> (match mapGet seen x with
+    | Some _ -> reached next more seen
+    | None -> reached next (match mapGet next x with | Some ys -> foldl (\out y -> Cons y out) more ys | None -> more) (mapPut seen x True))
+
+joined : Nat -> Nat -> Map Nat (List Nat) -> Map Nat (List Nat)
+joined x y next = mapPut next x (Cons y (match mapGet next x with | Some ys -> ys | None -> Nil))
+
+usedAgain : Atom -> List Code -> Bool
+usedAgain a after = match a with
+  | Slot s -> foldl (\found c -> if found then True else inCode s c) False after
+  | _ -> False
+
+-- A place is spent when the very version that stands there is changed somewhere on. Spent and used again after is an
+-- older version kept. A change that leads back to itself is made again and again, and only then are there many.
+versions : Nat -> List Edge -> Both Bool Text
+versions need es = (
+  let back = foldl (\out (Edge from to changed _ _) -> if changed then out else joined to from out) mapEmpty es in
+  let spent = reached back (foldl (\out (Edge from _ changed _ _) -> if changed then Cons from out else out) Nil es) mapEmpty in
+  let older = foldl (\found (Edge _ to changed a after) -> if found then True else if (if changed then True else isSome (mapGet spent to)) then usedAgain a after else False) False es in
+  if older then Both False "an older version is used after a change"
+  else if need == 2 then Both True "it was requested where the map is made"
+  else (
+    let on = foldl (\out (Edge from to _ _ _) -> joined from to out) mapEmpty es in
+    let again = foldl (\found (Edge from to changed _ _) -> if found then True else if changed then isSome (mapGet (reached on (Cons to Nil) mapEmpty) from) else False) False es in
+    if again then Both True "functions change it in a loop and look up its keys" else Both False "no function changes it in a loop"))
+
+planAt : Groups -> Nat -> Nat -> Option (Both Bool Text)
+planAt (Groups parents plans) f s = mapGet plans (leader parents (place f s))
+
+anyHashed : Groups -> Bool
+anyHashed (Groups _ plans) = foldEntries (\found _ (Both hashed _) -> if found then True else hashed) False plans
