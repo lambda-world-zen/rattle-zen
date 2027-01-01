@@ -3,7 +3,10 @@
 -- read and is taken out after it. A case that cannot make the type at hand is not asked for, and may not be written.
 -- A size may be one more than another: data Vec (n : Size) a = End : Vec 0 a | More a (Vec n a) : Vec (n + 1) a. Each
 -- More made has an n and an a of its own. In the arm of More on a Vec m a, m is n + 1 for an n that only this arm knows.
-export (madeBy, madeTypes, remade, saysCases, Learned(..), learned, matched, forgotten, possible)
+-- A type may be made of a parameter: data Format f = Done : Format Text | ANat (Format f) : Format (Nat -> f). In the arm
+-- of ANat on a Format a, a is Nat -> f for an f that only this arm knows. Machine code must know it: the solution keeps
+-- of each such type where it came from, and a copy of the function for one a finds it there (core/versions.gh).
+export (madeBy, madeTypes, remade, saysCases, Learned(..), learned, matched, forgotten, possible, Origin(..), origin)
 import syntax.tree (List(..))
 import types.datatypes (DataTable(..), Family(..))
 import types.marks (madeKey)
@@ -55,19 +58,42 @@ data Learned = Learned Solution (List Nat) | Never | Unsettled
 -- What the arm of a constructor learns. bindings: the unknowns that stand for the type's parameters in this use of it.
 -- One that the type at hand says nothing of was chosen where the value was made: here it is a type or a size of its own.
 matched : Solution -> Map Nat TypeTerm -> TypeTerm -> TypeTerm -> Learned
-matched s bindings made at = match learned s (substitute bindings made) at Nil with
-  | Learned next facts -> Learned (foldEntries (\all _ t -> match t with
-    | Meta n -> (match walk all t with
-      | Meta m -> if m == n then hidden "hidden" all t else all
-      | _ -> all)
+matched (Solution first known) bindings made at = match learned (Solution first known) (substitute bindings made) at Nil with
+  | Learned next facts -> Learned (foldEntries (\all p t -> match t with
+    | Meta n -> (
+      let named = (match walk all t with
+        | Meta m -> if m == n then hidden "hidden" all t else all
+        | _ -> all) in
+      match walk named t with
+        | Rigid h _ -> if h < firstHidden + first then named else from h p made at named
+        | _ -> named)
     | _ -> all) next bindings) facts
   | other -> other
+
+-- Numbers of the types that one arm alone knows, far above those of a signature.
+firstHidden : Nat
+firstHidden = 2305843009213693952
+
+-- Where such a type came from: the parameter of the constructor's family that it stands for, what the constructor makes,
+-- and the type that was matched, which is said in types known before the arm.
+data Origin = Origin Nat TypeTerm TypeTerm
+
+from : Nat -> Nat -> TypeTerm -> TypeTerm -> Solution -> Solution
+from h p made at (Solution n sub) = Solution n (mapPut sub (originKey h) (Apply (Apply (Apply (Con "from") made) at) (Rigid p "")))
+
+origin : Solution -> Nat -> Option Origin
+origin (Solution _ sub) h = if h < firstHidden then None else match mapGet sub (originKey h) with
+  | Some (Apply (Apply (Apply _ made) at) (Rigid p _)) -> Some (Origin p made at)
+  | _ -> None
+
+originKey : Nat -> Nat
+originKey h = 1152921504606846976 + h
 
 -- Every unknown in it becomes something that nobody else can name; a message calls it so.
 hidden : Text -> Solution -> TypeTerm -> Solution
 hidden name s t = match walk s t with
   | Meta n -> (match s with
-    | Solution k sub -> Solution (k + 1) (mapPut sub n (Rigid (2305843009213693952 + k) name)))
+    | Solution k sub -> Solution (k + 1) (mapPut sub n (Rigid (firstHidden + k) name)))
   | Apply f a -> hidden name (hidden name s f) a
   | _ -> s
 
@@ -76,7 +102,7 @@ learned s made at facts = match walk s made with
   | Meta _ -> plainly s at made facts
   | _ -> (match walk s at with
   | Meta _ -> Unsettled
-  | Rigid r _ -> (match hidden "shorter" s made with
+  | Rigid r _ -> (match hidden (if sized made then "shorter" else "hidden") s made with
     | Solution n sub -> Learned (Solution n (mapPut sub (factKey r) made)) (Cons r facts))
   | Apply g b -> if sized (Apply g b) then (match plainly s made at facts with
     | Never -> if possible (resolve s made) (resolve s at) then Unsettled else Never
