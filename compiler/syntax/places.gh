@@ -1,0 +1,197 @@
+-- format "%s=%d" "age" 7 takes a Text and then a Nat because its first argument says so. In a file that imports format from
+-- std.format, a call of it becomes the text its pattern and arguments make, "age" ++ "=" ++ showNat 7, with a function of
+-- the places that were given nothing; a call of formatOf becomes the same over a pattern read while the program runs. So
+-- the types of the arguments are those of the joined text, and nothing of the pattern is left to do at run time. What a
+-- pattern is made of is said once, in std/format.gh. A name of the person's own called format hides this one.
+export (filling)
+import syntax.tree (List(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Def(..), Decl(..))
+import syntax.token (At(..), Refusal(..))
+import syntax.header (Import(..))
+import syntax.items (Item(..))
+import syntax.expect (Expecting(..))
+import std.list (traverse)
+import std.fold (Foldable, Semigroup, any, append, find, foldr, length)
+import std.format (Piece(..), pieces)
+
+-- What this file calls the two; "" when it has not imported one, or has the name for something else here. Then what makes a
+-- number a text here: showNat, or the library's own way where the file has something else by that name.
+data Names = Names Text Text Text
+
+filling : Expecting -> Result Refusal Expecting
+filling (Expecting imports ds) = match find (\(Import _ name items) -> if name == "std.format" then (if named items "format" ++ named items "formatOf" == "" then False else True) else False) imports with
+  | None -> Ok (Expecting imports ds)
+  | Some (Import _ _ items) -> map (\all -> Expecting (map helped imports) all) (traverse (declared (Names (named items "format") (named items "formatOf") (if any (names "showNat") ds then own "formatNat" else "showNat"))) ds)
+
+names : Text -> Decl -> Bool
+names n d = match d with
+  | DDef (Def m _ _ _) -> m == n
+  | _ -> False
+
+named : List Item -> Text -> Text
+named items name = match find (\(Item _ n _ _) -> n == name) items with
+  | None -> ""
+  | Some (Item _ n _ None) -> n
+  | Some (Item _ _ _ (Some own)) -> own
+
+-- What a rewritten call names is imported beside what the person named, by names that nobody can write.
+helped : Import -> Import
+helped (Import at name items) = if name == "std.format" then Import at name (append items (map (\n -> Item at n False (Some (own n))) (Cons "formatNat" (Cons "formatText" (Cons "formatFit" (Cons "formatJoin" (Cons "formatNone" (Cons "formatAnd" Nil)))))))) else Import at name items
+
+own : Text -> Text
+own n = "'" ++ n
+
+declared : Names -> Decl -> Result Refusal Decl
+declared names d = match d with
+  | DDef f -> map DDef (defined names f)
+  | DInstance n ts fs at -> map (\gs -> DInstance n ts gs at) (traverse (defined names) fs)
+  | _ -> Ok d
+
+defined : Names -> Def -> Result Refusal Def
+defined names (Def n ps e at) = map (\x -> Def n ps x at) (within (under ps names) e)
+
+-- The names that are still those of std.format under these patterns.
+under : List Pat -> Names -> Names
+under ps (Names one of_ nat) = Names (if any (hides one) ps then "" else one) (if any (hides of_) ps then "" else of_) (if any (hides nat) ps then own "formatNat" else nat)
+
+hides : Text -> Pat -> Bool
+hides n (Pat _ form) = match form with
+  | PVar x -> x == n
+  | PAs x p -> if x == n then True else hides n p
+  | PCon _ ps -> any (hides n) ps
+  | POr ps -> any (hides n) ps
+  | _ -> False
+
+within : Names -> Expr -> Result Refusal Expr
+within names (Expr at form) = (
+  let go = within names in
+  let beneath = \ps -> within (under ps names) in
+  let field = \(Given n p v) -> map (Given n p) (go v) in
+  match form with
+    | EVar n -> if called names n then Err (unwritten at n) else Ok (Expr at form)
+    | EApp (Expr p (EVar n)) args -> if called names n then bind (traverse go args) (\xs -> filled names p n xs) else map (\xs -> Expr at (EApp (Expr p (EVar n)) xs)) (traverse go args)
+    | _ -> map (Expr at) (match form with
+      | EApp f xs -> liftA2 EApp (go f) (traverse go xs)
+      | EOp op a b -> liftA2 (EOp op) (go a) (go b)
+      | ELam x b -> map (ELam x) (beneath (Cons (Pat at (PVar x)) Nil) b)
+      | EPLam ps b -> map (EPLam ps) (beneath ps b)
+      | ELet x a b -> liftA2 (ELet x) (go a) (beneath (Cons (Pat at (PVar x)) Nil) b)
+      | EPLet p a b -> liftA2 (EPLet p) (go a) (beneath (Cons p Nil) b)
+      | EIf a b c -> ap (liftA2 EIf (go a) (go b)) (go c)
+      | EMatch a arms -> liftA2 EMatch (go a) (traverse (arm names) arms)
+      | ESeq a b -> liftA2 ESeq (go a) (go b)
+      | EStep p a b -> liftA2 (EStep p) (go a) (beneath (Cons p Nil) b)
+      | EField a x -> map (\b -> EField b x) (go a)
+      | EWith a fs -> liftA2 EWith (go a) (traverse field fs)
+      | EMake c fs -> map (EMake c) (traverse field fs)
+      | _ -> Ok form))
+
+arm : Names -> Arm Expr -> Result Refusal (Arm Expr)
+arm names (Arm p guard body) = (
+  let go = within (under (Cons p Nil) names) in
+  match guard with
+    | None -> map (Arm p None) (go body)
+    | Some g -> liftA2 (\x y -> Arm p (Some x) y) (go g) (go body))
+
+called : Names -> Text -> Bool
+called (Names one of_ _) n = if n == one then True else n == of_
+
+unwritten : At -> Text -> Refusal
+unwritten at n = Refusal at (n ++ " needs its pattern written here, as in " ++ n ++ " \"%s=%d\", since the pattern says what comes after it. A pattern known only while running goes through formatOf \"%s=%d\" text")
+
+filled : Names -> At -> Text -> List Expr -> Result Refusal Expr
+filled (Names one _ nat) at n args = match args with
+  | Cons (Expr spot (EText pattern)) rest -> (match pieces pattern with
+    | Err why -> Err (Refusal spot why)
+    | Ok ps -> if n == one then whole at nat ps rest else (match rest with
+      | Cons text Nil -> Ok (call at "formatFit" (Cons (Expr spot (EText pattern)) (Cons text (Cons (Expr at (ELam "'have" (open at (holes ps) (\vs -> call at "formatJoin" (Cons (Expr at (EVar "'have")) (Cons (listed at (holes ps) vs) Nil)))))) Nil))))
+      | _ -> Err (Refusal at (n ++ " takes the written pattern and the text to hold against it, and nothing more"))))
+  | _ -> Err (unwritten at n)
+
+call : At -> Text -> List Expr -> Expr
+call at n args = Expr at (EApp (Expr at (EVar (own n))) args)
+
+-- True for each place that takes a number, False for one that takes a text.
+holes : List Piece -> List Bool
+holes ps = match ps with
+  | Nil -> Nil
+  | Cons (Words _) rest -> holes rest
+  | Cons TextHere rest -> Cons False (holes rest)
+  | Cons NumberHere rest -> Cons True (holes rest)
+
+-- A function of so many places, and what it gives for the names of its arguments.
+open : At -> List Bool -> (List Expr -> Expr) -> Expr
+open at hs body = (
+  let names = numbered hs 0 in
+  foldr (\n e -> Expr at (ELam n e)) (body (map (\n -> Expr at (EVar n)) names)) names)
+
+numbered : List Bool -> Nat -> List Text
+numbered hs i = match hs with
+  | Nil -> Nil
+  | Cons _ rest -> Cons ("'place" ++ showNat i) (numbered rest (i + 1))
+
+-- What stands in a place, as a Text. One that is joined to another, or put in a list, has to be a Text already.
+shown : Bool -> Expr -> Expr
+shown number (Expr at form) = if number then call at "formatNat" (Cons (Expr at form) Nil) else Expr at form
+
+listed : At -> List Bool -> List Expr -> Expr
+listed at hs vs = match hs with
+  | Cons h rest -> (match vs with
+    | Cons v more -> call at "formatAnd" (Cons (shown h v) (Cons (listed at rest more) Nil))
+    | Nil -> Expr at (EVar (own "formatNone")))
+  | Nil -> Expr at (EVar (own "formatNone"))
+
+-- The arguments that are there are worked out once, also when the rest come later.
+whole : At -> Text -> List Piece -> List Expr -> Result Refusal Expr
+whole at nat ps given = (
+  let hs = holes ps in
+  if length hs < length given then Err (tooMany hs given)
+  else if length hs == length given then Ok (joined at nat ps given)
+  else (
+    let names = map (\n -> n ++ "given") (numbered (map (\_ -> True) given) 0) in
+    let vars = map (\n -> Expr at (EVar n)) names in
+    Ok (held names given (open at (past hs given) (\vs -> joined at nat ps (append vars vs))))))
+
+past : List Bool -> List Expr -> List Bool
+past hs given = match given with
+  | Nil -> hs
+  | Cons _ more -> (match hs with
+    | Nil -> Nil
+    | Cons _ rest -> past rest more)
+
+held : List Text -> List Expr -> Expr -> Expr
+held names given body = match names with
+  | Nil -> body
+  | Cons n rest -> (match given with
+    | Nil -> body
+    | Cons (Expr at form) more -> Expr at (ELet n (Expr at form) (held rest more body)))
+
+tooMany : List Bool -> List Expr -> Refusal
+tooMany hs given = match given with
+  | Nil -> Refusal (At 0 1 1) ""
+  | Cons (Expr at _) more -> (match hs with
+    | Nil -> Refusal at "the pattern has no place for this: it takes what its %s and %d ask for, and nothing more"
+    | Cons _ rest -> tooMany rest more)
+
+joined : At -> Text -> List Piece -> List Expr -> Expr
+joined at nat ps vs = match texts at nat ps vs with
+  | Nil -> Expr at (EText "")
+  | Cons (Expr spot form) Nil -> (match ps with
+    | Cons TextHere _ -> call spot "formatText" (Cons (Expr spot form) Nil)
+    | _ -> Expr spot form)
+  | Cons first rest -> together at first rest
+
+together : At -> Expr -> List Expr -> Expr
+together at sofar rest = match rest with
+  | Nil -> sofar
+  | Cons x more -> together at (Expr at (EOp "++" sofar x)) more
+
+texts : At -> Text -> List Piece -> List Expr -> List Expr
+texts at nat ps vs = match ps with
+  | Nil -> Nil
+  | Cons (Words w) rest -> Cons (Expr at (EText w)) (texts at nat rest vs)
+  | Cons hole rest -> (match vs with
+    | Nil -> Nil
+    | Cons v more -> Cons (match hole with | NumberHere -> asText nat v | _ -> v) (texts at nat rest more))
+
+asText : Text -> Expr -> Expr
+asText nat (Expr at form) = Expr at (EApp (Expr at (EVar nat)) (Cons (Expr at form) Nil))
