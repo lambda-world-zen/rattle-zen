@@ -20,6 +20,7 @@ import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
 import core.lessons (told)
+import core.written (shown)
 import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
 import arm64.flatten (withRecord)
 import core.structures (Report(..))
@@ -128,10 +129,11 @@ made : Bool -> Map Text Counts -> Result Text (List SourceFile) -> Result Text M
 made counts recorded found = bind found (\all -> bind (object counts recorded all) (\(Both bytes report) -> map (\image -> Made image all report) (finished bytes)))
 
 -- A record is held against the places of the very program that would be kept, and one of another version keeps nothing.
+-- What is said names things as their author wrote them; the record, which a program writes, has the compiler's names.
 kept : Files -> Text -> Option Text -> Map Text Counts -> Made ->{Files} Text
 kept files out given recorded (Made image all (Report reasons places)) = match (match given with | None -> Ok recorded | Some _ -> fresh places recorded) with
-  | Err e -> "error: " ++ e
-  | Ok _ -> if out == "" then joinedWith "\n" (Cons "structures" reasons) else (match writeProgram files out image with
+  | Err e -> "error: " ++ shown all e
+  | Ok _ -> if out == "" then shown all (joinedWith "\n" (Cons "structures" reasons)) else (match writeProgram files out image with
     | Err _ -> "error: cannot write " ++ out ++ " in the output folder"
     | Ok _ -> joinedWith "\n" (Cons "built" (pluginsOf all)))
 
