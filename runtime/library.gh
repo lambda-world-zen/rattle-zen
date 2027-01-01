@@ -950,9 +950,13 @@ rawSet t w v = rawSet t w v
 
 -- For values that are objects, whose holders the compiler counts: finds the place of w in a table nobody else holds, or
 -- makes one for it behind the others, and answers that place and 1; the value is left to the caller, who stores a new one
--- when the values do not reach so far yet. Else 0, and nothing is written.
+-- when the values do not reach so far yet: 2^62 is added for a place made now. Else 0, and nothing is written.
 rawPlace : Table Nat v -> Nat -> Nat
 rawPlace t w = rawPlace t w
+
+-- Puts a value at such a place that is there already and answers the one that stood in it.
+rawSwap : Table Nat v -> Nat -> v -> v
+rawSwap t at v = rawSwap t at v
 
 -- For a sort by digits, three loops over a buffer of keys. The bits in which some key differs from the first; the buffer
 -- has one. Counts in the last buffer how many keys have each digit, the bits of `last` from the bit `at` on; answers 0.
@@ -1000,10 +1004,14 @@ hashLengthOf t = match t with
 hashGetOf : Table k v -> k -> Option v
 hashGetOf t k = let p = rawLook t (rawWord k) in if p == 0 then None else Some (rawValue t p)
 
--- The value goes to its place in the table, which stays the same object.
+-- The value goes behind the others in the table, which stays the same object.
 heldAt : Table k v -> Nat -> v -> Table k v
 heldAt t i v = match t with
-  | Table _ _ _ vs -> wrote (rawTaken (if i == rawTaken vs then rawStore vs i v else rawOver vs i v)) t
+  | Table _ _ _ vs -> wrote (rawTaken (rawStore vs i v)) t
+
+-- What stood there is given back, and the table is as it was. No value is the word 0.
+gone : v -> Table k v -> Table k v
+gone old t = wrote (rawWord old) t
 
 wrote : Nat -> Table k v -> Table k v
 wrote n t = if n == 0 then hashEmptyOf else t
@@ -1186,10 +1194,10 @@ std_hashGet_ub : Table Nat Held -> Nat -> Option Held
 std_hashGet_ub a0 a1 = hashGetOf a0 a1
 
 std_hashPut_ub : Table Nat Held -> Nat -> Held -> Table Nat Held
-std_hashPut_ub a0 a1 a2 = let at = rawPlace a0 a1 in if at == 0 then hashPutOf a0 a1 a2 else heldAt a0 (rawSub at 1) a2
+std_hashPut_ub a0 a1 a2 = let at = rawPlace a0 a1 in if at == 0 then hashPutOf a0 a1 a2 else if at < 4611686018427387904 then gone (rawSwap a0 at a2) a0 else heldAt a0 (rawSub at 4611686018427387905) a2
 
 std_hashCut_ub : Table Nat Held -> Nat -> Table Nat Held
-std_hashCut_ub a0 a1 = if rawLook a0 a1 == 0 then a0 else (let at = rawPlace a0 a1 in if at == 0 then hashCutOf a0 a1 else cutHeld (heldAt a0 (rawSub at 1) Held) a1)
+std_hashCut_ub a0 a1 = if rawLook a0 a1 == 0 then a0 else (let at = rawPlace a0 a1 in if at == 0 then hashCutOf a0 a1 else cutHeld (gone (rawSwap a0 at Held) a0) a1)
 
 -- The value under w has been given back and a literal, which nobody counts, stands there: the table's words may move.
 cutHeld : Table Nat Held -> Nat -> Table Nat Held

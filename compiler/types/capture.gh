@@ -181,14 +181,14 @@ grant ctx state at opener cap args = match args with
 -- A file lent open: the folders and the name first, then what it is lent to.
 behind : Context -> State -> At -> List Expr -> Outcome
 behind ctx state at args = match args with
-  | Cons files (Cons name (Cons cb Nil)) -> (match arguments ctx state (Operation "Files" 2) (Cons files (Cons name Nil)) setEmpty with
+  | Cons files (Cons name (Cons cb Nil)) -> (match arguments ctx state (Operation (one "Files") 2) (Cons files (Cons name Nil)) setEmpty with
     | Failed e -> Failed e
     | Done s _ -> callback ctx s "withBehind" "Behind" cb)
   | _ -> Failed (Refusal at "withBehind takes the folders, a name and a callback")
 
 -- Signed calls check each argument before visiting the next one. A partial
 -- application keeps all supplied scopes and the next arrow's effects.
-data Action = Signed Ty | Operation Text Nat | Spawn | Discard
+data Action = Signed Ty | Operation (Set Text) Nat | Spawn | Discard
 
 allowed : Action -> Value -> At -> Option Refusal
 allowed action v at = match action with
@@ -204,7 +204,7 @@ finishCall : State -> Action -> Set Nat -> Outcome
 finishCall state action scopes = match action with
   | Spawn -> Done state (Value Fiber scopes setEmpty)
   | Discard -> Done state plain
-  | Operation cap left -> if left == 0 then Done (need state (one cap)) plain else Done state (Value Closure scopes (one cap))
+  | Operation caps left -> if left == 0 then Done (need state caps) plain else Done state (Value Closure scopes caps)
   | Signed (Ty _ (TFun _ _ ab)) -> Done state (Value Closure scopes (abilities ab))
   | Signed ty -> if mentions ty "" then Done state (Value Capability scopes setEmpty) else Done state plain
 
@@ -233,24 +233,25 @@ namedCall : Context -> State -> At -> Expr -> List Expr -> Text -> Option Ty -> 
 namedCall ctx state at head args builtin sig = match builtin with
   | "withFiles" -> grant ctx state at builtin "Files" args
   | "withBehind" -> behind ctx state at args
-  | "writeOn" -> arguments ctx state (Operation "Files" 2) args setEmpty
-  | "orderOn" | "forceOn" -> arguments ctx state (Operation "Files" 1) args setEmpty
+  | "writeOn" -> arguments ctx state (Operation (one "Files") 2) args setEmpty
+  | "orderOn" | "forceOn" -> arguments ctx state (Operation (one "Files") 1) args setEmpty
   | "withInput" -> grant ctx state at builtin "Input" args
   | "withNet" -> grant ctx state at builtin "Net" args
-  | "readInput" -> arguments ctx state (Operation "Input" 3) args setEmpty
-  | "netAccept" | "netConnect" -> arguments ctx state (Operation "Net" 2) args setEmpty
-  | "netSend" | "netReceive" | "netConnectAt" -> arguments ctx state (Operation "Net" 3) args setEmpty
-  | "netClose" -> arguments ctx state (Operation "Net" 1) args setEmpty
-  | "readFile" -> arguments ctx state (Operation "Files" 4) args setEmpty
-  | "readPart" -> arguments ctx state (Operation "Files" 5) args setEmpty
-  | "ioRunFiles" -> arguments ctx state (Operation "Files" 2) args setEmpty
-  | "ioOnNet" -> (match args with
-    | Cons cb Nil -> callback ctx state builtin "Net" cb
-    | _ -> Failed (Refusal at "ioOnNet takes a callback"))
-  | "ioRunNet" -> arguments ctx state (Operation "Net" 2) args setEmpty
-  | "fileSize" -> arguments ctx state (Operation "Files" 3) args setEmpty
-  | "listFolder" -> arguments ctx state (Operation "Files" 3) args setEmpty
-  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" -> arguments ctx state (Operation "Files" 3) args setEmpty
+  | "readInput" -> arguments ctx state (Operation (one "Input") 3) args setEmpty
+  | "netAccept" | "netConnect" -> arguments ctx state (Operation (one "Net") 2) args setEmpty
+  | "netSend" | "netReceive" | "netConnectAt" -> arguments ctx state (Operation (one "Net") 3) args setEmpty
+  | "netClose" -> arguments ctx state (Operation (one "Net") 1) args setEmpty
+  | "readFile" -> arguments ctx state (Operation (one "Files") 4) args setEmpty
+  | "readPart" -> arguments ctx state (Operation (one "Files") 5) args setEmpty
+  | "ioRunFiles" -> arguments ctx state (Operation (one "Files") 2) args setEmpty
+  | "ioRunFilesNet" -> arguments ctx state (Operation (setPut (one "Files") "Net") 3) args setEmpty
+  | "ioOnFiles" | "ioOnNet" -> (match args with
+    | Cons cb Nil -> callback ctx state builtin (if builtin == "ioOnFiles" then "Files" else "Net") cb
+    | _ -> Failed (Refusal at (builtin ++ " takes a callback")))
+  | "ioRunNet" -> arguments ctx state (Operation (one "Net") 2) args setEmpty
+  | "fileSize" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
+  | "listFolder" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
+  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
   | "fork" -> arguments ctx (need state (one "Fork")) Spawn args setEmpty
   | "await" -> arguments ctx (need state (one "Fork")) Discard args setEmpty
   | "print" -> arguments ctx (need state (one "Console")) Discard args setEmpty
@@ -319,7 +320,7 @@ declare own n = match n with
   | "await" -> setPut own n
   | "withFiles" -> setPut own n
   | "readFile" -> setPut own n
-  | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" -> setPut own n
+  | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioOnFiles" -> setPut own n
   | "listFolder" -> setPut own n
   | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n

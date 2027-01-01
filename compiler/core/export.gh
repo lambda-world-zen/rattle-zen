@@ -95,8 +95,8 @@ ioName name = match name with
   | "ioShared" -> True
   | "ioChange" -> True
   | "ioReadPart" -> True
-  | "ioRunFiles" -> True
-  | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> True
+  | "ioRunFiles" | "ioRunFilesNet" -> True
+  | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnFiles" | "ioOnNet" -> True
   | "ioRun" -> True
   | _ -> False
 
