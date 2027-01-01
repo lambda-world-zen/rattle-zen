@@ -79,6 +79,9 @@ rawKept t = rawKept t
 -- Whether a new key w goes into a leaf with room, by one walk that counts no holder: 0 no, 1 yes, 2 ask fits, 3 the key is there already.
 rawFits : a -> Nat -> Nat
 rawFits t w = rawFits t w
+
+rawLower : a -> Nat -> Nat
+rawLower t w = rawLower t w
 -- Two walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
 -- fields; two words before an object is how many hold it. The leaf where w is or belongs.
 rawLeaf : a -> Nat -> a
@@ -456,7 +459,13 @@ middle t k = match t with
   | Other _ _ _ b -> middle b k
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
-mapPutOf t k v kind = if kind == 0 then (let may = rawEnter t (rawWord k) v in if may == 0 then slow t k v kind else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
+mapPutOf t k v kind = if kind == 0 then (let may = rawEnter t (rawWord k) v in if may == 0 then fronted t k v else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
+
+-- The one walk gives up at a branch whose first key is above the new one, as every key lower than all the map has
+-- finds. rawLower writes the new key as the first of each such branch on the way to the first leaf, where nobody else
+-- holds them, and answers 1 when it wrote; then the one walk is asked again. Else the slow way, which puts the key too.
+fronted : Tree k v -> k -> v -> Tree k v
+fronted t k v = if rawLower t (rawWord k) == 1 then (let may = rawEnter t (rawWord k) v in if may == 0 then slow t k v 0 else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v 0
 
 -- Nobody else holds the way down to the leaf, where k stands: only the boxed value is written.
 quick : Nat -> Tree k v -> Tree k v -> k -> v -> Tree k v
