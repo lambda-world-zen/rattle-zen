@@ -2,7 +2,7 @@
 export (showDecl)
 import syntax.token (At(..))
 import syntax.chars (code, piece)
-import syntax.tree (List(..), Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..), Given(..))
+import syntax.tree (List(..), Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), InstanceClass(..), Decl(..), Given(..))
 
 place : At -> Text
 place at = match at with
@@ -124,7 +124,7 @@ showDecl d = match d with
   | DSig name t at -> "(sig " ++ name ++ " " ++ showScheme t ++ place at ++ ")"
   | DData name params all at -> "(data " ++ name ++ " " ++ several (\x -> x) params ++ " " ++ several (\x -> showCtor x) all ++ place at ++ ")"
   | DClass name params supers all at -> "(class " ++ name ++ " " ++ several (\x -> showParam x) params ++ " " ++ several (\x -> x) supers ++ " " ++ several (\x -> showMethod x) all ++ place at ++ ")"
-  | DInstance name args all at -> "(instance " ++ name ++ " " ++ several (\x -> showType x) args ++ " " ++ several (\x -> showDef x) all ++ place at ++ ")"
+  | DInstance (InstanceClass cs name) args all at -> "(instance " ++ (match cs with | Nil -> "" | _ -> "(" ++ spaced (\x -> showConstraint x) cs ++ ") ") ++ name ++ " " ++ several (\x -> showType x) args ++ " " ++ several (\x -> showDef x) all ++ place at ++ ")"
   | DDef def -> showDef def
   | DLabels name p labels at -> "(labels " ++ name ++ " " ++ p ++ " " ++ several (\x -> x) labels ++ place at ++ ")"
   | DOnce name at -> "(once " ++ name ++ place at ++ ")"

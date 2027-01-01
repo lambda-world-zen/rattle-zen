@@ -1,18 +1,18 @@
-export (Evidence(..), Wanted(..), Resolution(..), solveWanted)
+export (Evidence(..), Wanted(..), Resolution(..), solveWanted, parentProof)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import syntax.facts (factOf, factName, mayLack)
 import types.datatypes (DataTable(..))
 import types.named (without)
-import types.unify (TypeTerm(..), Solution(..), Fresh(..), newMeta, resolve)
+import types.unify (TypeTerm(..), Solution(..), emptySolution, Fresh(..), newMeta, resolve)
 import types.diagnostics (unify, render, showType)
 import types.schemes (Predicate(..), substituteArgs)
 import types.classes (ClassTable(..), ClassInfo(..))
-import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.instances (Instances(..), Dictionary(..), Requirements(..), dictionaryKey)
 import types.instantiate (Bindings(..), freshen)
 import std.fold (Foldable, between, foldl, foldM)
 
-data Evidence = Instance Nat | Given Nat (List Nat)
+data Evidence = Instance Nat | WithParts Nat (List Evidence) | Given Nat (List Nat)
 data Wanted = Wanted Nat Predicate (Option Evidence)
 data Resolution = Resolution Solution (List Wanted)
 data Route = Route Text TypeTerm (List TypeTerm) Nat (List Nat)
@@ -105,27 +105,53 @@ nothing table name head t at = match factOf name with
 last : Solution -> List TypeTerm -> Text
 last state ts = foldl (\_ t -> showType state t) "" ts
 
-choose : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> Predicate -> Result Refusal Choice
-choose table state routes index final (Predicate name args at) = match args with
+data Step = Step Choice Nat
+data Parts = Parts Solution Nat (Option (List Evidence))
+
+choose : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> Nat -> Predicate -> Result Refusal Step
+choose table state routes index final fuel (Predicate name args at) = (
+  let leaf = map (\answer -> Step answer fuel) in
+  match args with
   | Nil -> Err (Refusal at "missing class argument")
   | Cons x rest -> let t = resolve state x in match typeHead t with
-    | Rigid _ _ -> project state routes name t rest at
-    | Meta _ -> if final then Err (Refusal at ("ambiguous: which " ++ name ++ " is meant here? Give the value a type, such as (x : Option Nat), or use it where the type is known")) else Ok (Choice state None)
+    | Rigid _ _ -> leaf (project state routes name t rest at)
+    | Meta _ -> if final then Err (Refusal at ("ambiguous: which " ++ name ++ " is meant here? Give the value a type, such as (x : Option Nat), or use it where the type is known")) else Ok (Step (Choice state None) fuel)
+    | Apply _ _ -> leaf (nothing table name (render t False) t at)
     | Con h -> let key = dictionaryKey name h in match mapGet index key with
-      | None -> nothing table name h t at
-      | Some (Dictionary id _ _ patterns params _ _) -> match freshen state mapEmpty params with
-        | Bindings next bound -> (match factOf name with
+      | None -> leaf (nothing table name h t at)
+      | Some (Dictionary id _ _ patterns (Requirements params needs) _ _) -> if fuel == 0 then Err (Refusal at ("finding an instance of " ++ name ++ " reached the limit of 64 steps")) else match freshen state mapEmpty params with
+        | Bindings next bound -> bind (match factOf name with
           | Some n -> (let own = substituteArgs bound patterns in match matchArgs next own args at "" (Instance id) with
             | Err _ -> Err (Refusal at ("the " ++ factName n ++ " of " ++ render t False ++ " is " ++ last next own ++ ", and " ++ last next args ++ " is asked for"))
             | found -> found)
-          | None -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id))
-    | Apply _ _ -> nothing table name (render t False) t at
+          | None -> matchArgs next (substituteArgs bound patterns) args at ("instance " ++ key ++ ": ") (Instance id)) (\(Choice matched proof) -> match needs with
+            | Nil -> Ok (Step (Choice matched proof) (fuel - 1))
+            | Cons _ _ -> map (\(Parts solved left found) -> Step (Choice solved (map (\xs -> WithParts id (reversed xs)) found)) left)
+              (foldM (\(Parts current remaining acc) (Predicate cls ts _) -> match acc with
+                | None -> Ok (Parts current remaining None)
+                | Some xs -> map (\(Step (Choice nextState answer) left) -> Parts nextState left (map (\e -> Cons e xs) answer))
+                  (choose table current routes index final remaining (Predicate cls (substituteArgs bound ts) at)))
+                (Parts matched (fuel - 1) (Some Nil)) needs)))
 
 solveAll : DataTable -> Solution -> List Route -> Map Text Dictionary -> Bool -> List Wanted -> Result Refusal Resolution
 solveAll table state routes index final pending = map (\(Resolution s out) -> Resolution s (reversed out)) (foldM (\(Resolution s out) wanted -> match wanted with
-  | Wanted node pred None -> map (\(Choice next found) -> Resolution next (Cons (Wanted node pred found) out)) (choose table s routes index final pred)
+  | Wanted node pred None -> map (\(Step (Choice next found) _) -> Resolution next (Cons (Wanted node pred found) out)) (choose table s routes index final 64 pred)
   | done -> Ok (Resolution s (Cons done out))) (Resolution state Nil) pending)
 
 solveWanted : DataTable -> Solution -> ClassTable -> Instances -> List Predicate -> List Wanted -> Bool -> Result Refusal Resolution
 solveWanted table state (ClassTable _ _ _ infos _) (Instances _ _ index _) given pending final = match expand infos (Expansion state (roots given 0 Nil)) setEmpty Nil with
   | Expansion next routes -> solveAll table next routes index final pending
+
+-- Solve the parent's requirements at the child's head. Its method can ask
+-- for different classes, or use the parts in a different order.
+parentProof : DataTable -> Map Text ClassInfo -> Map Text Dictionary -> Dictionary -> Text -> Result Text Evidence
+parentProof table infos index (Dictionary _ _ h ts (Requirements _ given) _ at) name = match mapGet index (dictionaryKey name h) with
+  | None -> Err ("no instance " ++ dictionaryKey name h)
+  | Some (Dictionary id _ _ _ (Requirements _ Nil) _ _) -> Ok (Instance id)
+  | Some _ -> match ts with
+    | Nil -> Err "missing instance type"
+    | Cons t _ -> match expand infos (Expansion emptySolution (roots given 0 Nil)) setEmpty Nil with
+      | Expansion state routes -> match choose table state routes index True 64 (Predicate name (Cons t Nil) at) with
+        | Err (Refusal _ why) -> Err why
+        | Ok (Step (Choice _ None) _) -> Err ("missing instance " ++ dictionaryKey name h)
+        | Ok (Step (Choice _ (Some proof)) _) -> Ok proof

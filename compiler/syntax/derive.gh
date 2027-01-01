@@ -2,7 +2,7 @@
 export (derive)
 import syntax.shapes (shapeDef, var, call)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..), Decl(..))
+import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Def(..), Ctor(..), Constraint(..), InstanceClass(..), Decl(..))
 import std.fold (Foldable, foldl, foldr, length, any)
 
 data Field = Field Text Ty
@@ -88,7 +88,7 @@ badField selfName param t = match t with
 
 unsupported : Text -> Ty -> Bool
 unsupported param t = match t with
-  | Ty _ (TVar _) -> param == ""
+  | Ty _ (TVar _) -> False
   | _ -> badField "" param t
 
 methodsFor : Text -> List Text
@@ -118,12 +118,14 @@ instances at name ps cs named classes = match classes with
           | Cons _ _ -> Err (Refusal at (error ++ "a user class needs a type without parameters"))
           | Nil -> (
             let def = shapeDef at cls named cs in
-            map (\more -> Cons (DInstance cls (Cons head Nil) (Cons def Nil) at) more) (instances at name ps cs named rest)))
+            map (\more -> Cons (DInstance (InstanceClass Nil cls) (Cons head Nil) (Cons def Nil) at) more) (instances at name ps cs named rest)))
       | Cons m ms -> (
         if (if higher then param == "" else False) then Err (Refusal at (error ++ "a type parameter is needed"))
         else if any (\(Ctor _ ts _) -> any (unsupported param) ts) cs then Err (Refusal at (error ++ (if higher then "use the last parameter directly in a field" else "each field needs a concrete type without functions")))
         else let defs = map (methodDef at param cs) (Cons m ms) in
-          map (\more -> Cons (DInstance cls (Cons head Nil) defs at) more) (instances at name ps cs named rest)))
+          let needs = if higher then Nil else foldr (\p more ->
+            if any (\(Ctor _ ts _) -> any (direct p) (fields ts 0)) cs then Cons (Constraint cls (Cons (Ty at (TVar p)) Nil) at) more else more) Nil ps in
+          map (\more -> Cons (DInstance (InstanceClass needs cls) (Cons head Nil) defs at) more) (instances at name ps cs named rest)))
 
 -- named: the field names of each constructor that has them.
 derive : Decl -> List Decl -> List Text -> Result Refusal (List Decl)

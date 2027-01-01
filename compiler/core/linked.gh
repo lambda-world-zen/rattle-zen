@@ -2,30 +2,32 @@
 -- name in them calls. Recursion points back into the list; entry 0 is main. Constructors and primitives link to
 -- nothing. As lang/fork/gaucho/src/linked.rs and the dispatch of check.rs; entries are numbered as they are met.
 export (Function(..), link)
-import std.fold (foldM)
+import std.fold (foldl, foldM, append)
 import syntax.tree (List(..), reversed, Def(..))
 import types.schemes (Poly(..), Predicate(..))
 import types.classes (ClassTable(..), ClassInfo(..))
-import types.instances (Instances(..), Dictionary(..), dictionaryKey)
+import types.instances (Instances(..), Requirements(..), Dictionary(..), dictionaryKey)
 import types.globals (Globals(..))
-import types.evidence (Evidence(..), Wanted(..))
+import types.datatypes (DataTable)
+import types.evidence (parentProof, Evidence(..), Wanted(..))
 import types.typed (Pending(..))
 import types.signed (Bodies(..), Checked(..))
 import types.bodies (Program(..))
 import types.check (CheckedUnit(..))
 import core.tree (results, Core(..), Node(..), Branch(..), Body(..))
 import core.bindings (resolveBody)
-import std.list (onto, item)
+import std.list (onto, item, traverse)
 
 -- Its name (a method is Class Head.member), its instances by number, its body, and the entry each global calls,
 -- by node.
 data Function = Function Text (List Nat) Body (Map Nat Nat)
 
 data Site = Site Nat Text
-data Table = Table (Map Text Checked) (Map Nat Dictionary) (Map Text Dictionary) (Map Text ClassInfo) (Map Text Text)
+data Table = Table DataTable (Map Text Checked) (Map Nat Dictionary) (Map Text Dictionary) (Map Text ClassInfo) (Map Text Text)
 
 -- One use: what is called and with which instances.
-data Want = Want Text (List Nat)
+data Selection = Selection Nat (List Selection) Nat
+data Want = Want Text (List Selection)
 
 -- How many entries are numbered, the number of each, and those not yet visited, the last first.
 data Queue = Queue Nat (Map Text Nat) (List Want)
@@ -57,48 +59,53 @@ proofsOf wanted out = match wanted with
       | Some es -> proofsOf rest (mapPut out node (Cons e es))
 
 -- The instance saved evidence stands for, given the instances of the body it sits in.
-dictionary : Table -> List Predicate -> List Nat -> Evidence -> Result Text Nat
+dictionary : Table -> List Predicate -> List Selection -> Evidence -> Result Text Selection
 dictionary table given caller e = match e with
-  | Instance id -> Ok id
+  | Instance id -> Ok (Selection id Nil 1)
+  | WithParts id parts -> bind (traverse (dictionary table given caller) parts) (\children ->
+    let size = foldl (\n (Selection _ _ count) -> n + count) 1 children in
+    if 64 < size then Err "linking an instance reached the limit of 64 steps" else Ok (Selection id children size))
   | Given argument path -> match item argument caller with
     | None -> Err ("no dictionary " ++ showNat (argument + 1))
-    | Some id -> match item argument given with
-      | None -> Err ("no dictionary " ++ showNat (argument + 1))
-      | Some (Predicate cls _ _) -> project table id cls path
+    | Some selected -> project table selected path
 
-project : Table -> Nat -> Text -> List Nat -> Result Text Nat
-project (Table checked byId byKey classes methods) id cls path = match path with
-  | Nil -> Ok id
-  | Cons slot rest -> match mapGet byId id with
+project : Table -> Selection -> List Nat -> Result Text Selection
+project table selected Nil = Ok selected
+project table (Selection id parts _) (Cons slot rest) = match table with
+  | Table dataTable _ byId byKey classes _ -> match mapGet byId id with
     | None -> Err ("no instance " ++ showNat id)
-    | Some (Dictionary _ _ head _ _ _ _) -> match mapGet classes cls with
-      | None -> Err ("unknown cls " ++ cls)
-      | Some (ClassInfo _ supers _) -> match item slot supers with
-        | None -> Err (cls ++ " has no superclass " ++ showNat slot)
-        | Some super -> match mapGet byKey (dictionaryKey super head) with
-          | None -> Err ("no instance " ++ dictionaryKey super head ++ " under " ++ dictionaryKey cls head)
-          | Some (Dictionary next _ _ _ _ _ _) -> project (Table checked byId byKey classes methods) next super rest
+    | Some dict -> match dict with
+      | Dictionary _ cls _ _ (Requirements _ needs) _ _ -> match mapGet classes cls with
+        | None -> Err ("unknown class " ++ cls)
+        | Some (ClassInfo _ supers _) -> match item slot supers with
+          | None -> Err (cls ++ " has no superclass " ++ showNat slot)
+          | Some super -> bind (parentProof dataTable classes byKey dict super) (\proof ->
+            bind (dictionary table needs parts proof) (\next -> project table next rest))
 
 -- The evidence comes last first, so the instances come out in the order of the constraints.
-choices : Table -> List Predicate -> List Nat -> List Evidence -> List Nat -> Result Text (List Nat)
+choices : Table -> List Predicate -> List Selection -> List Evidence -> List Selection -> Result Text (List Selection)
 choices table given caller es out = foldM (\ids e -> map (\id -> Cons id ids) (dictionary table given caller e)) out es
 
 -- A method is replaced by the chosen instance's own body.
-target : Table -> Text -> List Nat -> Result Text Want
-target (Table _ byId _ _ methods) name ids = match mapGet methods name with
+target : Table -> Text -> List Selection -> Result Text Want
+target (Table _ _ byId _ _ methods) name ids = match mapGet methods name with
   | None -> Ok (Want name ids)
   | Some cls -> match ids with
     | Nil -> Err (name ++ " has no dictionary")
-    | Cons id rest -> match mapGet byId id with
+    | Cons (Selection id parts _) rest -> match mapGet byId id with
       | None -> Err ("no instance " ++ showNat id)
       | Some (Dictionary _ own head _ _ _ _) -> (
-        if own == cls then Ok (Want (dictionaryKey cls head ++ "." ++ name) rest)
+        if own == cls then Ok (Want (dictionaryKey cls head ++ "." ++ name) (append parts rest))
         else Err (name ++ " needs " ++ cls ++ ", given " ++ own))
 
-keyOf : List Nat -> Text -> Text
+keyOf : List Selection -> Text -> Text
 keyOf ids out = match ids with
   | Nil -> out
-  | Cons id rest -> keyOf rest (out ++ " " ++ showNat id)
+  | Cons (Selection id parts _) rest -> (
+    let prefix = out ++ " " ++ showNat id in
+    match parts with
+    | Nil -> keyOf rest prefix
+    | Cons _ _ -> keyOf rest (keyOf parts (prefix ++ "(") ++ ")"))
 
 enter : Nat -> Want -> Found -> Found
 enter node (Want name ids) (Found (Queue n index fresh) calls) =
@@ -107,9 +114,9 @@ enter node (Want name ids) (Found (Queue n index fresh) calls) =
     | Some i -> Found (Queue n index fresh) (mapPut calls node i)
     | None -> Found (Queue (n + 1) (mapPut index key n) (Cons (Want name ids) fresh)) (mapPut calls node n)
 
-calls : Table -> List Predicate -> List Nat -> Map Nat (List Evidence) -> List Site -> Found -> Result Text Found
-calls (Table checked byId byKey classes methods) given caller proofs todo found =
-  let table = Table checked byId byKey classes methods
+calls : Table -> List Predicate -> List Selection -> Map Nat (List Evidence) -> List Site -> Found -> Result Text Found
+calls (Table dataTable checked byId byKey classes methods) given caller proofs todo found =
+  let table = Table dataTable checked byId byKey classes methods
   match todo with
     | Nil -> Ok found
     | Cons (Site node name) rest -> match mapGet proofs node with
@@ -121,17 +128,17 @@ calls (Table checked byId byKey classes methods) given caller proofs todo found 
         | None -> calls table given caller proofs rest found
 
 -- A body's instances answer its constraints in order, each of the class asked for.
-fits : Table -> Text -> List Predicate -> List Nat -> Nat -> Result Text Unit
-fits (Table checked byId byKey classes methods) name given ids i = match given with
+fits : Table -> Text -> List Predicate -> List Selection -> Nat -> Result Text Unit
+fits (Table dataTable checked byId byKey classes methods) name given ids i = match given with
   | Nil -> match ids with
     | Nil -> Ok ()
     | Cons _ _ -> Err (name ++ " is given too many dictionaries")
   | Cons (Predicate cls _ _) rest -> match ids with
     | Nil -> Err (name ++ " is given too few dictionaries")
-    | Cons id more -> match mapGet byId id with
+    | Cons (Selection id _ _) more -> match mapGet byId id with
       | None -> Err ("no instance " ++ showNat id)
       | Some (Dictionary _ own head _ _ _ _) -> (
-        if own == cls then fits (Table checked byId byKey classes methods) name rest more (i + 1)
+        if own == cls then fits (Table dataTable checked byId byKey classes methods) name rest more (i + 1)
         else Err (name ++ ": dictionary " ++ showNat i ++ " is " ++ dictionaryKey own head ++ ", wanted " ++ cls))
 
 -- A body is resolved once however many instances it is used with.
@@ -141,8 +148,8 @@ bodyOf name checked known = match mapGet known name with
   | None -> resolveBody checked
 
 visit : Table -> List Want -> Queue -> Map Text Body -> List Function -> Result Text (List Function)
-visit (Table checked byId byKey classes methods) todo (Queue n index fresh) known out =
-  let table = Table checked byId byKey classes methods
+visit (Table dataTable checked byId byKey classes methods) todo (Queue n index fresh) known out =
+  let table = Table dataTable checked byId byKey classes methods
   match todo with
     | Nil -> match fresh with
       | Nil -> Ok (reversed out)
@@ -155,7 +162,7 @@ visit (Table checked byId byKey classes methods) todo (Queue n index fresh) know
           | Err why -> Err why
           | Ok (Body params slots core) -> match calls table given ids (proofsOf wanted mapEmpty) (sites (Cons core Nil) Nil) (Found (Queue n index fresh) mapEmpty) with
             | Err why -> Err why
-            | Ok (Found queue found) -> visit table rest queue (mapPut known name (Body params slots core)) (Cons (Function name ids (Body params slots core) found) out)
+            | Ok (Found queue found) -> visit table rest queue (mapPut known name (Body params slots core)) (Cons (Function name (map (\(Selection id _ _) -> id) ids) (Body params slots core) found) out)
 
 named : List Checked -> Map Text Checked -> Map Text Checked
 named cs out = match cs with
@@ -168,6 +175,6 @@ numbered ds out = match ds with
   | Cons (Dictionary id c h ps vs ms at) rest -> numbered rest (mapPut out id (Dictionary id c h ps vs ms at))
 
 link : CheckedUnit -> Result Text (List Function)
-link (CheckedUnit _ (Instances _ _ byKey ordered) _ (Program (Globals (ClassTable _ _ _ classes methods) _ _) (Bodies _ checked))) =
-  let table = Table (named checked mapEmpty) (numbered ordered mapEmpty) byKey classes methods
+link (CheckedUnit dataTable (Instances _ _ byKey ordered) _ (Program (Globals (ClassTable _ _ _ classes methods) _ _) (Bodies _ checked))) =
+  let table = Table dataTable (named checked mapEmpty) (numbered ordered mapEmpty) byKey classes methods
   visit table (Cons (Want "main" Nil) Nil) (Queue 1 (mapPut mapEmpty "main" 0) Nil) mapEmpty Nil

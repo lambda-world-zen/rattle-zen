@@ -1,15 +1,16 @@
-export (Dictionary(..), Implementation(..), Instances(..), loadInstances, dictionaryKey, bindParameters)
+export (Requirements(..), Dictionary(..), Implementation(..), Instances(..), loadInstances, dictionaryKey, bindParameters)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), reversed, Decl(..), Def(..))
+import syntax.tree (List(..), reversed, InstanceClass(..), Decl(..), Def(..))
 import types.datatypes (DataTable(..))
 import types.classes (ClassTable(..), ClassInfo(..), Member(..))
-import types.schemes (InstanceHead(..), instanceHead, Poly(..), substitute)
+import types.schemes (InstanceHead(..), instanceHead, Predicate(..), Poly(..), substitute)
 import types.kinds (K(..), Kinds(..))
 import types.unify (TypeTerm(..))
 import std.fold (append, foldM)
 
 data Implementation = Implementation Def Poly
-data Dictionary = Dictionary Nat Text Text (List TypeTerm) (List TypeTerm) (List Implementation) At
+data Requirements = Requirements (List TypeTerm) (List Predicate)
+data Dictionary = Dictionary Nat Text Text (List TypeTerm) Requirements (List Implementation) At
 data Instances = Instances Kinds Nat (Map Text Dictionary) (List Dictionary)
 
 dictionaryKey : Text -> Text -> Text
@@ -23,11 +24,11 @@ bindParameters ps args bound = match ps with
   | _ -> bound
 
 -- The dictionary supplies the leading class constraint. Keep any other
--- constraints at the method's original slots relative to one another.
-specialized : List TypeTerm -> Map Nat TypeTerm -> Poly -> Poly
-specialized own bound (Poly vars given t effect) = match given with
-  | Cons _ rest -> Poly (append own vars) rest (substitute bound t) effect
-  | Nil -> Poly (append own vars) Nil (substitute bound t) effect
+-- constraints in order after the needs of the instance.
+specialized : Requirements -> Map Nat TypeTerm -> Poly -> Poly
+specialized (Requirements own needs) bound (Poly vars given t effect) = match given with
+  | Cons _ rest -> Poly (append own vars) (append needs rest) (substitute bound t) effect
+  | Nil -> Poly (append own vars) needs (substitute bound t) effect
 
 findMember : Text -> List Member -> Option Poly
 findMember name ms = match ms with
@@ -39,7 +40,7 @@ complete key at ms seen out = match ms with
   | Nil -> Ok (reversed out)
   | Cons (Member m _) rest -> if setHas seen m then complete key at rest seen out else Err (Refusal at ("instance " ++ key ++ " is missing " ++ m))
 
-implement : Text -> Text -> At -> List TypeTerm -> Map Nat TypeTerm -> List Member -> List Def -> Set Text -> List Implementation -> Result Refusal (List Implementation)
+implement : Text -> Text -> At -> Requirements -> Map Nat TypeTerm -> List Member -> List Def -> Set Text -> List Implementation -> Result Refusal (List Implementation)
 implement name key loc own bound ms ds seen out = match ds with
   | Nil -> complete key loc ms seen out
   | Cons (Def m pats body at) rest -> match findMember m ms with
@@ -64,11 +65,11 @@ collect names (ClassTable state n classes infos owners) ds slot index out = matc
   | Nil -> let ordered = reversed out in match validate infos index ordered with
     | Err e -> Err e
     | Ok _ -> Ok (Instances state n index ordered)
-  | Cons (DInstance name args defs at) rest -> match mapGet classes name with
+  | Cons (DInstance (InstanceClass constraints name) args defs at) rest -> match mapGet classes name with
     | None -> Err (Refusal at ("unknown class " ++ name))
-    | Some ks -> match instanceHead state names n at name ks args with
+    | Some ks -> match instanceHead state names classes n at name ks args constraints with
       | Err e -> Err e
-      | Ok (InstanceHead next end h own ts) -> let key = dictionaryKey name h in match mapGet index key with
+      | Ok (InstanceHead next end h params ts needs) -> let own = Requirements params needs in let key = dictionaryKey name h in match mapGet index key with
         | Some _ -> Err (Refusal at ("instance " ++ key ++ " is defined twice; one instance per class and type keeps every call meaning one thing"))
         | None -> match mapGet infos name with
           | None -> Err (Refusal at ("unknown class " ++ name))

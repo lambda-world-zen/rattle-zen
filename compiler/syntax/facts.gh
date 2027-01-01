@@ -5,7 +5,7 @@
 -- name no signature asks for. The names of the class and its methods hold a space, so nobody can write them.
 export (factType, factMethod, factSetter, factReader, factName, mayLack, factOf, withFacts)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
+import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Arm(..), Constraint(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), InstanceClass(..), Decl(..))
 import std.fold (Foldable, isSome, length, foldl, foldr, any, all, find, between, concat, Monoid)
 import std.list (List(..), onto, split, filter)
 import std.herd (herdEmpty, herdPut, herdNear)
@@ -210,7 +210,7 @@ maybe (Known fields sees end) n ps cs at name =
   let found = filter (\f -> match f with | Field m _ -> m == name) (concat own)
   let it = Expr at (EVar "'it")
   let whole = foldl (\h p -> Ty at (TApp h (Ty at (TVar p)))) (Ty at (TCon n)) ps
-  let made = (\t value -> Some (DInstance (factClass (name ++ "?")) (Cons whole (Cons t Nil)) (Cons (Def (factMethod (name ++ "?")) (Cons (Pat at (PVar "'it")) Nil) (Expr at (EMatch it (map (\c -> match c with | Ctor c ts _ -> armOf at c (beside (concat (mapGet fields c)) ts) (length ts) name value) cs))) at) Nil) at))
+  let made = (\t value -> Some (DInstance (InstanceClass Nil (factClass (name ++ "?"))) (Cons whole (Cons t Nil)) (Cons (Def (factMethod (name ++ "?")) (Cons (Pat at (PVar "'it")) Nil) (Expr at (EMatch it (map (\c -> match c with | Ctor c ts _ -> armOf at c (beside (concat (mapGet fields c)) ts) (length ts) name value) cs))) at) Nil) at))
   match found with
     | Nil -> if isSome (herdNear name (foldl (\h f -> match f with | Field m _ -> herdPut m True h) herdEmpty (concat own))) then None else made (Ty at (TVar "'t")) (\e -> e)
     | Cons (Field _ t) more -> (
@@ -249,4 +249,4 @@ reads n ps f t at =
   let it = Expr at (EVar "'it")
   let read = Def (factMethod f) (Cons (Pat at (PVar "'it")) Nil) (Expr at (EField it f)) at
   let set = Def (factSetter f) (Cons (Pat at (PVar "'it")) (Cons (Pat at (PVar "'to")) Nil)) (Expr at (EWith it (Cons (Given f at (Expr at (EVar "'to"))) Nil))) at
-  DInstance (factClass f) (Cons whole (Cons t Nil)) (Cons read (Cons set Nil)) at
+  DInstance (InstanceClass Nil (factClass f)) (Cons whole (Cons t Nil)) (Cons read (Cons set Nil)) at

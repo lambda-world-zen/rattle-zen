@@ -71,6 +71,7 @@ evidenceOk (Ctx (Facts s m c k f instances) pass label console given proofs slot
   let cx = Ctx (Facts s m c k f instances) pass label console given proofs slots
   match es with
     | Nil -> Ok ()
+    | Cons (WithParts i children) rest -> bind (evidenceOk cx at children) (\_ -> evidenceOk cx at (Cons (Instance i) rest))
     | Cons (Instance i) rest -> if i < instances then evidenceOk cx at rest else bad cx at ("dictionary " ++ showNat i ++ " does not exist")
     | Cons (Given argument _) rest -> (
       if argument < given then evidenceOk cx at rest
