@@ -11,7 +11,7 @@ import std.fold (Semigroup, Foldable, append, length)
 import std.list (List(..), lines, split, cut, firstAt)
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, alone, supply, takes, give)
-import carried (carried, takenIn, modular, runtimeOnly)
+import carried (carried, takenIn, modular, runtimeOnly, flags)
 import core.stage (Ready(..), Failure(..), libraryOf, compile, right)
 import core.lessons (told)
 import core.report (fileAt)
@@ -54,12 +54,23 @@ gathered files program step = gatheredBy (\t -> t) files program step
 gatheredBy : (Text -> Text) -> Files -> Text -> Load ->{Files} Load
 gatheredBy seen files program step = match step with
   | Need path pending -> gatheredBy seen files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
-    | Ok t -> Some (seen t)
+    | Ok t -> Some (flagged files program (seen t))
     | Err Missing -> (match carried program path with
       | None -> None
       | Some name -> map seen (kept files ("in/library/" ++ name)))
     | Err e -> None))
   | other -> other
+
+-- One of the program's own files, with what the project and the command say of syntax behind it.
+flagged : Files -> Text -> Text ->{Files} Text
+flagged files program text = match flags files program (spokenWord files) with
+  | Ok change -> change text
+  | Err _ -> text
+
+spokenWord : Files ->{Files} Text
+spokenWord files = match kept files "in/syntax" with
+  | Some word -> word
+  | None -> ""
 
 -- What the compiler said of the program built with the runtime's own Set, Map and Array, when it can be built so. A
 -- check alone is never answered this way: the modules ask of a key what the runtime does not.
@@ -98,7 +109,12 @@ compiled files verb path = match readFile files Source (alone path) most with
   | Ok text -> compileSource files verb path text
 
 compileSource : Files -> Text -> Text -> Text ->{Files} Verdict
-compileSource files verb path text =
+compileSource files verb path written = match flags files (alone path) (spokenWord files) with
+  | Err e -> Rejected e
+  | Ok change -> compileFlagged files verb path (change written)
+
+compileFlagged : Files -> Text -> Text -> Text ->{Files} Verdict
+compileFlagged files verb path text =
   match offered files (split " " "prelude concurrent host integers text") with
     | Err e -> Rejected e
     | Ok library -> match gathered files (alone path) (load path text 0) with
