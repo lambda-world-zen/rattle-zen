@@ -231,7 +231,7 @@ ringAll qs i = match arrayAt qs i with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action Text | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Text Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell | Ending Ticket | OnFiles Fn Nat | Behind Text | OnBehind Cell Fn Nat | ShutBehind Cell | ServeClock Text Action | OnClock Fn Nat
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action Text | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Text Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell | Ending Ticket | OnFiles Fn Nat | Behind Text | OnBehind Cell Fn Nat | ShutBehind Cell | ServeClock Text Action | OnClock Fn Nat | ServeInput Text Action | OnInput Fn Nat
 
 data Fn = FnCell
 
@@ -443,7 +443,7 @@ data Engine = Engine Pool Lock (Slot Waiting) Parker Ticket Lock Lends
 -- Who reads files, the folders as they were lent, and the files that fibers opened to add to, listed as connections are.
 data Folders = Folders Fn Text Lock (Slot Sockets)
 
-data Lends = Lends (Slot (Option Folders)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom (Slot (Option Text))
+data Lends = Lends (Slot (Option Folders)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom (Slot (Option Text)) (Slot (Option Text))
 -- Who does what a fiber asks of the network, and the network as it was lent.
 -- Then who is told when a connection is ready.
 data Wire = Wire Fn Text Ears
@@ -561,7 +561,7 @@ launchChild engine body place = match engine with
 
 -- A ticket on side 0 races with nobody and does not keep the cell, so any cell that is there will do.
 noRace : Lends -> Atom
-noRace (Lends files network guard sockets numbers turn times) = turn
+noRace (Lends files network guard sockets numbers turn times spoken) = turn
 
 ringOf : Ticket ->{Trusted} Ticket
 ringOf ring = let made = raw_ringNew ring in ring
@@ -1000,6 +1000,8 @@ advance engine h action frames mask fuel =
       | Serve f files body -> advance engine h body frames mask (fuel - 1)
       | ServeNet f net body -> advance engine h body frames mask (fuel - 1)
       | ServeClock source body -> advance engine h body frames mask (fuel - 1)
+      | ServeInput source body -> advance engine h body frames mask (fuel - 1)
+      | OnInput f boxed -> advance engine h (plainly engine FromInput f boxed) frames mask (fuel - 1)
       | OnClock f boxed -> advance engine h (plainly engine FromClock f boxed) frames mask (fuel - 1)
       | OnFiles f boxed -> advance engine h (plainly engine FromFiles f boxed) frames mask (fuel - 1)
       | OnNet f boxed -> advance engine h (plainly engine FromNet f boxed) frames mask (fuel - 1)
@@ -1023,14 +1025,14 @@ advance engine h action frames mask fuel =
 
 -- The read holds this worker for as long as it takes.
 asked : Engine -> Part ->{Trusted} Action
-asked (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) question = match raw_slotGet reader with
+asked (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) question = match raw_slotGet reader with
   | None -> raw_refused (Refusal NotGranted)
   | Some (Folders f files guard open) -> raw_askAction f question
 
 -- A file that fibers add to is a cell with its descriptor, as a connection is. Whoever uses it has its lock, so that nobody
 -- shuts it meanwhile; another who wants it waits with its worker.
 adding : Engine -> Action ->{Trusted} Action
-adding (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) action = match raw_slotGet reader with
+adding (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) action = match raw_slotGet reader with
   | None -> raw_refused (Refusal NotGranted)
   | Some (Folders f files shut open) -> match action with
     | Behind path -> opened (\cell -> raw_connected (Fine cell)) shut open (raw_askAction f (OpenPart path))
@@ -1057,7 +1059,7 @@ data Gates = NoGates | AndGate Gate Gates
 data Found = NotFound | Found Action Frames Gates
 
 newChannel : Engine -> Nat ->{Trusted} Action
-newChannel (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) most =
+newChannel (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) most =
   let n = raw_atomAdd numbers 1
   raw_channelAction (Pipe n (if most == 0 then 1 else most) (raw_lockNew ()) (raw_slotNew (Room 0 NoItems NoItems NoEntries NoEntries NoEntries NoEntries)))
 
@@ -1128,7 +1130,7 @@ turned engine cases = match cases with
   | Taking channel frames NoCases -> cases
   | Giving channel x frames NoCases -> cases
   | _ -> match engine with
-    | Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times) -> if raw_atomCas turn 0 1 then cases else let next = raw_atomStore turn 0 in backwards cases NoCases
+    | Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken) -> if raw_atomCas turn 0 1 then cases else let next = raw_atomStore turn 0 in backwards cases NoCases
 
 -- Under the locks: the first side that can happen now, done.
 found : Cases ->{Trusted} Found
@@ -1382,7 +1384,7 @@ goesOn engine h action frames mask mark =
   True
 
 awaiting : Engine -> Action -> Gate -> Atom ->{Trusted} Unit
-awaiting (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) action gate mark = match raw_slotGet net with
+awaiting (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) action gate mark = match raw_slotGet net with
   | None -> ()
   | Some (Wire f wire ready) -> match action with
     | Accept -> laidUp f ready 0 6 gate mark
@@ -1469,11 +1471,14 @@ unheard net thread = match net with
       ())
 
 -- Both grants are opaque boxed values. The same callback bridge wraps either answer.
-data Loan = FromFiles | FromNet | FromClock
+data Loan = FromFiles | FromNet | FromClock | FromInput
 
 plainly : Engine -> Loan -> Fn -> Nat ->{Trusted} Action
-plainly (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) loan f boxed = match loan with
+plainly (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) loan f boxed = match loan with
   | FromClock -> (match raw_slotGet times with
+    | None -> raw_refused (Refusal NotGranted)
+    | Some source -> raw_plain (raw_onNet boxed f source))
+  | FromInput -> (match raw_slotGet spoken with
     | None -> raw_refused (Refusal NotGranted)
     | Some source -> raw_plain (raw_onNet boxed f source))
   | FromFiles -> (match raw_slotGet reader with
@@ -1484,7 +1489,7 @@ plainly (Engine pool lock waiting bell children console (Lends reader net guard 
     | Some (Wire asks wire ready) -> raw_plain (raw_onNet boxed f wire))
 
 reached : Engine -> Action ->{Trusted} Action
-reached (Engine (Pool qs stopped awake live) lock waiting bell children console (Lends reader net guard sockets numbers turn times)) action = match raw_slotGet net with
+reached (Engine (Pool qs stopped awake live) lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) action = match raw_slotGet net with
   | None -> raw_refused (Refusal NotGranted)
   | Some (Wire f wire ready) -> match action with
     | Accept -> opened (\cell -> let added = raw_atomAdd live 1 in raw_connected (Fine cell)) guard sockets (raw_wantAction f (Want 0 0 "" 0))
@@ -1546,7 +1551,7 @@ shutAll f cells = match cells with
       | _ -> ()) in shutAll f rest
 
 leave : Engine ->{Trusted} Unit
-leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times)) =
+leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn times spoken)) =
   let files = (match raw_slotGet reader with
     | None -> ()
     | Some (Folders f folders shut open) -> shutList (\fd -> raw_askAction f (ShutPart fd)) (raw_slotGet open))
@@ -1582,27 +1587,30 @@ runAction action = match action with
       let folders = Some (folding f files) in
       let wire = Some (wiring g net) in
       (match inner with
-        | ServeClock source task -> runLent (Some source) folders wire task
-        | _ -> runLent None folders wire inner)
-    | _ -> runLent None (Some (folding f files)) None body)
-  | ServeNet f net body -> runLent None None (Some (wiring f net)) body
-  | ServeClock source body -> runLent (Some source) None None body
-  | _ -> runLent None None None action
+        | ServeClock source task -> runLent (Some source) None folders wire task
+        | _ -> runLent None None folders wire inner)
+    | _ -> runLent None None (Some (folding f files)) None body)
+  | ServeNet f net body -> (match body with
+    | ServeInput source task -> runLent None (Some source) None (Some (wiring f net)) task
+    | _ -> runLent None None None (Some (wiring f net)) body)
+  | ServeClock source body -> runLent (Some source) None None None body
+  | _ -> runLent None None None None action
 
 folding : Fn -> Text ->{Trusted} Folders
 folding f files = Folders f files (raw_lockNew ()) (raw_slotNew NoSockets)
 
-lendTo : Engine -> Option Text -> Option Folders -> Option Wire ->{Trusted} Unit
-lendTo (Engine pool lock waiting bell children console (Lends files network guard sockets numbers turn times)) source reader net =
+lendTo : Engine -> Option Text -> Option Text -> Option Folders -> Option Wire ->{Trusted} Unit
+lendTo (Engine pool lock waiting bell children console (Lends files network guard sockets numbers turn times spoken)) source input reader net =
   let lent = raw_slotSet times source
+  let said = raw_slotSet spoken input
   let read = raw_slotSet files reader
   raw_slotSet network net
 
-runLent : Option Text -> Option Folders -> Option Wire -> Action ->{Trusted} Option Nat
-runLent source reader net action =
-  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (ringOf (raw_ticketNew (raw_atomNew 0) 0 "" 2)) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew NoSockets) (raw_atomNew 1) (raw_atomNew 0) (raw_slotNew None))
+runLent : Option Text -> Option Text -> Option Folders -> Option Wire -> Action ->{Trusted} Option Nat
+runLent source input reader net action =
+  let engine = Engine (newPool 8) (raw_lockNew ()) (raw_slotNew Quiet) (raw_parkerNew ()) (ringOf (raw_ticketNew (raw_atomNew 0) 0 "" 2)) (raw_lockNew ()) (Lends (raw_slotNew None) (raw_slotNew None) (raw_lockNew ()) (raw_slotNew NoSockets) (raw_atomNew 1) (raw_atomNew 0) (raw_slotNew None) (raw_slotNew None))
   let pinned = raw_pin engine
-  let ready = lendTo engine source reader net
+  let ready = lendTo engine source input reader net
   let asks = Asks (raw_atomNew 0) (raw_atomNew 268435456) (raw_atomNew 0)
   let held = (match asks with
     | Asks next set seen -> raw_listens set)

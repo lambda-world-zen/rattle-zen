@@ -145,7 +145,7 @@ afterInputs s t n = if n == 0 then t else match walk s t with
   | _ -> t
 
 runtimeName : Solution -> Text -> TypeTerm -> Text
-runtimeName s name t = if name == "mapBetween" then rangeName s name t else if name == "setBetween" then rangeName s name t else if name == "ioBoth" then name ++ "/" ++ answer s t else if (match name with | "ioOnClock" | "ioOnNet" | "ioOnFiles" | "ioOnBehind" -> True | _ -> False) then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
+runtimeName s name t = if name == "mapBetween" then rangeName s name t else if name == "setBetween" then rangeName s name t else if name == "ioBoth" then name ++ "/" ++ answer s t else if (match name with | "ioOnClock" | "ioOnInput" | "ioOnNet" | "ioOnFiles" | "ioOnBehind" -> True | _ -> False) then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
@@ -420,6 +420,11 @@ given w callee needs ks xs =
     | Runtime "setBetween Nat/uu" -> plainRange w False xs
     | Runtime "ioRunClock" -> (match put w None "b" (Native "ioServeClock" xs) with
       | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
+    | Runtime "ioRunInputNet" -> (match xs with
+      | Cons input (Cons net (Cons action Nil)) -> (match put w None "b" (Native "ioServeInput" (Cons input (Cons action Nil))) with
+        | Got v inner -> (match lending v "ioRunNet" (Cons net (Cons inner Nil)) with
+          | Got u served -> Last u (Native "ioRun" (Cons served Nil))))
+      | _ -> Last w (Same Nothing))
     | Runtime "ioRunFiles" | Runtime "ioRunNet" | Runtime "ioRunFilesNet" | Runtime "ioRunFilesNetClock" -> (match callee with
       | Runtime name -> (match lending w name xs with
         | Got u served -> Last u (Native "ioRun" (Cons served Nil)))

@@ -324,6 +324,14 @@ printed work row at (Expr loc _) x = match printType (stateOf work) row (typeOf 
   | Application s t call -> match finish (addCall work s call) loc t (EVar "print") with
     | Inferred next h -> Ok (finish (addTest next x (Some "print shows")) at (Con "Unit") (EApp h (Cons x Nil)))
 
+-- What ioOnInput is given may print; its own arrow says so, and a print outside that arrow is still refused by the row.
+isSpeaking : Scope -> Expr -> Bool
+isSpeaking (Scope _ _ names) (Expr _ (EVar "ioOnInput")) = if setHas names "ioOnInput" then False else True
+isSpeaking _ _ = False
+
+mayPrint : Context -> Context
+mayPrint (Context table globals host _ library) = Context table globals host True library
+
 application : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr -> Result Refusal Inferred
 application ctx scope row work at h args = match (match h with
   | Expr loc (EVar name) -> (match scope with
@@ -331,7 +339,7 @@ application ctx scope row work at h args = match (match h with
   | Expr loc (ECon name) -> constructed ctx scope work loc name args
   | _ -> infer ctx scope row work h) with
   | Err e -> Err e
-  | Ok (Inferred next head) -> arguments ctx scope row next at head (typeOf head) args Nil
+  | Ok (Inferred next head) -> arguments (if isSpeaking scope h then mayPrint ctx else ctx) scope row next at head (typeOf head) args Nil
 
 -- An argument already read, or a function written on the spot whose type is read from the other arguments first.
 data Slot = Read Typed | Waiting Expr TypeTerm

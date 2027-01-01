@@ -2,7 +2,7 @@
 -- frozen 838259b check.rs: every name a local in scope or a known global, every constrained global carrying
 -- exactly its dictionaries (instances that exist, given slots the signature has), every constructor known, every
 -- flat match covering its type with the right fields, print only at an application head and Console only where the
--- signature gives it. A failure is the compiler's own mistake, refused at the node's place with the pass's name.
+-- signature gives it, or inside what ioOnInput is given. A failure is the compiler's own mistake, refused at the node's place with the pass's name.
 -- Every node of a resolved body carries a type, so the seed's 'a node has no type' cannot arise here.
 export (Facts(..), factsOf, proofsOf, verifyBody, verifyUnit, signatures)
 import syntax.token (At(..), Refusal(..))
@@ -80,7 +80,7 @@ evidenceOk (Ctx (Facts s m c k f instances) pass label console given proofs slot
 builtin : Text -> Bool
 builtin n = match n with
   | "showNat" | "fork" | "await" -> True
-  | "withFiles" | "withFileGrants" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" | "writeProgram" | "readFile" | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioRunFilesNetClock" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" | "ioOnNet" | "runProgram" | "runProgramAt" -> True
+  | "withFiles" | "withFileGrants" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" | "writeProgram" | "readFile" | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioRunFilesNetClock" | "ioRunNet" | "ioRunInputNet" | "ioOnInput" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" | "ioOnNet" | "runProgram" | "runProgramAt" -> True
   | _ -> match libraryPrimitive n with
     | Some _ -> True
     | None -> False
@@ -126,6 +126,15 @@ global cx at head n es = match needs cx at head n with
     if has == k then Ok ()
     else bad cx at (n ++ " needs " ++ showNat k ++ " dictionaries and carries " ++ showNat has))
 
+-- What ioOnInput is given may print: the run that does it asks for Console, not the one who describes it.
+speaks : Core -> Bool
+speaks (Core _ _ _ n) = match n with
+  | NGlobal "ioOnInput" -> True
+  | _ -> False
+
+mayPrint : Ctx -> Ctx
+mayPrint (Ctx facts pass label console given proofs slots) = Ctx facts pass label True given proofs slots
+
 node : Ctx -> Set Nat -> Bool -> Core -> Result Refusal Unit
 node cx scope head (Core i at t n) =
   let es = choicesAt cx i
@@ -145,7 +154,7 @@ node cx scope head (Core i at t n) =
           | Some _ -> Ok ())
       | NApp f xs -> (match node cx scope True f with
         | Err r -> Err r
-        | Ok _ -> every cx scope xs)
+        | Ok _ -> every (if speaks f then mayPrint cx else cx) scope xs)
       | NLam s _ b -> node cx (setPut scope s) False b
       | NLet s a b -> (match node cx scope False a with
         | Err r -> Err r
