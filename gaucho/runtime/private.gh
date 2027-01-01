@@ -1554,7 +1554,12 @@ launchIn engine = match engine with
 runAction : Action ->{Trusted} Option Nat
 runAction action = match action with
   | Serve f files body -> (match body with
-    | ServeNet g net inner -> runLent None (Some (folding f files)) (Some (wiring g net)) inner
+    | ServeNet g net inner ->
+      let folders = Some (folding f files) in
+      let wire = Some (wiring g net) in
+      (match inner with
+        | ServeClock source task -> runLent (Some source) folders wire task
+        | _ -> runLent None folders wire inner)
     | _ -> runLent None (Some (folding f files)) None body)
   | ServeNet f net body -> runLent None None (Some (wiring f net)) body
   | ServeClock source body -> runLent (Some source) None None body
