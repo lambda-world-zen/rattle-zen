@@ -86,7 +86,7 @@ either op c = match op with
 -- Whether the flat steps must say which type the keys have: "mapPut Text".
 keyed : Text -> Bool
 keyed name = match name with
-  | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
+  | "mapBetween" | "setBetween" | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
   | _ -> False
 
 kindOf : Text -> Option Nat
@@ -100,6 +100,7 @@ ordered : Text -> Text -> Text -> Machine -> Option Machine
 ordered ks name key c = if hashed name then scattered ks name key c else match kindOf key with
   | None -> Some (Invalid ("keys of type " ++ key ++ " have no order in " ++ name))
   | Some kind -> match name with
+    | "mapBetween" | "setBetween" -> Some (more 5 kind (name ++ "_" ++ ks) c)
     | "mapGet" -> Some (more 2 kind (name ++ "_" ++ ks) c)
     | "mapPut" -> Some (more 3 kind (name ++ "_" ++ ks) c)
     | "mapCut" -> Some (more 2 kind (name ++ "_" ++ ks) c)
@@ -171,6 +172,12 @@ byteOrNone c =
 
 plainCall : Text -> Machine -> Option Machine
 plainCall name c = match name with
+  | "rangeBound" | "rangeChild" -> Some (plain name c)
+  | "rangeFirst" -> Some (emit (Shifted Add (W 0) WZR (W 0) Lsl 0) c)
+  | "rangeEnd" -> Some (emit (Shifted Add (X 0) XZR (X 0) Lsr 32) c)
+  | "rangeTag" -> Some (load 0 0 0 c)
+  -- The leaf holds two buffers, each with a two-word header.
+  | "rangeKey" | "rangeValue" -> Some (load 0 0 16 (sum 0 0 1 3 (load 0 0 (if name == "rangeKey" then 8 else 16) c)))
   | "bytesOne" -> Some (plain "one" c)
   -- The length is the first word of the bytes: read in place, and nobody gives them away for it.
   | "bytesLength" | "textByteLength" -> Some (load 0 0 0 c)
@@ -418,6 +425,14 @@ rawRoutine name = match name with
   | "rawCopy" -> framed 4 (\f -> copied f)
   | "rawStop" -> framed 0 (\f -> invoke "_abort" (invoke "_write" (literal (X 0) 2 (plus 1 0 8 (load 2 0 0 (enter f 0))))))
   | "rawWiden" -> framed 0 (\f -> invoke "_gh_widen" (enter f 0))
+  | _ -> rangeRoutine name
+
+-- Keep each table within the seed compiler's local slot limit.
+-- The race assembles bounds.s and child.s and checks every word.
+rangeRoutine : Text -> Option (Result Text Encoded)
+rangeRoutine name = match name with
+  | "std_rangeChild" -> only (Cons 4181721097 (Cons 4043311423 (Cons 1409286336 (Cons 4181723146 (Cons 3942711647 (Cons 1409286528 (Cons 4181725184 (Cons 402653177 (Cons 4181724170 (Cons 2332101962 (Cons 4181723456 (Cons 2432697387 (Cons 3942777215 (Cons 1409286306 (Cons 4181724491 (Cons 4185915744 (Cons 3596551104 (Cons 4181724160 Nil))))))))))))))))))
+  | "std_rangeBound" -> only (Cons 4181721097 (Cons 3019900713 (Cons 4043310399 (Cons 1409286368 (Cons 4043311423 (Cons 1409286240 (Cons 4181725184 (Cons 402653177 (Cons 4181723146 (Cons 335544322 (Cons 4181722122 (Cons 4181721419 (Cons 3019900363 (Cons 2432713034 (Cons 3506439532 (Cons 4167858509 (Cons 4181721422 (Cons 4043310399 (Cons 1409286369 (Cons 3943563327 (Cons 1409286312 (Cons 3943497823 (Cons 1409286249 (Cons 3546316128 (Cons 3596551104 (Cons 4043310399 (Cons 2594117615 (Cons 3943628833 (Cons 2594125808 (Cons 2854159340 (Cons 2854159341 (Cons 4043310463 (Cons 1409286560 (Cons 3544317294 (Cons 2332950915 (Cons 2332950948 (Cons 3506446661 (Cons 4167268518 (Cons 4167334055 (Cons 3942711519 (Cons 2592903276 (Cons 3942777087 (Cons 2592944269 (Cons 3406692715 (Cons 402653171 (Cons 4167858502 (Cons 4167924039 (Cons 3942711519 (Cons 2592900492 (Cons 3942777087 (Cons 2592941485 (Cons 4043309599 (Cons 2592867308 (Cons 3036676207 (Cons 4043310476 (Cons 2594120076 (Cons 2853011840 (Cons 3596551104 (Cons 2854159328 Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   | _ -> sortRoutine name
 
 -- The loops of a sort by digits, and the place of a key in a table of objects; a function of their own, since the frozen compiler takes only so many arms in one.

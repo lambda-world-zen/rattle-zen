@@ -137,8 +137,15 @@ answer s t = match walk s t with
     | _ -> answer s b)
   | _ -> "u"
 
+-- The collection is last in a range fold. The seed can itself be a
+-- collection, so look only at argument five for the key and value kinds.
+afterInputs : Solution -> TypeTerm -> Nat -> TypeTerm
+afterInputs s t n = if n == 0 then t else match walk s t with
+  | Apply _ b -> afterInputs s b (n - 1)
+  | _ -> t
+
 runtimeName : Solution -> Text -> TypeTerm -> Text
-runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if (match name with | "ioOnNet" | "ioOnFiles" | "ioOnBehind" -> True | _ -> False) then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
+runtimeName s name t = if name == "mapBetween" then rangeName s name t else if name == "setBetween" then rangeName s name t else if name == "ioBoth" then name ++ "/" ++ answer s t else if (match name with | "ioOnNet" | "ioOnFiles" | "ioOnBehind" -> True | _ -> False) then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
@@ -260,6 +267,7 @@ arrows s t n = match walk s t with
 -- These answer with whatever the program chose, which may itself be a function.
 operands : Solution -> Text -> TypeTerm -> Nat
 operands s name t = match name with
+  | "mapBetween" | "setBetween" -> 5
   | "await" | "print" | "fork" | "withFiles" | "withInput" | "withNet" -> 1
   | _ -> arrows s t 0
 
@@ -406,6 +414,8 @@ given w callee needs ks xs =
   let n = length xs
   (if n < needs then partly w callee needs ks xs
   else if n == needs then (match callee with
+    | Runtime "mapBetween Nat/uuu" -> plainRange w True xs
+    | Runtime "setBetween Nat/uu" -> plainRange w False xs
     | Runtime "ioRunFiles" | Runtime "ioRunNet" | Runtime "ioRunFilesNet" -> (match callee with
       | Runtime name -> (match lending w name xs with
         | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
@@ -641,3 +651,52 @@ flattened recorded (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies
           let whole = countAll all callers texts chosen in
           let rs = Routines (past (mapKeys whole) 0 n) whole in
           Ok (Both (filling (selected (manyAtOnce (reuseAll (if own then columns rs else rs))))) lines)))
+
+rangeName : Solution -> Text -> TypeTerm -> Text
+rangeName s name t =
+  let last = afterInputs s t 4
+  name ++ " " ++ keys s last ++ "/" ++ elements s last ++ letter (kindOf s (afterInputs s last 1))
+
+-- Keep the step visible to the same call specialisation as ordinary
+-- folds. Slots 0..4 are the step, accumulator, bounds and tree.
+plainRange : Work -> Bool -> List Atom -> Last
+plainRange (Work slot n steps made (Wraps wraps kinds all callers)) entries xs =
+  let f = Slot 0
+  let z = Slot 1
+  let t = Slot 4
+  let i = Slot 5
+  let end = Slot 6
+  let args = numbered 0 5 Nil
+  let seven = numbered 0 7 Nil
+  let start = slots seven Nil
+  let pair = Cons t (Cons i Nil)
+  let more = Native "< Nat" (Cons i (Cons end Nil))
+  let advance = Native "+" (Cons i (Cons (Number 1) Nil))
+  let again = Cons f (Cons (Slot 10) (Cons (Slot 2) (Cons (Slot 3) (Cons t (Cons (Slot 11) (Cons end Nil))))))
+  -- Keep branch descent self-recursive. Mutual calls hide the step
+  -- from known when it checks that a closure is only called.
+  let sub = Slot 8
+  let descend = Cons f (Cons z (Cons (Slot 2) (Cons (Slot 3) (Cons sub (Cons (Slot 12) (Cons (Slot 13) Nil))))))
+  let subtreeBounds = Native "rangeBound" (Cons sub (Cons (Slot 2) (Cons (Slot 3) Nil)))
+  let first = Native "rangeFirst" (Cons (Slot 18) Nil)
+  let last = Native "rangeEnd" (Cons (Slot 18) Nil)
+  let isLeaf = Native "== Nat" (Cons (Slot 14) (Cons (Number 1) Nil))
+  let visit = Choose (Slot 15) (Do 16 (Call (n + 2) descend) (Give (Slot 16))) (Do 17 (Call (n + 1) descend) (Give (Slot 17)))
+  let subtree = Do 18 subtreeBounds (Do 12 first (Do 13 last (Do 14 (Native "rangeTag" (Cons sub Nil)) (Do 15 isLeaf visit))))
+  let treeBounds = Native "rangeBound" (Cons t (Cons (Slot 2) (Cons (Slot 3) Nil)))
+  let from = Native "rangeFirst" (Cons (Slot 9) Nil)
+  let until = Native "rangeEnd" (Cons (Slot 9) Nil)
+  let leaf = Native "== Nat" (Cons (Slot 7) (Cons (Number 1) Nil))
+  let choose = Choose (Slot 8) (Jump (n + 2) start) (Jump (n + 1) start)
+  let tree = Routine "rangeTree" args (Do 9 treeBounds (Do 5 from (Do 6 until (Do 7 (Native "rangeTag" (Cons t Nil)) (Do 8 leaf choose)))))
+  let child = Do 8 (Native "rangeChild" (Cons t (Cons i (Cons end Nil)))) (Join 10 subtree (Do 11 advance (Jump (n + 1) again)))
+  let branch = Routine "rangeBranch" seven (Do 7 more (Choose (Slot 7) child (Give z)))
+  let apply = Enter f (Cons z (Cons (Slot 8) (if entries then Cons (Slot 9) Nil else Nil)))
+  let next = Do 10 apply (Do 11 advance (Jump (n + 2) again))
+  let item = Do 8 (Native "rangeKey" pair) (if entries then Do 9 (Native "rangeValue" pair) next else next)
+  let items = Routine "rangeItems" seven (Do 7 more (Choose (Slot 7) item (Give z)))
+  let routines = mapPut (mapPut (mapPut made n tree) (n + 1) branch) (n + 2) items
+  let plainSlots = lettered "buuubuuuuuuu" 0 mapEmpty
+  let childSlots = lettered "buuubuuubuuuuuuuuuu" 0 mapEmpty
+  let types = mapPut (mapPut (mapPut all n plainSlots) (n + 1) childSlots) (n + 2) plainSlots
+  Last (Work slot (n + 3) steps routines (Wraps wraps kinds types callers)) (Call n xs)

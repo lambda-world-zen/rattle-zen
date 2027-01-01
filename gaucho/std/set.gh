@@ -1,9 +1,9 @@
 -- Keys without repeats, in order.
-export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setUnion, setBoth, setMinus, arrayDistinct)
+export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setBetween, setUnion, setBoth, setMinus, arrayDistinct)
 import std.bytes (word64)
-import std.order (Ordered(..), bitOf, choiceOf)
+import std.order (Ordered(..), bitOf, placeOf, choiceOf)
 import std.array (Array(..), arrayEmpty, arrayAt, arrayPush)
-import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapUnion, mapBoth, mapMinus)
+import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapBetween, mapUnion, mapBoth, mapMinus)
 
 -- A set of named choices is Few, a bit for each choice that is in it. A set of any other keys is a tree. An empty set is a
 -- tree until a key says which it is.
@@ -61,6 +61,17 @@ chosen : Ordered k => U64 -> Nat -> Array k -> Array k
 chosen b i out = match choiceOf i with
   | None -> out
   | Some k -> chosen b (i + 1) (if within b (word64 (bitOf k)) then arrayPush out k else out)
+
+-- Folds over the keys from one up to another, which is not among them, in order.
+setBetween : Ordered k => (b -> k -> b) -> b -> k -> k -> Set k -> b
+setBetween f z from to s = match s with
+  | Set m -> mapBetween (\out k u -> f out k) z from to m
+  | Few b -> overBits f z b (placeOf from) (placeOf to)
+
+overBits : Ordered k => (b -> k -> b) -> b -> U64 -> Nat -> Nat -> b
+overBits f z b i end = if i < end then (match choiceOf i with
+  | None -> z
+  | Some k -> overBits f (if within b (word64 (bitOf k)) then f z k else z) b (i + 1) end) else z
 
 setUnion : Ordered k => Set k -> Set k -> Set k
 setUnion a b = match a with

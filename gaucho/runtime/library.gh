@@ -1210,4 +1210,71 @@ held6 : Nat -> Nat
 held6 n = kept (std_hsetCut_u std_hashEmpty_uu n) (kept (std_hsetHas_u std_hashEmpty_uu n) (kept (std_hsetPut_u std_hashEmpty_uu n) (kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n)))))))))))))))
 
 main : Unit ->{Console} Unit
-main = print (numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0)
+main = print (kept std_rangeBound (kept std_rangeChild 0) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
+
+-- A set has no value buffer to read. Share the descent and select the
+-- step at the leaf. Both bounds use the same ordering as mapGet.
+data Visit k v a = Entries (a -> k -> v -> a) | Members (a -> k -> a)
+
+visitLeaf : Visit k v a -> a -> Buffer k -> Buffer v -> Nat -> Nat -> a
+visitLeaf step z ks vs i end = if i < end then (
+  let k = rawRead ks i in
+  let next = match step with
+    | Entries f -> f z k (rawRead vs i)
+    | Members f -> f z k
+  in visitLeaf step next ks vs (i + 1) end) else z
+
+visitTree : Visit k v a -> a -> k -> k -> Tree k v -> Nat -> a
+visitTree step z lo hi t kind = match t with
+  | Bare -> z
+  | Leaf ks vs -> visitLeaf step z ks vs (place ks lo kind) (place ks hi kind)
+  | Branch _ ks ts -> visitChildren step z lo hi ts kind (child ks lo kind) (child ks hi kind)
+  | Other _ _ _ _ -> visitTree step z lo hi (whole t) kind
+
+visitChildren : Visit k v a -> a -> k -> k -> Buffer (Tree k v) -> Nat -> Nat -> Nat -> a
+visitChildren step z lo hi ts kind i last = if last < i then z else (
+  let next = visitTree step z lo hi (rawRead ts i) kind in
+  visitChildren step next lo hi ts kind (i + 1) last)
+
+std_mapBetween_uuu : (Nat -> Nat -> Nat -> Nat) -> Nat -> Nat -> Nat -> Tree Nat Nat -> Nat -> Nat
+std_mapBetween_uuu f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_uub : (Held -> Nat -> Nat -> Held) -> Held -> Nat -> Nat -> Tree Nat Nat -> Nat -> Held
+std_mapBetween_uub f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_ubu : (Nat -> Nat -> Held -> Nat) -> Nat -> Nat -> Nat -> Tree Nat Held -> Nat -> Nat
+std_mapBetween_ubu f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_ubb : (Held -> Nat -> Held -> Held) -> Held -> Nat -> Nat -> Tree Nat Held -> Nat -> Held
+std_mapBetween_ubb f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_buu : (Nat -> Held -> Nat -> Nat) -> Nat -> Held -> Held -> Tree Held Nat -> Nat -> Nat
+std_mapBetween_buu f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_bub : (Held -> Held -> Nat -> Held) -> Held -> Held -> Held -> Tree Held Nat -> Nat -> Held
+std_mapBetween_bub f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_bbu : (Nat -> Held -> Held -> Nat) -> Nat -> Held -> Held -> Tree Held Held -> Nat -> Nat
+std_mapBetween_bbu f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_mapBetween_bbb : (Held -> Held -> Held -> Held) -> Held -> Held -> Held -> Tree Held Held -> Nat -> Held
+std_mapBetween_bbb f z lo hi t kind = visitTree (Entries f) z lo hi t kind
+
+std_setBetween_uu : (Nat -> Nat -> Nat) -> Nat -> Nat -> Nat -> Tree Nat Nat -> Nat -> Nat
+std_setBetween_uu f z lo hi t kind = visitTree (Members f) z lo hi t kind
+
+std_setBetween_ub : (Held -> Nat -> Held) -> Held -> Nat -> Nat -> Tree Nat Nat -> Nat -> Held
+std_setBetween_ub f z lo hi t kind = visitTree (Members f) z lo hi t kind
+
+std_setBetween_bu : (Nat -> Held -> Nat) -> Nat -> Held -> Held -> Tree Held Nat -> Nat -> Nat
+std_setBetween_bu f z lo hi t kind = visitTree (Members f) z lo hi t kind
+
+std_setBetween_bb : (Held -> Held -> Held) -> Held -> Held -> Held -> Tree Held Nat -> Nat -> Held
+std_setBetween_bb f z lo hi t kind = visitTree (Members f) z lo hi t kind
+
+-- Supplied by arm64/std. Borrows the node, returning both ends packed.
+std_rangeBound : Tree Nat Nat -> Nat -> Nat -> Nat
+std_rangeBound t lo hi = std_rangeBound t lo hi
+
+std_rangeChild : Tree Nat Nat -> Nat -> Nat -> Tree Nat Nat
+std_rangeChild t i end = std_rangeChild t i end
