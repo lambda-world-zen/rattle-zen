@@ -5,20 +5,24 @@
 export (told, sentences, whole, elsewhere, reach, moduleOf, Unknown(..), unknown)
 import syntax.token (At(..), Refusal(..))
 import syntax.chars (code, isDigit, digitsEnd)
-import syntax.spans (SourceFile(..))
+import syntax.spans (SourceFile(..), Place(..), place)
+import syntax.header (header, Header(..), body)
+import syntax.items (Item(..))
+import syntax.declarations (parseFile)
+import syntax.names (declared, Binding(..))
 import syntax.lexer (lineEnd)
 import syntax.inside (textEnd, closing)
 import syntax.embedded (wordEnd)
-import core.report (marked, Told(..), Second(..), apart, both, standing)
-import core.written (topNames)
-import std.fold (find, isSome)
+import core.report (fileAt, marked, Told(..), Second(..), apart, both, standing)
+import core.written (topNames, number)
+import std.fold (find, isSome, foldl, any)
 import std.list (List(..), firstAt, cut)
 
 -- What happened, what to do about it, and the lesson's name.
 data Lesson = Lesson Text Text Text
 
 told : List SourceFile -> Refusal -> Text
-told files refusal = match placed refusal with | Refusal at words -> match apart words with | Told message second -> match lesson files message with
+told files refusal = match placed files refusal with | Refusal at words -> match apart words with | Told message second -> match lesson files message with
   | None -> marked whole files (Refusal at message)
   | Some (Lesson what help name) -> drawn files (Refusal at what) message second ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name ++ "\n            https://github.com/lambda-world-zen/rattle-zen/blob/main/gaucho/learn/" ++ name ++ ".md"
 
@@ -45,14 +49,38 @@ source kind wanted = wanted ++ (if kind == "signature" then " is asked for here"
 
 -- The same words without the lines, for an editor that marks the place itself.
 sentences : List SourceFile -> Refusal -> Text
-sentences files refusal = match placed refusal with | Refusal _ words -> match apart words with | Told message _ -> match lesson files message with
+sentences files refusal = match placed files refusal with | Refusal _ words -> match apart words with | Told message _ -> match lesson files message with
   | None -> message
   | Some (Lesson what help name) -> what ++ "\n\n" ++ help ++ "\n\nLearn more: gaucho explain " ++ name
 
 -- Lines with one name are read as the arms of one match, so a name written twice is said as an arm that is never reached.
 -- An arm never starts a line, and a definition always does.
-placed : Refusal -> Refusal
-placed (Refusal (At file line col) message) = if (if col == 1 then message == "this arm can never be reached" else False) then Refusal (At file line col) "this name is defined twice" else Refusal (At file line col) message
+placed : List SourceFile -> Refusal -> Refusal
+placed files (Refusal (At file line col) message) =
+  let at = At file line col
+  (if (if col == 1 then message == "this arm can never be reached" else False) then Refusal at "this name is defined twice"
+  else if holds ", found size ?" message then (match apart message with
+    | Told words _ -> match minimumAt files at words with
+      | Some why -> Refusal at why
+      | None -> Refusal at message)
+  else Refusal at message)
+
+-- Only describe an index when the marked call is place and the size really
+-- has a positive lower bound. Other size expressions use the usual type help.
+minimumAt : List SourceFile -> At -> Text -> Option Text
+minimumAt files at words = match place (Some at) files with
+  | ByteRange f _ from size -> (match fileAt files f with
+    | None -> None
+    | Some (SourceFile _ source _) ->
+      let bound = rest " + " (rest ", found size ?" words) in
+      let len = textByteLength bound in
+      (if cut source from (from + whole (textBytes source) from size) == "place" then (
+        if len == 0 then None else if 10 < len then None else if digitsEnd (textBytes bound) 0 == len then (
+          let n = number (textBytes bound) 0 len 0 in
+          if n == 0 then None else Some ("index " ++ showNat (n - 1) ++ " needs at least " ++ bound ++ (if n == 1 then " item" else " items") ++ " because positions start at 0"))
+        else None)
+      else None))
+  | _ -> None
 
 -- The whole of what stands at the place: a name or a number, a text to its end, what brackets hold.
 whole : Bytes -> Nat -> Nat -> Nat
@@ -231,10 +259,26 @@ kinds = Cons "name" (Cons "constructor" (Cons "type" (Cons "class" Nil)))
 single : Text -> Bool
 single name = if name == "" then False else if isSome (firstAt " " name 0) then False else if isSome (firstAt ";" name 0) then False else True
 
--- Where the name stands, when a file of the program declares it; else the nearest one the program declares itself.
+-- An export of the type alone keeps its constructors private. A public
+-- constructor is imported through its owner, as in Shape(..).
+importHint : Text -> Text -> Option Text -> SourceFile -> Option Text
+importHint kind name found (SourceFile path source lib) = (
+  if isSome found then found else if lib then None else if setHas (topNames source) name then (
+    match header 0 source with
+      | Ok (Header (Some items) imports lines start) -> (
+        let suggest = \item -> Some (moduleOf path ++ " has one. Name it in the import:\n\n    import " ++ moduleOf path ++ " (" ++ item ++ ")") in
+        if (if kind == "constructor" then False else any (\(Item _ key _ _) -> key == name) items) then suggest name
+        else match parseFile 0 (body (Header (Some items) imports lines start) source) with
+          | Err _ -> None
+          | Ok ds -> match find (\(Binding owner parts) -> any (\part -> part == name) parts) (declared ds) with
+            | None -> None
+            | Some (Binding owner _) -> if any (\(Item _ key opened _) -> if opened then key == owner else False) items then suggest (owner ++ "(..)") else None)
+      | _ -> None)
+  else None)
+
 near : List SourceFile -> Text -> Text -> Text
-near files kind name = match find (\(SourceFile path source lib) -> if lib then False else setHas (topNames source) name) files with
-  | Some (SourceFile path _ _) -> moduleOf path ++ " has one. Name it in the import:\n\n    import " ++ moduleOf path ++ " (" ++ name ++ ")"
+near files kind name = match foldl (importHint kind name) None files with
+  | Some hint -> hint
   | None -> match nearest files name 1 with
     | Some other -> "The nearest name there is: " ++ other
     | None -> match (if textByteLength name < 7 then None else nearest files name 2) with
@@ -254,7 +298,7 @@ dotted t from = match firstAt "/" t from with
 nearest : List SourceFile -> Text -> Nat -> Option Text
 nearest files name edits = if textByteLength name < 3 then None else match files with
   | Nil -> None
-  | Cons (SourceFile _ source lib) more -> match (if lib then None else find (\other -> reach (textBytes name) 0 (textBytes other) 0 edits) (setKeys (topNames source))) with
+  | Cons (SourceFile _ source lib) more -> match (if lib then None else find (\other -> if other == name then False else reach (textBytes name) 0 (textBytes other) 0 edits) (setKeys (topNames source))) with
     | Some other -> Some other
     | None -> nearest more name edits
 
@@ -278,7 +322,7 @@ fits label found wanted = match found with
   | "NEWLINE" -> Some (if wanted == "else" then Lesson "this if has no else" "An if always gives something. Say what it gives when the answer is no:\n\n    if ... then ... else ..." "lines" else Lesson ("the line ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
   | "DEDENT" -> Some (Lesson ("the block ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
   | "EOF" -> Some (Lesson ("the file ends here, and " ++ thing wanted ++ " is missing") onLines "lines")
-  | _ -> Some (if isType wanted then unlike label found wanted else if closes wanted then Lesson ("a closing " ++ wanted ++ " is missing before this") onLines "lines" else Lesson (thing wanted ++ " belongs here, and this is " ++ found) onLines "lines")
+  | _ -> Some (if begins "size " wanted then Lesson (plainType wanted 0 0 "" ++ " belongs here, and this is " ++ plainType found 0 0 "") "Check that the sizes agree with the signature." "types" else if isType wanted then unlike label found wanted else if closes wanted then Lesson ("a closing " ++ wanted ++ " is missing before this") onLines "lines" else Lesson (thing wanted ++ " belongs here, and this is " ++ found) onLines "lines")
 
 -- Two types that do not fit, by what the checker was reading when they met. The first is the one wanted.
 unlike : Text -> Text -> Text -> Lesson

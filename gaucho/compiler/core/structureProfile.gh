@@ -75,13 +75,13 @@ stale : Text
 stale = "the record of the run was made from another version of this program: "
 
 -- What the run says of one place: True for a hash table, False for the tree, with the reason; None when the place
--- was never reached in the run, which says nothing. The cutoffs are those measured for the code alone, 16 look-ups
+-- was never reached in the run, which says nothing. The cutoffs are those measured for the code alone, 4 look-ups
 -- or 24 puts a map, counted over the maps the run really made.
 choice : Counts -> Option (Both Bool Text)
 choice (Counts _ made puts lookups _ walks) = (
   if made == 0 then None
   else if 0 < walks then Some (Both False ("the recorded run walked its keys in order " ++ showNat walks ++ " times"))
-  else if lookups < 16 * made then (
-    if puts < 24 * made then Some (Both False ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat puts ++ " puts and " ++ showNat lookups ++ " look-ups in all, fewer than 24 puts and 16 look-ups each"))
+  else if lookups < 4 * made then (
+    if puts < 24 * made then Some (Both False ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat puts ++ " puts and " ++ showNat lookups ++ " look-ups in all, fewer than 24 puts and 4 look-ups each"))
     else Some (Both True ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat puts ++ " puts in all, 24 or more each")))
-  else Some (Both True ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat lookups ++ " look-ups in all, 16 or more each")))
+  else Some (Both True ("the recorded run made " ++ showNat made ++ " of it with " ++ showNat lookups ++ " look-ups in all, 4 or more each")))
