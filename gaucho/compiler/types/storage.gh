@@ -25,7 +25,7 @@ nonData families seen stack = match stack with
     | Apply (Apply (Apply (Con "->") _) _) _ -> Some "a function"
     | Apply f a -> nonData families seen (Cons (Inspect f field) (Cons (Inspect a field) rest))
     | Con name -> match name with
-      | "Files" | "Process" | "Input" | "Net" | "Connection" | "Behind" -> Some ("the " ++ name ++ " capability")
+      | "Files" | "Process" | "Input" | "Net" | "Connection" | "Behind" | "FileReader" -> Some ("the " ++ name ++ " capability")
       | "Io" | "Fiber" | "Shared" | "Promise" | "Socket" | "Adding" | "Channel" -> Some ("a value of type " ++ name ++ ", which runs later")
       | _ -> if setHas seen name then nonData families seen rest else match mapGet families name with
         | None -> nonData families seen rest
@@ -46,6 +46,6 @@ checkStorage : DataTable -> Solution -> List Loan -> List Kept -> Result Refusal
 checkStorage table state loans kept = match loans with
   | Nil -> checkKept state kept
   | Cons (Loan t cap at) rest -> match table with
-    | DataTable _ _ _ families _ -> let result = resolve state t in match nonData families setEmpty (Cons (Inspect result (cap == "Behind")) Nil) with
+    | DataTable _ _ _ families _ -> let result = resolve state t in match nonData families setEmpty (Cons (Inspect result (if cap == "FileReader" then True else cap == "Behind")) Nil) with
         | None -> checkStorage table state rest kept
-        | Some what -> Err (Refusal at (cap ++ " is lent only inside with" ++ cap ++ ", and its result here, " ++ render result True ++ ", could carry it out: it holds " ++ what))
+        | Some what -> Err (Refusal at (cap ++ " is lent only inside with" ++ (if cap == "FileReader" then "Reader" else cap) ++ ", and its result here, " ++ render result True ++ ", could carry it out: it holds " ++ what))

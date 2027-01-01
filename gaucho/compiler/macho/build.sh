@@ -78,7 +78,9 @@ allowed='abort|calloc|free|malloc|memcmp|memcpy|realloc|sigaction|sigaltstack|wr
 nm -uj "$bin" | grep -Ev "^_($allowed)\$" | sed 's/^/unexpected import /' > "$work/bad" || true
 # Besides the program's own names only those of the objects it was linked with.
 grep -Ev '^(_main|_gh_(apply|new|stop|stops|begun|deep|deeps|full|fulls|chunk|large|block|widen|zeroed|keep|drop|free|mask|boxes|share|clear|open|take|part|ainc|adec|fence|rest|lock|unlock|refill|give|shelve|system|table|reclaim|retake|space|round|once|held|hold|hold_plain|settle|seen|tell)|_gh[0-9]+(_apply[0-9]+)?|_gtext_(of_[0-9a-fA-F]*|join[3-7]?|grow[2-7]|boundary|splice|owned|room|same|say|say_nat|show|has|part|look|from|sum|least|greatest|total|lowest|highest))$' "$work/own" | sed 's/^/unexpected definition /' >> "$work/bad" || true
-sort -u "$work/own" "$work/defined" > "$work/known"; echo __mh_execute_header >> "$work/known"
-names -Uj "$bin" | grep -Fvx -f "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad" || true
+# names already sorts under LC_ALL=C. Compare both lists in one pass.
+echo __mh_execute_header >> "$work/defined"
+sort -u "$work/own" "$work/defined" > "$work/known"
+names -Uj "$bin" | comm -23 - "$work/known" | sed 's/^/unexpected definition /' >> "$work/bad"
 [[ ! -s $work/bad ]] || { cat "$work/bad" >&2; exit 1; }
 ln "$bin" "$dest"

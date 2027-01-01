@@ -142,7 +142,7 @@ builtins names =
 hostName : Text -> List Decl -> Map Text K -> Result Refusal (Map Text K)
 hostName name ds names = match ds with
   | Nil -> Ok (mapPut names name Star)
-  | Cons (DData n _ _ at) rest -> if name == n then Err (Refusal at (name ++ " is lent by with" ++ name ++ " and by nothing else: a program cannot define it")) else hostName name rest names
+  | Cons (DData n _ _ at) rest -> if name == n then Err (Refusal at (name ++ " is lent by with" ++ (if name == "FileReader" then "Reader" else name) ++ " and by nothing else: a program cannot define it")) else hostName name rest names
   | Cons _ rest -> hostName name rest names
 
 hostNames : List Decl -> Map Text K -> Result Refusal (Map Text K)
@@ -156,7 +156,9 @@ hostNames ds names = match hostName "Files" ds names with
         | Err e -> Err e
         | Ok all -> match hostName "Connection" ds all with
           | Err e -> Err e
-          | Ok each -> hostName "Behind" ds each
+          | Ok each -> match hostName "Behind" ds each with
+            | Err e -> Err e
+            | Ok opened -> hostName "FileReader" ds opened
 
 parameters : Set Text -> Text -> At -> List Text -> Params -> Result Refusal Params
 parameters marks name at xs (Params state (Scope names locals) (Variables n terms own) ks) = match xs with
