@@ -1,7 +1,7 @@
 -- Function types are applications of (->) to a row, an input and an output.
 -- Using that representation throughout lets a higher-kinded variable unify
 -- with a partially applied arrow in exactly the same way as with Result e.
-export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve, sized, simplest, factKey)
+export (TypeTerm(..), Solution(..), Fresh(..), emptySolution, newMeta, functionType, walk, headOf, resolve, solve, sized, simplest, counted, closed, factKey)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
 import types.kinds (numeral)
@@ -49,6 +49,13 @@ resolve : Solution -> TypeTerm -> TypeTerm
 resolve state t = match walk state t with
   | Apply f a -> Apply (resolve state f) (resolve state a)
   | other -> other
+
+-- No unknown and no variable in it.
+closed : TypeTerm -> Bool
+closed t = match t with
+  | Con _ -> True
+  | Apply a b -> if closed a then closed b else False
+  | _ -> False
 
 occurs : Solution -> Nat -> TypeTerm -> Bool
 occurs state n t = match walk state t with

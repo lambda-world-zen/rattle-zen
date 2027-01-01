@@ -4,8 +4,8 @@ import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy, walkKind)
 import types.schemes (Variables(..), Converted(..), convert)
-import types.unify (TypeTerm(..))
-import std.fold (between)
+import types.unify (TypeTerm(..), simplest, closed)
+import std.fold (between, foldl)
 
 data Variant = Variant Text (List TypeTerm)
 data Family = Family (List TypeTerm) (List Variant)
@@ -60,18 +60,53 @@ headName (Ty _ form) = match form with
   | TApp f _ -> headName f
   | _ -> ""
 
--- What a constructor makes is one type of its own family, with nothing left open in it.
+-- What a constructor makes is one type of its own family. It may name the type's parameters: a size as it is or a number
+-- more, any other in its own place, since the machine code for a field is chosen by the type that stands there.
 makes : DataTable -> Text -> Ty -> At -> Result Refusal DataTable
-makes (DataTable state n names table owners) c t at = match kindOf state (Scope names mapEmpty) t with
+makes (DataTable state n names table owners) c t at =
+ let own = match mapGet table (headName t) with
+  | Some (Family params _) -> params
+  | None -> Nil
+ let locals = match mapGet names (headName t) with
+  | Some k -> kindsOf state k own mapEmpty
+  | None -> mapEmpty
+ match kindOf state (Scope names locals) t with
   | Err e -> Err e
   | Ok (Inferred s _ k) -> match requireKind s Star k at (showTy t) with
     | Err e -> Err e
     | Ok next -> match mapGet owners c with
       | None -> Err (Refusal at ("unknown constructor " ++ c))
-      | Some owner -> (if headName t == owner then (match convert (Variables n mapEmpty Nil) t with
-        | Converted (Variables _ _ Nil) made -> Ok (DataTable next n names (mapPut (mapPut table (madeKey c) (Family (Cons made Nil) Nil)) (madeKey "") (Family Nil Nil)) owners)
-        | _ -> Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable, such as " ++ owner ++ " Nat")))
+      | Some owner -> (if headName t == owner then (match convert (Variables n (foldl (\all p -> match p with
+          | Rigid _ name -> mapPut all name p
+          | _ -> all) mapEmpty own) Nil) t with
+        | Converted (Variables _ _ Nil) made -> if inPlace state locals made (reversed own) == False then Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable, save a parameter in its own place and a size such as n or n + 1")) else Ok (DataTable next n names (mapPut (mapPut table (madeKey c) (Family (Cons made Nil) Nil)) (madeKey "") (Family Nil Nil)) owners)
+        | _ -> Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable that is not a parameter of " ++ owner)))
         else Err (Refusal at (c ++ " is a constructor of " ++ owner ++ ", so it cannot make a " ++ showTy t)))
+
+kindsOf : Kinds -> K -> List TypeTerm -> Map Text K -> Map Text K
+kindsOf state k own out = match own with
+  | Cons (Rigid _ name) rest -> (match walkKind state k with
+    | Arrow a b -> kindsOf state b rest (mapPut out name a)
+    | _ -> out)
+  | _ -> out
+
+-- The arguments of what is made, last first, beside the parameters.
+inPlace : Kinds -> Map Text K -> TypeTerm -> List TypeTerm -> Bool
+inPlace state locals made own = match made with
+  | Apply f a -> (match own with
+    | Cons (Rigid r name) rest -> if (match map (walkKind state) (mapGet locals name) with
+      | Some Size -> oneMore (simplest a)
+      | _ -> (match a with
+        | Rigid q _ -> q == r
+        | _ -> closed a)) then inPlace state locals f rest else False
+    | _ -> False)
+  | _ -> True
+
+oneMore : TypeTerm -> Bool
+oneMore size = match size with
+  | Con _ | Rigid _ _ -> True
+  | Apply (Apply (Con "+") (Rigid _ _)) (Con _) -> True
+  | _ -> False
 
 fallback : Map Text K -> Text -> K -> Map Text K
 fallback names name k = match mapGet names name with

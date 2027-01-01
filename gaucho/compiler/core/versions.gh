@@ -5,7 +5,7 @@ import std.fold (foldEntries)
 import core.places (places)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
-import types.unify (TypeTerm(..), Solution(..), functionType, resolve)
+import types.unify (TypeTerm(..), Solution(..), functionType, resolve, closed)
 import types.schemes (substitute)
 import types.marks (madeKey)
 import types.cases (possible)
@@ -27,12 +27,6 @@ loose t depth = if 64 < depth then Con "Unit" else match t with
   | Apply (Apply (Apply (Con "->") _) a) b -> functionType (loose a (depth + 1)) (loose b (depth + 1)) (Con "pure")
   | Apply a b -> Apply (loose a (depth + 1)) (loose b (depth + 1))
   | _ -> t
-
-closed : TypeTerm -> Bool
-closed t = match t with
-  | Con _ -> True
-  | Apply a b -> if closed a then closed b else False
-  | _ -> False
 
 -- A prefix encoding for the closed subtrees bound to variables. Arrow
 -- labels in the scheme are retained by substitute but do not participate in matching.
