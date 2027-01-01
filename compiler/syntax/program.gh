@@ -18,7 +18,7 @@ import syntax.facts (withFacts)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
 import std.fold (Foldable, foldl)
 import std.list (onto, filter, split)
-import std.derive (isIn)
+import std.classes (isIn)
 
 data Module = Module Nat Text Bool Header (List Decl)
 data Index = Index Text (Map Text Nat) Nat (Set Text)

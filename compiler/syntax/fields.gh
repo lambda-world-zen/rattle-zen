@@ -3,7 +3,7 @@
 -- { part | start = 4 } is a copy with one changed. What these mean depends on the type, so the checker makes of them the
 -- constructor or the match a person would write (types/named.gh).
 export (declaredFields, Named(..), givens, changed, dotted)
-import std.derive (isIn)
+import std.classes (isIn)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.tree (List(..), reversed, Ty(..), Expr(..), Form(..), Given(..))
 import syntax.cursor (Parsed(..), Word(..), refused, sees, beyond, take, lower)

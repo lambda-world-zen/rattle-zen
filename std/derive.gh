@@ -1,36 +1,33 @@
+-- The classes a type can derive, for every program: std.classes, and the instances of tuples.
 export (Eq, Show, Ord, equal, show, lessThan, isIn)
-import std.order (Ordered(..))
-import std.fold (Foldable, any)
+import std.classes (Eq, Show, Ord, equal, show, lessThan, isIn)
+syntax tuples
 
-class Eq (a : Type)
-  equal : a -> a -> Bool
-class Show (a : Type)
-  show : a -> Text
-class Ord (a : Type) extends Eq
-  lessThan : a -> a -> Bool
+-- Tuples part by part, the first that differs deciding. They stand here and not in std.tuple, which every file with
+-- syntax tuples takes in, so that one without classes stays as small as it is.
+instance (Eq a, Eq b) => Eq (a, b)
+  equal (a, b) (x, y) = if equal a x then equal b y else False
 
-instance Eq Nat
-  equal a b = a == b
+instance (Eq a, Eq b, Eq c) => Eq (a, b, c)
+  equal (a, b, c) (x, y, z) = if equal a x then (if equal b y then equal c z else False) else False
 
-instance Eq Text
-  equal a b = a == b
+instance (Eq a, Eq b, Eq c, Eq d) => Eq (a, b, c, d)
+  equal (a, b, c, d) (x, y, z, w) = if equal (a, b) (x, y) then equal (c, d) (z, w) else False
 
-instance Show Nat
-  show a = showNat a
+instance (Ord a, Ord b) => Ord (a, b)
+  lessThan (a, b) (x, y) = if lessThan a x then True else if equal a x then lessThan b y else False
 
-instance Show Text
-  show a = a
+instance (Ord a, Ord b, Ord c) => Ord (a, b, c)
+  lessThan (a, b, c) (x, y, z) = lessThan (a, (b, c)) (x, (y, z))
 
-instance Ord Nat
-  lessThan a b = match compare a b with
-    | Less -> True
-    | _ -> False
+instance (Ord a, Ord b, Ord c, Ord d) => Ord (a, b, c, d)
+  lessThan (a, b, c, d) (x, y, z, w) = lessThan ((a, b), (c, d)) ((x, y), (z, w))
 
-instance Ord Text
-  lessThan a b = match compare a b with
-    | Less -> True
-    | _ -> False
+instance (Show a, Show b) => Show (a, b)
+  show (a, b) = "(" ++ show a ++ ", " ++ show b ++ ")"
 
--- Whether the value is among these.
-isIn : (Eq a, Foldable t) => a -> t a -> Bool
-isIn x xs = any (\y -> equal y x) xs
+instance (Show a, Show b, Show c) => Show (a, b, c)
+  show (a, b, c) = "(" ++ show a ++ ", " ++ show b ++ ", " ++ show c ++ ")"
+
+instance (Show a, Show b, Show c, Show d) => Show (a, b, c, d)
+  show (a, b, c, d) = "(" ++ show a ++ ", " ++ show b ++ ", " ++ show c ++ ", " ++ show d ++ ")"

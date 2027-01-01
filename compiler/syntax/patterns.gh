@@ -7,7 +7,7 @@ import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
 import syntax.lists (items)
 import std.fold (Foldable, any, length)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper, lower)
-import std.derive (isIn)
+import std.classes (isIn)
 
 -- Alternatives. A | with nothing after it on its line is not one of them.
 pattern : Tokens -> Result Refusal (Parsed Pat)
