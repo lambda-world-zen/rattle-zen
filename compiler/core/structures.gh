@@ -2,6 +2,7 @@
 -- same spelling has a routine number and never reaches this table.
 export (structures, preference, storage, Need(..), Storage(..), Report(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), titled)
+import arm64.inline (highest, highestOf)
 import syntax.tree (List(..))
 import std.list (split)
 import std.fold (foldl, foldEntries)
@@ -161,6 +162,7 @@ lookups c (Both counts ready) = match c with
 
 replace : Uses -> Nat -> Step -> Step
 replace (Uses roots plans hints) s step = match step with
+  | Native _ (Cons (Words _) Nil) -> step
   | Native original args -> (
     let name = match mapGet hints s with | Some (Both _ plain) -> plain | None -> original in
     let x = match args with | Nil -> Some s | Cons (Slot i) _ -> Some i | _ -> None in
@@ -195,8 +197,38 @@ data Report = Report (List Text) (Map Text Nat)
 
 -- With the counts of a recorded run, which are empty when there is none. They stand in place of the two cutoffs in the
 -- code, and only there: a map that is handed on or walked in order stays a tree whatever the run says.
-structures : Map Text Counts -> Map Nat Routine -> Both (Map Nat Routine) Report
-structures recorded routines = chooseAll recorded routines (mapKeys routines) 0 (Report Nil mapEmpty)
+-- Counting puts a step before each one on such a place, which arm64/tally.gh makes a counter of.
+structures : Bool -> Map Text Counts -> Map Nat Routine -> Both (Map Nat Routine) Report
+structures counting recorded routines = chooseAll counting recorded routines (mapKeys routines) 0 (Report Nil mapEmpty)
+
+-- The code with such a step before each one on a place that is counted, in a slot of its own: past own, which no slot
+-- reaches, by the slot of the step it stands before. Two places never share a name, and a copy of this code made later
+-- counts for the same place.
+tallied : Map Nat (Both Nat Nat) -> Map Nat Text -> Nat -> Code -> Code
+tallied roots names own c = match c with
+  | Do s step rest -> (
+    let after = Do s step (tallied roots names own rest) in
+    match step with
+      | Native original Nil -> (match preference original with
+        | Both _ name -> (match operation name with
+          | Starts _ -> tally (mapGet names s) "tally made" (own + s) after
+          | _ -> after))
+      | Native name (Cons (Slot x) _) -> (
+        let place = bind (mapGet roots x) (\(Both root _) -> mapGet names root) in
+        match operation name with
+          | ReadsKey _ -> tally place "tally lookups" (own + s) after
+          | Changes _ -> tally place (match name with | "mapCut Nat/uu" | "mapCut Nat/ub" | "setCut Nat/u" -> "tally cuts" | _ -> "tally puts") (own + s) after
+          | _ -> after)
+      | _ -> after)
+  | Join s a b -> Join s (tallied roots names own a) (tallied roots names own b)
+  | Choose a yes no -> Choose a (tallied roots names own yes) (tallied roots names own no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (tallied roots names own body)) arms) (map (\b -> tallied roots names own b) other)
+  | _ -> c
+
+tally : Option Text -> Text -> Nat -> Code -> Code
+tally place what own after = match place with
+  | None -> after
+  | Some name -> Do own (Native what (Cons (Words name) Nil)) after
 
 -- Two routines may have one title, as the copies of one function have. The later place says which it is, so that a
 -- record never gives one the counts of the other.
@@ -224,15 +256,15 @@ stepsOn roots c found = match c with
     match other with | None -> seen | Some body -> stepsOn roots body seen)
   | _ -> found
 
-chooseAll : Map Text Counts -> Map Nat Routine -> Array Nat -> Nat -> Report -> Both (Map Nat Routine) Report
-chooseAll recorded routines keys i (Report lines places) = match arrayAt keys i with
+chooseAll : Bool -> Map Text Counts -> Map Nat Routine -> Array Nat -> Nat -> Report -> Both (Map Nat Routine) Report
+chooseAll counting recorded routines keys i (Report lines places) = match arrayAt keys i with
   | None -> Both routines (Report lines places)
   | Some k -> (match mapGet routines k with
-    | None -> chooseAll recorded routines keys (i + 1) (Report lines places)
+    | None -> chooseAll counting recorded routines keys (i + 1) (Report lines places)
     | Some (Routine name ps body) -> (
       let u = inspect body (Uses mapEmpty mapEmpty mapEmpty) in
       match u with
-        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll recorded routines keys (i + 1) (Report lines places) else (
+        | Uses roots candidates hints -> if mapLength candidates == 0 then chooseAll counting recorded routines keys (i + 1) (Report lines places) else (
           -- At 17 puts the first resize past 16 still lost to the tree.
           -- Apply the cost decision once for both the report and the code.
           let often = match lookups body (Both mapEmpty mapEmpty) with | Both _ found -> found in
@@ -261,4 +293,8 @@ chooseAll recorded routines keys i (Report lines places) = match arrayAt keys i 
           let known = foldEntries (\out root plan -> match plan with
             | Tree _ -> out
             | Hashed _ -> mapPut out (placeOf root) (match mapGet steps root with | Some n -> n | None -> 0)) places candidates in
-          chooseAll recorded (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) body))) keys (i + 1) (Report more known))))
+          let names = if counting then foldEntries (\out root plan -> match plan with
+            | Tree _ -> out
+            | Hashed _ -> mapPut out root (placeOf root)) mapEmpty candidates else mapEmpty in
+          let seen = if mapLength names == 0 then body else tallied roots names (highestOf ps (highest body 0) + 1) body in
+          chooseAll counting recorded (mapPut routines k (Routine name ps (rewrite (Uses roots plans hints) seen))) keys (i + 1) (Report more known))))

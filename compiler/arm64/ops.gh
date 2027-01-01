@@ -65,6 +65,8 @@ primitive name c = match operation name with
   | "kept held" -> invoke "_gh_held" c
   | "kept hold" -> invoke "_gh_hold" c
   | "kept hold plain" -> invoke "_gh_hold_plain" c
+  -- A text to standard error, for the record of a program that counts (arm64/tally.gh).
+  | "say aside" -> invoke "_write" (literal (X 0) 2 (Ins (Immediate Add (X 1) (X 0) 8 0) (fetch (X 2) (X 0) 0 c)))
   | "bytesFrom" -> invoke "_gtext_from" c
   | "sumOfBytes" -> invoke "_gtext_sum" c
   | "leastOfBytes" -> invoke "_gtext_least" c

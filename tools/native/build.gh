@@ -12,7 +12,7 @@ import sign.sign (signed)
 import store.bytes (unhex)
 import std.bytes (byteAt)
 import store.text (joinedWith)
-import std.fold (Semigroup, Foldable, append, length, find)
+import std.fold (Semigroup, Foldable, append, length, find, isSome)
 import syntax.plugins (pluginsOf)
 import syntax.load (Load(..), load, alone, supply, takes, give)
 import carried (carried, takenIn, modular, runtimeOnly, flags)
@@ -28,8 +28,8 @@ import std.shape (Both(..))
 import arm64.program (executableOf)
 
 -- The source's path, the program's name, the record of an earlier run when one is given (core.structureProfile), and
--- what the command says of the forms of syntax.
-data Request = Request Text Text (Option Text) Text
+-- what the command says of the forms of syntax, and whether the program counts for such a record itself.
+data Request = Request Text Text (Option Text) Text Bool
 
 most : Nat
 most = 200000000
@@ -66,11 +66,11 @@ sourcesBy flagged seen files path = match readFile files Source (alone path) mos
       Err (told (append pre own) (Refusal (At (file + length pre) line col) message)))
     | Loaded own -> Ok (append (libraryOf library text own) own)
 
-object : Map Text Counts -> List SourceFile -> Result Text (Both Bytes Report)
-object recorded all = match compile all with
+object : Bool -> Map Text Counts -> List SourceFile -> Result Text (Both Bytes Report)
+object counts recorded all = match compile all with
   | Err (Mistake r) -> Err (told all r)
   | Err (Unlinked why) -> Err ("error: " ++ why)
-  | Ok (Ready definitions unit linkedCore functions fused) -> bind (withRecord recorded unit functions fused) (\(Both flat report) -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
+  | Ok (Ready definitions unit linkedCore functions fused) -> bind (withRecord counts recorded unit functions fused) (\(Both flat report) -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
     | Done hex -> Ok (Both (unhex hex) report))))
 
@@ -105,18 +105,18 @@ finished b = bind (facts b) (\program -> bind (pieces (Cons "std" (Cons "host" (
 built : Files -> Request ->{Files} Text
 -- The runtime's own Set, Map and Array are tried only for a program that is right as written, with the modules: they
 -- ask less of a key than the modules do, and a wrong program must not be built by another way.
-built files (Request path out given word) = match flags files path word with
+built files (Request path out given word counts) = match flags files path word with
   | Err e -> trimmed e
-  | Ok flagged -> builtBy flagged files path out given
+  | Ok flagged -> builtBy counts flagged files path out given
 
-builtBy : (Text -> Text) -> Files -> Text -> Text -> Option Text ->{Files} Text
-builtBy flagged files path out given = match (match given with | None -> Ok mapEmpty | Some t -> record t) with
+builtBy : Bool -> (Text -> Text) -> Files -> Text -> Text -> Option Text ->{Files} Text
+builtBy counts flagged files path out given = match (match given with | None -> Ok mapEmpty | Some t -> record t) with
   | Err e -> "error: " ++ e
   | Ok recorded -> (match sources flagged files path with
     | Err e -> trimmed e
-    | Ok all -> (match (if modular all then (if right all then made recorded (sourcesBy flagged runtimeOnly files path) else Err "") else Err "") with
+    | Ok all -> (match (if modular all then (if right all then made counts recorded (sourcesBy flagged runtimeOnly files path) else Err "") else Err "") with
       | Ok done -> kept files out given recorded done
-      | Err e -> (match made recorded (Ok all) with
+      | Err e -> (match made counts recorded (Ok all) with
         | Err why -> trimmed why
         | Ok done -> kept files out given recorded done)))
 
@@ -124,8 +124,8 @@ builtBy flagged files path out given = match (match given with | None -> Ok mapE
 -- cannot explain a build that fell back to the imported modules.
 data Made = Made Bytes (List SourceFile) Report
 
-made : Map Text Counts -> Result Text (List SourceFile) -> Result Text Made
-made recorded found = bind found (\all -> bind (object recorded all) (\(Both bytes report) -> map (\image -> Made image all report) (finished bytes)))
+made : Bool -> Map Text Counts -> Result Text (List SourceFile) -> Result Text Made
+made counts recorded found = bind found (\all -> bind (object counts recorded all) (\(Both bytes report) -> map (\image -> Made image all report) (finished bytes)))
 
 -- A record is held against the places of the very program that would be kept, and one of another version keeps nothing.
 kept : Files -> Text -> Option Text -> Map Text Counts -> Made ->{Files} Text
@@ -151,11 +151,11 @@ heard i got = match readInput i 4096 5000 with
 -- adds. No sign parts the two names, since a file's name may hold any, also the end of a line.
 -- An empty output name asks for the storage choices without saving the image.
 -- Before all that may stand a line with an r and how many bytes the record of an earlier run has, and the record; and
--- before that a line with an s, and the same of what the command says of syntax.
+-- before that a line with an s, and the same of what the command says of syntax. c0 on a line before it: the program counts.
 requested : Bytes -> Option Request
-requested b = bind (headed 115 b) (\(Headed word more) -> bind (headed 114 more) (\(Headed recorded rest) -> asked rest recorded (match word with
+requested b = bind (headed 99 b) (\(Headed counts said) -> bind (headed 115 said) (\(Headed word more) -> bind (headed 114 more) (\(Headed recorded rest) -> map (\(Request path out given _ _) -> Request path out given (match word with
   | None -> ""
-  | Some w -> w)))
+  | Some w -> w) (isSome counts)) (asked rest recorded))))
 
 data Headed = Headed (Option Text) Bytes
 
@@ -165,10 +165,10 @@ headed letter b = if byteAt b 0 == letter then bind (sized b 1 0) (\(Sized at n)
   | Err _ -> None
   | Ok t -> Some (Headed (Some t) rest)))) else Some (Headed None b)
 
-asked : Bytes -> Option Text -> Text -> Option Request
-asked b recorded word = match sized b 0 0 with
+asked : Bytes -> Option Text -> Option Request
+asked b recorded = match sized b 0 0 with
   | None -> None
-  | Some (Sized at n) -> if at + n < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) recorded word else None
+  | Some (Sized at n) -> if at + n < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) recorded else None
 
 data Sized = Sized Nat Nat
 
@@ -181,8 +181,8 @@ sized b i n = match bytesAt b i with
     | Ok 10 -> if i == 0 then None else Some (Sized (i + 1) n)
     | Ok c -> if c < 48 then None else if 57 < c then None else if 9 < i then None else sized b (i + 1) (n * 10 + (c - 48))
 
-named : Option Bytes -> Option Bytes -> Option Text -> Text -> Option Request
-named path out recorded word = match path with
+named : Option Bytes -> Option Bytes -> Option Text -> Option Request
+named path out recorded = match path with
   | None -> None
   | Some p -> match out with
     | None -> None
@@ -190,7 +190,7 @@ named path out recorded word = match path with
       | Err e -> None
       | Ok a -> match textFromBytes o with
         | Err e -> None
-        | Ok z -> Some (Request a z recorded word)
+        | Ok z -> Some (Request a z recorded "" False)
 
 main : Unit ->{Grant, Console} Unit
 main = match withInput (\i -> requested (heard i (textBytes ""))) with
