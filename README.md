@@ -15,17 +15,19 @@ Hello, Miguel and Franco!
 
 `./lang/gaucho build FILE.gh -o NAME` keeps the native program, `check` only checks it, and `emit` shows the lowered code.
 
-## Gaucho, the self-hosted compiler (work in progress)
+## Gaucho, the compiler written in itself
 
-[gaucho/](gaucho) is the compiler for the language, now named Gaucho, written in Gaucho itself, with its own history. It is built once by the frozen seed compiler, then builds itself: stage two and stage three are the same bytes on an Apple silicon Mac. It has an ARM64 back end and Mach-O writer, frees memory by reference counts, runs fibers on its own scheduler, and includes an editor language server and a peer that runs functions sent from another Mac.
+[gaucho/](gaucho) is the compiler for the language, written in Gaucho, with its own history. It has an ARM64 back end and Mach-O writer, frees memory by reference counts, runs fibers on its own scheduler, and includes a language server for editors and a peer that runs functions sent from another Mac.
+
+**[Build it from the sources here](docs/gaucho/README.md).** One script goes from this repository to a working `gaucho` command, with no compiler of ours to download: the last two builds come out as the same bytes. The page also has the checks, the speed beside GHC and Cats Effect, what is proved, and what you still have to trust.
 
 Not finished yet:
 
-- **Build tools still outside Gaucho.** The driver that links and signs ([gaucho/compiler/macho/build.sh](gaucho/compiler/macho/build.sh)) is a shell script, the score and golden runners are Python and shell, and some checks beside the code are Python. Moving them into Gaucho is under way ([gaucho/tools](gaucho/tools) holds the first parts).
-- **Two compilers for now.** The one in `lang/` is written in Rust and is the way to try the language today. It gives way to the one in `gaucho/` once that has its own command and installer. The first front end, in Python, is gone.
-- **No release yet:** no reproduced clean install from this repository and no published score for the current sources.
+- **No ready-made download.** You build it with the script.
+- **Two compilers for now.** The one in `lang/` is written in Rust. It is the quickest way to try the language and the first step of that build. It gives way to the one in `gaucho/`.
+- **Some tools are still shell scripts,** among them the one that links and signs a program ([gaucho/compiler/macho/build.sh](gaucho/compiler/macho/build.sh)).
 
-This section is updated as work lands; the code is pushed as it is committed, checked by running, not proved.
+The code is pushed as it is committed, checked by running, not proved. The tag `gaucho-2027-01-01` marks the revision the page describes.
 
 ## What works
 
