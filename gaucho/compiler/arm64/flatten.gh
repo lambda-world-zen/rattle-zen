@@ -403,6 +403,8 @@ applied scene w callee needs ks args = match callee with
 -- Wrap one action per grant, then enter the scheduler once.
 lending : Work -> Text -> List Atom -> Got
 lending w name xs = match xs with
+  | Cons files (Cons net (Cons clock (Cons action Nil))) -> (match put w None "b" (Native "ioServeClock" (Cons clock (Cons action Nil))) with
+    | Got v inner -> lending v "ioRunFilesNet" (Cons files (Cons net (Cons inner Nil))))
   | Cons grant io -> let network = name == "ioRunNet" in let asked = if network then "netAsked" else "readAsked" in let serve = if network then "ioServeNet" else "ioServe" in match partly w (Runtime asked) 2 "bb" (Cons grant Nil) with
       | Last made closure -> match put made None "b" closure with
         | Got v reader -> (if name == "ioRunFilesNet" then (match lending v "ioRunNet" io with
@@ -418,7 +420,7 @@ given w callee needs ks xs =
     | Runtime "setBetween Nat/uu" -> plainRange w False xs
     | Runtime "ioRunClock" -> (match put w None "b" (Native "ioServeClock" xs) with
       | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
-    | Runtime "ioRunFiles" | Runtime "ioRunNet" | Runtime "ioRunFilesNet" -> (match callee with
+    | Runtime "ioRunFiles" | Runtime "ioRunNet" | Runtime "ioRunFilesNet" | Runtime "ioRunFilesNetClock" -> (match callee with
       | Runtime name -> (match lending w name xs with
         | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
       | _ -> Last w (Same Nothing))

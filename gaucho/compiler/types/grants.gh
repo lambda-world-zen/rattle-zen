@@ -1,4 +1,5 @@
 export (Builtin(..), builtin)
+import std.fold (foldl)
 import syntax.token (At(..))
 import syntax.tree (List(..))
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType)
@@ -65,10 +66,10 @@ onOpen s at = match newMeta s with
     | Builtin after t none -> Builtin after t (Some (Loan a "Behind" at))
 
 -- Only the last argument starts the run and needs the effects.
-runLent : Solution -> Text -> Bool -> Builtin
-runLent s cap both = match newMeta s with
+runLent : Solution -> List Text -> Builtin
+runLent s reversed = match newMeta s with
   | Fresh t a -> match newMeta t with
-    | Fresh u r -> let row = Apply (Con cap) r in let run = functionType (Apply (Con "Io") a) (Apply (Con "Option") a) (if both then Apply (Con "Files") row else row) in if both then of2 u (Con "Files") (Con cap) run else of1 u (Con cap) run
+    | Fresh u r -> let row = foldl (\rest cap -> Apply (Con cap) rest) r reversed in operation u "" reversed (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) row)
 
 -- Beside the seed's operations, two that read bytes:
 --   readPart : Files -> Place -> Text -> Nat -> Nat ->{Files} Result HostError Bytes   from a place, at most so many;
@@ -83,6 +84,7 @@ runLent s cap both = match newMeta s with
 --   ioOpenBehind : Text -> Io (Result HostError Adding)
 --   ioOnBehind : Adding -> (Behind ->{Files} a) -> Io (Result HostError a)
 --   ioCloseBehind : Adding -> Io (Result HostError Unit)
+--   ioRunFilesNetClock : Files -> Net -> Clock -> Io a ->{Files, Net, Clock} Option a
 --   ioRunFilesNet : Files -> Net -> Io a ->{Files, Net} Option a
 --   ioRunFiles : Files -> Io a ->{Files} Option a
 -- and for fibers on the network, done by the run that was lent it. A socket is a connection of that run, closed when it
@@ -123,7 +125,7 @@ hostOperation s at name = match name with
     | Builtin next cb loan -> match of2 next (Con "Nat") (Con "Nat") cb with
       | Builtin final t _ -> Some (Builtin final t loan))
   | "wallMillis" | "steadyNanos" -> Some (operation s "Clock" (Cons "Clock" Nil) (Con "Nat"))
-  | "ioRunClock" -> Some (runLent s "Clock" False)
+  | "ioRunClock" -> Some (runLent s (Cons "Clock" Nil))
   | "ioOnClock" -> Some (onGrant s at "Clock")
   | "withInput" -> Some (lend s at "Input" (Con "HostError"))
   | "withNet" -> Some (lend s at "Net" (Con "HostError"))
@@ -137,9 +139,10 @@ hostOperation s at name = match name with
   | "readFile" -> Some (operation s "Files" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil)))) (hostResult (Con "Text")))
   | "readPart" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil))))) (hostResult (Con "Bytes")))
   | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (later (Con "Bytes")))
-  | "ioRunFiles" -> Some (runLent s "Files" False)
-  | "ioRunNet" -> Some (runLent s "Net" False)
-  | "ioRunFilesNet" -> Some (runLent s "Net" True)
+  | "ioRunFiles" -> Some (runLent s (Cons "Files" Nil))
+  | "ioRunNet" -> Some (runLent s (Cons "Net" Nil))
+  | "ioRunFilesNet" -> Some (runLent s (Cons "Net" (Cons "Files" Nil)))
+  | "ioRunFilesNetClock" -> Some (runLent s (Cons "Clock" (Cons "Net" (Cons "Files" Nil))))
   | "ioOnFiles" -> Some (onGrant s at "Files")
   | "ioOpenBehind" -> Some (operation s "" (Cons "Text" Nil) (later (Con "Adding")))
   | "ioOnBehind" -> Some (onOpen s at)
