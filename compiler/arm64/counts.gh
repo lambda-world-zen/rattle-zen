@@ -18,7 +18,7 @@ import arm64.direct (Direct(..), direct)
 import arm64.inline (Whole(..), inlined, completed, entry, highest, highestOf)
 import arm64.known (known)
 import arm64.unchanged (unchanged)
-import arm64.grown (grown)
+import arm64.grown (grown, joins)
 import arm64.ran (ran)
 import arm64.reached (reached, calledOnce)
 import arm64.reuse (reused, refilled, looked)
@@ -543,6 +543,12 @@ misuse lds xs seen = match xs with
 look : Know -> Map Nat Nat -> Code -> Seen -> Seen
 look k lds c seen = match c with
   | Give a -> misuse lds (Cons a Nil) seen
+  -- A helper returning a join can use up the first piece, just as an
+  -- inlined join can. grown still requires its drop and checks for aliases.
+  | Do result (Native name (Cons first others)) (Give (Slot answer)) -> (
+    let used = lookStep k lds (Native name (Cons first others)) seen in
+    let out = misuse lds (Cons (Slot answer) Nil) used in
+    if result == answer then (if joins name then misuse (themselves lds first) (Cons first Nil) out else out) else out)
   | Do _ step rest -> look k lds rest (lookStep k lds step seen)
   | Join _ first rest -> look k lds rest (look k lds first seen)
   | Jump f xs -> handed k lds f xs 0 True seen
