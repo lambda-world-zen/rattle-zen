@@ -20,7 +20,8 @@ end
 local output = vim.fn.tempname()
 vim.fn.mkdir(output, "p", "0o700")
 
-vim.filetype.add({ extension = { gh = "gaucho" } })
+-- gaucho.syntax says which forms of syntax a project may use: open, its changes count at once in the files below it.
+vim.filetype.add({ extension = { gh = "gaucho" }, filename = { ["gaucho.syntax"] = "gaucho" } })
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "gaucho",
   callback = function(ev)

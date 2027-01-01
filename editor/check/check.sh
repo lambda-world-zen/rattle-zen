@@ -5,7 +5,7 @@
 # actions there, fill it, make a type mistake, put the hole back with letters beyond ASCII beside it, shut down. The
 # server takes one message at a time, so a request is never overtaken: an edit or a cancel sent after it changes nothing,
 # and a fill names the version it was made for, which the editor compares. Then modules.sh: programs
-# of several files (needs lang/fork/examples). One line per step, exit 0 only when all hold.
+# of several files (needs lang/fork/examples), and syntax.sh: a project's gaucho.syntax. One line per step, exit 0 only when all hold.
 set -euo pipefail; export LC_ALL=C LANG=C
 here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/gaucho-lsp-check.XXXXXX"); trap 'rm -rf "$work"' EXIT
 if [[ -n ${3:-} ]]; then lsp=$3; else lsp=$work/lsp
@@ -55,4 +55,6 @@ step "shutdown answered, exit ends it" "$([[ $(answer 3) == '{"jsonrpc":"2.0","i
 # Programs of several files, in a session of their own.
 examples=$here/../../../lang/fork/examples
 if [[ -d $examples ]]; then bash "$here/modules.sh" "$examples" "$lsp" / "$work/none" --input || bad=1; else echo "WRONG no lang/fork/examples beside gaucho: programs of several files not tried"; bad=1; fi
+# What a project says of its forms of syntax.
+bash "$here/syntax.sh" "$lsp" / "$work/none" --input || bad=1
 exit $bad
