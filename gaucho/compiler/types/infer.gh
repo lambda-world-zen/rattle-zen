@@ -8,13 +8,13 @@ import types.diagnostics (unify, showType)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
 import types.names (Reference(..), lookupGlobal)
 import types.globals (Globals(..))
-import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..), indexedField)
 import types.schemes (Poly(..), valueIndex)
 import types.instantiate (Use(..))
 import types.named (reading, changing, making)
 import types.grants (Builtin(..))
 import types.cases (madeBy, saysCases, Learned(..), learned, matched, forgotten, possible)
-import types.constructors (Constructor(..), Applied(..), findConstructor, applyConstructor, constructorType)
+import types.constructors (Constructor(..), Applied(..), findConstructor, applyNamed, constructorType)
 import types.locals (closedLambda, readsField)
 import types.abilities (Call(..))
 import types.applications (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
@@ -70,16 +70,26 @@ called (Context table globals host console library) (Work s n (Pending calls loa
     | Ok (PrimitiveUse (Builtin next t None)) -> Ok (finish (changeSolution work next) at t (EVar name))
     | Ok (PrimitiveUse (Builtin next t (Some loan))) -> Ok (finish (Work next n (Pending calls (Cons loan loans) kept wants tests specs)) at t (EVar name))
 
+constructed : Context -> Scope -> Work -> At -> Text -> List Expr -> Result Refusal Inferred
+constructed (Context table _ _ _ _) (Scope mono _ _) work at name args = match constructorType table (stateOf work) at name with
+  | Err e -> Err e
+  | Ok (Use next t ps bindings) -> match bind (madeBy table name) indexedField with
+    | Some (Rigid id _) -> (match mapGet bindings id with
+      | None -> Err (Refusal at "missing field index")
+      | Some hole -> match sizeArgument next mono args at with
+        | Err e -> Err e
+        | Ok size -> match unify next hole size at "field index: " with
+          | Err e -> Err e
+          | Ok done -> Ok (recordUse work at (ECon name) False (Use done t ps bindings)))
+    | _ -> Ok (recordUse work at (ECon name) False (Use next t ps bindings))
+
 infer : Context -> Scope -> TypeTerm -> Work -> Expr -> Result Refusal Inferred
 infer ctx scope row work (Expr at form) = match form with
   | ENat x -> Ok (finish work at (Con "Nat") (ENat x))
   | EText x -> Ok (finish work at (Con "Text") (EText x))
   | EBool x -> Ok (finish work at (Con "Bool") (EBool x))
   | EUnit -> Ok (finish work at (Con "Unit") EUnit)
-  | ECon name -> match ctx with
-    | Context table _ _ _ _ -> match constructorType table (stateOf work) at name with
-      | Err e -> Err e
-      | Ok u -> Ok (recordUse work at (ECon name) False u)
+  | ECon name -> constructed ctx scope work at name Nil
   | EVar name -> match scope with
     | Scope mono copies names -> match mapGet mono name with
       | Some t -> Ok (finish work at t (EVar name))
@@ -318,6 +328,7 @@ application : Context -> Scope -> TypeTerm -> Work -> At -> Expr -> List Expr ->
 application ctx scope row work at h args = match (match h with
   | Expr loc (EVar name) -> (match scope with
     | Scope _ _ names -> if (if setHas names name then True else marked ctx name) then infer ctx scope row work h else called ctx work loc name scope args)
+  | Expr loc (ECon name) -> constructed ctx scope work loc name args
   | _ -> infer ctx scope row work h) with
   | Err e -> Err e
   | Ok (Inferred next head) -> arguments ctx scope row next at head (typeOf head) args Nil
@@ -481,7 +492,7 @@ answering ctx scope row work (Expr at form) t reason = match form with
   | _ -> expect ctx scope row work (Expr at form) t reason
 
 checkFields : DataTable -> Scope -> Solution -> TypeTerm -> Set Text -> Text -> List Pat -> At -> Text -> List TypeTerm -> List TypeTerm -> Result Refusal Branch
-checkFields table scope s t seen name fields at family params types = match applyConstructor s (Constructor family params types) with
+checkFields table scope s t seen name fields at family params types = match applyNamed table s name (Constructor family params types) with
   | Applied next whole args bindings -> match (match madeBy table name with
     | None -> map (\done -> Learned done Nil) (unify next whole t at "pattern: ")
     | Some made -> (match matched next bindings made t with
@@ -491,7 +502,15 @@ checkFields table scope s t seen name fields at family params types = match appl
     | Err e -> Err e
     | Ok (Learned done facts) -> (match fieldScope scope fields args with
       | Err e -> Err e
-      | Ok inner -> Ok (Branch inner done (Coverage False family (setPut seen name)) facts))
+      | Ok (Scope mono copies names) ->
+        let local = (match fields with
+          | Cons (Pat _ (PVar field)) Nil -> (match bind (madeBy table name) indexedField with
+            | Some (Rigid id _) -> (match mapGet bindings id with
+              | Some index -> mapPut mono (" index " ++ field) (resolve done index)
+              | None -> mono)
+            | _ -> mono)
+          | _ -> mono) in
+        Ok (Branch (Scope local copies names) done (Coverage False family (setPut seen name)) facts))
     | Ok _ -> Err (Refusal at "invalid resolved pattern")
 
 -- ---------------------------------------------------------------- typed holes

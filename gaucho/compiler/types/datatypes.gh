@@ -1,9 +1,9 @@
-export (DataTable(..), Family(..), Variant(..), loadData)
+export (DataTable(..), Family(..), Variant(..), indexedField, loadData)
 import types.marks (fieldKey, seesKey, madeKey)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy, walkKind)
-import types.schemes (Variables(..), Converted(..), convert)
+import types.schemes (Variables(..), Converted(..), convert, valueIndex)
 import types.unify (TypeTerm(..), simplest, closed)
 import std.fold (between, foldl)
 
@@ -80,8 +80,18 @@ makes (DataTable state n names table owners) c t at =
           | Rigid _ name -> mapPut all name p
           | _ -> all) mapEmpty own) Nil) t with
         | Converted (Variables _ _ Nil) made -> if inPlace state locals made (reversed own) == False then Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable, save a parameter in its own place and a size such as n or n + 1")) else Ok (DataTable next n names (mapPut (mapPut table (madeKey c) (Family (Cons made Nil) Nil)) (madeKey "") (Family Nil Nil)) owners)
+        | Converted (Variables nextId _ (Cons field Nil)) made -> (match indexedField made with
+          | Some (Rigid id _) -> (match field with
+            | Rigid actual _ -> if actual == id then Ok (DataTable next nextId names (mapPut (mapPut table (madeKey c) (Family (Cons made Nil) Nil)) (madeKey "") (Family Nil Nil)) owners) else Err (Refusal at "the result must name its Nat field")
+            | _ -> Err (Refusal at "expected a named Nat field"))
+          | _ -> Err (Refusal at "a constructor with a named Nat field i makes a size i + 1 + n, where n is a size parameter"))
         | _ -> Err (Refusal at (c ++ " makes a " ++ showTy t ++ ": what a constructor makes is written without a variable that is not a parameter of " ++ owner)))
         else Err (Refusal at (c ++ " is a constructor of " ++ owner ++ ", so it cannot make a " ++ showTy t)))
+
+-- The number stored in the only field, followed by one and the hidden remainder.
+indexedField : TypeTerm -> Option TypeTerm
+indexedField (Apply (Con _) (Apply (Apply (Con "+") (Apply (Apply (Con "+") i) (Con "1"))) (Rigid _ _))) = valueIndex (Cons i Nil)
+indexedField _ = None
 
 kindsOf : Kinds -> K -> List TypeTerm -> Map Text K -> Map Text K
 kindsOf state k own out = match own with

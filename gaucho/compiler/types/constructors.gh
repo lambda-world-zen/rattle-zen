@@ -1,7 +1,7 @@
-export (Constructor(..), findConstructor, Applied(..), applyConstructor, constructorType)
+export (Constructor(..), findConstructor, Applied(..), applyConstructor, applyNamed, constructorType)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
-import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..), indexedField)
 import types.unify (Solution(..), TypeTerm(..), functionType)
 import types.instantiate (Use(..), Bindings(..), freshen)
 import types.schemes (substitute, substituteArgs)
@@ -33,6 +33,14 @@ applyConstructor : Solution -> Constructor -> Applied
 applyConstructor state (Constructor owner params fields) = match freshen state mapEmpty params with
   | Bindings next bindings -> Applied next (resultType (Con owner) (substituteArgs bindings params)) (substituteArgs bindings fields) bindings
 
+-- Give a stored number its own unknown, separate from the family's size.
+applyNamed : DataTable -> Solution -> Text -> Constructor -> Applied
+applyNamed table state name ctor = match applyConstructor state ctor with
+  | Applied next t fields bindings -> match bind (madeBy table name) indexedField with
+    | None -> Applied next t fields bindings
+    | Some index -> match freshen next bindings (Cons index Nil) with
+      | Bindings done all -> Applied done t fields all
+
 arrows : TypeTerm -> List TypeTerm -> TypeTerm
 arrows t fields = match fields with
   | Nil -> t
@@ -43,7 +51,7 @@ constructorType table state at name = match findConstructor table name with
   | None -> match name with
     | "Files" | "Process" | "Input" | "Net" | "Connection" | "Behind" -> Err (Refusal at (name ++ " has no constructor: only with" ++ name ++ " lends one"))
     | _ -> Err (Refusal at ("unknown constructor " ++ name))
-  | Some ctor -> match applyConstructor state ctor with
+  | Some ctor -> match applyNamed table state name ctor with
     | Applied next t fields bindings -> Ok (Use next (arrows (match madeBy table name with
       | Some made -> substitute bindings made
       | None -> t) (reversed fields)) Nil bindings)

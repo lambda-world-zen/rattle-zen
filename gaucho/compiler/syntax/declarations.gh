@@ -5,7 +5,7 @@ import syntax.chars (code, piece)
 import syntax.lexer (lexFile)
 import syntax.tree (List(..), reversed, Ty(..), TyForm(..), Pat(..), PatForm(..), Expr(..), Form(..), Scheme(..), Def(..), Ctor(..), Method(..), Param(..), Decl(..))
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atEnd, atName, expected, lower, upper, newlines)
-import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind)
+import syntax.types (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize)
 import syntax.patterns (pattern, apatterns, natural)
 import syntax.expressions (line, block)
 import std.list (onto)
@@ -180,7 +180,7 @@ deriving ts = match ts with
 data Ctors = Ctors (List Ctor) (List Decl)
 
 constructors : Tokens -> List Ctor -> List Decl -> Result Refusal (Parsed Ctors)
-constructors ts done named = match (if braced ts then withNames ts else bind (constructor ts) making) with
+constructors ts done named = match (if braced ts then withNames ts else constructor ts) with
   | Err r -> Err r
   | Ok (Parsed (Ctors c names) rest) -> (
     let all = onto c done in
@@ -202,8 +202,20 @@ withNames : Tokens -> Result Refusal (Parsed Ctors)
 withNames ts = bind (upper ts) (\(Parsed (Word at s) a) ->
   bind (declaredFields (beyond a)) (\(Parsed (Named names types) rest) -> Ok (Parsed (Ctors (Cons (Ctor s types at) Nil) (Cons (DFields s names at) Nil)) rest)))
 
-constructor : Tokens -> Result Refusal (Parsed Ctor)
-constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else bind (beforeTypes deriving a Nil) (\(Parsed fields rest) -> Ok (Parsed (Ctor s fields at) rest)))
+constructor : Tokens -> Result Refusal (Parsed Ctors)
+constructor ts = bind (upper ts) (\(Parsed (Word at s) a) -> if opensRange a then refused at "a type with a rule has one constructor and one number, such as data Month = Month (1 to 12)" else
+  let plain = \start -> bind (beforeTypes deriving start Nil) (\(Parsed fields rest) -> making (Parsed (Ctor s fields at) rest)) in
+  if sees "(" a then (match lower (beyond a) with
+    | Ok (Parsed (Word loc field) colon) -> if sees ":" colon then (
+      match upper (beyond colon) with
+      | Ok (Parsed (Word _ "Nat") close) -> (
+      bind (take ")" close) (\(Parsed _ sep) ->
+      bind (take ":" sep) (\(Parsed _ result) ->
+      bind (type result) (\(Parsed t rest) ->
+        let ctor = Ctor s (Cons (Ty loc (TCon "Nat")) Nil) at in
+        Ok (Parsed (Ctors (Cons ctor Nil) (Cons (DMakes s (boundSize field t) at) Nil)) rest)))))
+      | _ -> refused loc "a dependent field must be a Nat") else plain a
+    | Err _ -> plain a) else plain a)
 
 classType : At -> Tokens -> Result Refusal (Parsed Decl)
 classType at ts = bind (upper ts) (\(Parsed (Word _ s) a) ->
