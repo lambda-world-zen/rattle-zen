@@ -4,14 +4,14 @@
 -- protocol ends the session, and nothing in it is used.
 -- A link is used once: what is done with it gives back the link to go on with, or no link, and then this file has closed
 -- the connection. So nothing can be said on a connection that is closed, and none is closed twice.
-export (Link, Fresh, Greeted, Heard(..), Sent(..), Grown(..), Resting, fresh, send, more, sealed, hear, hearFor, tell, tellAs, leave, resting, woken, eof)
+export (Link, Fresh, Greeted, Heard(..), Sent(..), Posted(..), Grown(..), fresh, send, more, sealed, hear, hearFor, tell, tellAs, leave, during, eof)
 import std.bytes (noBytes, slice)
 import std.fold (Semigroup, append)
 import remote.auth (Opened(..), seal, open)
 import remote.protocol (Limits, Message, Framed(..), standard, encode, readFrame, said)
 
 -- The connection, the key and number of the next frame out, those of the next frame in, and bytes come but not read.
-once data Link (at : Fresh | Greeted) = Link Connection Bytes Nat Bytes Nat Bytes
+once data Link (at : Fresh | Greeted) = Link Socket Bytes Nat Bytes Nat Bytes
 
 data Heard = Heard Message (Link Greeted) | Ended Text
 
@@ -19,6 +19,7 @@ data Sent = Sent (Link Greeted) | Unsent Text
 
 -- More bytes of a greeting, all that have come so far; or the connection is gone.
 data Grown = Grown (Link Fresh) Bytes | Cut
+data Posted = Posted (Link Fresh) | Lost
 
 eof : Text
 eof = "connection: failed to fill whole buffer"
@@ -29,21 +30,27 @@ silent ms = "connection: no message in " ++ showNat ms ++ " ms"
 
 -- ---------------------------------------------------------------- the greeting
 
-fresh : Connection -> Link Fresh
+fresh : Socket -> Link Fresh
 fresh c = Link c noBytes 0 noBytes 0 noBytes
 
--- What has not gone out yet of everything this side has written.
-send : Link Fresh -> Bytes -> Nat ->{Net} Option (Link Fresh)
-send l written sent = match l with
-  | Link c a i b j have -> if bytesLength written == sent then Some (Link c a i b j have) else (match netSend c (slice written sent (bytesLength written)) 5000 with
-    | Err e -> let gone = netClose c in None
-    | Ok _ -> Some (Link c a i b j have))
+-- Each write can be partial. Zero progress ends the session.
+writtenAll : Socket -> Bytes -> Nat -> Io Bool
+writtenAll c b at = if at == bytesLength b then ioPure True else ioBind (ioTimeout 5000 (ioSend c b at)) (\result -> match result with
+  | Some (Ok n) -> if n == 0 then ioPure False else writtenAll c b (at + n)
+  | _ -> ioPure False)
 
-more : Link Fresh -> Bytes ->{Net} Grown
-more l have = match l with
-  | Link c a i b j rest -> match netReceive c 65536 5000 with
-    | Err e -> let gone = netClose c in Cut
-    | Ok come -> if bytesLength come == 0 then (let gone = netClose c in Cut) else Grown (Link c a i b j rest) (append have come)
+closed : Socket -> Io a -> Io a
+closed c value = ioBind (ioCloseSocket c) (\gone -> value)
+
+send : Link Fresh -> Bytes -> Nat -> (Posted -> Io a) -> Io a
+send l written sent nextStep = match l with
+  | Link c a i b j have -> ioBind (writtenAll c written sent) (\ok -> if ok then nextStep (Posted (Link c a i b j have)) else closed c (nextStep Lost))
+
+more : Link Fresh -> Bytes -> (Grown -> Io a) -> Io a
+more l have nextStep = match l with
+  | Link c a i b j rest -> ioBind (ioTimeout 5000 (ioReceive c 65536)) (\result -> match result with
+    | Some (Ok come) -> if bytesLength come == 0 then closed c (nextStep Cut) else nextStep (Grown (Link c a i b j rest) (append have come))
+    | _ -> closed c (nextStep Cut))
 
 -- Both have proved themselves: the key for what goes out, the key for what comes in, and what came after the greeting.
 sealed : Link Fresh -> Bytes -> Bytes -> Bytes -> Link Greeted
@@ -53,55 +60,44 @@ sealed l outKey inKey early = match l with
 -- ---------------------------------------------------------------- the messages
 
 -- The next message, reading on while what came is too short to judge. 1048580: the longest frame and its length.
-hear : Link Greeted ->{Net} Heard
-hear l = hearFor l 5000
+hear : Link Greeted -> (Heard -> Io a) -> Io a
+hear l nextStep = hearFor l 5000 nextStep
 
 -- The same, each piece awaited so many milliseconds: a caller waits while its program is built and run.
-hearFor : Link Greeted -> Nat ->{Net} Heard
-hearFor l ms = match l with
-  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited (Link c outKey out inKey got have) ms else (match open inKey got 1048580 have with
-    | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f
-    | Shut reason -> let same = Link c outKey out inKey got have in if reason == eof then waited same ms else Ended (leave same reason))
+hearFor : Link Greeted -> Nat -> (Heard -> Io a) -> Io a
+hearFor l ms nextStep = match l with
+  | Link c outKey out inKey got have -> if bytesLength have == 0 then waited (Link c outKey out inKey got have) ms nextStep else (match open inKey got 1048580 have with
+    | Opened f -> taken (Link c outKey out inKey (got + 1) (slice have (bytesLength f + 44) (bytesLength have))) f nextStep
+    | Shut reason -> let same = Link c outKey out inKey got have in if reason == eof then waited same ms nextStep else closed c (nextStep (Ended reason)))
 
-waited : Link Greeted -> Nat ->{Net} Heard
-waited l ms = match l with
-  | Link c outKey out inKey got have -> match netReceive c 65536 ms with
-    | Err PastDeadline -> let gone = netClose c in Ended (silent ms)
-    | Err e -> let gone = netClose c in Ended "connection: the other side closed"
-    | Ok b -> if bytesLength b == 0 then (let gone = netClose c in Ended "connection: the other side closed") else hearFor (Link c outKey out inKey got (append have b)) ms
+waited : Link Greeted -> Nat -> (Heard -> Io a) -> Io a
+waited l ms nextStep = match l with
+  | Link c outKey out inKey got have -> ioBind (ioTimeout ms (ioReceive c 65536)) (\result -> match result with
+    | None -> closed c (nextStep (Ended (silent ms)))
+    | Some (Err e) -> closed c (nextStep (Ended "connection: the other side closed"))
+    | Some (Ok b) -> if bytesLength b == 0 then closed c (nextStep (Ended "connection: the other side closed")) else hearFor (Link c outKey out inKey got (append have b)) ms nextStep)
 
-taken : Link Greeted -> Bytes ->{Net} Heard
-taken l f = match readFrame standard f 0 with
-  | Err r -> Ended (leave l ("frame refused: " ++ said r))
-  | Ok (Framed m next) -> if next == bytesLength f then Heard m l else Ended (leave l "frame refused: bytes after the message")
+taken : Link Greeted -> Bytes -> (Heard -> Io a) -> Io a
+taken l f nextStep = match readFrame standard f 0 with
+  | Err r -> ioBind (leave l ("frame refused: " ++ said r)) (\why -> nextStep (Ended why))
+  | Ok (Framed m next) -> if next == bytesLength f then nextStep (Heard m l) else ioBind (leave l "frame refused: bytes after the message") (\why -> nextStep (Ended why))
 
-tell : Link Greeted -> Message ->{Net} Sent
-tell l m = tellAs (\frame -> frame) l m
+tell : Link Greeted -> Message -> (Sent -> Io a) -> Io a
+tell l m nextStep = tellAs (\frame -> frame) l m nextStep
 
 -- The same, the sealed frame changed on its way: how a check shows that a changed frame is noticed.
-tellAs : (Bytes -> Bytes) -> Link Greeted -> Message ->{Net} Sent
-tellAs way l m = match l with
+tellAs : (Bytes -> Bytes) -> Link Greeted -> Message -> (Sent -> Io a) -> Io a
+tellAs way l m nextStep = match l with
   | Link c outKey out inKey got have -> match encode standard m with
-    | Err r -> let gone = netClose c in Unsent ("message not sent: " ++ said r)
-    | Ok f -> match netSend c (way (seal outKey out f)) 5000 with
-      | Err e -> let gone = netClose c in Unsent "connection: could not send"
-      | Ok u -> Sent (Link c outKey (out + 1) inKey got have)
+    | Err r -> closed c (nextStep (Unsent ("message not sent: " ++ said r)))
+    | Ok f -> ioBind (writtenAll c (way (seal outKey out f)) 0) (\ok -> if ok then nextStep (Sent (Link c outKey (out + 1) inKey got have)) else closed c (nextStep (Unsent "connection: could not send")))
 
--- ---------------------------------------------------------------- the end
-
--- Closes a link, whatever its state, and hands on the words said about it.
-leave : Link s -> Text ->{Net} Text
+leave : Link s -> Text -> Io Text
 leave l words = match l with
-  | Link c _ _ _ _ _ -> let gone = netClose c in words
+  | Link c _ _ _ _ _ -> closed c (ioPure words)
 
--- A greeted link laid aside in a table, which may hold only what can be used any number of times. The checker does not
--- follow it there: whoever lays one aside takes it up once and marks its place in the table as empty.
-data Resting = Resting Connection Bytes Nat Bytes Nat Bytes
-
-resting : Link Greeted -> Resting
-resting l = match l with
-  | Link c outKey out inKey got have -> Resting c outKey out inKey got have
-
-woken : Resting -> Link Greeted
-woken r = match r with
-  | Resting c outKey out inKey got have -> Link c outKey out inKey got have
+-- A job may suspend the session. The scheduler gets only the job's result.
+-- Hand the link directly to the next operation when the answer arrives.
+during : Link Greeted -> Io a -> (a -> Link Greeted -> Io b) -> Io b
+during l job nextStep = match l with
+  | Link c a i b j have -> ioBind job (\result -> nextStep result (Link c a i b j have))

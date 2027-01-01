@@ -1,11 +1,11 @@
 -- std.cloud's program run on real nodes. A node is one the caller's owner agreed with: its name in the program, the
--- lent place that reaches it (--connect is given once for each, netConnectAt dials by number), its id and the key the
+-- lent place that reaches it (--connect is given once for each, ioDial dials by number), its id and the key the
 -- two share. Nothing here looks for a node or tells one node of another.
 --   at     starts a fiber for the piece: it dials the node, greets it, sends the call, gives the node what it lacks of
---          the piece's program and reads its answer, as a plain piece of network code (ioOnNet); so every node is
+--          the piece's program and reads its answer, on its own socket; so every node is
 --          served at the same time, and none waits for the caller to come round to it
 --   await  joins that fiber
---   cancel cancels it; the piece that is under way ends first, by the limits its own calls have
+--   cancel cancels the fiber
 -- A node that cannot be reached, is cut or gives no answer in time is Cut; one that says no is Refused in its words,
 -- and a piece that stopped while it ran there is Broke, with what it said.
 -- A piece that was Cut is asked again, after a pause that grows, up to four askings in all: what a node runs is pure,
@@ -20,8 +20,8 @@ import std.map (Map, mapEmpty, mapLength, mapGet, mapPut)
 import std.cloud (Value(..), Piece(..), Failure(..), Handed(..), Step(..), Settled(..), Cloud(..), To(..), spread, stepped, why, whether)
 import remote.auth (Peers(..))
 import remote.link (fresh)
-import remote.dial (dialled)
-import remote.calls (Program, Aside, aside, takenUp, dropped, sent, outcome, NotOut(..), Plain(..), plainly, Ending(..), ending)
+import remote.dial (Greeting(..), dialled)
+import remote.calls (Program, Out, sent, outcome, NotOut(..), Plain(..), plainly, Ending(..), ending)
 
 -- Name, place, id, shared key.
 data Node = Node Text Nat Bytes Bytes
@@ -34,7 +34,7 @@ data Known = Known Text Text (List Text) Bool
 data Caller = Caller Bytes (List Node) (List Known) Bytes
 
 -- A piece that is out, with its node's name, or how it already ended.
-data Slot = Open Text Aside | Ended Settled
+data Slot = Open Text Out | Ended Settled
 
 -- How a piece ended and how often it was asked.
 data Tried = Tried Nat Settled
@@ -86,12 +86,11 @@ count r = match r with
   | None -> 0
   | Some (Tried n answer) -> n
 
--- One asking, as a plain piece of network code, and another after a pause when the connection was lost. pure says that
+-- One asking, on a fresh socket, and another after a pause when the connection was lost. pure says that
 -- what runs may run twice.
 asking : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Io Tried
-asking pure me nodes known nonce node piece try = ioBind (ioOnNet (\net -> answered pure (handedTo net me nodes known (nonceOf nonce try) node piece))) (\r -> match r with
-  | Err e -> ioPure (Tried try (NothingHappened (Refused node "this run was lent no network")))
-  | Ok answer -> again pure me nodes known nonce node piece try answer)
+asking pure me nodes known nonce node piece try = handedTo me nodes known (nonceOf nonce try) node piece (\slot ->
+  ioBind (answered pure slot) (again pure me nodes known nonce node piece try))
 
 again : Bool -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> Nat -> Settled -> Io Tried
 again pure me nodes known nonce node piece try answer =
@@ -113,10 +112,10 @@ nonceOf : Bytes -> Nat -> Bytes
 nonceOf nonce try = if try < 2 then nonce else if bytesLength nonce < 32 then nonce else sha256Bytes (bytesConcat nonce (textBytes (showNat try)))
 
 -- A piece that ran and failed fails the same way each time; a step that did may have done half of its work.
-answered : Bool -> Slot ->{Net} Settled
+answered : Bool -> Slot -> Io Settled
 answered pure slot = match slot with
-  | Ended r -> r
-  | Open node call -> match outcome (takenUp call) 0 with
+  | Ended r -> ioPure r
+  | Open node call -> ioBind (outcome call 0) (\reply -> ioPure (match reply with
     | Err why -> NotKnown (node ++ ": " ++ why)
     | Ok a -> match ending a with
       | Answer (PlainNumber k) -> Happened (Number k)
@@ -125,7 +124,7 @@ answered pure slot = match slot with
       | Refusal words -> NothingHappened (Refused node (bare words))
       | Faltered words -> failed pure node words
       | Dropped -> NotKnown (node ++ ": it was cancelled there")
-      | Unsure -> NotKnown (node ++ ": it cannot say whether the call ran")
+      | Unsure -> NotKnown (node ++ ": it cannot say whether the call ran")))
 
 failed : Bool -> Text -> Text -> Settled
 failed pure node words = if pure then NothingHappened (Broke node words) else NotKnown (node ++ ": " ++ words)
@@ -134,19 +133,20 @@ failed pure node words = if pure then NothingHappened (Broke node words) else No
 bare : Text -> Text
 bare words = if begins (textBytes words) (textBytes "refused: ") then cut words 9 (textByteLength words) else words
 
-handedTo : Net -> Bytes -> List Node -> List Known -> Bytes -> Text -> Piece ->{Net} Slot
-handedTo n me nodes known nonce node piece = match placeOf nodes node with
-  | None -> Ended (NothingHappened (Refused node "no agreement with this node"))
+handedTo : Bytes -> List Node -> List Known -> Bytes -> Text -> Piece -> (Slot -> Io a) -> Io a
+handedTo me nodes known nonce node piece nextStep = match placeOf nodes node with
+  | None -> nextStep (Ended (NothingHappened (Refused node "no agreement with this node")))
   | Some (Node name place id key) -> match programOf known piece with
-    | None -> Ended (NothingHappened (Refused node "this caller holds no such function"))
-    | Some p -> if bytesLength nonce < 32 then Ended (NothingHappened (Refused node "no fresh nonce is left for this piece")) else match netConnectAt n place 5000 with
-      | Err e -> Ended (NothingHappened (Cut node))
-      | Ok c -> match dialled (fresh c) me (Peer id key NoPeers) id nonce (textBytes "") 0 with
-        | Err why -> Ended (NothingHappened (if lost why then Cut (node ++ ": " ++ why) else Refused node why))
-        | Ok l -> match sent l p with
-          | Err (Before why) -> Ended (NothingHappened (Cut (node ++ ": " ++ why)))
-          | Err (Perhaps why) -> Ended (NotKnown (node ++ ": " ++ why))
-          | Ok out -> Open node (aside out)
+    | None -> nextStep (Ended (NothingHappened (Refused node "this caller holds no such function")))
+    | Some p -> if bytesLength nonce < 32 then nextStep (Ended (NothingHappened (Refused node "no fresh nonce is left for this piece"))) else ioBind (ioTimeout 5000 (ioDial place)) (\connected -> match connected with
+      | None -> nextStep (Ended (NothingHappened (Cut node)))
+      | Some (Err e) -> nextStep (Ended (NothingHappened (Cut node)))
+      | Some (Ok c) -> dialled (fresh c) me (Peer id key NoPeers) id nonce (textBytes "") 0 (\greeting -> match greeting with
+        | GreetingFailed why -> nextStep (Ended (NothingHappened (if lost why then Cut (node ++ ": " ++ why) else Refused node why)))
+        | ConnectedTo l -> sent l p (\request -> match request with
+          | Err (Before why) -> nextStep (Ended (NothingHappened (Cut (node ++ ": " ++ why))))
+          | Err (Perhaps why) -> nextStep (Ended (NotKnown (node ++ ": " ++ why)))
+          | Ok out -> nextStep (Open node out))))
 
 -- Whether a greeting failed because the connection went, not because the node said no: through a relay a node that
 -- is not there yet looks like a connection that ends in the middle of the greeting.
