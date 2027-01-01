@@ -27,6 +27,7 @@ import arm64.fields (columns)
 import arm64.tailcons (filling)
 import arm64.kept (kept)
 import arm64.answer (answering)
+import arm64.tally (counting)
 import arm64.many (manyAtOnce)
 import arm64.select (selected)
 import arm64.stops (placedName)
@@ -561,13 +562,19 @@ flattenProgram : CheckedUnit -> List Function -> Result Text (Map Nat Optimised)
 flattenProgram unit fs result = map (\(Both rs _) -> rs) (withStructures unit fs result)
 
 withStructures : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines (List Text))
-withStructures unit fs result = map (\(Both rs (Report lines _)) -> Both rs lines) (withRecord mapEmpty unit fs result)
+withStructures unit fs result = map (\(Both rs (Report lines _)) -> Both rs lines) (withRecord False mapEmpty unit fs result)
 
 -- The same, by the counts of a recorded run, which are empty when there is none; and the places such a record names.
-withRecord : Map Text Counts -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
-withRecord recorded unit fs result = map (\(Both rs (Report lines places)) -> Both (if answers unit then answering rs else rs) (Report (onto (choiceLines unit fs) (reversed lines)) places)) (match chained (factsOf unit) fs with
-  | None -> copies (Some recorded) unit fs result
-  | Some fewer -> copies (Some recorded) unit fewer (optimise (factsOf unit) fewer))
+-- With True the program counts what it does to those places and writes such a record when it ends (arm64/tally.gh).
+withRecord : Bool -> Map Text Counts -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
+withRecord counts recorded unit fs result = map (\(Both rs (Report lines places)) -> Both (finished counts places (answers unit) rs) (Report (onto (choiceLines unit fs) (reversed lines)) places)) (match chained (factsOf unit) fs with
+  | None -> copies (Some (Both counts recorded)) unit fs result
+  | Some fewer -> copies (Some (Both counts recorded)) unit fewer (optimise (factsOf unit) fewer))
+
+finished : Bool -> Map Text Nat -> Bool -> Routines -> Routines
+finished counts places says rs =
+  let whole = if says then answering rs else rs
+  if counts then counting places says whole else whole
 
 -- Whether main says how it went, by a Bool.
 answers : CheckedUnit -> Bool
@@ -583,13 +590,13 @@ flatten : CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Res
 flatten unit fs result = map (\(Both rs _) -> rs) (copies None unit fs result)
 
 -- For a whole program with the counts of a recorded run, for a module alone with None.
-copies : Option (Map Text Counts) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
+copies : Option (Both Bool (Map Text Counts)) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
 copies own unit fs result = match everywhere (factsOf unit) fs with
   | Err e -> Err e
   | Ok None -> apart own unit fs result
   | Ok (Some (Versions facts closed)) -> apart own unit closed (optimise facts closed)
 
-apart : Option (Map Text Counts) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
+apart : Option (Both Bool (Map Text Counts)) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
 apart own unit fs result = if isSome own then (match flattened own unit (map unlike fs) (map (\all -> unlikeAll all (mapKeys all) 0) result) with
   | Err e -> Err e
   | Ok (Both flat lines) -> Ok (Both (kept (constants unit fs 0 mapEmpty) flat) lines)) else flattened own unit fs result
@@ -615,7 +622,7 @@ past keys i n = match arrayAt keys i with
   | None -> n
   | Some k -> past keys (i + 1) (if k < n then n else k + 1)
 
-flattened : Option (Map Text Counts) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
+flattened : Option (Both Bool (Map Text Counts)) -> CheckedUnit -> List Function -> Result Text (Map Nat Optimised) -> Result Text (Both Routines Report)
 flattened recorded (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies s checked))) fs result =
   let own = isSome recorded
   let builds = families table (mapKeys table) 0 mapEmpty
@@ -627,7 +634,7 @@ flattened recorded (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies
     | Err _ -> plain (Facts own s builds known texts False) fs 0 start) with
     | Err e -> Err e
     | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (
-      match (match recorded with | Some counts -> structures counts made | None -> Both made (Report Nil mapEmpty)) with
+      match (match recorded with | Some (Both counts recordedRun) -> structures counts recordedRun made | None -> Both made (Report Nil mapEmpty)) with
         | Both chosen lines -> (
           let whole = countAll all callers texts chosen in
           let rs = Routines (past (mapKeys whole) 0 n) whole in

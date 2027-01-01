@@ -5,6 +5,7 @@
 #   gaucho check|emit FILE.gh        gaucho build FILE.gh [-o OUT]        gaucho test LIST
 #   gaucho structures FILE.gh     which structure the build picks for each map and set, and why; nothing is written
 #       build and structures take --record RECORD: what an earlier run counted decides in place of the steps in the code
+#       build takes --counting: the program counts, and writes that record to standard error when it ends
 #   check, emit, build, run, structures and test take --syntax braces,no-tuples: what forms of syntax the program may
 #       use, over what its files say and the file gaucho.syntax beside it
 #   gaucho explain WORD     the lesson an error names
@@ -29,6 +30,7 @@ usage() {
   echo 'gaucho test [LIST|FILE.gh]        gaucho test --replay FILE.gh LINE CHOICES' >&2
   echo 'gaucho structures FILE.gh        which structure the build picks for each map and set, and why' >&2
   echo 'build and structures take --record RECORD: an earlier run of the program decides which structure' >&2
+  echo 'build FILE.gh --counting makes the program that writes such a record, to standard error when it ends: ./app 2> RECORD' >&2
   echo 'check, emit, build, run, structures and test take --syntax braces,no-tuples: forms allowed or refused, over what the files and gaucho.syntax beside them say' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
@@ -83,10 +85,11 @@ fi
 verb=$1; file=$2; shift 2
 case $verb in check|emit|build|structures|run|test) ;; *) usage ;; esac
 [[ $verb == test && -f $file && $file != /* || $file == *.gh && -f $file ]] || { echo "gaucho: $file is not a .gh file here" >&2; exit 66; }
-parted "$file"; [[ $file != */* ]] || given=${dir%/}/; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=(); record=; syntax=
+parted "$file"; [[ $file != */* ]] || given=${dir%/}/; real "$dir"; folder=$at; name=$base; out=${name%.gh}; [[ $verb != test ]] || { folder=$(pwd -P); name=$file; }; files=(); lent=(); record=; syntax=; counting=
 while [[ $# -gt 0 ]]; do case $verb:$1 in
   build:-o) out=${2:?}; shift 2 ;;
   *:--syntax) [[ ${2:-} =~ ^[a-z-]+(,[a-z-]+)*$ ]] || usage; syntax=${syntax:+$syntax,}$2; shift 2 ;;
+  build:--counting) counting=1; shift ;;
   build:--record|structures:--record) record=${2:?}; [[ -f $record ]] || { echo "gaucho: there is no record $record" >&2; exit 66; }; shift 2 ;;
   check:*.gh|emit:*.gh|build:*.gh|structures:*.gh|run:*.gh) beside "$1"; shift ;;
   run:--files) files=("$(cd "${2:?}" && pwd -P)" "$(cd "${3:?}" && pwd -P)"); shift 3 ;;
@@ -94,7 +97,7 @@ while [[ $# -gt 0 ]]; do case $verb:$1 in
   run:--input) lent+=(--input); shift ;;
   run:--listen|run:--connect) lent+=("$1" "${2:?}"); shift 2 ;;
   *) usage ;; esac; done
-recorded() { local t; [[ -z $syntax ]] || printf 's%s\n%s' "${#syntax}" "$syntax"; [[ -z $record ]] || { t=$(cat "$record" && echo .); t=${t%.}; printf 'r%s\n%s' "${#t}" "$t"; }; } # before the request: what is said of syntax and the record, each with its length
+recorded() { local t; [[ -z $counting ]] || printf 'c0\n'; [[ -z $syntax ]] || printf 's%s\n%s' "${#syntax}" "$syntax"; [[ -z $record ]] || { t=$(cat "$record" && echo .); t=${t%.}; printf 'r%s\n%s' "${#t}" "$t"; }; } # before the request: whether the program counts, what is said of syntax and the record, each with its length
 if [[ $verb == build ]]; then
   case $out in */|*.[aA][pP][pP]) echo "gaucho: choose a file name, and not one ending in .app: macOS stops such a program at launch" >&2; exit 64 ;; esac
   [[ ! -d $out ]] || { echo "gaucho: $out is a folder" >&2; exit 64; }

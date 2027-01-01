@@ -1,0 +1,102 @@
+-- A program that counts what it does to its maps and sets, for a later build that chooses their structure by it
+-- (gaucho build FILE --counting, core/structureProfile.gh). core/structures.gh puts a step before each one on a map that
+-- may change, with what is done and the place's name. Here each such step becomes a call of a counter, and the program
+-- starts at a routine that runs main and then writes the record to standard error. The programs are otherwise the same.
+--
+-- A counter is kept as a constant is (arm64/kept.gh), in two words of the program's own table behind those of its
+-- constants: whether it was ever reached, and how often. It is read, made one more and written, so two threads that
+-- count the same place at the same moment may count once.
+export (counting)
+import std.list (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
+import arm64.kept (keptIn)
+import arm64.answer (answering, startOf)
+import core.structureProfile (heading)
+
+-- How many kinds of step have a counter, and which one a step has. A place that may change is never walked in order.
+kinds : Nat
+kinds = 4
+
+kindOf : Text -> Option Nat
+kindOf name = match name with
+  | "tally made" -> Some 0
+  | "tally puts" -> Some 1
+  | "tally lookups" -> Some 2
+  | "tally cuts" -> Some 3
+  | _ -> None
+
+-- The places with their steps in the code; whether main answers a Bool; the finished routines.
+counting : Map Text Nat -> Bool -> Routines -> Routines
+counting places answers (Routines n table) =
+  let first = 16 * keptIn table
+  let keys = mapKeys places
+  let numbers = numbered keys 0 mapEmpty
+  let count = kinds * arrayLength keys
+  let called = eachRoutine (mapKeys table) 0 n numbers table
+  ending places keys first answers (Routines (n + count) (counters 0 count n first called))
+
+numbered : Array Text -> Nat -> Map Text Nat -> Map Text Nat
+numbered keys i out = match arrayAt keys i with
+  | None -> out
+  | Some place -> numbered keys (i + 1) (mapPut out place i)
+
+eachRoutine : Array Nat -> Nat -> Nat -> Map Text Nat -> Map Nat Routine -> Map Nat Routine
+eachRoutine keys i n numbers table = match arrayAt keys i with
+  | None -> table
+  | Some k -> eachRoutine keys (i + 1) n numbers (match mapGet table k with
+    | None -> table
+    | Some (Routine name params body) -> mapPut table k (Routine name params (calls n numbers body)))
+
+calls : Nat -> Map Text Nat -> Code -> Code
+calls n numbers c = match c with
+  | Do s step rest -> Do s (called n numbers step) (calls n numbers rest)
+  | Join s first rest -> Join s (calls n numbers first) (calls n numbers rest)
+  | Choose a yes no -> Choose a (calls n numbers yes) (calls n numbers no)
+  | Switch a arms other -> Switch a (map (\(Case tag name fields body) -> Case tag name fields (calls n numbers body)) arms) (map (\b -> calls n numbers b) other)
+  | _ -> c
+
+called : Nat -> Map Text Nat -> Step -> Step
+called n numbers step = match step with
+  | Native name (Cons (Words place) Nil) -> (match kindOf name with
+    | None -> step
+    | Some kind -> (match mapGet numbers place with
+      | None -> step
+      | Some i -> Call (n + kinds * i + kind) Nil))
+  | _ -> step
+
+counters : Nat -> Nat -> Nat -> Nat -> Map Nat Routine -> Map Nat Routine
+counters i count n first table = if i == count then table else counters (i + 1) count n first (mapPut table (n + i) (Routine "a counter" Nil (more (first + 16 * i))))
+
+more : Nat -> Code
+more place = Do 1 (Native "kept once" (Cons (Number place) Nil)) (Choose (Slot 1)
+  (Do 2 (Native "kept held" (Cons (Number place) Nil)) (Do 3 (Native "+" (Cons (Slot 2) (Cons (Number 1) Nil))) (Do 4 (Native "kept hold plain" (Cons (Slot 3) (Cons (Number place) Nil))) (Give (Slot 4)))))
+  (Do 5 (Native "kept hold plain" (Cons (Number 1) (Cons (Number place) Nil))) (Give (Slot 5))))
+
+-- The routine the program starts at: main, then the record, then what main said of itself.
+ending : Map Text Nat -> Array Text -> Nat -> Bool -> Routines -> Routines
+ending places keys first answers rs = match (if answers then rs else answering rs) with
+  | Routines n table -> (
+    let start = startOf table in
+    match mapGet table start with
+      | Some (Routine name params (Do a main (Do b how _))) -> Routines n (mapPut table start (Routine name params
+        (Do a main (Do b how (said (heading ++ "\n") (b + 1) (lines places keys 0 first (b + 2) (Give (if answers then Slot b else Number 0))))))))
+      | _ -> Routines n table)
+
+said : Text -> Nat -> Code -> Code
+said words s rest = Do s (Native "say aside" (Cons (Words words) Nil)) rest
+
+lines : Map Text Nat -> Array Text -> Nat -> Nat -> Nat -> Code -> Code
+lines places keys i first s rest = match arrayAt keys i with
+  | None -> rest
+  | Some place -> (
+    let steps = match mapGet places place with | Some k -> k | None -> 0 in
+    let at = first + 16 * kinds * i in
+    said (place ++ ": steps " ++ showNat steps ++ " made ") s (number at (s + 1)
+      (said " puts " (s + 4) (number (at + 16) (s + 5)
+        (said " lookups " (s + 8) (number (at + 32) (s + 9)
+          (said " cuts " (s + 12) (number (at + 48) (s + 13)
+            (said " walks 0\n" (s + 16) (lines places keys (i + 1) first (s + 17) rest))))))))))
+
+-- A counter in digits; one that was never reached holds 0.
+number : Nat -> Nat -> Code -> Code
+number place s rest = Do s (Native "kept held" (Cons (Number place) Nil)) (Do (s + 1) (Native "showNat" (Cons (Slot s) Nil)) (Do (s + 2) (Native "say aside" (Cons (Slot (s + 1)) Nil)) rest))
