@@ -94,6 +94,8 @@ data Sig = Sig Text Text
 
 stdPrims : List Sig
 stdPrims =
+  (Cons (Sig "mapBetween" "(a -> k -> v -> a) -> a -> k -> k -> Map k v -> a")
+  (Cons (Sig "setBetween" "(a -> k -> a) -> a -> k -> k -> Set k -> a")
   (Cons (Sig "bytesOne" "U8 -> Bytes")
   (Cons (Sig "bytesLength" "Bytes -> Nat")
   (Cons (Sig "bytesAt" "Bytes -> Nat -> Option U8")
@@ -149,7 +151,7 @@ stdPrims =
   (Cons (Sig "setUnion" "Set k -> Set k -> Set k")
   (Cons (Sig "setBoth" "Set k -> Set k -> Set k")
   (Cons (Sig "setMinus" "Set k -> Set k -> Set k")
-  Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 stdSig : Text -> List Sig -> Option Text
 stdSig name sigs = match sigs with
