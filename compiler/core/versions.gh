@@ -8,7 +8,7 @@ import syntax.chars (code)
 import types.unify (TypeTerm(..), Solution(..), functionType, resolve, closed)
 import types.schemes (substitute)
 import types.marks (madeKey)
-import types.cases (possible)
+import types.cases (possible, Origin(..), origin)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Body(..))
 import core.linked (Function(..))
 import core.fuse (Facts(..))
@@ -71,7 +71,7 @@ both a b x y binding = match standsFor a x binding with
 -- fixed: under madeKey, what a constructor makes. In a copy for one type the cases that cannot happen are left out: what
 -- they give is of another type than the copy's.
 version : Map Text TypeTerm -> Solution -> Map Nat TypeTerm -> Core -> Core
-version fixed s sub (Core i at t node) = Core i at (substitute sub (nodeType s t)) (match node with
+version fixed s sub (Core i at t node) = Core i at (settled s sub (substitute sub (nodeType s t))) (match node with
   | NApp f args -> NApp (version fixed s sub f) (copies fixed s sub args)
   | NLam slot captures b -> NLam slot captures (version fixed s sub b)
   | NLet slot a b -> NLet slot (version fixed s sub a) (version fixed s sub b)
@@ -81,12 +81,25 @@ version fixed s sub (Core i at t node) = Core i at (substitute sub (nodeType s t
   | NMatch x bs -> let subject = version fixed s sub x in NMatch subject (arms fixed s sub (live fixed subject bs))
   | _ -> node)
 
+-- A type that only one arm knows, found from the type the copy is for: in a copy for Nat -> Text what ANat holds, which
+-- makes a Format (Nat -> f) of a Format f, is a Format Text. The matched type names only types known before that arm, so
+-- this ends. One that the matched type says nothing of stays as it is.
+settled : Solution -> Map Nat TypeTerm -> TypeTerm -> TypeTerm
+settled s sub t = if closed t then t else match t with
+  | Apply f a -> Apply (settled s sub f) (settled s sub a)
+  | Rigid h _ -> (match origin s h with
+    | None -> t
+    | Some (Origin p made at) -> (match bind (standing (loose made 0) (settled s sub (substitute sub (nodeType s at)))) (\found -> mapGet found p) with
+      | Some known -> known
+      | None -> t))
+  | _ -> t
+
 live : Map Text TypeTerm -> Core -> List (Branch Core) -> List (Branch Core)
 live fixed (Core _ _ t _) bs = match mapGet fixed (madeKey "") with
   | None -> bs
   | Some _ -> match filter (\b -> match b with
       | Branch (Fields c _) _ -> (match mapGet fixed (madeKey c) with
-        | Some made -> possible made t
+        | Some made -> possible (loose made 0) t
         | None -> True)
       | _ -> True) bs with
     | Nil -> bs
