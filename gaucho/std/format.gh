@@ -1,0 +1,83 @@
+-- A text with places for what is put in: format "%s=%d" "age" 7 is age=7. The pattern says what comes after it, %s a Text
+-- and %d a Nat, and %% is the sign itself; with fewer given it is a function of the rest. The pattern is written in the
+-- program and read while it is built (compiler/syntax/places.gh), which makes of it the text one would join by hand.
+-- A pattern known only while running is held against a written one: formatOf "%s=%d" text is Ok with a function of a Text
+-- and a Nat when text has those places in that order, and else says what it has.
+export (format, formatOf, Piece(..), pieces, formatNat, formatText, formatFit, formatJoin, formatNone, formatAnd)
+import std.list (List(..), reversed)
+
+-- Never called: the compiler puts the joined text where a call of these two stands.
+format : Text -> Text
+format pattern = pattern
+
+formatOf : Text -> Text -> Result Text Text
+formatOf pattern text = Ok text
+
+-- What a pattern is made of.
+data Piece = Words Text | TextHere | NumberHere
+
+-- A pattern taken apart, or what is wrong with it.
+pieces : Text -> Result Text (List Piece)
+pieces t = apart t (textBytes t) 0 0 Nil
+
+apart : Text -> Bytes -> Nat -> Nat -> List Piece -> Result Text (List Piece)
+apart t b from i out = (
+  if i == bytesLength b then Ok (reversed (words t from i out))
+  else if byte b i == 37 then (
+    let c = byte b (i + 1) in
+    if c == 115 then apart t b (i + 2) (i + 2) (Cons TextHere (words t from i out))
+    else if c == 100 then apart t b (i + 2) (i + 2) (Cons NumberHere (words t from i out))
+    else if c == 37 then apart t b (i + 2) (i + 2) (words t from (i + 1) out)
+    else Err ("a pattern has no place " ++ between t i (if c == 0 then i + 1 else i + 2) ++ ": %s takes a Text, %d takes a Nat, and %% is the sign itself"))
+  else apart t b from (i + 1) out)
+
+-- 0 behind the end.
+byte : Bytes -> Nat -> Nat
+byte b i = match bytesAt b i with
+  | None -> 0
+  | Some u -> (match u8ToNat u with
+    | Ok n -> n
+    | Err _ -> 0)
+
+words : Text -> Nat -> Nat -> List Piece -> List Piece
+words t from i out = if from == i then out else Cons (Words (between t from i)) out
+
+between : Text -> Nat -> Nat -> Text
+between t from i = match textSlice t from i with
+  | Some s -> s
+  | None -> "%"
+
+-- What a call is made of.
+formatNat : Nat -> Text
+formatNat n = showNat n
+
+formatText : Text -> Text
+formatText t = t
+
+formatNone : List Text
+formatNone = Nil
+
+formatAnd : Text -> List Text -> List Text
+formatAnd t rest = Cons t rest
+
+formatFit : Text -> Text -> (List Piece -> b) -> Result Text b
+formatFit example text use = bind (pieces example) (\want -> bind (pieces text) (\have ->
+  if places want == places have then Ok (use have) else Err ("the text has " ++ named (places have) ++ ", and " ++ named (places want) ++ " is wanted")))
+
+places : List Piece -> Text
+places ps = match ps with
+  | Nil -> ""
+  | Cons TextHere rest -> " %s" ++ places rest
+  | Cons NumberHere rest -> " %d" ++ places rest
+  | Cons _ rest -> places rest
+
+named : Text -> Text
+named t = if t == "" then "no places" else "the places" ++ t
+
+formatJoin : List Piece -> List Text -> Text
+formatJoin ps given = match ps with
+  | Nil -> ""
+  | Cons (Words w) rest -> w ++ formatJoin rest given
+  | Cons _ rest -> (match given with
+    | Cons t more -> t ++ formatJoin rest more
+    | Nil -> formatJoin rest Nil)

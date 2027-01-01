@@ -12,6 +12,7 @@ import syntax.left (apart)
 import syntax.load (folder, pathOf)
 import syntax.names (generated, prefix, standIn, declared)
 import syntax.expect (Expecting(..), expecting)
+import syntax.places (filling)
 import syntax.rename (rename, ctorKey, lookupName)
 import syntax.open (gathered)
 import syntax.facts (withFacts)
@@ -75,7 +76,9 @@ readAll files remaining index done = match index with
           | Err e -> Err (refuser said e)
           | Ok ts -> match map (\ds -> if setHas may "records" then apart ds else ds) (declarations (if lib then ts else blockMain ts)) with
             | Err e -> Err e
-            | Ok read -> match (if lib then Expecting imports read else expecting path source imports read) with | Expecting named ds -> (
+            | Ok read -> match (if lib then Ok (Expecting imports read) else filling (expecting path source imports read)) with
+             | Err e -> Err e
+             | Ok (Expecting named ds) -> (
               let dir = if standIn path then root else folder path in
               let reserved = if lib then foldl reserve taken ds else taken in
               let next = Index dir (if lib then paths else remember paths path i) (i + 1) reserved in
