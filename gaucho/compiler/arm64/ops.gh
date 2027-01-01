@@ -105,6 +105,8 @@ primitive name c = match operation name with
   | "u64WrappingAdd" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
   | "u64WrappingSub" -> Ins (Shifted Sub (X 0) (X 0) (X 1) Lsl 0) c
   | "u64WrappingMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "rawLeft" -> Ins (Lslv (X 0) (X 0) (X 1)) c
+  | "rawRight" -> Ins (Lsrv (X 0) (X 0) (X 1)) c
   | "u64BitAnd" -> Ins (Shifted And (X 0) (X 0) (X 1) Lsl 0) c
   | "u64BitOr" -> Ins (Shifted Orr (X 0) (X 0) (X 1) Lsl 0) c
   | "u64BitXor" -> Ins (Shifted Eor (X 0) (X 0) (X 1) Lsl 0) c
