@@ -9,7 +9,7 @@
 -- Kinds: 0 Hello, 1 Call, 2 Reply, 3 Need (definitions the receiver lacks, by hash), 4 Objects (the answer to one
 -- Need), 5 Reserve, 6 Reserved, 7 Cancel, 128 AskKept, 129 KeptAnswers. An id is 16 bytes and a hash is 32: the writer trusts its caller for
 -- that, as the types of the seed's own module do.
-export (Refusal(..), said, hex, Limits(..), standard, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes)
+export (Refusal(..), said, hex, Limits(..), standard, answerBytes, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes)
 import std.fold (Semigroup, append)
 import std.bytes (noBytes, byteAt, byteOf, slice)
 import std.digest (sha256Bytes)
@@ -424,9 +424,23 @@ readCall limits i = bind (take i 16) (\id -> bind (take (rest id) 32) (\root -> 
   else bind (readGrants (rest count) (val count) arrayEmpty) (\grants -> bind (readType limits (rest grants) 0) (\t -> bind (readValue limits (rest t) (val t)) (\v ->
     Ok (Got (CallOf (Call (val id) (val root) (val signature) (val ms) (val grants) (val t) (val v))) (rest v)))))))))))
 
+-- The builder can return a single text in one frame. Keep the ordinary
+-- item budget for inputs, nested values, failure messages and smaller
+-- limits chosen by the reader. encode validates through this same path.
+answerBytes : Nat
+answerBytes = 900000
+
+replyValue : Limits -> In -> Ty -> Result Refusal (Got Value)
+replyValue limits i t = match t with
+  | TText -> (match limits with
+    | Limits frame depth items grants objects objectBytes most ->
+      let bound = if items < itemsOf standard then items else answerBytes in
+      readValue (Limits frame depth bound grants objects objectBytes most) i t)
+  | _ -> readValue limits i t
+
 readReply : Limits -> In -> Result Refusal (Got Message)
 readReply limits i = bind (take i 16) (\id -> bind (oneByte (rest id)) (\tag -> (
-  if val tag == 0 then bind (readType limits (rest tag) 0) (\t -> bind (readValue limits (rest t) (val t)) (\v -> Ok (Got (ReplyOf (Reply (val id) (Done (val t) (val v)))) (rest v))))
+  if val tag == 0 then bind (readType limits (rest tag) 0) (\t -> bind (replyValue limits (rest t) (val t)) (\v -> Ok (Got (ReplyOf (Reply (val id) (Done (val t) (val v)))) (rest v))))
   else if val tag == 1 then bind (twoBytes (rest tag)) (\failure -> bind (readText limits (rest failure)) (\words -> Ok (Got (ReplyOf (Reply (val id) (Failed (val failure) (val words)))) (rest words))))
   else if val tag == 2 then Ok (Got (ReplyOf (Reply (val id) Cancelled)) (rest tag))
   else if val tag == 3 then Ok (Got (ReplyOf (Reply (val id) Unknown)) (rest tag))
