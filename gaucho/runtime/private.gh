@@ -82,11 +82,11 @@ raw_clockNs x = unbound ()
 
 -- A pile, the newest first; or a line, Rows, whose last come stand behind, the newest of them first.
 -- What waits is a fiber's turn: the step it goes on with, what comes after it, how deep it is in finalisers.
-data Ready = Empty | Turn Ticket Action Frames Nat Ready | Rows Ready Ready
+data Ready = Empty | Turn Ticket Action Frames Nat Ready | Rows Ready Ready | Recent Ready Ready Ready | Cooling Ready Ready
 -- With how many turns were put on this queue, and how many its own worker has finished.
 data Queue = Queue Lock (Slot Ready) Parker Atom Atom
--- With whether to stop, and how many workers are up: not asleep for want of work and not resting.
-data Pool = Pool (Array Queue) Atom Atom
+-- Stop flag, number of awake workers and number of live sockets.
+data Pool = Pool (Array Queue) Atom Atom Atom
 data Workers = Workers Pool (Array Thread)
 
 queues : Nat -> Array Queue ->{Trusted} Array Queue
@@ -94,17 +94,39 @@ queues n qs = if n == 0 then qs else queues (n - 1) (arrayPush qs (Queue (raw_lo
 
 -- On top of the pile, for a fiber that is new or was woken.
 submit : Pool -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
-submit (Pool qs stopped awake) h action frames mask = match arrayAt qs 0 with
+submit (Pool qs stopped awake live) h action frames mask = match arrayAt qs 0 with
   | None -> ()
   | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (Turn h action frames mask (raw_slotTurn s Empty)) in let free = raw_lockGive l in raw_parkerWake p
 
--- Behind all that wait in the second queue, which is a line and is looked at after the first.
-submitLast : Pool -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
-submitLast (Pool qs stopped awake) h action frames mask = match arrayAt qs 1 with
+-- A peer often has its next request ready just after a reply. Give up to two
+-- such continuations a head start. Every sixth goes to the ordinary line.
+-- Periodically put the whole pile behind that line and admit no more ahead
+-- until a worker has taken the oldest turn. Outside a burst ordinary yields stay in order.
+submitLast : Pool -> Ticket -> Action -> Frames -> Nat -> Bool ->{Trusted} Unit
+submitLast (Pool qs stopped awake live) h action frames mask sent = match arrayAt qs 1 with
   | None -> ()
-  | Some (Queue l s p put done) -> let held = raw_lockTake l in let more = raw_atomAdd put 1 in let saved = raw_slotTurn s (match raw_slotTurn s Empty with
-    | Rows front back -> Rows front (Turn h action frames mask back)
-    | before -> Rows before (Turn h action frames mask Empty)) in let free = raw_lockGive l in raw_parkerWake p
+  | Some (Queue l s p put done) -> (
+    let held = raw_lockTake l in
+    let more = raw_atomAdd put 1 in
+    let saved = raw_slotTurn s (match raw_slotTurn s Empty with
+      | Cooling front back -> Cooling front (Turn h action frames mask back)
+      | Recent pile front back -> if periodic more 128 then Cooling front (Turn h action frames mask (turnedReady pile back)) else (
+        if (periodic more 6) then Recent pile front (Turn h action frames mask back) else match pile with
+          | Turn _ _ _ _ (Turn _ _ _ _ _) -> Recent pile front (Turn h action frames mask back)
+          | _ -> Recent (Turn h action frames mask pile) front back)
+      | Rows front back -> if sent then Recent (Turn h action frames mask Empty) front back else Rows front (Turn h action frames mask back)
+      | before -> if sent then Recent (Turn h action frames mask Empty) before Empty else Rows before (Turn h action frames mask Empty)) in
+    let free = raw_lockGive l in
+    raw_parkerWake p)
+
+periodic : Nat -> Nat -> Bool
+periodic n period = match u64FromNat n with
+  | Err _ -> False
+  | Ok x -> match u64FromNat period with
+    | Err _ -> False
+    | Ok y -> match u64Remainder x y with
+      | Err _ -> False
+      | Ok r -> (match u64ToNat r with | Ok 0 -> True | _ -> False)
 
 -- The last come, turned round: the first of them in front.
 turnedReady : Ready -> Ready -> Ready
@@ -114,14 +136,18 @@ turnedReady todo out = match todo with
 
 -- One turn with nothing behind it, or Empty.
 pop : Lock -> Slot Ready ->{Trusted} Ready
-pop l s = if raw_lockTry l == False then Empty else match raw_slotTurn s Empty with
-  | Empty -> let free = raw_lockGive l in Empty
+pop l s = if raw_lockTry l == False then Empty else match (match raw_slotTurn s Empty with
+  | Recent Empty front back -> Rows front back
+  | Cooling front back -> Rows front back
+  | other -> other) with
+  | Recent (Turn h action frames mask rest) front back -> let saved = raw_slotTurn s (Recent rest front back) in let free = raw_lockGive l in Turn h action frames mask Empty
   | Turn h action frames mask rest -> let saved = raw_slotTurn s rest in let free = raw_lockGive l in Turn h action frames mask Empty
   | Rows front back -> match front with
     | Turn h action frames mask rest -> let saved = raw_slotTurn s (Rows rest back) in let free = raw_lockGive l in Turn h action frames mask Empty
     | _ -> match turnedReady back Empty with
       | Turn h action frames mask rest -> let saved = raw_slotTurn s (Rows rest Empty) in let free = raw_lockGive l in Turn h action frames mask Empty
       | _ -> let free = raw_lockGive l in Empty
+  | _ -> let free = raw_lockGive l in Empty
 
 scan : Array Queue -> Nat -> Nat ->{Trusted} Ready
 scan qs i left = if left == 0 then Empty else match arrayAt qs i with
@@ -136,21 +162,24 @@ scan qs i left = if left == 0 then Empty else match arrayAt qs i with
 turnSteps : Nat
 turnSteps = 128
 
-worker : Engine -> Array Queue -> Atom -> Atom -> Nat -> Nat -> Nat -> Parker -> Parker -> Atom ->{Trusted} Unit
-worker engine qs stopped awake turn left since p bed done = if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
+worker : Atom -> Engine -> Array Queue -> Atom -> Atom -> Nat -> Nat -> Nat -> Parker -> Parker -> Atom ->{Trusted} Unit
+worker live engine qs stopped awake turn left since p bed done = if raw_atomLoad stopped == 1 then () else match scan qs (if turn == 0 then 1 else 0) (arrayLength qs) with
   | Turn h action frames mask rest -> (
     let ran = advance engine h action frames mask turnSteps in
     let more = raw_atomAdd done 1 in
     let after = if turn == 0 then 1023 else turn - 1 in
-    if left == 0 then worker engine qs stopped awake after 63 (rested awake bed since) p bed done else worker engine qs stopped awake after (left - 1) since p bed done)
-  | _ -> let down = raw_atomSub awake 1 in let woke = raw_parkerWait p (raw_clockNs () + 1000000) in let up = raw_atomAdd awake 1 in worker engine qs stopped awake turn left since p bed done
+    if left == 0 then (let count = raw_atomLoad live in worker live engine qs stopped awake after (if 16 < count then 31 else 63) (rested count awake bed since) p bed done) else worker live engine qs stopped awake after (left - 1) since p bed done)
+  | _ -> let down = raw_atomSub awake 1 in let woke = raw_parkerWait p (raw_clockNs () + 1000000) in let up = raw_atomAdd awake 1 in worker live engine qs stopped awake turn left since p bed done
 
 -- A turn of a microsecond or two costs more to fetch from another worker than to run. When 64 of them took less than 128
 -- microseconds the worker leaves them to those that are up, if there is one, and rests for a millisecond.
-rested : Atom -> Parker -> Nat ->{Trusted} Nat
-rested awake bed since =
+-- With up to sixteen live sockets the same check allows 224 microseconds.
+-- Above two live sockets per worker, check every 32 turns. If they averaged
+-- at most ten microseconds, rest for four milliseconds to limit queue contention.
+rested : Nat -> Atom -> Parker -> Nat ->{Trusted} Nat
+rested count awake bed since =
   let now = raw_clockNs ()
-  let slept = if since + 128000 < now then () else if raw_atomSub awake 1 < 2 then alone (raw_atomAdd awake 1) else (let woke = raw_parkerWait bed (now + 1000000) in alone (raw_atomAdd awake 1))
+  let slept = if since + (if 16 < count then 320000 else if count == 0 then 128000 else 224000) < now then () else if raw_atomSub awake 1 < 2 then alone (raw_atomAdd awake 1) else (let woke = raw_parkerWait bed (now + (if 16 < count then 4000000 else 1000000)) in alone (raw_atomAdd awake 1))
   raw_clockNs ()
 
 alone : Nat -> Unit
@@ -170,19 +199,19 @@ givenJobs qs i sum = match arrayAt qs i with
 -- was given, so when the finished ones, read first, are as many as the given ones, read after, nothing was under way
 -- between the two readings.
 atRest : Pool ->{Trusted} Bool
-atRest (Pool qs stopped awake) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
+atRest (Pool qs stopped awake live) = let finished = finishedJobs qs 0 0 in finished == givenJobs qs 0 0
 
 startThread : (Unit ->{Trusted} Unit) ->{Trusted} Thread
 startThread body = raw_threadStart body
 
 launch : Engine -> Pool -> Array Thread ->{Trusted} Workers
 launch engine pool ts = match pool with
-  | Pool qs stopped awake -> let i = arrayLength ts in match arrayAt qs i with
+  | Pool qs stopped awake live -> let i = arrayLength ts in match arrayAt qs i with
     | None -> Workers pool ts
-    | Some (Queue l s p put done) -> let t = startThread (\u -> let up = raw_atomAdd awake 1 in worker engine qs stopped awake i 63 (raw_clockNs ()) p (raw_parkerNew ()) done) in launch engine pool (arrayPush ts t)
+    | Some (Queue l s p put done) -> let t = startThread (\u -> let up = raw_atomAdd awake 1 in worker live engine qs stopped awake i 63 (raw_clockNs ()) p (raw_parkerNew ()) done) in launch engine pool (arrayPush ts t)
 
 newPool : Nat ->{Trusted} Pool
-newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0) (raw_atomNew 0)
+newPool count = Pool (queues count arrayEmpty) (raw_atomNew 0) (raw_atomNew 0) (raw_atomNew 0)
 
 waitThreads : Array Thread -> Nat ->{Trusted} Unit
 waitThreads ts i = match arrayAt ts i with
@@ -191,7 +220,7 @@ waitThreads ts i = match arrayAt ts i with
 
 -- The caller joins all fibers before closing the pool.
 stopWorkers : Workers ->{Trusted} Unit
-stopWorkers (Workers (Pool qs stopped awake) ts) = let stop = raw_atomStore stopped 1 in let rung = ringAll qs 0 in waitThreads ts 0
+stopWorkers (Workers (Pool qs stopped awake live) ts) = let stop = raw_atomStore stopped 1 in let rung = ringAll qs 0 in waitThreads ts 0
 
 ringAll : Array Queue -> Nat ->{Trusted} Unit
 ringAll qs i = match arrayAt qs i with
@@ -200,7 +229,7 @@ ringAll qs i = match arrayAt qs i with
 
 -- The constructor order and fields follow arm64.io. A payload is an opaque
 -- machine word. Only this compiler-owned unit can reinterpret an Io payload.
-data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action Text | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Text Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell | Ending Ticket | OnFiles Fn Nat
+data Action = Return Nat | BindAction Action Fn | Together Fn Action Action Nat | First Action Action | Within Nat Action | Delay Nat | Ensure Action Action | Forever | Launch Action Text | Await Ticket | Stop Ticket | Say Text | Promise | Fill Ticket Action | Share Action | Change Cell Fn | Ask Text Text Nat Nat | Serve Fn Text Action | ServeNet Fn Text Action | Accept | Dial Nat | Receive Cell Nat | Send Cell Text Nat | Shut Cell | Open Nat | Take Pipe | Give Pipe Action | Choose Action Action | Held Pipe | OnNet Fn Nat | Joining Cell | Ending Ticket | OnFiles Fn Nat | Behind Text | OnBehind Cell Fn Nat | ShutBehind Cell
 
 data Fn = FnCell
 
@@ -225,7 +254,8 @@ raw_refused x = unbound ()
 
 -- What is asked of the machine, as runtime/host/host.gh reads it: the place, which is a word like a text, the path, from
 -- where and how many bytes.
-data Part = Part Text Text Nat Nat
+-- Or a file of the output folder to be opened behind what it holds, answered as a connection is, or such a one shut.
+data Part = Part Text Text Nat Nat | OpenPart Text | ShutPart Nat
 
 raw_askAction : Fn -> Part ->{Trusted} Action
 raw_askAction f x = unbound ()
@@ -261,6 +291,12 @@ data Plain = NotPlain Why | Plain Nat
 
 raw_onNet : Nat -> Fn -> Text ->{Trusted} Plain
 raw_onNet boxed f net = unbound ()
+
+-- The same for a file that stands open, as runtime/host/host.gh lends one.
+data Lying = Lying Nat
+
+raw_onBehind : Nat -> Fn -> Lying ->{Trusted} Plain
+raw_onBehind boxed f open = unbound ()
 
 raw_plain : Plain ->{Trusted} Action
 raw_plain x = unbound ()
@@ -402,7 +438,8 @@ data Answer = Unended | Given Action | Gone
 data Engine = Engine Pool Lock (Slot Waiting) Parker Ticket Lock Lends
 -- Who reads files, who does the network, and the connections made, with how many may be listed before the closed go.
 -- Then the number of the next queue, and which way the next choice looks first.
-data Folders = Folders Fn Text
+-- Who reads files, the folders as they were lent, and the files that fibers opened to add to, listed as connections are.
+data Folders = Folders Fn Text Lock (Slot Sockets)
 
 data Lends = Lends (Slot (Option Folders)) (Slot (Option Wire)) Lock (Slot Sockets) Atom Atom
 -- Who does what a fiber asks of the network, and the network as it was lent.
@@ -580,13 +617,13 @@ mostSpares = 56
 
 spareWorker : Engine -> Pool -> Atom -> Atom ->{Trusted} Unit
 spareWorker engine pool done gone = match pool with
-  | Pool qs stopped awake -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
+  | Pool qs stopped awake live -> if raw_atomLoad stopped == 1 then raw_atomStore gone 1 else match scan qs 0 (arrayLength qs) with
     | Turn h action frames mask rest -> let ran = advance engine h action frames mask turnSteps in let more = raw_atomAdd done 1 in spareWorker engine pool done gone
     | _ -> raw_atomStore gone 1
 
 startSpare : Engine -> Pool -> Spares ->{Trusted} Spares
 startSpare engine pool spares = match pool with
-  | Pool qs stopped awake -> match arrayAt qs 0 with
+  | Pool qs stopped awake live -> match arrayAt qs 0 with
     | None -> spares
     | Some (Queue l s p put done) -> let gone = raw_atomNew 0 in let t = startThread (\u -> spareWorker engine pool done gone) in Spare t gone spares
 
@@ -609,7 +646,7 @@ waitSpares spares = match spares with
 -- What the driver saw: when it looks again, the jobs finished by then, the spares.
 looked : Engine -> Pool -> Watch ->{Trusted} Watch
 looked engine pool watch = match pool with
-  | Pool qs stopped awake -> match watch with
+  | Pool qs stopped awake live -> match watch with
     | Watch next before spares -> if raw_clockNs () < next then watch else (
       let left = atWork spares NoSpares in
       let n = countSpares left 0 in
@@ -734,7 +771,7 @@ drive : Engine -> Ticket -> Asks -> Timers -> Watch ->{Trusted} Option Action
 drive engine root asks timers watch = match engine with
   | Engine pool lock waiting bell children console reader -> match finishedRun engine root with
       | Some x -> let stop = (match pool with
-          | Pool qs stopped awake -> raw_atomStore stopped 1) in let done = (match watch with
+          | Pool qs stopped awake live -> raw_atomStore stopped 1) in let done = (match watch with
           | Watch next before spares -> waitSpares spares) in x
       | None -> (
         let resting = atRest pool in
@@ -813,9 +850,9 @@ resume engine h action frames mask = match engine with
   | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submit pool h action frames mask
 
 -- It has used up its steps: others go first.
-yields : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
-yields engine h action frames mask = match engine with
-  | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submitLast pool h action frames mask
+yields : Bool -> Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+yields sent engine h action frames mask = match engine with
+  | Engine pool lock waiting bell children console reader -> let runs = raw_ticketRuns h in submitLast pool h action frames mask sent
 
 beginAction : Engine -> Action -> Atom -> Nat -> Text -> Nat ->{Trusted} Ticket
 beginAction engine action win side place number =
@@ -932,7 +969,7 @@ unwindAction engine h frames = match frames with
 
 advance : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
 advance engine h action frames mask fuel =
-  if fuel == 0 then yields engine h action frames mask else match action with
+  if fuel == 0 then yields False engine h action frames mask else match action with
     | Ensure body fin -> advance engine h body (Cleanup fin frames) mask (fuel - 1)
     | Ending child -> endingAction engine h frames mask child (fuel - 1)
     | _ -> if cancelled h mask then unwindAction engine h frames else match action with
@@ -962,6 +999,9 @@ advance engine h action frames mask fuel =
       | ServeNet f net body -> advance engine h body frames mask (fuel - 1)
       | OnFiles f boxed -> advance engine h (plainly engine True f boxed) frames mask (fuel - 1)
       | OnNet f boxed -> advance engine h (plainly engine False f boxed) frames mask (fuel - 1)
+      | Behind path -> advance engine h (adding engine action) frames mask (fuel - 1)
+      | OnBehind cell f boxed -> advance engine h (adding engine action) frames mask (fuel - 1)
+      | ShutBehind cell -> advance engine h (adding engine action) frames mask (fuel - 1)
       | Accept -> reaching engine h action frames mask
       | Dial k -> reaching engine h action frames mask
       | Joining cell -> reaching engine h action frames mask
@@ -981,7 +1021,29 @@ advance engine h action frames mask fuel =
 asked : Engine -> Part ->{Trusted} Action
 asked (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) question = match raw_slotGet reader with
   | None -> raw_refused (Refusal NotGranted)
-  | Some (Folders f files) -> raw_askAction f question
+  | Some (Folders f files guard open) -> raw_askAction f question
+
+-- A file that fibers add to is a cell with its descriptor, as a connection is. Whoever uses it has its lock, so that nobody
+-- shuts it meanwhile; another who wants it waits with its worker.
+adding : Engine -> Action ->{Trusted} Action
+adding (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action = match raw_slotGet reader with
+  | None -> raw_refused (Refusal NotGranted)
+  | Some (Folders f files shut open) -> match action with
+    | Behind path -> opened (\cell -> raw_connected (Fine cell)) shut open (raw_askAction f (OpenPart path))
+    | OnBehind cell g boxed -> onOpen cell False (\fd -> if fd == 0 then raw_askAction f (ShutPart 0) else raw_plain (raw_onBehind boxed g (Lying fd)))
+    | ShutBehind cell -> onOpen cell True (\fd -> went (raw_askAction f (ShutPart fd)))
+    | _ -> Forever
+
+-- What is done with its descriptor, 0 once it is shut.
+onOpen : Cell -> Bool -> (Nat ->{Trusted} Action) ->{Trusted} Action
+onOpen (Cell lock slot) last f =
+  let held = raw_lockTake lock
+  let got = f (match raw_slotGet slot with
+    | Return fd -> fd
+    | _ -> 0)
+  let saved = if last then raw_slotSet slot Forever else ()
+  let free = raw_lockGive lock
+  got
 
 -- ---------------------------------------------------------------- queues, and a choice between several
 -- What may happen first on each side of a choice, and what follows it.
@@ -1268,7 +1330,9 @@ reaching : Engine -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
 reaching engine h action frames mask =
   if cancelled h mask then unwindAction engine h frames else match reached engine action with
     | Forever -> untilReady engine h action frames mask
-    | got -> advance engine h got frames mask turnSteps
+    | got -> match action with
+      | Send _ _ _ -> (match engine with | Engine (Pool qs stopped awake live) lock waiting bell children console reader -> if 16 < raw_atomLoad live then yields True engine h got frames mask else advance engine h got frames mask turnSteps)
+      | _ -> advance engine h got frames mask turnSteps
 
 -- The fiber is laid up by its connection's number, then the system is asked to say when that is ready. Should it never
 -- say so, the fiber looks again by itself after a second.
@@ -1381,36 +1445,36 @@ plainly : Engine -> Bool -> Fn -> Nat ->{Trusted} Action
 plainly (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) files f boxed =
   (if files then (match raw_slotGet reader with
     | None -> raw_refused (Refusal NotGranted)
-    | Some (Folders asks folders) -> raw_plain (raw_onNet boxed f folders))
+    | Some (Folders asks folders shut open) -> raw_plain (raw_onNet boxed f folders))
   else match raw_slotGet net with
     | None -> raw_refused (Refusal NotGranted)
     | Some (Wire asks wire ready) -> raw_plain (raw_onNet boxed f wire))
 
 reached : Engine -> Action ->{Trusted} Action
-reached (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) action = match raw_slotGet net with
+reached (Engine (Pool qs stopped awake live) lock waiting bell children console (Lends reader net guard sockets numbers turn)) action = match raw_slotGet net with
   | None -> raw_refused (Refusal NotGranted)
   | Some (Wire f wire ready) -> match action with
-    | Accept -> opened (\cell -> raw_connected (Fine cell)) guard sockets (raw_wantAction f (Want 0 0 "" 0))
-    | Dial k -> opened (\cell -> Joining cell) guard sockets (raw_wantAction f (Want 1 0 "" k))
-    | Joining cell -> (match onSocket f cell 12 "" 0 with
+    | Accept -> opened (\cell -> let added = raw_atomAdd live 1 in raw_connected (Fine cell)) guard sockets (raw_wantAction f (Want 0 0 "" 0))
+    | Dial k -> opened (\cell -> let added = raw_atomAdd live 1 in Joining cell) guard sockets (raw_wantAction f (Want 1 0 "" k))
+    | Joining cell -> (match onSocket live f cell 12 "" 0 with
       | Delay n -> raw_connected (Fine cell)
       | got -> got)
-    | Receive cell most -> onSocket f cell 2 "" most
-    | Send cell bytes from -> went (onSocket f cell 3 bytes from)
-    | Shut cell -> let fd = descriptorOf cell in let got = went (onSocket f cell 4 "" 0) in let rung = (if fd == 0 then () else told ready fd) in got
+    | Receive cell most -> onSocket live f cell 2 "" most
+    | Send cell bytes from -> went (onSocket live f cell 3 bytes from)
+    | Shut cell -> let fd = descriptorOf cell in let got = went (onSocket live f cell 4 "" 0) in let rung = (if fd == 0 then () else told ready fd) in got
     | _ -> Forever
 
 -- The lock is held over the step, so that nobody closes the descriptor under it: once closed its number may be another's.
-onSocket : Fn -> Cell -> Nat -> Text -> Nat ->{Trusted} Action
-onSocket f (Cell lock slot) what bytes n =
+onSocket : Atom -> Fn -> Cell -> Nat -> Text -> Nat ->{Trusted} Action
+onSocket live f (Cell lock slot) what bytes n =
   let held = raw_lockTake lock
   let got = (match raw_slotGet slot with
-    | Return fd -> raw_wantAction f (Want what fd bytes n)
+    | Return fd -> (
+      let answer = raw_wantAction f (Want what fd bytes n) in
+      let closed = if what == 4 then True else if what == 12 then (match answer with | Delay n -> False | Forever -> False | _ -> True) else False in
+      let saved = if closed then (let down = raw_atomSub live 1 in raw_slotSet slot Forever) else () in
+      answer)
     | _ -> raw_wantAction f (Want 5 0 "" 0))
-  let saved = if what == 4 then raw_slotSet slot Forever else if what == 12 then (match got with
-    | Delay n -> ()
-    | Forever -> ()
-    | _ -> raw_slotSet slot Forever) else ()
   let free = raw_lockGive lock
   got
 
@@ -1425,8 +1489,7 @@ opened next guard sockets got = match got with
     let cell = Cell (raw_lockNew ()) (raw_slotNew (Return fd)) in
     let held = raw_lockTake guard in
     let saved = raw_slotSet sockets (listed cell (raw_slotGet sockets)) in
-    let free = raw_lockGive guard in
-    next cell)
+    let free = raw_lockGive guard in next cell)
   | _ -> got
 
 listed : Cell -> Sockets ->{Trusted} Sockets
@@ -1442,19 +1505,26 @@ stillOpen cells n out = match cells with
     | _ -> stillOpen rest n out
 
 -- What the run left open. Its workers have stopped.
-shutAll : Fn -> Cells ->{Trusted} Unit
+shutAll : (Nat ->{Trusted} Action) -> Cells ->{Trusted} Unit
 shutAll f cells = match cells with
   | NoCells -> ()
   | More (Cell lock slot) rest -> let done = (match raw_slotGet slot with
-      | Return fd -> let gone = raw_wantAction f (Want 4 fd "" 0) in raw_slotSet slot Forever
+      | Return fd -> let gone = f fd in raw_slotSet slot Forever
       | _ -> ()) in shutAll f rest
 
 leave : Engine ->{Trusted} Unit
-leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) = match raw_slotGet net with
-  | None -> ()
-  | Some (Wire f wire ready) -> match raw_slotGet sockets with
-    | NoSockets -> ()
-    | Sockets n most cells -> shutAll f cells
+leave (Engine pool lock waiting bell children console (Lends reader net guard sockets numbers turn)) =
+  let files = (match raw_slotGet reader with
+    | None -> ()
+    | Some (Folders f folders shut open) -> shutList (\fd -> raw_askAction f (ShutPart fd)) (raw_slotGet open))
+  match raw_slotGet net with
+    | None -> ()
+    | Some (Wire f wire ready) -> shutList (\fd -> raw_wantAction f (Want 4 fd "" 0)) (raw_slotGet sockets)
+
+shutList : (Nat ->{Trusted} Action) -> Sockets ->{Trusted} Unit
+shutList f sockets = match sockets with
+  | NoSockets -> ()
+  | Sockets n most cells -> shutAll f cells
 
 delayReady : Ticket -> Nat -> Bool -> Nat ->{Trusted} Bool
 delayReady h mask endless due = if cancelled h mask then True else if endless then False else (if raw_clockNs () < due then False else True)
@@ -1475,10 +1545,13 @@ launchIn engine = match engine with
 runAction : Action ->{Trusted} Option Nat
 runAction action = match action with
   | Serve f files body -> (match body with
-    | ServeNet g net inner -> runLent (Some (Folders f files)) (Some (wiring g net)) inner
-    | _ -> runLent (Some (Folders f files)) None body)
+    | ServeNet g net inner -> runLent (Some (folding f files)) (Some (wiring g net)) inner
+    | _ -> runLent (Some (folding f files)) None body)
   | ServeNet f net body -> runLent None (Some (wiring f net)) body
   | _ -> runLent None None action
+
+folding : Fn -> Text ->{Trusted} Folders
+folding f files = Folders f files (raw_lockNew ()) (raw_slotNew NoSockets)
 
 lendTo : Engine -> Option Folders -> Option Wire ->{Trusted} Unit
 lendTo (Engine pool lock waiting bell children console (Lends files network guard sockets numbers turn)) reader net =

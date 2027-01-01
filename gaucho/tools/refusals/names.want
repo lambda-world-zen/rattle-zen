@@ -80,6 +80,7 @@ ioCancel
 ioChange
 ioChannel
 ioChoose
+ioCloseBehind
 ioCloseSocket
 ioDial
 ioFill
@@ -88,8 +89,10 @@ ioGuarantee
 ioHeld
 ioJoin
 ioNever
+ioOnBehind
 ioOnFiles
 ioOnNet
+ioOpenBehind
 ioPrint
 ioPromise
 ioPure

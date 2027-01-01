@@ -474,7 +474,7 @@ counted name code = match name with
   | "_raw_askAction" -> askAction code
   | "_raw_wantAction" -> askAction code
   | "_raw_connected" | "_raw_went" | "_raw_channelAction" | "_raw_plain" -> childAction code
-  | "_raw_onNet" -> onNet code
+  | "_raw_onNet" | "_raw_onBehind" -> onNet code
   | "_raw_pin" -> zero 0 (invoke "_raw_pinWalk" (literal (X 1) 1 (move 0 19 code)))
   | "_raw_unpin" -> zero 0 (invoke "_raw_pinWalk" (zero 1 (move 0 19 code)))
   | "_raw_gateNew" -> holder code
@@ -503,7 +503,7 @@ countedNames =
   let tickets = Cons "_raw_ticketNew" (Cons "_raw_ticketTake" (Cons "_raw_ticketGive" (Cons "_raw_ticketAnswer" (Cons "_raw_ticketSettle" (Cons "_raw_ticketEnded" (Cons "_raw_ticketWatchers" (Cons "_raw_ticketWatched" (Cons "_raw_ticketPark" (Cons "_raw_ticketStop" (Cons "_raw_ticketStopped" (Cons "_raw_ticketWaits" (Cons "_raw_ticketHalted" (Cons "_raw_ticketRuns" (Cons "_raw_ticketDoing" (Cons "_raw_ticketPlace" (Cons "_raw_ticketNumber" Nil))))))))))))))))
   let gates = Cons "_raw_pin" (Cons "_raw_unpin" (Cons "_raw_gateNew" (Cons "_raw_gatePoke" tickets)))
   let signals = Cons "_raw_tellAction" (Cons "_raw_listens" (Cons "_raw_heard" gates))
-  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" (Cons "_raw_plain" (Cons "_raw_onNet" signals)))))))))))))))
+  let actions = Cons "_raw_stuckAction" (Cons "_raw_sayAction" (Cons "_raw_applyAction" (Cons "_raw_pairAction" (Cons "_raw_answered" (Cons "_raw_settled" (Cons "_raw_childAction" (Cons "_raw_cellAction" (Cons "_raw_refused" (Cons "_raw_askAction" (Cons "_raw_wantAction" (Cons "_raw_connected" (Cons "_raw_went" (Cons "_raw_channelAction" (Cons "_raw_plain" (Cons "_raw_onNet" (Cons "_raw_onBehind" signals))))))))))))))))
   let timers = Cons "_raw_clockNs" (Cons "_raw_parkerNew" (Cons "_raw_parkerWake" (Cons "_raw_parkerWait" actions)))
   let threads = Cons "_raw_threadStart" (Cons "_raw_threadWait" (Cons "_raw_threadYield" timers))
   let slots = Cons "_raw_slotNew" (Cons "_raw_slotGet" (Cons "_raw_slotSwap" (Cons "_raw_slotTurn" (Cons "_raw_slotSet" threads))))

@@ -264,12 +264,16 @@ host_readPart lent place path from count = match openLast (walk lent place path 
   | Ok fd -> let got = portion fd from count in let shut = rawClose fd in got
 
 -- What a fiber asks for, laid out as the scheduler's Part, and the answer, laid out as its Return.
-data Part = Part Place Text Nat Nat
-data Given = Given (Result HostError Bytes)
+data Part = Part Place Text Nat Nat | OpenPart Text | ShutPart Nat
+data Given = Given (Result HostError Bytes) | Given1 | Given2 | Given3 | Given4 | Standing Nat
 
 host_readAsked : Lent -> Part -> Given
 host_readAsked lent part = match part with
   | Part place path from count -> Given (host_readPart lent place path from count)
+  | OpenPart path -> (match behind lent path with
+    | Err e -> Given (Err e)
+    | Ok fd -> Standing fd)
+  | ShutPart fd -> if fd == 0 then Given (Err (SystemError 9)) else (let gone = rawClose fd in Standing 0)
 
 host_fileSize : Lent -> Place -> Text -> Result HostError Nat
 host_fileSize lent place path = match openLast (walk lent place path False) (noLink + 4) with
