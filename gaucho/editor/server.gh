@@ -10,8 +10,8 @@ import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed)
 import syntax.chars (code, piece)
 import syntax.spans (SourceFile(..))
-import syntax.load (Load(..), Pending, loadFrom, supply, folder, pathOf)
-import syntax.header (Header(..), Import(..), header)
+import syntax.load (Load(..), Pending, loadFrom, supply, takes, folder, pathOf)
+import syntax.header (Header(..), Import(..), header, withFlags, saying)
 import core.stage (Failure(..), libraryOf, compile, right)
 import core.written (topNames, shown)
 import core.lessons (sentences, moduleOf, elsewhere as otherPlace, whole as lengthAt)
@@ -239,12 +239,13 @@ aliased b = if tagged b (textBytes "tmp/") then True else if tagged b (textBytes
 -- One try at a program's folder: the files read from there, and the mistake that stopped the reading.
 data Tried = Tried Text (List SourceFile) (Option Refusal)
 
--- A module of the library that has no file beside the program is the one the server carries.
-gathered : Files -> List SourceFile -> Coordinator -> Text -> Load ->{Files} Tried
-gathered files shelf docs root step = match step with
+-- A module of the library that has no file beside the program is the one the server carries. The program's own files are
+-- read through what its project says of syntax; a file whose content is taken in is no program text and stays as it is.
+gathered : Files -> List SourceFile -> Coordinator -> List Text -> Text -> Load ->{Files} Tried
+gathered files shelf docs forms root step = match step with
   | Need p pending -> (match fetched files docs (root ++ p) with
-    | Had t -> gathered files shelf docs root (supply pending (Some t))
-    | Absent -> gathered files shelf docs root (supply pending (map (\(SourceFile _ t _) -> t) (find (\(SourceFile path _ _) -> path == p) shelf)))
+    | Had t -> gathered files shelf docs forms root (supply pending (Some (if takes pending then t else withFlags forms Nil t)))
+    | Absent -> gathered files shelf docs forms root (supply pending (map (\(SourceFile _ t _) -> t) (find (\(SourceFile path _ _) -> path == p) shelf)))
     | ThroughLink -> linked root (supply pending None))
   | Loaded own -> Tried root own None
   | Stopped r own -> Tried root own (Some r)
@@ -255,14 +256,31 @@ linked root step = match step with
   | Loaded own -> Tried root own None
   | Need p pending -> Tried root Nil None
 
-tried : Files -> List SourceFile -> Coordinator -> Text -> Text -> Text ->{Files} Tried
-tried files shelf docs root path text = gathered files shelf docs root (loadFrom "" (piece (textBytes path) (textByteLength root) (textByteLength path)) text 0)
+tried : Files -> List SourceFile -> Coordinator -> Text -> Text -> Text -> Bool ->{Files} Tried
+tried files shelf docs root path text only = (
+  let own = piece (textBytes path) (textByteLength root) (textByteLength path) in
+  let project = projectText files docs root only in
+  match saying project with
+    | Err (Refusal (At _ line col) words) -> Tried root (Cons (SourceFile own text False) (Cons (SourceFile "gaucho.syntax" project False) Nil)) (Some (Refusal (At 1 line col) words))
+    | Ok forms -> gathered files shelf docs forms root (loadFrom "" own (withFlags forms Nil text) 0))
+
+-- What the file gaucho.syntax beside the program says, nothing when there is none. A module may stand further down than
+-- its program, so the nearest one above it counts.
+projectText : Files -> Coordinator -> Text -> Bool ->{Files} Text
+projectText files docs root only = match fetched files docs (root ++ "gaucho.syntax") with
+  | Had t -> t
+  | other -> if only then (match above root with
+    | None -> ""
+    | Some up -> projectText files docs up only) else ""
+
+ofProject : Text -> Bool
+ofProject path = path == folder path ++ "gaucho.syntax"
 
 -- A document that is only a module (an export list and no main) belongs to a program whose folder may be further up:
 -- the nearest one that finds what it imports, else the one that read most.
 rooted : Files -> List SourceFile -> Coordinator -> Text -> Text -> Bool -> Text -> Option Tried ->{Files} Tried
 rooted files shelf docs path text only root best = (
-  let kept = better best (tried files shelf docs root path text) in
+  let kept = better best (tried files shelf docs root path text only) in
   if only then (if whole kept then kept else match above root with
     | None -> kept
     | Some up -> rooted files shelf docs path text only up (Some kept))
@@ -297,7 +315,10 @@ sourcesFor : Files -> Library -> Coordinator -> Text -> Text ->{Files} Sources
 sourcesFor files (Library library shelf) docs uri text = (
   let path = diskPath uri in
   let only = onlyModule text in
-  assembled library text only (rooted files shelf docs path text only (folder path) None))
+  if ofProject path then Sources (Cons (SourceFile "gaucho.syntax" text False) Nil) 0 (folder path) (match saying text with
+    | Ok forms -> None
+    | Err why -> Some why)
+  else assembled library text only (rooted files shelf docs path text only (folder path) None))
 
 -- The document is read first; when all went well it stands after what it imports. A module is checked with an empty main.
 assembled : List SourceFile -> Text -> Bool -> Tried -> Sources
@@ -338,11 +359,12 @@ without uses u = match uses with
   | Nil -> Nil
   | Cons (Use w x) rest -> if w == u then rest else Cons (Use w x) (without rest u)
 
--- The other open documents that read this file; one whose reading stopped may have wanted it.
+-- The other open documents that read this file; one whose reading stopped may have wanted it, and what is said of syntax
+-- may count for every document below it.
 readers : List Use -> Text -> Text -> List Text
 readers uses uri path = match uses with
   | Nil -> Nil
-  | Cons (Use u files) rest -> if u == uri then readers rest uri path else if touches files path then Cons u (readers rest uri path) else readers rest uri path
+  | Cons (Use u files) rest -> if u == uri then readers rest uri path else if (if touches files path then True else if ofProject path then tagged (textBytes (diskPath u)) (textBytes (folder path)) else False) then Cons u (readers rest uri path) else readers rest uri path
 
 touches : Option (List Text) -> Text -> Bool
 touches files path = match files with
@@ -385,7 +407,7 @@ data Seen = Seen Found (Option Refusal)
 foundIn : List SourceFile -> Nat -> Option Refusal -> Text -> Option Seen
 foundIn all user refused text = match refused with
   | Some refusal -> Some (refusedAt all refusal)
-  | None -> verdict all user (textBytes text)
+  | None -> if ofProject (nameAt all user) then None else verdict all user (textBytes text)
 
 markOf : List SourceFile -> Nat -> Text -> Option At -> Text -> Mark
 markOf all user text at words = match target at all with
@@ -466,7 +488,7 @@ filled (Server docs library down) id name p action = let uri = textOrEmpty (docF
       | Moved next replies -> Step (Server next library down) (one (result id answer)) False)
 
 fillsAt : Kit -> Coordinator -> Document -> Position -> Bool ->{Files} Text
-fillsAt (Kit files library uses) docs doc at action = match offset (documentText doc) at with
+fillsAt (Kit files library uses) docs doc at action = if ofProject (diskPath (documentUri doc)) then "[]" else match offset (documentText doc) at with
   | Err why -> "[]"
   | Ok place -> match spotAt (textBytes (documentText doc)) place with
     | None -> if action then "[" ++ repairAt files library docs doc place ++ "]" else "[]"
