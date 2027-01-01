@@ -362,6 +362,23 @@ host_writeOn b bytes = match b with
     | None -> Ok ()
     | Some n -> Err (because n)
 
+-- What was written so far is on the disk before anything written later, though it may still be in the disk's own memory
+-- when the power goes: F_BARRIERFSYNC.
+host_orderOn : Opened -> Result HostError Unit
+host_orderOn b = flushed b 85
+
+-- What was written so far is on the disk itself: F_FULLFSYNC. A disk that cannot promise it is a failure, never a
+-- weaker promise kept in silence.
+host_forceOn : Opened -> Result HostError Unit
+host_forceOn b = flushed b 51
+
+flushed : Opened -> Nat -> Result HostError Unit
+flushed b how = match b with
+  | Opened fd -> match failed (rawFcntl fd how 0) with
+    | None -> Ok ()
+    | Some 4 -> flushed b how
+    | Some n -> Err (because n)
+
 -- And for a program: the file may be run by who may read it. Nothing here can start it.
 host_writeProgram : Lent -> Text -> Bytes -> Result HostError Unit
 host_writeProgram lent path b = match walk lent Output path True with
@@ -406,7 +423,7 @@ kept x n = n + 1
 main : Unit ->{Console} Unit
 main =
   let l = Lent 0 0
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) 0)))))))))))))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) 0)))))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

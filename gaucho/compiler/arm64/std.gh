@@ -259,6 +259,123 @@ copied f =
   let from = plus 1 1 16 (sum 1 20 21 3 (plus 0 19 16 (store 22 19 0 (enter f 4))))
   move 0 19 (invoke "_memcpy" (emit (Shifted Add (X 2) XZR (X 22) Lsl 3) from))
 
+-- X19 the piece at hand, X20 the key, X21 the value, X22 the word that waits for the next new piece (0 at the top), X23
+-- the new top, X24 eight times how many keys are not above, X25 the piece below or the old values, X26 the new ones.
+told : Frame -> Machine
+told f =
+  let c0 = literal (X 22) 0 (enter f 3)
+  let c1 = Mark 1 c0
+  let c2 = load 9 19 0 c1
+  let c3 = sum 10 19 9 3 c2
+  let c4 = load 10 10 0 c3
+  let c5 = load 12 10 0 c4
+  let c6 = plus 10 10 8 c5
+  let c7 = move 13 10 c6
+  let c8 = Mark 2 c7
+  let c9 = emit (Immediate Sub (X 9) (X 12) 1 0) c8
+  let c10 = IfZero (X 9) 3 c9
+  let c11 = emit (Shifted Add (X 15) XZR (X 12) Lsr 1) c10
+  let c12 = sum 14 13 15 3 c11
+  let c13 = load 16 14 0 c12
+  let c14 = emit (Shifted Subs XZR (X 16) (X 20) Lsl 0) c13
+  let c15 = emit (Csel (X 13) (X 14) (X 13) (Cond 9)) c14
+  let c16 = emit (Shifted Sub (X 12) (X 12) (X 15) Lsl 0) c15
+  let c17 = Go 2 c16
+  let c18 = Mark 3 c17
+  let c19 = load 16 13 8 c18
+  let c20 = plus 14 13 8 c19
+  let c21 = emit (Shifted Subs XZR (X 16) (X 20) Lsl 0) c20
+  let c22 = emit (Csel (X 13) (X 14) (X 13) (Cond 9)) c21
+  let c23 = emit (Shifted Sub (X 24) (X 13) (X 10) Lsl 0) c22
+  let c24 = load 9 19 0 c23
+  let c25 = emit (Immediate Sub (X 9) (X 9) 1 0) c24
+  let c26 = IfZero (X 9) 4 c25
+  let c27 = load 11 19 24 c26
+  let c28 = sum 11 11 24 0 c27
+  let c29 = load 25 11 8 c28
+  let c30 = literal (X 0) 40 c29
+  let c31 = memory c30
+  let c32 = literal (X 9) 3 c31
+  let c33 = store 9 0 0 c32
+  let c34 = load 10 19 8 c33
+  let c35 = store 10 0 8 c34
+  let c36 = emit (Shifted Add (X 9) XZR (X 24) Lsr 3) c35
+  let c37 = emit (Immediate Sub (X 9) (X 9) 1 0) c36
+  let c38 = store 9 0 16 c37
+  let c39 = store 19 0 32 c38
+  let c40 = emit (Immediate Sub (X 9) (X 0) 16 0) c39
+  let c41 = load 10 9 8 c40
+  let c42 = literal (X 11) 6144 c41
+  let c43 = sum 10 10 11 0 c42
+  let c44 = store 10 9 8 c43
+  let c45 = IfZero (X 22) 5 c44
+  let c46 = store 0 22 0 c45
+  let c47 = Go 6 c46
+  let c48 = Mark 5 c47
+  let c49 = move 23 0 c48
+  let c50 = Mark 6 c49
+  let c51 = plus 22 0 24 c50
+  let c52 = move 0 19 c51
+  let c53 = invoke "_gh_keep" c52
+  let c54 = move 19 25 c53
+  let c55 = Go 1 c54
+  let c56 = Mark 4 c55
+  let c57 = load 25 19 16 c56
+  let c58 = load 9 25 8 c57
+  let c59 = IfZero (X 9) 7 c58
+  let c60 = emit (Shifted Add (X 9) XZR (X 9) Lsl 3) c59
+  let c61 = plus 0 9 16 c60
+  let c62 = invoke "_gh_block" c61
+  let c63 = emit (Cbnz (X 0) (Plus 8)) c62
+  let c64 = invoke "_abort" c63
+  let c65 = move 26 0 c64
+  let c66 = load 9 25 8 c65
+  let c67 = store 9 26 8 c66
+  let c68 = load 9 25 0 c67
+  let c69 = store 9 26 0 c68
+  let c70 = emit (Shifted Add (X 2) XZR (X 9) Lsl 3) c69
+  let c71 = plus 0 26 16 c70
+  let c72 = plus 1 25 16 c71
+  let c73 = invoke "_memcpy" c72
+  let c74 = sum 9 26 24 0 c73
+  let c75 = store 21 9 8 c74
+  let c76 = emit (Immediate Sub (X 9) (X 25) 16 0) c75
+  let c77 = load 9 9 8 c76
+  let c78 = emit (Shifted Add (X 9) XZR (X 9) Lsl 63) c77
+  let c79 = IfZero (X 9) 8 c78
+  let c80 = move 0 26 c79
+  let c81 = invoke "_gh_boxes" c80
+  let c82 = move 0 26 c81
+  let c83 = invoke "_gh_share" c82
+  let c84 = Go 8 c83
+  let c85 = Mark 7 c84
+  let c86 = move 26 25 c85
+  let c87 = move 0 25 c86
+  let c88 = invoke "_gh_keep" c87
+  let c89 = Mark 8 c88
+  let c90 = literal (X 0) 24 c89
+  let c91 = memory c90
+  let c92 = literal (X 9) 1 c91
+  let c93 = store 9 0 0 c92
+  let c94 = load 10 19 8 c93
+  let c95 = store 10 0 8 c94
+  let c96 = store 26 0 16 c95
+  let c97 = emit (Immediate Sub (X 9) (X 0) 16 0) c96
+  let c98 = load 10 9 8 c97
+  let c99 = literal (X 11) 1536 c98
+  let c100 = sum 10 10 11 0 c99
+  let c101 = store 10 9 8 c100
+  let c102 = IfZero (X 22) 9 c101
+  let c103 = store 0 22 0 c102
+  let c104 = Go 10 c103
+  let c105 = Mark 9 c104
+  let c106 = move 23 0 c105
+  let c107 = Mark 10 c106
+  let c108 = load 0 19 8 c107
+  let c109 = invoke "_gh_keep" c108
+  let c110 = move 0 23 c109
+  c110
+
 rawRoutine : Text -> Option (Result Text Encoded)
 rawRoutine name = match name with
   | "rawAdd" -> one 2332098560
@@ -311,7 +428,6 @@ sortRoutine name = match name with
   | "rawDeal" -> only (Cons 4181721096 (Cons 2852652009 (Cons 2432712714 (Cons 2432712811 (Cons 2432712847 (Cons 3019899209 (Cons 4164977998 (Cons 2596349388 (Cons 2315387276 (Cons 4167858541 (Cons 4163729902 (Cons 2432697773 (Cons 4163664237 (Cons 3506439465 (Cons 402653175 (Cons 2852652000 (Cons 3596551104 Nil)))))))))))))))))
   | "rawDrop" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409289249 (Cons 4181723151 (Cons 4181724176 (Cons 4181725201 (Cons 4166975977 (Cons 4043310399 (Cons 1409289057 (Cons 4166976009 (Cons 4043310399 (Cons 1409288961 (Cons 4166976041 (Cons 4043310399 (Cons 1409288865 (Cons 4181722602 (Cons 3019901482 (Cons 3548379466 (Cons 3506439498 (Cons 3532620453 (Cons 4071614789 (Cons 4073666341 (Cons 4076062437 (Cons 2600827947 (Cons 2336989547 (Cons 2315911531 (Cons 2332756460 (Cons 3107983757 (Cons 3019901101 (Cons 4043310527 (Cons 1409286304 (Cons 2332888590 (Cons 4181721550 (Cons 3942711775 (Cons 1409286272 (Cons 2432697707 (Cons 2315911531 (Cons 402653173 (Cons 4181721609 (Cons 3506439465 (Cons 4177527305 (Cons 4177527337 (Cons 4181722126 (Cons 3506439630 (Cons 4177527822 (Cons 3506440621 (Cons 3943236031 (Cons 1409286848 (Cons 2332626446 (Cons 4181723586 (Cons 2332888590 (Cons 4177529282 (Cons 2332626478 (Cons 4181723587 (Cons 2332888622 (Cons 4177529283 (Cons 2600827972 (Cons 2336530564 (Cons 2315911300 (Cons 2332297710 (Cons 3107983814 (Cons 3506440391 (Cons 3943235839 (Cons 1409286272 (Cons 2432697476 (Cons 2315911300 (Cons 402653177 (Cons 2432698791 (Cons 3103789511 (Cons 2852848612 (Cons 2432697476 (Cons 2315911300 (Cons 2332297710 (Cons 3107983814 (Cons 3019899558 (Cons 4043310303 (Cons 1409286656 (Cons 2332429831 (Cons 4181721319 (Cons 2600828135 (Cons 2336727271 (Cons 2315911399 (Cons 3406233736 (Cons 2315911432 (Cons 3406495881 (Cons 2315911465 (Cons 3943235871 (Cons 1426062819 (Cons 3103789446 (Cons 2852389867 (Cons 2853045228 (Cons 402653163 (Cons 3531604006 (Cons 3103789446 (Cons 335544323 (Cons 3531603974 (Cons 3103789446 (Cons 3531604000 (Cons 335544322 (Cons 3531603968 Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   | "rawKept" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409286465 (Cons 4181721097 (Cons 4043311423 (Cons 1409286305 (Cons 4181724169 (Cons 4166975785 (Cons 4043310399 (Cons 1409286241 (Cons 3531603968 (Cons 335544322 (Cons 3531604000 Nil)))))))))))))
-  | "rawFits" -> only (Cons 4181721097 (Cons 4043310399 (Cons 1409286656 (Cons 4043311423 (Cons 1409287201 (Cons 4181723146 (Cons 4181724171 (Cons 4181721420 (Cons 3019899756 (Cons 2332822861 (Cons 4181722542 (Cons 3942711775 (Cons 1409286249 (Cons 3506439564 (Cons 402653178 (Cons 2332822893 (Cons 4181722528 (Cons 402653167 (Cons 4181722122 (Cons 4181721420 (Cons 2852914159 (Cons 3019899148 (Cons 2332822861 (Cons 4181722542 (Cons 3942711775 (Cons 1409286400 (Cons 1409286243 (Cons 3506439564 (Cons 402653177 (Cons 4043342335 (Cons 1409286304 (Cons 3531604000 (Cons 335544326 (Cons 3531604064 (Cons 335544324 (Cons 3531603968 (Cons 335544322 (Cons 3531604032 Nil))))))))))))))))))))))))))))))))))))))
   | "rawLower" -> only (Cons 3531603981 (Cons 4166975497 (Cons 4043310399 (Cons 1409286753 (Cons 4181721097 (Cons 4043311423 (Cons 1409286689 (Cons 4181723148 (Cons 4181724175 (Cons 4181723529 (Cons 3942711615 (Cons 1409286537 (Cons 4166975881 (Cons 4043310399 (Cons 1409286401 (Cons 4166975977 (Cons 4043310399 (Cons 1409286305 (Cons 4177529217 (Cons 3531604013 (Cons 4181723616 (Cons 402653164 (Cons 3531603981 (Cons 2852979680 Nil))))))))))))))))))))))))
   | _ -> setRoutine name
 
@@ -329,4 +445,12 @@ hashSetRoutine : Text -> Option (Result Text Encoded)
 hashSetRoutine name = match name with
   | "rawAddKey" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409287681 (Cons 4181723151 (Cons 4181724176 (Cons 4181722602 (Cons 3019900298 (Cons 3548379466 (Cons 3506439498 (Cons 3532620459 (Cons 4071614795 (Cons 4073666347 (Cons 4076062443 (Cons 2601221163 (Cons 2336989547 (Cons 2315911531 (Cons 2332756460 (Cons 3107983757 (Cons 3019899245 (Cons 4043310527 (Cons 1409286304 (Cons 2332888590 (Cons 4181721550 (Cons 3942711775 (Cons 1409286272 (Cons 2432697707 (Cons 2315911531 (Cons 402653173 (Cons 335544340 (Cons 4166975977 (Cons 4043310399 (Cons 1409286753 (Cons 4166976009 (Cons 4043310399 (Cons 1409286657 (Cons 4181721613 (Cons 4181722638 (Cons 3943563711 (Cons 1409286530 (Cons 2432698798 (Cons 3103789454 (Cons 2332888590 (Cons 4177529281 (Cons 2432697773 (Cons 4177527309 (Cons 4181722125 (Cons 2432697773 (Cons 4177527821 (Cons 3531604000 (Cons 335544322 (Cons 3531603968 Nil)))))))))))))))))))))))))))))))))))))))))))))))))))
   | "rawDropKey" -> only (Cons 4166975497 (Cons 4043310399 (Cons 1409288961 (Cons 4181723151 (Cons 4181724176 (Cons 4166975977 (Cons 4043310399 (Cons 1409288801 (Cons 4166976009 (Cons 4043310399 (Cons 1409288705 (Cons 4181722602 (Cons 3019901322 (Cons 3548379466 (Cons 3506439498 (Cons 3532620453 (Cons 4071614789 (Cons 4073666341 (Cons 4076062437 (Cons 2600827947 (Cons 2336989547 (Cons 2315911531 (Cons 2332756460 (Cons 3107983757 (Cons 3019900941 (Cons 4043310527 (Cons 1409286304 (Cons 2332888590 (Cons 4181721550 (Cons 3942711775 (Cons 1409286272 (Cons 2432697707 (Cons 2315911531 (Cons 402653173 (Cons 4181721609 (Cons 3506439465 (Cons 4177527305 (Cons 4181722126 (Cons 3506439630 (Cons 4177527822 (Cons 3506440621 (Cons 3943236031 (Cons 1409286720 (Cons 2332626446 (Cons 4181723586 (Cons 2332888590 (Cons 4177529282 (Cons 2600827972 (Cons 2336530564 (Cons 2315911300 (Cons 2332297710 (Cons 3107983814 (Cons 3506440391 (Cons 3943235839 (Cons 1409286272 (Cons 2432697476 (Cons 2315911300 (Cons 402653177 (Cons 2432698791 (Cons 3103789511 (Cons 2852848612 (Cons 2432697476 (Cons 2315911300 (Cons 2332297710 (Cons 3107983814 (Cons 3019899558 (Cons 4043310303 (Cons 1409286656 (Cons 2332429831 (Cons 4181721319 (Cons 2600828135 (Cons 2336727271 (Cons 2315911399 (Cons 3406233736 (Cons 2315911432 (Cons 3406495881 (Cons 2315911465 (Cons 3943235871 (Cons 1426062819 (Cons 3103789446 (Cons 2852389867 (Cons 2853045228 (Cons 402653163 (Cons 3531604006 (Cons 3103789446 (Cons 335544323 (Cons 3531603974 (Cons 3103789446 (Cons 3531604000 (Cons 335544322 (Cons 3531603968 Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  | _ -> searchRoutine name
+
+-- tools/gaucho-map-held-replace/fits.s, assembled; its check.sh compares them. Each piece is searched by halves, as rawSeek
+-- does, and not key by key.
+searchRoutine : Text -> Option (Result Text Encoded)
+searchRoutine name = match name with
+  | "rawFits" -> only (Cons 4181721097 (Cons 4043310399 (Cons 1409287136 (Cons 4043311423 (Cons 1409288161 (Cons 4181723146 (Cons 4181724171 (Cons 4181721420 (Cons 3019900716 (Cons 2432713034 (Cons 2332822861 (Cons 4167008688 (Cons 3942711839 (Cons 1409286633 (Cons 2852783085 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592969165 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594146287 (Cons 2333019565 (Cons 3943301549 (Cons 1409287296 (Cons 2332754349 (Cons 4181722528 (Cons 402653152 (Cons 4181722122 (Cons 4181721425 (Cons 3019899761 (Cons 2333150541 (Cons 4181722544 (Cons 3942711839 (Cons 1409286883 (Cons 2853241836 (Cons 2432713037 (Cons 4043310495 (Cons 1409286400 (Cons 3544317327 (Cons 2333019566 (Cons 4167008720 (Cons 3942711839 (Cons 2592944589 (Cons 3406758284 (Cons 402653176 (Cons 4181721520 (Cons 3942711839 (Cons 2594121711 (Cons 2333019565 (Cons 2333150542 (Cons 2432713166 (Cons 3943563711 (Cons 1409286272 (Cons 4181721520 (Cons 3942711839 (Cons 1409286400 (Cons 4043342399 (Cons 2594113504 (Cons 3596551104 (Cons 3531603968 (Cons 3596551104 (Cons 3531604032 (Cons 3596551104 (Cons 3531604064 Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  | "rawTold" -> framed 8 (\f -> told f)
   | _ -> None

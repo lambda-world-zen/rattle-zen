@@ -6,6 +6,10 @@
 --   readFile    : Files -> Place -> Text -> Nat ->{Files} Result HostError Text      the most bytes to accept
 --   listFolder  : Files -> Place -> Text ->{Files} Result HostError Entries          "" is the folder itself
 --   writeFile   : Files -> Text -> Text ->{Files} Result HostError Unit              only in Output
+--   withBehind  : Files -> Text -> (Behind ->{Files} a) ->{Files} Result HostError a  a file of Output kept open to add to
+--   writeOn     : Behind -> Bytes ->{Files} Result HostError Unit                    behind all it holds
+--   orderOn     : Behind ->{Files} Result HostError Unit      what was written is on the disk before anything written later
+--   forceOn     : Behind ->{Files} Result HostError Unit      what was written is on the disk itself: some milliseconds
 
 data Place = Source | Output
 
