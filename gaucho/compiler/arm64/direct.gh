@@ -72,6 +72,7 @@ shorter s step rest = match step with
   | Native "u8ToNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64FromNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64ToNat" (Cons x Nil) -> asItIs s x rest
+  | Native "bytesU64At" xs -> placed "eightItem" s xs rest
   | Native "arrayAt/u" xs -> placed "arrayItem/u" s xs rest
   | Native "arrayAt/b" xs -> placed "arrayItem/b" s xs rest
   | Native "textSlice" (Cons t (Cons i (Cons j Nil))) -> pieced s t i j rest
@@ -92,7 +93,7 @@ placed item s xs rest = match looked s rest with
     | None -> None
     | Some (Arm field some) -> match arm "None" arms other with
       | None -> None
-      | Some (Arm none past) -> Some (Do s (Native "arrayHas" xs) (Choose (Slot s) (named field (Native item xs) some) past)))
+      | Some (Arm none past) -> Some (Do s (Native (if item == "eightItem" then "eightFit" else "arrayHas") xs) (Choose (Slot s) (named field (Native item xs) some) past)))
   | _ -> None
 
 -- The match on a piece of t from i to j, when each use of the piece can read t itself.

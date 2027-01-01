@@ -43,6 +43,8 @@ rawLength : a -> Nat
 rawLength b = rawLength b
 rawByte : a -> Nat -> Nat
 rawByte b i = rawByte b i
+rawEight : Bytes -> Nat -> Nat
+rawEight b i = rawEight b i
 rawOne : Nat -> Text
 rawOne v = rawOne v
 -- n bytes from i, copied.
@@ -231,6 +233,10 @@ std_length b = rawLength b
 
 std_one : Nat -> Text
 std_one v = rawOne v
+
+-- Nat subtraction stops at zero, even for an offset beyond the end.
+std_eightAt : Bytes -> Nat -> Option Nat
+std_eightAt b i = if rawLength b - i < 8 then None else Some (rawEight b i)
 
 std_byteAt : Bytes -> Nat -> Option Nat
 std_byteAt b i = if i < rawLength b then Some (rawByte b i) else None

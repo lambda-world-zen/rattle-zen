@@ -98,6 +98,7 @@ stdPrims =
   (Cons (Sig "setBetween" "(a -> k -> a) -> a -> k -> k -> Set k -> a")
   (Cons (Sig "bytesOne" "U8 -> Bytes")
   (Cons (Sig "bytesLength" "Bytes -> Nat")
+  (Cons (Sig "bytesU64At" "Bytes -> Nat -> Option U64")
   (Cons (Sig "bytesAt" "Bytes -> Nat -> Option U8")
   (Cons (Sig "bytesSlice" "Bytes -> Nat -> Nat -> Option Bytes")
   (Cons (Sig "bytesConcat" "Bytes -> Bytes -> Bytes")
@@ -151,7 +152,7 @@ stdPrims =
   (Cons (Sig "setUnion" "Set k -> Set k -> Set k")
   (Cons (Sig "setBoth" "Set k -> Set k -> Set k")
   (Cons (Sig "setMinus" "Set k -> Set k -> Set k")
-  Nil)))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 stdSig : Text -> List Sig -> Option Text
 stdSig name sigs = match sigs with
