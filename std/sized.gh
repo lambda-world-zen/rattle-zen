@@ -1,25 +1,19 @@
--- Only empty and prepend construct a Sized list. The number exists during checking.
-export (Sized, copies, items, Fin, position, place, offset)
+-- The length belongs to the type. The constructors stay inside this module.
+export (Sized, copies, items, Fin, position, place, offset, at)
 import std.list (List(..))
 
-data Sized (n : Size) a = Sized (List a)
-
-emptySized : Sized 0 a
-emptySized = Sized Nil
-
-prepend : a -> Sized n a -> Sized (n + 1) a
-prepend x xs = match xs with
-  | Sized rest -> Sized (Cons x rest)
+data Sized (n : Size) a = End : Sized 0 a | More a (Sized n a) : Sized (n + 1) a
 
 items : Sized n a -> List a
 items xs = match xs with
-  | Sized rest -> rest
+  | End -> Nil
+  | More x rest -> Cons x (items rest)
 
 copies : (n : Nat) -> a -> Sized n a
-copies n x = if n == 0 then emptySized else prepend x (copies (n - 1) x)
+copies n x = if n == 0 then End else More x (copies (n - 1) x)
 
 -- A zero-based place. The constructor stays inside this module.
-data Fin (n : Size) = Place Nat
+data Fin (n : Size) = Place (i : Nat) : Fin (i + 1 + n)
 
 position : (bound : Nat) -> Nat -> Result Text (Fin bound)
 position bound i = let j = i in if j < bound then Ok (place j) else Err "position outside the list"
@@ -31,3 +25,12 @@ place i = Place i
 offset : Fin n -> Nat
 offset p = match p with
   | Place i -> i
+
+-- At least i + 1 items remain, so the list always has a first item.
+look : (i : Nat) -> Sized (i + 1 + extra) a -> a
+look i xs = match xs with
+  | More x rest -> if i == 0 then x else look (i - 1) rest
+
+at : Sized n a -> Fin n -> a
+at xs p = match p with
+  | Place i -> look i xs
