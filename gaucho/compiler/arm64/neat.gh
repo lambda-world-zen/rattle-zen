@@ -426,6 +426,7 @@ writes i = match i with
   | Udiv d _ _ -> name d
   | Umulh d _ _ -> name d
   | Lslv d _ _ -> name d
+  | Lsrv d _ _ -> name d
   | Sdiv d _ _ -> name d
   | Csel d _ _ _ -> name d
   | Memory Load _ d _ Plain _ -> name d
@@ -451,6 +452,7 @@ reads i s = match i with
   | Udiv _ a b -> also a (also b s)
   | Umulh _ a b -> also a (also b s)
   | Lslv _ a b -> also a (also b s)
+  | Lsrv _ a b -> also a (also b s)
   | Sdiv _ a b -> also a (also b s)
   | Csel _ a b _ -> also a (also b s)
   | Ccmp a b _ _ -> also a (also b s)
@@ -479,6 +481,7 @@ asks d i = match i with
   | Udiv _ a b -> either d a b
   | Umulh _ a b -> either d a b
   | Lslv _ a b -> either d a b
+  | Lsrv _ a b -> either d a b
   | Sdiv _ a b -> either d a b
   | Csel _ a b _ -> either d a b
   | Ccmp a b _ _ -> either d a b
@@ -568,6 +571,7 @@ renamed d s i = match i with
   | Udiv t a b -> Some (Udiv t (as d s a) (as d s b))
   | Umulh t a b -> Some (Umulh t (as d s a) (as d s b))
   | Lslv t a b -> Some (Lslv t (as d s a) (as d s b))
+  | Lsrv t a b -> Some (Lsrv t (as d s a) (as d s b))
   | Sdiv t a b -> Some (Sdiv t (as d s a) (as d s b))
   | Csel t a b c -> Some (Csel t (as d s a) (as d s b) c)
   | Ccmp a b f c -> Some (Ccmp (as d s a) (as d s b) f c)
@@ -629,6 +633,7 @@ aimed h i = match i with
   | Udiv t a b -> Udiv (to h t) a b
   | Umulh t a b -> Umulh (to h t) a b
   | Lslv t a b -> Lslv (to h t) a b
+  | Lsrv t a b -> Lsrv (to h t) a b
   | Sdiv t a b -> Sdiv (to h t) a b
   | Csel t a b c -> Csel (to h t) a b c
   | Memory Load z t a m o -> Memory Load z (to h t) a m o
