@@ -1,5 +1,5 @@
 -- Only empty and prepend construct a Sized list. The number exists during checking.
-export (Sized, copies, items)
+export (Sized, copies, items, Fin, position, place, offset)
 import std.list (List(..))
 
 data Sized (n : Size) a = Sized (List a)
@@ -17,3 +17,17 @@ items xs = match xs with
 
 copies : (n : Nat) -> a -> Sized n a
 copies n x = if n == 0 then emptySized else prepend x (copies (n - 1) x)
+
+-- A zero-based place. The constructor stays inside this module.
+data Fin (n : Size) = Place Nat
+
+position : (bound : Nat) -> Nat -> Result Text (Fin bound)
+position bound i = let j = i in if j < bound then Ok (place j) else Err "position outside the list"
+
+-- A literal i fits any length with at least i + 1 items.
+place : (i : Nat) -> Fin (i + 1 + extra)
+place i = Place i
+
+offset : Fin n -> Nat
+offset p = match p with
+  | Place i -> i
