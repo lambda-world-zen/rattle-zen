@@ -10,7 +10,7 @@
 #       use, over what its files say and the file gaucho.syntax beside it
 #   gaucho explain WORD     the lesson an error names
 #   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
-#   gaucho add FILE.gh [as MODULE]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
+#   gaucho add FILE.gh [as MODULE] [--syntax FORMS]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
 #       the code store of this folder, .gaucho/store: functions kept by what they are, names as labels over them
 #   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name; --listen PORT is loopback, with an address before it that address of this machine. The kit is this file's folder, made by install.sh.
@@ -34,7 +34,7 @@ usage() {
   echo 'check, emit, build, run, structures and test take --syntax braces,no-tuples: forms allowed or refused, over what the files and gaucho.syntax beside them say' >&2
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
-  echo 'gaucho add FILE.gh [as MODULE]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
+  echo 'gaucho add FILE.gh [as MODULE] [--syntax FORMS]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 given= # the folder of the program as it was written on the command line
 placed() { # An error, its places named from where the command runs: the driver knows only the program's folder.
@@ -69,7 +69,8 @@ if [[ $1 == add || $1 == view || $1 == rename || ( $1 == build && -d .gaucho/sto
   verb=$1; shift; store=$(pwd -P)/.gaucho/store; out=
   work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT; mkdir "$work/in"; cp -R "$kit/library" "$work/in/library"
   case $verb in
-  add) [[ $# == 1 || ( $# == 3 && $2 == as ) ]] || usage
+  add) if [[ $# -ge 3 && ${*: -2:1} == --syntax ]]; then [[ ${!#} =~ ^[a-z-]+(,[a-z-]+)*$ ]] || usage; printf %s "${!#}" > "$work/in/syntax"; set -- "${@:1:$#-2}"; fi
+    [[ $# == 1 || ( $# == 3 && $2 == as ) ]] || usage
     [[ $1 == *.gh && -f $1 ]] || { echo "gaucho: $1 is not a .gh file here" >&2; exit 66; }
     parted "$1"; cp "$1" "$work/in/program"; cp -R "$dir" "$work/in/files"; printf add > "$work/in/verb" # the files it imports stand beside it
     [[ $# == 1 ]] || { plain "$3" && [[ $3 != *@* ]] || usage; printf %s "$3" > "$work/in/module"; } ;;
