@@ -39,7 +39,15 @@ slice b from to = match bytesSlice b from to with
 
 -- The number in so many bytes, the lowest first, and the highest first.
 littleAt : Bytes -> Nat -> Nat -> Nat
-littleAt b at count = if count == 0 then 0 else byteAt b at + 256 * littleAt b (at + 1) (count - 1)
+littleAt b at count = if count == 8 then (match bytesU64At b at with
+  | Some x -> (match u64ToNat x with
+    | Ok n -> n
+    | Err _ -> 0)
+  | None -> littleFrom b at count) else littleFrom b at count
+
+-- Keep zero padding for a short input.
+littleFrom : Bytes -> Nat -> Nat -> Nat
+littleFrom b at count = if count == 0 then 0 else byteAt b at + 256 * littleFrom b (at + 1) (count - 1)
 
 bigAt : Bytes -> Nat -> Nat -> Nat
 bigAt b at count = bigFrom b at count 0

@@ -69,7 +69,7 @@ inPlace all c = match c with
 
 short : Text -> Bool
 short name = match name with
-  | "rawAdd" | "rawSub" | "rawMul" | "rawHigh" | "rawDivide" | "rawDivideSigned" | "rawWord" | "rawText" | "rawLength" | "rawTaken" | "rawRoom" | "rawByte" | "rawRead" | "rawSole" -> True
+  | "rawAdd" | "rawSub" | "rawMul" | "rawHigh" | "rawDivide" | "rawDivideSigned" | "rawWord" | "rawText" | "rawLength" | "rawTaken" | "rawRoom" | "rawByte" | "rawEight" | "rawRead" | "rawSole" -> True
   | _ -> False
 
 each : Nat -> Nat -> Map Nat Routine -> Map Text Text -> List Named -> Result Text (List Named)

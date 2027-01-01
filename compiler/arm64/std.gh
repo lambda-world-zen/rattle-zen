@@ -181,6 +181,14 @@ plainCall name c = match name with
   | "bytesOne" -> Some (plain "one" c)
   -- The length is the first word of the bytes: read in place, and nobody gives them away for it.
   | "bytesLength" | "textByteLength" -> Some (load 0 0 0 c)
+  | "bytesU64At" -> Some (plain "eightAt" c)
+  -- Guard the unaligned load with saturating length minus offset, so no index can wrap.
+  | "eightFit" -> (
+    let diff = emit (Shifted Subs (X 9) (X 9) (X 1) Lsl 0) (load 9 0 0 c) in
+    let left = emit (Csel (X 9) (X 9) XZR (Cond 2)) diff in
+    let flags = emit (Immediate Subs XZR (X 9) 8 0) (literal (X 0) 1 left) in
+    Some (emit (Csel (X 0) (X 0) XZR (Cond 2)) flags))
+  | "eightItem" | "rawEight" -> Some (load 0 0 8 (sum 0 0 1 0 c))
   | "bytesAt" -> Some (plain "byteAt" c)
   | "byteOrNone" -> Some (byteOrNone c)
   | "bytesSlice" -> Some (plain "slice" c)
@@ -402,6 +410,7 @@ rawRoutine name = match name with
   | "rawWord" | "rawText" -> only Nil
   | "rawLength" | "rawTaken" -> one 4181721088
   | "rawRoom" -> one 4181722112
+  | "rawEight" -> two 2332098560 4181722112
   | "rawByte" -> two 2332098560 960503808
   | "rawRead" -> two 2332101632 4181723136
   | "rawSole" -> only (Cons 4166975488 (Cons 4043310111 (Cons 2594117600 Nil)))
