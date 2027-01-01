@@ -34,6 +34,7 @@ asks : Tokens -> Bool
 asks ts = match ts with
   | Done -> False
   | Next (Placed _ (Name "withFiles")) _ -> True
+  | Next (Placed _ (Name "withFileGrants")) _ -> True
   | Next (Placed _ (Name "withClock")) _ -> True
   | Next (Placed _ (Name "withClockAt")) _ -> True
   | Next (Placed _ (Name "wallMillis")) _ -> True

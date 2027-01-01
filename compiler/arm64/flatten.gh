@@ -268,7 +268,7 @@ arrows s t n = match walk s t with
 operands : Solution -> Text -> TypeTerm -> Nat
 operands s name t = match name with
   | "mapBetween" | "setBetween" -> 5
-  | "await" | "print" | "fork" | "withFiles" | "withInput" | "withNet" -> 1
+  | "await" | "print" | "fork" | "withFiles" | "withFileGrants" | "withInput" | "withNet" -> 1
   | _ -> arrows s t 0
 
 typeName : Solution -> TypeTerm -> Text

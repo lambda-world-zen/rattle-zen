@@ -3,6 +3,7 @@
 -- withProcess and runProgram are refused when a program is checked (31 December 2026).
 --
 --   withFiles   : (Files ->{Files, e} a) ->{Grant, e} Result HostError a
+--   withFileGrants : (Files ->{Files, e} a) ->{Grant, e} Result FailedGrant a
 --   readFile    : Files -> Place -> Text -> Nat ->{Files} Result HostError Text      the most bytes to accept
 --   listFolder  : Files -> Place -> Text ->{Files} Result HostError Entries          "" is the folder itself
 --   writeFile   : Files -> Text -> Text ->{Files} Result HostError Unit              only in Output
@@ -22,3 +23,6 @@ data Kind = PlainFile | Folder | Link | OtherKind
 data Entries = NoEntries | Entry Text Kind Entries
 
 data HostError = NotGranted | BadPath | IsLink | Missing | NotAFolder | NotAFile | TooLarge | NotText | Denied | PastDeadline | TooMuchOutput | CannotStart Nat | Killed Nat | SystemError Nat
+
+-- The folder role and reason only. The path stays with the host.
+data FailedGrant = FailedGrant Place HostError
