@@ -4,7 +4,7 @@ import syntax.tree (List(..), reversed)
 import types.datatypes (DataTable(..), Family(..), Variant(..))
 import types.unify (Solution(..), TypeTerm(..), functionType)
 import types.instantiate (Use(..), Bindings(..), freshen)
-import types.schemes (substituteArgs)
+import types.schemes (substitute, substituteArgs)
 import types.cases (madeBy)
 
 -- Check reachability and field count in a pattern before allocating
@@ -45,5 +45,5 @@ constructorType table state at name = match findConstructor table name with
     | _ -> Err (Refusal at ("unknown constructor " ++ name))
   | Some ctor -> match applyConstructor state ctor with
     | Applied next t fields bindings -> Ok (Use next (arrows (match madeBy table name with
-      | Some made -> made
+      | Some made -> substitute bindings made
       | None -> t) (reversed fields)) Nil bindings)

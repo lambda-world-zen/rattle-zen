@@ -13,7 +13,7 @@ import types.schemes (Poly(..), valueIndex)
 import types.instantiate (Use(..))
 import types.named (reading, changing, making)
 import types.grants (Builtin(..))
-import types.cases (madeBy, saysCases, Learned(..), learned, forgotten, possible)
+import types.cases (madeBy, saysCases, Learned(..), learned, matched, forgotten, possible)
 import types.constructors (Constructor(..), Applied(..), findConstructor, applyConstructor, constructorType)
 import types.locals (closedLambda, readsField)
 import types.abilities (Call(..))
@@ -482,9 +482,9 @@ answering ctx scope row work (Expr at form) t reason = match form with
 
 checkFields : DataTable -> Scope -> Solution -> TypeTerm -> Set Text -> Text -> List Pat -> At -> Text -> List TypeTerm -> List TypeTerm -> Result Refusal Branch
 checkFields table scope s t seen name fields at family params types = match applyConstructor s (Constructor family params types) with
-  | Applied next whole args _ -> match (match madeBy table name with
+  | Applied next whole args bindings -> match (match madeBy table name with
     | None -> map (\done -> Learned done Nil) (unify next whole t at "pattern: ")
-    | Some made -> (match learned next made t Nil with
+    | Some made -> (match matched next bindings made t with
       | Never -> Err (Refusal at ("this case cannot happen: " ++ name ++ " makes a " ++ showType next made ++ ", and this is a " ++ showType next t))
       | Unsettled -> Err (Refusal at ("the type of what is matched has to be known here, since " ++ name ++ " says what it makes: write a signature"))
       | found -> Ok found)) with
