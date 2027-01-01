@@ -69,7 +69,7 @@ readAll files remaining index done = match index with
       | Ok (Header exports imports lines start) -> (
         let h = Header exports imports lines start in
         let may = if lib then setEmpty else forms i source h in
-        match (if lib then lexFile i source else bind (lexFile i (body h source)) (\ts -> blocks (setHas may "braces") (setHas may "records") ts)) with
+        match (if lib then lexFile i source else bind (lexFile i (body h source)) (\ts -> blocks may ts)) with
           | Err e -> Err e
           | Ok ts -> match map (\ds -> if setHas may "records" then apart ds else ds) (declarations (if lib then ts else blockMain ts)) with
             | Err e -> Err e

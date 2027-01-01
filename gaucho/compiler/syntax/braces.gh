@@ -9,19 +9,19 @@ import syntax.cursor (beyond, sees, atNewline, isUpper)
 import syntax.lexer (inOrder)
 
 -- What is open around a token, the innermost first: a block in braces, whether of the arms of a match, or brackets.
--- The last says whether those brackets are braces, in which an = gives a field.
-data Open = Outside | Block At Bool Open | Bracket Bool Open
+-- The text is the opening bracket: in braces an = gives a field, in round ones a comma makes a tuple.
+data Open = Outside | Block At Bool Open | Bracket Text Open
 
 -- What the tokens before say: whether a body may stand here, whether they write a type, and the line of the last one.
 data Said = Said Token Bool Nat
 
--- Whether the file may use braces, and take a record apart with { name } (syntax/left.gh).
-blocks : Bool -> Bool -> Tokens -> Result Refusal Tokens
-blocks allowed records ts = walked allowed records ts Outside (Said Newline False 0) Done
+-- What the syntax lines of the file allow: braces, taking a record apart with { name } (syntax/left.gh), and (a, b).
+blocks : Set Text -> Tokens -> Result Refusal Tokens
+blocks may ts = walked may ts Outside (Said Newline False 0) Done
 
 -- done comes last first.
-walked : Bool -> Bool -> Tokens -> Open -> Said -> Tokens -> Result Refusal Tokens
-walked allowed records ts open said done = match ts with
+walked : Set Text -> Tokens -> Open -> Said -> Tokens -> Result Refusal Tokens
+walked may ts open said done = match ts with
   | Done -> Ok (inOrder Done done)
   | Next (Placed at t) rest -> (
     let now = heard said at t rest in
@@ -30,26 +30,28 @@ walked allowed records ts open said done = match ts with
     match t with
       | Symbol "{" -> (
         if begins open said rest then (
-          if allowed then walked allowed records rest (Block at (isWith said) open) (Said Newline False (lineOf at)) (Next (Placed at Indent) (Next (Placed at Newline) next))
+          if setHas may "braces" then walked may rest (Block at (isWith said) open) (Said Newline False (lineOf at)) (Next (Placed at Indent) (Next (Placed at Newline) next))
           else Err (Refusal at "a block in braces needs this line at the top of the file: syntax braces"))
-        else if (if takes said rest then records == False else False) then Err (Refusal at "taking a record apart needs this line at the top of the file: syntax records")
-        else walked allowed records rest (Bracket True open) now plain)
-      | Symbol ("(" | "[") -> walked allowed records rest (Bracket False open) now plain
+        else if (if takes said rest then setHas may "records" == False else False) then Err (Refusal at "taking a record apart needs this line at the top of the file: syntax records")
+        else walked may rest (Bracket "{" open) now plain)
+      | Symbol "(" -> walked may rest (Bracket "(" open) now plain
+      | Symbol "[" -> walked may rest (Bracket "[" open) now plain
+      | Symbol "," -> if (if setHas may "tuples" then False else if round open then needs rest 0 == False else False) then Err (Refusal at "a tuple needs this line at the top of the file: syntax tuples") else walked may rest open now plain
       | Symbol "}" -> (match open with
-        | Block _ _ out -> walked allowed records (if atNewline rest then beyond rest else rest) out now (Next (Placed at Dedent) (closed at done))
-        | Bracket _ out -> walked allowed records rest out now plain
-        | Outside -> walked allowed records rest open now plain)
+        | Block _ _ out -> walked may (if atNewline rest then beyond rest else rest) out now (Next (Placed at Dedent) (closed at done))
+        | Bracket _ out -> walked may rest out now plain
+        | Outside -> walked may rest open now plain)
       | Symbol (")" | "]") -> (match open with
         | Block from _ _ -> unclosed from
-        | Bracket _ out -> walked allowed records rest out now plain
-        | Outside -> walked allowed records rest open now plain)
+        | Bracket _ out -> walked may rest out now plain
+        | Outside -> walked may rest open now plain)
       | Symbol ";" -> (match open with
-        | Block _ _ _ -> walked allowed records rest open (Said Newline False (lineOf at)) (closed at done)
-        | _ -> Err (Refusal at (if allowed then "a ; stands between two steps of a block in braces" else "unexpected character ';'")))
+        | Block _ _ _ -> walked may rest open (Said Newline False (lineOf at)) (closed at done)
+        | _ -> Err (Refusal at (if setHas may "braces" then "a ; stands between two steps of a block in braces" else "unexpected character ';'")))
       | End -> (match open with
         | Block from _ _ -> unclosed from
         | _ -> Ok (inOrder ts done))
-      | _ -> walked allowed records rest open now plain)
+      | _ -> walked may rest open now plain)
 
 -- Whether the brace with this behind it takes a record apart: it gives no fields, as Part { start = 0 } does, it is no
 -- changed copy and no part of a type.
@@ -57,6 +59,20 @@ takes : Said -> Tokens -> Bool
 takes (Said before typed _) rest = if typed then False else if (match before with
   | Name n -> isUpper n
   | _ -> False) then False else changed rest == False
+
+round : Open -> Bool
+round open = match open with
+  | Bracket "(" _ -> True
+  | _ -> False
+
+-- Whether the brackets this comma stands in hold what a type needs, (Eq a, Show b) =>.
+needs : Tokens -> Nat -> Bool
+needs ts depth = match ts with
+  | Next (Placed _ (Symbol ("(" | "[" | "{"))) rest -> needs rest (depth + 1)
+  | Next (Placed _ (Symbol (")" | "]" | "}"))) rest -> if depth == 0 then sees "=>" rest else needs rest (depth - 1)
+  | Next (Placed _ End) _ -> False
+  | Next _ rest -> needs rest depth
+  | Done -> False
 
 unclosed : At -> Result Refusal Tokens
 unclosed from = Err (Refusal from "this block in braces is not closed")
@@ -86,7 +102,7 @@ begins open (Said before typed _) rest = if typed then False else if gives open 
 -- Whether this is the = behind the name of a field, { place = { x, y } }.
 gives : Open -> Token -> Bool
 gives open before = match open with
-  | Bracket True _ -> (match before with
+  | Bracket "{" _ -> (match before with
     | Symbol "=" -> True
     | _ -> False)
   | _ -> False

@@ -6,7 +6,7 @@ import syntax.items (Item(..), Part(..), items)
 import syntax.chars (code, piece, charEnd, inName, whiteWidth, nameEnd)
 import syntax.lexer (lineEnd, nextLine)
 import syntax.embedded (Taken(..), taken, asModule)
-import std.fold (Foldable, foldl)
+import std.fold (Foldable, foldl, any)
 
 data Import = Import At Text (List Item)
 data Header = Header (Option (List Item)) (List Import) Nat Nat
@@ -78,15 +78,19 @@ readTop file b line i h = match h with
         | Some (Ok (Taken at path name kind)) -> readTop file b (line + 1) (nextLine b e) (Header exports (Cons (Import at (asModule path kind) (Cons (Item at "content" False (Some name)) Nil)) imports) line (if e == bytesLength b then e else nextLine b e))
         | None -> readClause file b line i e first h)
 
+-- The types of (a, b), which a file that may write them has by itself.
+tuples : At -> Import
+tuples at = Import at "std.tuple" (map (\name -> Item at name True None) (Cons "Tuple2" (Cons "Tuple3" (Cons "Tuple4" Nil))))
+
 -- The forms a line syntax braces, records allows, each of them known.
 known : List Part -> Result Refusal (List Text)
 known parts = match parts with
   | Cons (Part at name) rest -> (
-    if (if name == "braces" then True else name == "records") then (match rest with
+    if (if name == "braces" then True else if name == "records" then True else name == "tuples") then (match rest with
       | Nil -> Ok (Cons name Nil)
       | Cons (Part _ ",") more -> map (\names -> Cons name names) (known more)
       | Cons (Part spot _) _ -> Err (Refusal spot "the forms of a syntax line are parted by commas: syntax braces, records"))
-    else Err (Refusal at ("there is no form of syntax called " ++ name ++ ": there are braces and records")))
+    else Err (Refusal at ("there is no form of syntax called " ++ name ++ ": there are braces, records and tuples")))
   | Nil -> Ok Nil
 
 -- What the syntax lines of a file whose header has been read allow.
@@ -129,7 +133,7 @@ readClause file b line i e first h = match h with
         | Clause last next _ parts -> (match reversed parts with
           | Cons _ (Cons n more) -> (match known (Cons n more) with
             | Err r -> Err r
-            | Ok _ -> readTop file b (last + 1) next (Header exports imports last next))
+            | Ok names -> readTop file b (last + 1) next (Header exports (if any (\name -> name == "tuples") names then Cons (tuples (At file line 1)) imports else imports) last next))
           | _ -> Err (Refusal (At file line 1) "say which forms: syntax braces, records")))
     else finished)
 

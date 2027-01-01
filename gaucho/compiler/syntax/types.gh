@@ -2,7 +2,8 @@
 export (type, atype, atypes, beforeTypes, atType, scheme, kind, boundSize)
 import syntax.token (At(..), Refusal(..), Token(..), Tokens(..), Placed(..))
 import syntax.tree (List(..), reversed, Kind(..), Ty(..), TyForm(..), Constraint(..), Scheme(..))
-import syntax.patterns (natural)
+import syntax.patterns (natural, tupled, tuple)
+import std.fold (Foldable, foldl)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atName, word, upper, lower, isUpper)
 import syntax.facts (factType)
 
@@ -72,7 +73,9 @@ atype : Tokens -> Result Refusal (Parsed Ty)
 atype ts = (
   if sees "(" ts then (
     if sees ")" (beyond ts) then Ok (Parsed (Ty (here ts) (TCon "Unit")) (beyond (beyond ts)))
-    else bind (type (beyond ts)) (\(Parsed t rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed t end))))
+    else bind (type (beyond ts)) (\(Parsed t rest) -> bind (tupled type rest (Cons t Nil)) (\(Parsed all end) -> match all with
+      | Cons _ (Cons _ _) -> Ok (Parsed (foldl (\f a -> Ty (here ts) (TApp f a)) (Ty (here ts) (TCon (tuple all))) all) end)
+      | _ -> Ok (Parsed t end))))
   else if sees "{" ts then record (here ts) (beyond ts) Nil Nil
   else if atSize ts then size ts
   else bind (word ts) (\(Parsed (Word at s) rest) -> Ok (Parsed (Ty at (if isUpper s then TCon s else TVar s)) rest)))

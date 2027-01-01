@@ -1,11 +1,11 @@
 -- Patterns, and the numbers patterns and expressions share.
-export (pattern, apattern, apatterns, natural)
+export (pattern, apattern, apatterns, natural, tupled, tuple)
 import syntax.token (At(..), Refusal(..), Token(..), Placed(..), Tokens(..))
 import syntax.chars (code)
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
 import syntax.lists (items)
-import std.fold (Foldable, any)
+import std.fold (Foldable, any, length)
 import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper, lower)
 import std.derive (isIn)
 
@@ -88,7 +88,20 @@ chained open all made = match all with
 grouped : At -> Tokens -> Result Refusal (Parsed Pat)
 grouped at ts = (
   if sees ")" ts then Ok (Parsed (Pat at (PCon "()" Nil)) (beyond ts))
-  else bind (pattern ts) (\(Parsed p rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed p end))))
+  else bind (pattern ts) (\(Parsed p rest) -> bind (tupled pattern rest (Cons p Nil)) (\(Parsed ps end) -> match ps with
+    | Cons _ (Cons _ _) -> Ok (Parsed (Pat at (PCon (tuple ps) ps)) end)
+    | _ -> Ok (Parsed p end))))
+
+-- What else stands in brackets behind a first value, (a, b), up to the closing one: all of it, first to last.
+tupled : (Tokens -> Result Refusal (Parsed a)) -> Tokens -> List a -> Result Refusal (Parsed (List a))
+tupled one ts done = (
+  if sees "," ts then (if length done == 4 then refused (here ts) "a tuple has at most four values: give more than that names, in a record"
+    else bind (one (beyond ts)) (\(Parsed x rest) -> tupled one rest (Cons x done)))
+  else bind (take ")" ts) (\(Parsed _ end) -> Ok (Parsed (reversed done) end)))
+
+-- The constructor of that many values, which is the name of their type too (std/tuple.gh).
+tuple : List a -> Text
+tuple values = "Tuple" ++ showNat (length values)
 
 named : Word -> Tokens -> Result Refusal (Parsed Pat)
 named (Word at s) ts = (
