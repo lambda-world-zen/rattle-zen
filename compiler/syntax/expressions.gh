@@ -6,7 +6,7 @@ import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..)
 import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atAtom, expected, isUpper)
 import syntax.lists (items)
 import syntax.fields (givens, changed, dotted)
-import syntax.patterns (pattern, apattern, apatterns, natural)
+import syntax.patterns (pattern, apattern, apatterns, natural, tupled, tuple)
 
 expr : Tokens -> Result Refusal (Parsed Expr)
 expr ts = match ts with
@@ -75,7 +75,7 @@ matching at ts = bind (expr ts) (\(Parsed value a) ->
   bind (take "with" a) (\(Parsed _ b) ->
     if atNewline b then bind (indent (beyond b)) (\(Parsed _ c) ->
       bind (arms True c Nil) (\(Parsed all d) ->
-      bind (dedent d) (\(Parsed end rest) -> matched at value all (Next (Placed end Newline) rest))))
+      bind (dedent d) (\(Parsed end rest) -> matched at value all (if inside rest then rest else Next (Placed end Newline) rest))))
     else bind (arms False b Nil) (\(Parsed all rest) -> matched at value all rest)))
 
 matched : At -> Expr -> List (Arm Expr) -> Tokens -> Result Refusal (Parsed Expr)
@@ -186,7 +186,9 @@ chained open all made = match all with
 grouped : At -> Tokens -> Result Refusal (Parsed Expr)
 grouped at ts = (
   if sees ")" ts then Ok (Parsed (Expr at EUnit) (beyond ts))
-  else bind (expr ts) (\(Parsed e rest) -> bind (take ")" rest) (\(Parsed _ end) -> Ok (Parsed e end))))
+  else bind (expr ts) (\(Parsed e rest) -> bind (tupled expr rest (Cons e Nil)) (\(Parsed es end) -> match es with
+    | Cons _ (Cons _ _) -> Ok (Parsed (Expr at (EApp (Expr at (ECon (tuple es))) es)) end)
+    | _ -> Ok (Parsed e end))))
 
 name : Text -> Form Expr
 name s = match s with

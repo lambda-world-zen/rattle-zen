@@ -1,0 +1,10 @@
+-- Values kept together without a type of one's own: (3, "three") is Tuple2 3 "three", and its type is (Nat, Text). The line
+-- syntax tuples at the top of a file brings these in and allows the brackets (deploy/plans/lang/syntax-choices.md). More
+-- than four values want names: a record. They have no Eq, Ord or Show yet: an instance cannot ask for those of its parts.
+export (Tuple2(..), Tuple3(..), Tuple4(..))
+
+data Tuple2 a b = Tuple2 { first : a, second : b }
+
+data Tuple3 a b c = Tuple3 { first : a, second : b, third : c }
+
+data Tuple4 a b c d = Tuple4 { first : a, second : b, third : c, fourth : d }

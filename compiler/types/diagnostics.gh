@@ -1,7 +1,7 @@
 export (render, showType, rowLabels, unify)
-import std.fold (between)
+import std.fold (Foldable, Semigroup, append, between, length)
 import syntax.token (At(..), Refusal(..))
-import std.list (List(..), firstAt, cut)
+import std.list (List(..), firstAt, cut, split)
 import types.unify (TypeTerm(..), Solution(..), emptySolution, walk, resolve, solve, sized, simplest)
 
 rowLabels : TypeTerm -> Set Text
@@ -29,13 +29,37 @@ spoken name = match firstAt " " name 0 with
   | Some i -> cut name 0 i
 
 render : TypeTerm -> Bool -> Text
-render t top = match t with
+render t top = match tupled t Nil with
+  | Some text -> text
+  | None -> written t top
+
+written : TypeTerm -> Bool -> Text
+written t top = match t with
   | Meta n -> "?" ++ showNat n
   | Con name -> name
   | Rigid _ name -> spoken name
   | Apply (Apply (Apply (Con "->") row) a) b -> wrapType top (render a (if isArrow a then False else True) ++ " " ++ arrowText row ++ " " ++ render b True)
   | Apply (Apply (Con "+") a) b -> wrapType top (render a True ++ " + " ++ render b True)
   | Apply f a -> wrapType top (render f True ++ " " ++ render a False)
+
+-- A tuple as it is written, (Nat, Text). Where two do not fit, a type is met with some of
+-- its parts only: (Nat, _).
+tupled : TypeTerm -> List TypeTerm -> Option Text
+tupled t parts = match t with
+  | Apply f a -> tupled f (Cons a parts)
+  -- The name of a type of a library file has that file's number before it: Mod7_Tuple2 (syntax/names.gh).
+  | Con name -> (match split "_Tuple" name with
+    | Cons _ (Cons "2" Nil) -> Some (tuple 2 parts)
+    | Cons _ (Cons "3" Nil) -> Some (tuple 3 parts)
+    | Cons _ (Cons "4" Nil) -> Some (tuple 4 parts)
+    | _ -> None)
+  | _ -> None
+
+tuple : Nat -> List TypeTerm -> Text
+tuple n parts = "(" ++ between ", " (append (map (\t -> render t True) parts) (unsaid (n - length parts))) ++ ")"
+
+unsaid : Nat -> List Text
+unsaid n = if n == 0 then Nil else Cons "_" (unsaid (n - 1))
 
 showType : Solution -> TypeTerm -> Text
 showType state t = render (resolve state t) True
