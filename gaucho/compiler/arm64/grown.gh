@@ -2,7 +2,7 @@
 -- pieces can be written behind that piece when nobody else holds it and its memory has room (arm64/text.gh, room). Such a
 -- join becomes grow, which uses the first piece up, so that a text added to n times is not copied n times. Runs on counted
 -- code. A join that also has the first piece further on stays as it is: that piece is still read when it would be written.
-export (grown)
+export (grown, joins)
 import syntax.tree (List(..))
 import std.fold (length)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
