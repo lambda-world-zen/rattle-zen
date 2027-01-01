@@ -7,7 +7,7 @@ import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
 import arm64.lives (housed)
 import arm64.slots (Homes(..), homesFor, countArgs)
 import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
-import arm64.neat (neat)
+import arm64.neat (neat, brief)
 import arm64.straight (straight)
 import arm64.words (Reg(..))
 import arm64.ops (primitive, quick, transfer, fetch, copyValue)
@@ -187,7 +187,7 @@ lowerAs width own routine = match housed routine with
   | Routine name params body -> match homesFor width (Routine name params body) with
     | Err why -> Err why
     | Ok (Homes f n) -> match compile (Homes f (if n < width then width else n)) own None body (Built 1 (Mark 0 (enter f n))) with
-      | Built _ c -> finish (straight (neat c))
+      | Built _ c -> finish (brief (straight (neat c)))
 
 -- X10 stays live across the failed tests only. No call precedes extraction.
 extract : Homes -> List (Option Nat) -> Nat -> Machine -> Machine
