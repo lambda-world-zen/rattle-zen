@@ -903,7 +903,8 @@ scattered : Nat -> Nat -> Nat
 scattered w room = let x = rawMul w 11400714819323198485 in rawAnd (rawAdd x (rawRight x 40)) (rawSub room 1)
 
 -- A place of the index is four bytes, two to a word, the even one low: half the memory of a word each, and enough for
--- a table of up to 4294967293 keys, which is more than 64 GB of keys and values. The machine routines below read and
+-- a table of up to 4294967293 keys, which is more than 64 GB of keys and values. An index that would need more places
+-- than that is not made: the program stops and says so (indexed, below). The machine routines below read and
 -- write places so; these three are the same for the slower ways written here.
 spots : Buffer Nat -> Nat
 spots ix = rawAdd (rawRoom ix) (rawRoom ix)
@@ -961,6 +962,15 @@ rawTally b at last counts = rawTally b at last counts
 rawDeal : Buffer k -> Nat -> Nat -> Buffer Nat -> Buffer k -> Nat
 rawDeal b at last places to = rawDeal b at last places to
 
+-- Writes the text to standard error and ends the program as a failure. It never answers.
+rawStop : Text -> Nat
+rawStop t = rawStop t
+
+-- An index of so many words, two places to a word, or the stop: with more than 2147483648 a place would not say every key.
+-- Asked only where a table grows, so a look-up or a put into a table with room is as it was.
+indexed : Nat -> Text -> Nat
+indexed words full = if words < 2147483649 then words else rawStop full
+
 -- Cuts w out of a table where it stands and answers 1, also when w is not in; 0, and nothing written, when somebody
 -- else holds the table or one of its buffers. It counts no value down: one that is an object is given back before
 -- (cutHeld). The last key and its value take the place that came free,
@@ -1000,12 +1010,15 @@ hashPutOf : Table k v -> k -> v -> Table k v
 hashPutOf t k v = match t with
   | Table live ix ks vs -> if rawTaken ks == rawRoom ks then hashPutOf (grown t) k v else hashPutIn live ix ks vs k v
 
+tabled : Nat -> Nat
+tabled words = indexed words "a hash table holds at most 2147483648 keys, and this one needs more\n"
+
 -- Rebuild the index even if the two full buffers can grow in place.
 -- After a cut, taken exceeds live and both attempts leave the buffers alone.
 grown : Table k v -> Table k v
 grown t =
   let n = hashLengthOf t
-  let held = rawAdd n n
+  let held = tabled (rawAdd n n)
   let keys = (if n < 8192 then 0 else rawWiden t 3 n held)
   let values = (if n < 8192 then 0 else rawWiden t 4 n held)
   match t with
@@ -1034,8 +1047,7 @@ hashCutOf t k = match t with
 -- half of what pointed dead, or when a put finds no room.
 anew : Nat -> Buffer Nat -> Buffer k -> Buffer v -> Nat -> Table k v
 anew live ix ks vs more =
-  let room = places (rawAdd live more) 8
-  let held = rawRight room 1
+  let held = tabled (rawRight (places (rawAdd live more) 8) 1)
   if live == rawTaken ks then (let nix = rawBuffer held in Table (rawIndex nix ks) nix (rawCopy (rawBuffer held) ks 0 live) (rawCopy (rawBuffer held) vs 0 live)) else carried live ix ks vs 0 (rawTaken ks) (zeros (rawBuffer held) 0 held) (rawBuffer held) (rawBuffer held)
 
 -- The least power of two, from p on, whose half holds n keys: a key is then found in a place or two, where a
@@ -1139,7 +1151,7 @@ addKey t k =
   let n = hashLengthOf t
   let room = rawRight (places (rawAdd n 1) 8) 1
   let smaller = rawRight room 1
-  let words = (if room < 16384 then room else (if n < rawMul (rawRight smaller 3) 13 then smaller else room))
+  let words = indexed (if room < 16384 then room else (if n < rawMul (rawRight smaller 3) 13 then smaller else room)) "a hash set holds at most 3489660928 keys, and this one needs more\n"
   let held = (if words < 8192 then words else rawMul (rawRight words 3) 13)
   let wider = (if n < 8192 then 0 else rawWiden t 3 n held)
   let reindex = (if wider == 1 then rawWiden t 2 (rawRight words 1) words else 0)
