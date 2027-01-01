@@ -23,7 +23,7 @@ cp -R copy/gaucho cheat; mkdir cheating; mv cheat cheating/gaucho; ln -s "$work/
 swap() { FROM=$2 TO=$3 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "cheating/gaucho/remote/$1"; grep -qF -- "$3" "cheating/gaucho/remote/$1" || { echo "FAIL the cheating copy was not changed: $1"; exit 1; }; }
 swap link.gh 'import std.bytes (noBytes' 'import std.bytes (byteAt, noBytes'
 swap link.gh '(seal outKey out f)' '(seal outKey out (if byteAt f 11 == 4 then append (slice f 0 (bytesLength f - 1)) (textBytes "#") else f))'
-swap calls.gh 'Need id (arrayOf hs arrayEmpty)' 'Need id (arrayOf (placed (digest (textBytes "foreign")) hs) arrayEmpty)'
+swap calls.gh '(NeedOf (Need id (arrayOf part arrayEmpty)))' '(NeedOf (Need id (arrayOf (placed (digest (textBytes "foreign")) part) arrayEmpty)))'
 build() { perl -e 'alarm 600; exec @ARGV' bash "$1/gaucho/remote/build.sh" "$work/one" "$work/library" "$2"; }
 mkdir hasty; cp -R copy/gaucho hasty/gaucho; ln -s "$work/copy/tools" hasty/tools; ln -s "$work/copy/lang" hasty/lang
 FROM='small 30000' perl -0pi -e 's/\Q$ENV{FROM}\E/small 1500/' hasty/gaucho/remote/calls.gh; grep -qF 'small 1500' hasty/gaucho/remote/calls.gh || { echo 'FAIL the hasty copy was not changed'; exit 1; }
@@ -38,10 +38,10 @@ n = lambda k: os.urandom(32 * k)
 one = bytes([1])
 f = lambda b: len(b).to_bytes(4, "big") + b
 texts = [b"twice : Nat -> Nat\ntwice n = n + n\n", b"fourth : Nat -> Nat\nfourth n = twice (twice n)\n"]
-program = lambda ts: f(b"fourth") + f(b"ab" * 32) + f(b"n") + bytes([1]) + f(b"n" + (5).to_bytes(8, "big")) + bytes([2]) + b"".join(map(f, ts))
+program = lambda ts: f(b"fourth") + f(b"ab" * 32) + f(b"n") + bytes([1]) + f(b"n" + (5).to_bytes(8, "big")) + bytes([0, 2]) + b"".join(map(f, ts))
 def asks(entry, identity, out, inputs, ts):
     fields = [f(b"n" + v.to_bytes(8, "big")) if isinstance(v, int) else f(b"t" + v.encode()) for v in inputs]
-    return f(entry.encode()) + f(identity.encode()) + f(out) + bytes([len(inputs)]) + b"".join(fields) + bytes([len(ts)]) + b"".join(map(f, ts))
+    return f(entry.encode()) + f(identity.encode()) + f(out) + bytes([len(inputs)]) + b"".join(fields) + len(ts).to_bytes(2, "big") + b"".join(map(f, ts))
 def identity(entry, ts):
     said = subprocess.run(["env", "-i", "./builder", "verify", entry, "".join(t.decode() + "\n" for t in ts)], cwd="folder", capture_output=True, text=True).stdout.split("\n")
     return said[1] if said[0] == "verified" else "0" * 64
@@ -55,6 +55,11 @@ for name, p in (("cold", asks("fourth", four, b"n", [5], texts)), ("other", asks
                 ("early", asks("greet", identity("greet", greet), b"n", ["a", 7], greet)), ("typed", asks("fourth", four, b"t", [5], texts)), ("wrong", asks("wrong", "0" * 64, b"n", [5], wrong)),
                 ("spin", asks("spin", identity("spin", spin), b"n", [5], spin))):
     open(name + ".in", "wb").write(b"p" + C + one + R + K + n(1) + p)
+# 300 sources: more than one message may name; and with long remarks, more bytes than one may hold.
+many = [b"s0 : Nat -> Nat\ns0 n = n + 1\n"] + [b"s%d : Nat -> Nat\ns%d n = s%d (n + 1)\n" % (i, i, i - 1) for i in range(1, 300)]
+wide = [b"-- " + b"%04d" % i + b"x" * 3000 + b"\n" + t for i, t in enumerate(many)]
+open("many.in", "wb").write(b"p" + C + one + R + K + n(1) + asks("s299", identity("s299", many), b"n", [5], many))
+open("wide.in", "wb").write(b"p" + C + one + R + K + n(1) + asks("s299", "ab" * 32, b"n", [5], wide))
 open("nine.in", "wb").write(b"r" + R + one + C + K + n(9))
 call, other = program(texts), program([texts[0], texts[1] + b"\n"])
 names = [hashlib.sha256(b"gaucho-remote-source v1\n" + t).hexdigest() for t in texts]
@@ -120,6 +125,16 @@ expect "receiver ends" "served 9 connections" "$(tail -1 nine.out)"
 expect "builds kept" "3" "$(ls folder/kept/* | grep -c .)"
 lent single
 timed "after a restart" cold "sent 0 objects; answered 20"
+wait $r || true
+lent single
+timed "300 sources, asked for in parts" many "sent 301 objects; answered 305"
+wait $r || true
+lent single
+timed "300 sources kept" many "sent 0 objects; answered 305"
+wait $r || true
+perl -e 'alarm 120; exec @ARGV' ./peer --input --listen $port < single.in > wide.out 2>&1 & r=$!
+up
+expect "300 sources of 3 KB, more than a message holds" "sent 301 objects; not built: s299 of root ROOT: 300 sources here, 301 objects fetched$yet" "$(call peer wide | sed 's/root [0-9a-f]\{16\}/root ROOT/')"
 wait $r || true
 # One program handed to three paired receivers at three lent places, each with its own input; nobody listens at the third.
 cp -R folder folder2
