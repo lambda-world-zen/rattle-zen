@@ -5,7 +5,9 @@ import syntax.chars (code)
 import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..))
 import syntax.lists (items)
-import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper)
+import std.fold (Foldable, any)
+import syntax.cursor (Parsed(..), Word(..), refused, here, beyond, sees, take, atNewline, atAtom, expected, isUpper, lower)
+import std.derive (isIn)
 
 -- Alternatives. A | with nothing after it on its line is not one of them.
 pattern : Tokens -> Result Refusal (Parsed Pat)
@@ -19,13 +21,20 @@ alternatives first ts done = (
   if another ts then (match built (beyond ts) with
     | Err r -> Err r
     | Ok (Parsed p rest) -> alternatives first rest (Cons p done))
+  else if any record done then refused (here ts) "a record cannot be taken apart in one of several alternatives"
   else match first with
     | Pat at form -> Ok (Parsed (Pat at (POr (reversed done))) ts))
+
+record : Pat -> Bool
+record (Pat _ form) = match form with
+  | PCon c ps -> if c == "{" then True else any record ps
+  | PAs _ p -> record p
+  | _ -> False
 
 -- A constructor with its fields, or a pattern that needs no parentheses.
 built : Tokens -> Result Refusal (Parsed Pat)
 built ts = match ts with
-  | Next (Placed at (Name s)) rest -> if isUpper s then bind (apatterns rest Nil) (\(Parsed ps end) -> constructed at s ps end) else apattern ts
+  | Next (Placed at (Name s)) rest -> if isUpper s then (if sees "{" rest then refused (here rest) ("a record behind a constructor stands in brackets: " ++ s ++ " ({ name })") else bind (apatterns rest Nil) (\(Parsed ps end) -> constructed at s ps end)) else apattern ts
   | _ -> apattern ts
 
 constructed : At -> Text -> List Pat -> Tokens -> Result Refusal (Parsed Pat)
@@ -51,7 +60,19 @@ apattern ts = match ts with
   | Next (Placed at (Name s)) rest -> named (Word at s) rest
   | Next (Placed at (Symbol "(")) rest -> grouped at rest
   | Next (Placed at (Symbol "[")) rest -> bind (items pattern rest) (\(Parsed all end) -> Ok (Parsed (chained at (reversed all) (Pat at (PCon "Nil" Nil))) end))
+  | Next (Placed at (Symbol "{")) rest -> bind (parts rest Nil Nil) (\(Parsed fields end) -> Ok (Parsed (Pat at (PCon "{" fields)) end))
   | _ -> expected "name" ts
+
+-- The fields of a record, { name, start = s }, after the {: a pattern called after each, syntax/left.gh takes them apart.
+parts : Tokens -> List Text -> List Pat -> Result Refusal (Parsed (List Pat))
+parts ts seen done = match lower ts with
+  | Err r -> Err r
+  | Ok (Parsed (Word at n) a) -> if isIn n seen then refused at ("the field " ++ n ++ " is taken twice") else match (if sees "=" a then pattern (beyond a) else Ok (Parsed (Pat at (PVar n)) a)) with
+    | Err r -> Err r
+    | Ok (Parsed p rest) -> (
+      let all = Cons (Pat at (PCon n (Cons p Nil))) done in
+      if sees "," rest then parts (beyond rest) (Cons n seen) all
+      else bind (take "}" rest) (\(Parsed _ end) -> Ok (Parsed (reversed all) end)))
 
 -- The items, last first, each put in front of what is made of those after it. A Cons stands where the item before its own
 -- does: the checker looks at the last items first, and an item that does not fit those after it is the one it shows.

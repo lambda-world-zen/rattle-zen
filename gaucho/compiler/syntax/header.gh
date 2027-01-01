@@ -1,11 +1,12 @@
 -- Header lines are blanked before parsing. Locations still refer to the original file.
-export (Header(..), Import(..), header, body)
+export (Header(..), Import(..), header, body, forms)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import syntax.items (Item(..), Part(..), items)
 import syntax.chars (code, piece, charEnd, inName, whiteWidth, nameEnd)
 import syntax.lexer (lineEnd, nextLine)
 import syntax.embedded (Taken(..), taken, asModule)
+import std.fold (Foldable, foldl)
 
 data Import = Import At Text (List Item)
 data Header = Header (Option (List Item)) (List Import) Nat Nat
@@ -77,6 +78,36 @@ readTop file b line i h = match h with
         | Some (Ok (Taken at path name kind)) -> readTop file b (line + 1) (nextLine b e) (Header exports (Cons (Import at (asModule path kind) (Cons (Item at "content" False (Some name)) Nil)) imports) line (if e == bytesLength b then e else nextLine b e))
         | None -> readClause file b line i e first h)
 
+-- The forms a line syntax braces, records allows, each of them known.
+known : List Part -> Result Refusal (List Text)
+known parts = match parts with
+  | Cons (Part at name) rest -> (
+    if (if name == "braces" then True else name == "records") then (match rest with
+      | Nil -> Ok (Cons name Nil)
+      | Cons (Part _ ",") more -> map (\names -> Cons name names) (known more)
+      | Cons (Part spot _) _ -> Err (Refusal spot "the forms of a syntax line are parted by commas: syntax braces, records"))
+    else Err (Refusal at ("there is no form of syntax called " ++ name ++ ": there are braces and records")))
+  | Nil -> Ok Nil
+
+-- What the syntax lines of a file whose header has been read allow.
+forms : Nat -> Text -> Header -> Set Text
+forms file source (Header _ _ _ start) = gather file (textBytes source) 1 0 start setEmpty
+
+gather : Nat -> Bytes -> Nat -> Nat -> Nat -> Set Text -> Set Text
+gather file b line i end found = (
+  if i < end then (
+    let e = lineEnd b (bytesLength b) i in
+    let next = if e == bytesLength b then e + 1 else nextLine b e in
+    if piece b i (nameEnd b i) == "syntax" then (match scan file b line i e 1 0 0 Nil with
+      | Clause _ _ _ parts -> (match reversed parts with
+        | Cons _ names -> (match known names with
+          | Ok ns -> gather file b (line + 1) next end (foldl (\s n -> setPut s n) found ns)
+          | Err _ -> gather file b (line + 1) next end found)
+        | Nil -> gather file b (line + 1) next end found)
+      | Definition -> gather file b (line + 1) next end found)
+    else gather file b (line + 1) next end found)
+  else found)
+
 -- An import or export list, which may run over several lines; anything else ends the header.
 readClause : Nat -> Bytes -> Nat -> Nat -> Nat -> Text -> Header -> Result Refusal Header
 readClause file b line i e first h = match h with
@@ -93,6 +124,13 @@ readClause file b line i e first h = match h with
               else match exports with
                 | None -> readTop file b (last + 1) next (Header (Some names) imports last next)
                 | Some old -> Err (Refusal at "a file has one export list"))))
+    else if first == "syntax" then (match scan file b line i e 1 0 0 Nil with
+        | Definition -> finished
+        | Clause last next _ parts -> (match reversed parts with
+          | Cons _ (Cons n more) -> (match known (Cons n more) with
+            | Err r -> Err r
+            | Ok _ -> readTop file b (last + 1) next (Header exports imports last next))
+          | _ -> Err (Refusal (At file line 1) "say which forms: syntax braces, records")))
     else finished)
 
 decode : At -> Text -> Bool -> List Part -> Result Refusal Import

@@ -1,0 +1,87 @@
+-- A record taken apart where a name is given: let { name, start = s } = part. It stands for what a person would write
+-- without it: the value under a name of its own, then one let for each field, name = part.name and s = part.start. So the
+-- checker needs no rule of its own for it. The parser hands a record on as a pattern whose constructor is called {, with a
+-- pattern called after each field (syntax/patterns.gh); none is left behind this step.
+export (apart)
+import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Given(..), Arm(..), Def(..), Decl(..))
+import syntax.token (At(..))
+import std.fold (Foldable, foldr)
+
+apart : List Decl -> List Decl
+apart ds = map (\d -> match d with
+  | DDef def -> DDef (definition def)
+  | DInstance c ts defs at -> DInstance c ts (map definition defs) at
+  | _ -> d) ds
+
+definition : Def -> Def
+definition (Def name ps body at) = Def name (map plain ps) (opened ps (expression body)) at
+
+-- The pattern with a name for each record in it. No name a person writes starts with a quote.
+plain : Pat -> Pat
+plain (Pat at form) = match form with
+  | PCon "{" _ -> Pat at (PVar (place at))
+  | PCon c ps -> Pat at (PCon c (map plain ps))
+  | PAs n p -> Pat at (PAs n (plain p))
+  | _ -> Pat at form
+
+place : At -> Text
+place (At _ line column) = "'" ++ showNat line ++ "." ++ showNat column
+
+-- The lets of every record in these patterns around what reads them, the first outermost.
+opened : List Pat -> Expr -> Expr
+opened ps body = foldr (\p e -> around p e) body ps
+
+around : Pat -> Expr -> Expr
+around (Pat at form) body = match form with
+  | PCon "{" fields -> foldr (\f e -> field at f e) body fields
+  | PCon _ ps -> opened ps body
+  | PAs _ p -> around p body
+  | _ -> body
+
+field : At -> Pat -> Expr -> Expr
+field whole (Pat at form) body = match form with
+  | PCon name (Cons p Nil) -> bound at p (Expr at (EField (Expr at (EVar (place whole))) name)) body
+  | _ -> body
+
+bound : At -> Pat -> Expr -> Expr -> Expr
+bound at p value body = match plain p with
+  | Pat spot (PVar n) -> Expr spot (ELet n value (around p body))
+  | Pat spot PWild -> body
+  | left -> Expr at (EPLet left value (around p body))
+
+expression : Expr -> Expr
+expression (Expr at form) = match form with
+  | EApp f xs -> Expr at (EApp (expression f) (map expression xs))
+  | EOp op a b -> Expr at (EOp op (expression a) (expression b))
+  | ELam n e -> Expr at (ELam n (expression e))
+  | EPLam ps e -> lambda at ps (opened ps (expression e))
+  | ELet n a b -> Expr at (ELet n (expression a) (expression b))
+  | EPLet p a b -> bound at p (expression a) (expression b)
+  | EIf a b c -> Expr at (EIf (expression a) (expression b) (expression c))
+  | EMatch e arms -> Expr at (EMatch (expression e) (map arm arms))
+  | ESeq a b -> Expr at (ESeq (expression a) (expression b))
+  | EStep p a b -> Expr at (EStep (plain p) (expression a) (around p (expression b)))
+  | EField e n -> Expr at (EField (expression e) n)
+  | EWith e gs -> Expr at (EWith (expression e) (map given gs))
+  | EMake c gs -> Expr at (EMake c (map given gs))
+  | _ -> Expr at form
+
+given : Given Expr -> Given Expr
+given (Given n at e) = Given n at (expression e)
+
+arm : Arm Expr -> Arm Expr
+arm (Arm p guard body) = Arm (plain p) (map (\g -> around p (expression g)) guard) (around p (expression body))
+
+-- A function of names alone is the one the parser makes for names alone.
+lambda : At -> List Pat -> Expr -> Expr
+lambda at ps body = match names ps with
+  | Some ns -> foldr (\n e -> Expr at (ELam n e)) body ns
+  | None -> Expr at (EPLam (map plain ps) body)
+
+names : List Pat -> Option (List Text)
+names ps = match ps with
+  | Nil -> Some Nil
+  | Cons p rest -> match plain p with
+    | Pat _ (PVar n) -> map (\ns -> Cons n ns) (names rest)
+    | Pat _ PWild -> map (\ns -> Cons "_" ns) (names rest)
+    | _ -> None

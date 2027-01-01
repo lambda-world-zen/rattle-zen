@@ -18,7 +18,13 @@ expr ts = match ts with
 
 -- What follows an arrow, then or else: an expression, or on lines of its own a block, whose end is the end of this line.
 body : Tokens -> Result Refusal (Parsed Expr)
-body ts = if atNewline ts then bind (block (beyond ts)) (\(Parsed e rest) -> Ok (Parsed e (Next (Placed (here rest) Newline) rest))) else expr ts
+body ts = if atNewline ts then bind (block (beyond ts)) (\(Parsed e rest) -> Ok (Parsed e (if inside rest then rest else Next (Placed (here rest) Newline) rest))) else expr ts
+
+-- Whether the block stood in brackets, as one in braces may: there no line ends behind it.
+inside : Tokens -> Bool
+inside ts = match ts with
+  | Next (Placed _ (Symbol (")" | "]" | "}" | ","))) _ -> True
+  | _ -> False
 
 lambda : At -> Tokens -> Result Refusal (Parsed Expr)
 lambda at ts = bind (apattern ts) (\(Parsed p a) ->
@@ -211,7 +217,7 @@ step : Tokens -> Result Refusal (Parsed Step)
 step ts = (
   if (if sees "let" ts then (if holds "in" ts 0 0 then False else True) else False) then bind (pattern (beyond ts)) (\(Parsed p a) ->
     bind (take "=" a) (\(Parsed _ b) ->
-    bind (line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
+    bind (if atNewline b then block (beyond b) else line b) (\(Parsed e rest) -> Ok (Parsed (Let p e (here ts)) rest))))
   else if holds "<-" ts 0 0 then bind (pattern ts) (\(Parsed p a) ->
     bind (take "<-" a) (\(Parsed _ b) ->
     bind (line b) (\(Parsed e rest) -> Ok (Parsed (Took p e (here ts)) rest))))
