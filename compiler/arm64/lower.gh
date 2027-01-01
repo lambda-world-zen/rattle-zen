@@ -1,5 +1,7 @@
 export (lower, lowerFor, lowerAs)
 import syntax.tree (List(..))
+import std.list (onto)
+import std.fold (any)
 import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
 import arm64.lives (housed)
@@ -8,7 +10,7 @@ import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writ
 import arm64.neat (neat)
 import arm64.straight (straight)
 import arm64.words (Reg(..))
-import arm64.ops (primitive, transfer, fetch, copyValue)
+import arm64.ops (primitive, quick, transfer, fetch, copyValue)
 import arm64.text (literalName)
 import arm64.io (IoShape(..), ioShape)
 import arm64.closure (past, entryName, routineName, allocate, field, applyOne)
@@ -34,22 +36,43 @@ args (Homes f n) xs i c =
     | Cons a rest -> args h rest (i + 1) (if i < 8 then load h a (X i) c else argument f i (X 9) (load h a (X 9) c))
 
 -- A routine that ends by calling itself stays in its frame: the new arguments go to the places of the old ones, and it
--- starts again after its first steps. An argument given on unchanged stays where it is. One whose old value a later
--- argument still reads waits where a call's arguments wait, and is put in its place once all are worked out.
-again : Homes -> List Atom -> Nat -> Machine -> Machine
-again h xs i c = match xs with
+-- starts again after its first steps. An argument given on unchanged stays where it is. One is put in its place as soon
+-- as no other still reads what is there. When each of those left waits for another, they go round: one whose old value a
+-- later argument reads waits where a call's arguments wait, and is put in its place once all are worked out.
+data Move = Move Nat Atom
+
+moves : Homes -> List Atom -> Nat -> List Move
+moves h xs i = match xs with
+  | Nil -> Nil
+  | Cons a rest -> if stays a h i then moves h rest (i + 1) else Cons (Move i a) (moves h rest (i + 1))
+
+round : Homes -> List Move -> Machine -> Machine
+round h ms c = match ms with
   | Nil -> c
-  | Cons a rest -> if stays a h i then again h rest (i + 1) c else again h rest (i + 1) (if readLater h rest i then staged h a i c else placed h a i c)
+  | _ -> (match next h Nil ms with
+    | Some (Free i a left) -> round h left (placed h a i c)
+    | None -> settled h ms (again h ms c))
+
+-- The first whose place none of the others reads, and those others.
+data Free = Free Nat Atom (List Move)
+
+next : Homes -> List Move -> List Move -> Option Free
+next h before ms = match ms with
+  | Nil -> None
+  | Cons (Move i a) rest -> if (if readLater h before i then True else readLater h rest i) then next h (Cons (Move i a) before) rest else Some (Free i a (onto before rest))
+
+again : Homes -> List Move -> Machine -> Machine
+again h ms c = match ms with
+  | Nil -> c
+  | Cons (Move i a) rest -> again h rest (if readLater h rest i then staged h a i c else placed h a i c)
 
 stays : Atom -> Homes -> Nat -> Bool
 stays a h i = match a with
   | Slot s -> s == i
   | _ -> False
 
-readLater : Homes -> List Atom -> Nat -> Bool
-readLater h rest i = match rest with
-  | Nil -> False
-  | Cons a more -> if stays a h i then True else readLater h more i
+readLater : Homes -> List Move -> Nat -> Bool
+readLater h rest i = any (\(Move _ a) -> stays a h i) rest
 
 staged : Homes -> Atom -> Nat -> Machine -> Machine
 staged (Homes f n) a i c = if i < 8 then load (Homes f n) a (X i) c else argument f i (X 9) (load (Homes f n) a (X 9) c)
@@ -58,12 +81,12 @@ placed : Homes -> Atom -> Nat -> Machine -> Machine
 placed (Homes f n) a i c = if i < 9 then load (Homes f n) a (X (19 + i)) c else writeSlot f i (X 9) (load (Homes f n) a (X 9) c)
 
 -- Those that waited, put in their places.
-settled : Homes -> List Atom -> Nat -> Machine -> Machine
-settled (Homes f n) xs i c =
+settled : Homes -> List Move -> Machine -> Machine
+settled (Homes f n) ms c =
   let h = Homes f n
-  match xs with
+  match ms with
     | Nil -> c
-    | Cons a rest -> settled h rest (i + 1) (if stays a h i then c else if readLater h rest i then (if i < 8 then writeSlot f i (X i) c else writeSlot f i (X 9) (fetch (X 9) SP (i - 8) c)) else c)
+    | Cons (Move i _) rest -> settled h rest (if readLater h rest i then (if i < 8 then writeSlot f i (X i) c else writeSlot f i (X 9) (fetch (X 9) SP (i - 8) c)) else c)
 
 fill : Homes -> List Atom -> Nat -> Machine -> Machine
 fill h xs i c = match xs with
@@ -109,14 +132,36 @@ compile (Homes f n) own dest body (Built k c) =
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
     | Do s (Native "remake" (Cons r (Cons (Number tag) (Cons (Number mask) xs)))) rest -> compile h own dest rest (Built (k + 2) (save h s (X 0) (remake h k r tag mask xs c)))
+    | Do s (Native name xs) rest -> (match quick name k with
+      | Some way -> twoWays h own dest s way name xs rest k c
+      | None -> compile h own dest rest (Built k (if silent (Native name xs) then perform h (Native name xs) c else save h s (X 0) (perform h (Native name xs) c))))
     | Do s step rest -> compile h own dest rest (Built k (if silent step then perform h step c else save h s (X 0) (perform h step c)))
-    | Jump i xs -> if itself own i then Built k (Go 0 (settled h xs 0 (again h xs 0 c))) else Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
+    | Jump i xs -> if itself own i then Built k (Go 0 (round h (moves h xs 0) c)) else Built k (transfer f n (routineName i) (countArgs xs) (args h xs 0 c))
     | Leap a xs -> Built k (applyArgs h True xs (load h a (X 0) c))
     | Join s first rest -> match compile h own (Some k) first (Built (k + 1) c) with
       | Built j one -> compile h own dest rest (Built j (save h s (X 0) (Mark k one)))
     | Choose a yes no -> match compile h own dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
       | Built j one -> compile h own dest no (Built j (Mark k one))
     | Switch a arms other -> selectArm h own dest arms other (Built k (load h a (X 10) c))
+
+-- A change that has a quick way: that one, and behind label k the library's call with the values fetched again. When the
+-- routine goes round soon after, each way does so by itself, and what the quick one has where it was stays there.
+twoWays : Homes -> Option Nat -> Option Nat -> Nat -> (Machine -> Machine) -> Text -> List Atom -> Code -> Nat -> Machine -> Built
+twoWays h own dest s way name xs rest k c =
+  let fast = way (args h xs 0 c)
+  (if soonRound own 8 rest then (match compile h own dest rest (Built (k + 1) (save h s (X 0) fast)) with
+    | Built j done -> compile h own dest rest (Built j (save h s (X 0) (called h name xs k done))))
+  else compile h own dest rest (Built (k + 2) (save h s (X 0) (Mark (k + 1) (called h name xs k (Go (k + 1) fast))))))
+
+called : Homes -> Text -> List Atom -> Nat -> Machine -> Machine
+called h name xs k c = primitive name (args h xs 0 (Mark k c))
+
+-- Whether the routine goes round after so many steps at most.
+soonRound : Option Nat -> Nat -> Code -> Bool
+soonRound own n c = match c with
+  | Do _ _ rest -> if n == 0 then False else soonRound own (n - 1) rest
+  | Jump i _ -> itself own i
+  | _ -> False
 
 -- Written over the object in r, whose flags are right already, or over a new one when r is 0 (arm64/reuse.gh).
 remake : Homes -> Nat -> Atom -> Nat -> Nat -> List Atom -> Machine -> Machine

@@ -319,10 +319,10 @@ opposite c = match c with
 -- One instruction before the code there is.
 put : Instruction -> State -> State
 put i (State tail live labels) = match i with
-  | Shifted Add (X d) XZR (X s) Lsl 0 -> if d == s then State tail live labels else if has live d then (match instead d (From s) tail labels 16 with
+  | Shifted Add (X d) XZR (X s) Lsl 0 -> if d == s then State tail live labels else if has live d then (match instead d (From s) tail labels 40 with
     | Some shorter -> State shorter (plus (less live d) s) labels
     | None -> made i (State tail live labels)) else State tail live labels
-  | Move Movz (X d) n 0 -> if has live d then (if n < 4096 then (match instead d (Small n) tail labels 16 with
+  | Move Movz (X d) n 0 -> if has live d then (if n < 4096 then (match instead d (Small n) tail labels 40 with
     | Some shorter -> State shorter (less live d) labels
     | None -> made i (State tail live labels)) else made i (State tail live labels)) else State tail live labels
   | _ -> made i (State tail live labels)
