@@ -13,7 +13,7 @@ import std.bytes (byteAt, slice)
 import syntax.tree (List(..))
 import remote.bytes (sameBytes, hexOf)
 import remote.source (Root(..), sourceObject, sourceText, rootObject, parseRoot, fingerprint)
-import remote.protocol (Ty(..), Value(..), Signature(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), needCheck, objectsCheck, replyCheck, small, digest, said)
+import remote.protocol (answerBytes, Ty(..), Value(..), Signature(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), needCheck, objectsCheck, replyCheck, small, digest, said)
 import remote.link (Link, Greeted, Heard(..), Sent(..), hear, hearFor, tell, leave, during)
 import remote.build (Facts(..), Job(..), Answer(..), agrees)
 
@@ -32,11 +32,11 @@ data Fetched = Fetched Store (Link Greeted) Nat | Broken Store Text
 data Ready = Whole Text Text Text Nat | Unfit Text
 
 -- One call: the link, the store, the session's nonce, ids given, what the session did, and the call.
-data Turn = Turn (Link Greeted) Store Bytes Nat Text Call
+data Turn = Turn (Link Greeted) Store Bytes Nat Nat Text Call
 
 -- Where a session waits: for what is kept of the root; for the check and build, these objects fetched; for the
 -- run, with the answer's type and what will be said of it.
-data Pause = Counting (Link Greeted) Store Bytes Nat Bool Text | Looking Turn | Finding Turn Nat Root | Making Turn Nat (List Bytes) | Storing Turn Facts Nat | Running Turn Text Text
+data Pause = Counting (Link Greeted) Store Bytes Nat Nat Bool Text | Looking Turn | Finding Turn Nat Root | Making Turn Nat (List Bytes) | Storing Turn Facts Nat | Running Turn Text Text Nat
 
 
 
@@ -126,31 +126,33 @@ idOf : Bytes -> Nat -> Bytes
 idOf nonce k = slice (digest (append (textBytes ("gaucho-remote-call " ++ showNat k ++ " ")) nonce)) 0 16
 
 serve : (Job -> Io Answer) -> Link Greeted -> Store -> Bytes -> Io Session
-serve help l s nonce = served help l (roomy s) nonce 0 False ""
+serve help l s nonce = served help l (roomy s) nonce 0 65536 False ""
 
 -- k ids given so far; whether the last one is still to be used; what the session did.
-served : (Job -> Io Answer) -> Link Greeted -> Store -> Bytes -> Nat -> Bool -> Text -> Io Session
-served help l s nonce k open did = hear l (\received -> match received with
+served : (Job -> Io Answer) -> Link Greeted -> Store -> Bytes -> Nat -> Nat -> Bool -> Text -> Io Session
+served help l s nonce k cap open did = hear l (\received -> match received with
   | Ended why -> ioPure ((Session (did ++ (if why == "connection: the other side closed" then "closed" else why)) s))
   | Heard m next -> match m with
-    | AskKept -> during next (help CountAnswers) (\reply -> \live -> resume help (Counting live s nonce k open did) reply)
-    | Hello most -> tell next (Hello 1048576) (onward help s nonce k open (did ++ "hello; "))
-    | Reserve -> tell next (Reserved (Some (idOf nonce (k + 1)))) (onward help s nonce (k + 1) True did)
+    | AskKept -> during next (help CountAnswers) (\reply -> \live -> resume help (Counting live s nonce k cap open did) reply)
+    -- Old callers reserve directly. Only a text caller advertising the
+    -- frame size for a full reply (30 bytes of overhead) opts in.
+    | Hello most -> tell next (Hello 1048576) (onward help s nonce k (if most == answerBytes + 30 then answerBytes else 65536) open (did ++ "hello; "))
+    | Reserve -> tell next (Reserved (Some (idOf nonce (k + 1)))) (onward help s nonce (k + 1) cap True did)
     | CallOf call -> (match call with
       | Call id root signature ms grants t input -> (
-        if (if open then sameBytes id (idOf nonce k) else False) then during next (help (Look root)) (\reply -> \live -> resume help (Looking (Turn live s nonce k did call)) reply)
+        if (if open then sameBytes id (idOf nonce k) else False) then during next (help (Look root)) (\reply -> \live -> resume help (Looking (Turn live s nonce k cap did call)) reply)
         else ioBind (leave next (did ++ "a call id this session did not give")) (\why -> ioPure ((Session why s)))))
     | _ -> ioBind (leave next (did ++ "a frame a receiver does not expect")) (\why -> ioPure ((Session why s))))
 
-onward : (Job -> Io Answer) -> Store -> Bytes -> Nat -> Bool -> Text -> Sent -> Io Session
-onward help s nonce k open did result = match result with
+onward : (Job -> Io Answer) -> Store -> Bytes -> Nat -> Nat -> Bool -> Text -> Sent -> Io Session
+onward help s nonce k cap open did result = match result with
   | Unsent why -> ioPure ((Session (did ++ why) s))
-  | Sent l -> served help l s nonce k open did
+  | Sent l -> served help l s nonce k cap open did
 
 resume : (Job -> Io Answer) -> Pause -> Answer -> Io Session
 resume help p a = match p with
-  | Counting l s nonce k open did -> (match a with
-    | Said line -> tell l (KeptAnswers line) (onward help s nonce k open did)
+  | Counting l s nonce k cap open did -> (match a with
+    | Said line -> tell l (KeptAnswers line) (onward help s nonce k cap open did)
     | _ -> ioBind (leave l "cannot count answers") (\why -> ioPure ((Session why s))))
   | Looking turn -> (match a with
     | Known facts -> run help turn facts 0 "kept"
@@ -166,8 +168,9 @@ resume help p a = match p with
     | Known facts -> stored help turn facts n came
     | Not code why -> answer help turn (Failed code why) (why ++ ", " ++ showNat n ++ " objects fetched")
     | _ -> answer help turn (Failed 2 "this receiver's builder failed") "builder failed")
-  | Running turn output line -> (match a with
-    | Said t -> (match result output t with
+  | Running turn output line cap -> (match a with
+    | Said t -> (match result cap output t with
+      | Some (Failed code why) -> answer help turn (Failed code why) (line ++ ", " ++ why)
       | Some done -> answer help turn done (line ++ ", answered")
       | None -> answer help turn (Failed 3 "the program's answer is not of its type") (line ++ ", no answer"))
     | Not code why -> answer help turn (Failed code why) (line ++ ", " ++ why)
@@ -175,23 +178,23 @@ resume help p a = match p with
 
 answer : (Job -> Io Answer) -> Turn -> Outcome -> Text -> Io Session
 answer help turn outcome line = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> tell l (ReplyOf (Reply id outcome)) (onward help s nonce k False (did ++ line ++ "; "))
+  | Turn l s nonce k cap did (Call id root signature ms grants t input) -> tell l (ReplyOf (Reply id outcome)) (onward help s nonce k cap False (did ++ line ++ "; "))
 
 -- The call's type must be the entry's own, which the build's facts say; at most a minute.
 run : (Job -> Io Answer) -> Turn -> Facts -> Nat -> Text -> Io Session
 run help turn facts n how = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> (
+  | Turn l s nonce k cap did (Call id root signature ms grants t input) -> (
     if agrees facts signature t then (match facts with
-      | Facts entry params output -> during l (help (Run root facts input (allowed ms))) (\reply -> \live -> resume help (Running (Turn live s nonce k did (Call id root signature ms grants t input)) output (entry ++ " of root " ++ short root ++ ": " ++ showNat n ++ " objects fetched, " ++ how)) reply))
-    else answer help (Turn l s nonce k did (Call id root signature ms grants t input)) (Failed 1 "refused: the call's signature or input is not the entry's") "call refused: its signature or input is not the entry's")
+      | Facts entry params output -> during l (help (Run root facts input (allowed ms))) (\reply -> \live -> resume help (Running (Turn live s nonce k cap did (Call id root signature ms grants t input)) output (entry ++ " of root " ++ short root ++ ": " ++ showNat n ++ " objects fetched, " ++ how) cap) reply))
+    else answer help (Turn l s nonce k cap did (Call id root signature ms grants t input)) (Failed 1 "refused: the call's signature or input is not the entry's") "call refused: its signature or input is not the entry's")
 
 allowed : U64 -> Nat
 allowed ms = match u64ToNat ms with
   | Err e -> 60000
   | Ok n -> if 60000 < n then 60000 else n
 
-result : Text -> Text -> Option Outcome
-result output t = if output == "Text" then Some (if 65536 < textByteLength t then Failed 3 "the program's answer is longer than the 65536 bytes a message holds" else Done TText (VText t)) else match number (textBytes t) 0 0 with
+result : Nat -> Text -> Text -> Option Outcome
+result cap output t = if output == "Text" then Some (if cap < textByteLength t then Failed 3 ("the program's answer is longer than the " ++ showNat cap ++ " bytes this caller accepts") else Done TText (VText t)) else match number (textBytes t) 0 0 with
   | None -> None
   | Some n -> Some (Done TNat (VNat (small n)))
 
@@ -204,26 +207,26 @@ number b i n = (
 -- root comes from the caller; of its sources the builder is asked first, which keeps those of programs it built.
 fetched : (Job -> Io Answer) -> Turn -> Bool -> Io Session
 fetched help turn builds = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in fetch s l id (lacking s (Cons root Nil) Nil) 0 (\received -> match received with
+  | Turn l s nonce k cap did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in fetch s l id (lacking s (Cons root Nil) Nil) 0 (\received -> match received with
     | Broken kept why -> ioPure ((Session (did ++ "call ended: " ++ why) kept))
     | Fetched kept next n -> match rootOf kept root with
-      | Err why -> unfit help (Turn next kept nonce k did call) why
+      | Err why -> unfit help (Turn next kept nonce k cap did call) why
       | Ok (Root entry identity sources) -> match (if builds then lacking kept sources Nil else Nil) with
-        | Nil -> sourced help (Turn next kept nonce k did call) n builds (Root entry identity sources)
-        | wanted -> during next (help (Pieces wanted)) (\reply -> \live -> resume help (Finding (Turn live kept nonce k did call) n (Root entry identity sources)) reply))
+        | Nil -> sourced help (Turn next kept nonce k cap did call) n builds (Root entry identity sources)
+        | wanted -> during next (help (Pieces wanted)) (\reply -> \live -> resume help (Finding (Turn live kept nonce k cap did call) n (Root entry identity sources)) reply))
 
 -- The sources still lacking come from the caller; `n` objects came before them.
 sourced : (Job -> Io Answer) -> Turn -> Nat -> Bool -> Root -> Io Session
 sourced help turn n builds (Root entry identity sources) = match turn with
-  | Turn l s nonce k did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in fetch s l id (lacking s sources Nil) 0 (\received -> match received with
+  | Turn l s nonce k cap did (Call id root signature ms grants t input) -> let call = Call id root signature ms grants t input in fetch s l id (lacking s sources Nil) 0 (\received -> match received with
     | Broken all why -> ioPure ((Session (did ++ "call ended: " ++ why) all))
-    | Fetched all last more -> arrived help (Turn last all nonce k did call) (n + more) builds (whole all entry identity sources "" 0) (lacking s sources Nil))
+    | Fetched all last more -> arrived help (Turn last all nonce k cap did call) (n + more) builds (whole all entry identity sources "" 0) (lacking s sources Nil))
 
 -- What the builder holds, as it printed it: a line with a name and a size, then that many bytes, again and again.
 -- Only an object whose bytes give its name is taken: the builder's folder is believed no more than a caller.
 builders : Turn -> Bytes -> Nat -> Turn
 builders turn b i = match turn with
-  | Turn l s nonce k did call -> Turn l (taken s b i) nonce k did call
+  | Turn l s nonce k cap did call -> Turn l (taken s b i) nonce k cap did call
 
 taken : Store -> Bytes -> Nat -> Store
 taken s b i = if bytesLength b < i + 66 then s else match number (slice b (i + 65) (lineEnd b (i + 65))) 0 0 with
@@ -242,9 +245,9 @@ trusted s name object = match textFromBytes name with
 -- A program that was checked and built: what came from the caller for it is handed to the builder to keep.
 stored : (Job -> Io Answer) -> Turn -> Facts -> Nat -> List Bytes -> Io Session
 stored help turn facts n came = match turn with
-  | Turn l s nonce k did call -> match objects s came with
-    | Nil -> run help (Turn l s nonce k did call) facts n "checked and built"
-    | some -> during l (help (Hold some)) (\reply -> \live -> resume help (Storing (Turn live s nonce k did call) facts n) reply)
+  | Turn l s nonce k cap did call -> match objects s came with
+    | Nil -> run help (Turn l s nonce k cap did call) facts n "checked and built"
+    | some -> during l (help (Hold some)) (\reply -> \live -> resume help (Storing (Turn live s nonce k cap did call) facts n) reply)
 
 objects : Store -> List Bytes -> List Object
 objects s names = match names with
@@ -260,9 +263,9 @@ arrived : (Job -> Io Answer) -> Turn -> Nat -> Bool -> Ready -> List Bytes -> Io
 arrived help turn n builds ready came = match ready with
   | Unfit why -> unfit help turn why
   | Whole entry identity text sources -> match turn with
-    | Turn l s nonce k did (Call id root signature ms grants t input) -> (
-      if builds then during l (help (Make root entry identity text signature)) (\reply -> \live -> resume help (Making (Turn live s nonce k did (Call id root signature ms grants t input)) n came) reply)
-      else let line = entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat n ++ " objects fetched" in answer help (Turn l s nonce k did (Call id root signature ms grants t input)) (Failed 2 ("not built: " ++ line ++ "; this receiver has no builder")) line)
+    | Turn l s nonce k cap did (Call id root signature ms grants t input) -> (
+      if builds then during l (help (Make root entry identity text signature)) (\reply -> \live -> resume help (Making (Turn live s nonce k cap did (Call id root signature ms grants t input)) n came) reply)
+      else let line = entry ++ " of root " ++ short root ++ ": " ++ showNat sources ++ " sources here, " ++ showNat n ++ " objects fetched" in answer help (Turn l s nonce k cap did (Call id root signature ms grants t input)) (Failed 2 ("not built: " ++ line ++ "; this receiver has no builder")) line)
 
 -- A program of at most 4,096 sources. The builder takes 256 KB of text, which most programs reach first.
 rootOf : Store -> Bytes -> Result Text Root
@@ -377,7 +380,17 @@ data NotOut = Before Text | Perhaps Text
 -- The first half: an id is asked for and the call goes out. Nothing is waited for after that, so a caller with
 -- several receivers sends to each before it reads from any. Where there is no call out the connection is closed.
 sent : Link Greeted -> Program -> ((Result NotOut Out) -> Io a) -> Io a
-sent l p nextStep = tell l Reserve (\received -> match received with
+sent l p nextStep = match p with
+  | Program objects (Signature root signature input TText) value -> tell l (Hello (answerBytes + 30)) (\posted -> match posted with
+    | Unsent why -> nextStep (Err (Before why))
+    | Sent after -> hear after (\reply -> match reply with
+      | Ended why -> nextStep (Err (Before why))
+      | Heard (Hello most) next -> reserve next p nextStep
+      | Heard other next -> ioBind (leave next "expected a hello") (\why -> nextStep (Err (Before why)))))
+  | _ -> reserve l p nextStep
+
+reserve : Link Greeted -> Program -> ((Result NotOut Out) -> Io a) -> Io a
+reserve l p nextStep = tell l Reserve (\received -> match received with
   | Unsent why -> nextStep (Err (Before why))
   | Sent after -> hear after (\received -> match received with
     | Ended why -> nextStep (Err (Before why))
