@@ -1,16 +1,35 @@
 -- The shared library travels with the gaucho command: std.list and the others of gaucho/std are there for every program,
 -- also when no folder std stands beside it.
-export (carried, takenIn, modular, runtimeOnly)
+export (carried, takenIn, modular, runtimeOnly, flags)
 import std.list (List(..), cut, split, firstAt)
 import std.fold (Foldable, Semigroup, Monoid, any, foldMap, isSome)
 import syntax.spans (SourceFile(..))
 import syntax.load (folder)
+import syntax.header (withFlags, saying)
+import syntax.token (At(..), Refusal(..))
+import core.lessons (told)
 
 -- The name in the kit, such as std/list.gh, of a file that a program at this path asks for; None when it is not in std.
 carried : Text -> Text -> Option Text
 carried program wanted = (
   let name = cut wanted (textByteLength (folder program)) (textByteLength wanted) in
   if textByteLength name < 5 then None else if cut name 0 4 == "std/" then Some name else None)
+
+-- What is said of the forms of syntax outside the files: by the file gaucho.syntax beside the program, and by the word
+-- of the command, braces,no-tuples. Gives the change each of the program's own files is read through, or why not.
+flags : Files -> Text -> Text ->{Files} Result Text (Text -> Text)
+flags files program word =
+  let path = folder program ++ "gaucho.syntax"
+  match (match readFile files Source path 100000 with
+    | Ok t -> Ok t
+    | Err Missing -> Ok ""
+    | Err e -> Err ("error: cannot read " ++ path)) with
+    | Err e -> Err e
+    | Ok text -> (match saying text with
+      | Err r -> Err (told (Cons (SourceFile path text False) Nil) r)
+      | Ok project -> (match (if word == "" then Ok Nil else saying ("syntax " ++ word)) with
+        | Err (Refusal at message) -> Err ("error: --syntax " ++ word ++ ": " ++ message)
+        | Ok command -> Ok (withFlags project command)))
 
 -- The bytes of a file that a program takes in with import "page.html" as page : Text, or why there are none.
 takenIn : Files -> Text -> Nat ->{Files} Result Text Bytes

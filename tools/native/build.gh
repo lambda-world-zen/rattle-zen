@@ -15,7 +15,7 @@ import store.text (joinedWith)
 import std.fold (Semigroup, Foldable, append, length, find)
 import syntax.plugins (pluginsOf)
 import syntax.load (Load(..), load, alone, supply, takes, give)
-import carried (carried, takenIn, modular, runtimeOnly)
+import carried (carried, takenIn, modular, runtimeOnly, flags)
 import syntax.spans (SourceFile(..))
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..))
@@ -27,8 +27,9 @@ import core.structureProfile (Counts(..), record, fresh)
 import std.shape (Both(..))
 import arm64.program (executableOf)
 
--- The source's path, the program's name, and the record of an earlier run when one is given (core.structureProfile).
-data Request = Request Text Text (Option Text)
+-- The source's path, the program's name, the record of an earlier run when one is given (core.structureProfile), and
+-- what the command says of the forms of syntax.
+data Request = Request Text Text (Option Text) Text
 
 most : Nat
 most = 200000000
@@ -40,24 +41,25 @@ module name = match find (\file -> match file with
   | None -> None
   | Some (SourceFile path text lib) -> Some text
 
--- Imports are read from the source folder; a module of std that is not there is the one carried.
-gathered : (Text -> Text) -> Files -> Text -> Load ->{Files} Load
-gathered seen files program step = match step with
-  | Need path pending -> gathered seen files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
-    | Ok t -> Some (seen t)
+-- Imports are read from the source folder; a module of std that is not there is the one carried. Each is read through
+-- seen, and the program's own through flagged before: what it says of syntax is not said of the library.
+gathered : (Text -> Text) -> (Text -> Text) -> Files -> Text -> Load ->{Files} Load
+gathered flagged seen files program step = match step with
+  | Need path pending -> gathered flagged seen files program (if takes pending then give pending (takenIn files path most) else supply pending (match readFile files Source path most with
+    | Ok t -> Some (flagged (seen t))
     | Err Missing -> map seen (bind (carried program path) module)
     | Err e -> None))
   | other -> other
 
-sources : Files -> Text ->{Files} Result Text (List SourceFile)
-sources files path = sourcesBy (\t -> t) files path
+sources : (Text -> Text) -> Files -> Text ->{Files} Result Text (List SourceFile)
+sources flagged files path = sourcesBy flagged (\t -> t) files path
 
 -- The program and what it imports, each source read through a change first.
-sourcesBy : (Text -> Text) -> Files -> Text ->{Files} Result Text (List SourceFile)
-sourcesBy seen files path = match readFile files Source (alone path) most with
+sourcesBy : (Text -> Text) -> (Text -> Text) -> Files -> Text ->{Files} Result Text (List SourceFile)
+sourcesBy flagged seen files path = match readFile files Source (alone path) most with
   | Err IsLink -> Err ("error: " ++ alone path ++ " is a link: name the file it leads to")
   | Err e -> Err ("error: cannot read " ++ alone path)
-  | Ok read -> let text = seen read in match gathered seen files (alone path) (load path text 0) with
+  | Ok read -> let text = flagged (seen read) in match gathered flagged seen files (alone path) (load path text 0) with
     | Need missing pending -> Err ("error: cannot read " ++ missing)
     | Stopped (Refusal (At file line col) message) own -> (
       let pre = libraryOf library text own in
@@ -103,11 +105,16 @@ finished b = bind (facts b) (\program -> bind (pieces (Cons "std" (Cons "host" (
 built : Files -> Request ->{Files} Text
 -- The runtime's own Set, Map and Array are tried only for a program that is right as written, with the modules: they
 -- ask less of a key than the modules do, and a wrong program must not be built by another way.
-built files (Request path out given) = match (match given with | None -> Ok mapEmpty | Some t -> record t) with
+built files (Request path out given word) = match flags files path word with
+  | Err e -> trimmed e
+  | Ok flagged -> builtBy flagged files path out given
+
+builtBy : (Text -> Text) -> Files -> Text -> Text -> Option Text ->{Files} Text
+builtBy flagged files path out given = match (match given with | None -> Ok mapEmpty | Some t -> record t) with
   | Err e -> "error: " ++ e
-  | Ok recorded -> (match sources files path with
+  | Ok recorded -> (match sources flagged files path with
     | Err e -> trimmed e
-    | Ok all -> (match (if modular all then (if right all then made recorded (sourcesBy runtimeOnly files path) else Err "") else Err "") with
+    | Ok all -> (match (if modular all then (if right all then made recorded (sourcesBy flagged runtimeOnly files path) else Err "") else Err "") with
       | Ok done -> kept files out given recorded done
       | Err e -> (match made recorded (Ok all) with
         | Err why -> trimmed why
@@ -143,16 +150,25 @@ heard i got = match readInput i 4096 5000 with
 -- How many bytes the source's path has, on a line of its own; the path; the program's name; the end of the line the shell
 -- adds. No sign parts the two names, since a file's name may hold any, also the end of a line.
 -- An empty output name asks for the storage choices without saving the image.
--- Before all that may stand a line with an r and how many bytes the record of an earlier run has, and the record.
+-- Before all that may stand a line with an r and how many bytes the record of an earlier run has, and the record; and
+-- before that a line with an s, and the same of what the command says of syntax.
 requested : Bytes -> Option Request
-requested b = if byteAt b 0 == 114 then bind (sized b 1 0) (\(Sized at n) -> bind (bytesSlice b at (at + n)) (\r -> bind (bytesSlice b (at + n) (bytesLength b)) (\rest -> match textFromBytes r with
-  | Err _ -> None
-  | Ok t -> asked rest (Some t)))) else asked b None
+requested b = bind (headed 115 b) (\(Headed word more) -> bind (headed 114 more) (\(Headed recorded rest) -> asked rest recorded (match word with
+  | None -> ""
+  | Some w -> w)))
 
-asked : Bytes -> Option Text -> Option Request
-asked b recorded = match sized b 0 0 with
+data Headed = Headed (Option Text) Bytes
+
+-- The text that stands first under this letter, when one does, and what follows.
+headed : Nat -> Bytes -> Option Headed
+headed letter b = if byteAt b 0 == letter then bind (sized b 1 0) (\(Sized at n) -> bind (bytesSlice b at (at + n)) (\r -> bind (bytesSlice b (at + n) (bytesLength b)) (\rest -> match textFromBytes r with
+  | Err _ -> None
+  | Ok t -> Some (Headed (Some t) rest)))) else Some (Headed None b)
+
+asked : Bytes -> Option Text -> Text -> Option Request
+asked b recorded word = match sized b 0 0 with
   | None -> None
-  | Some (Sized at n) -> if at + n < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) recorded else None
+  | Some (Sized at n) -> if at + n < bytesLength b then named (bytesSlice b at (at + n)) (bytesSlice b (at + n) (bytesLength b - 1)) recorded word else None
 
 data Sized = Sized Nat Nat
 
@@ -165,8 +181,8 @@ sized b i n = match bytesAt b i with
     | Ok 10 -> if i == 0 then None else Some (Sized (i + 1) n)
     | Ok c -> if c < 48 then None else if 57 < c then None else if 9 < i then None else sized b (i + 1) (n * 10 + (c - 48))
 
-named : Option Bytes -> Option Bytes -> Option Text -> Option Request
-named path out recorded = match path with
+named : Option Bytes -> Option Bytes -> Option Text -> Text -> Option Request
+named path out recorded word = match path with
   | None -> None
   | Some p -> match out with
     | None -> None
@@ -174,7 +190,7 @@ named path out recorded = match path with
       | Err e -> None
       | Ok a -> match textFromBytes o with
         | Err e -> None
-        | Ok z -> Some (Request a z recorded)
+        | Ok z -> Some (Request a z recorded word)
 
 main : Unit ->{Grant, Console} Unit
 main = match withInput (\i -> requested (heard i (textBytes ""))) with

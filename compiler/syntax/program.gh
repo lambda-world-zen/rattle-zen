@@ -6,7 +6,7 @@ import syntax.token (At(..), Token(..), Tokens(..), Placed(..), Refusal(..))
 import syntax.lexer (lexFile, inOrder)
 import syntax.declarations (declarations)
 import syntax.spans (SourceFile(..))
-import syntax.header (header, body, forms, Header(..), Import(..))
+import syntax.header (header, body, Said(..), spoken, allowed, Header(..), Import(..))
 import syntax.braces (blocks)
 import syntax.left (apart)
 import syntax.load (folder, pathOf)
@@ -17,7 +17,8 @@ import syntax.open (gathered)
 import syntax.facts (withFacts)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
 import std.fold (Foldable, foldl)
-import std.list (onto, filter)
+import std.list (onto, filter, split)
+import std.derive (isIn)
 
 data Module = Module Nat Text Bool Header (List Decl)
 data Index = Index Text (Map Text Nat) Nat (Set Text)
@@ -68,9 +69,10 @@ readAll files remaining index done = match index with
       | Err e -> Err e
       | Ok (Header exports imports lines start) -> (
         let h = Header exports imports lines start in
-        let may = if lib then setEmpty else forms i source h in
+        let said = if lib then Said Nil Nil Nil else spoken i source h in
+        let may = allowed said in
         match (if lib then lexFile i source else bind (lexFile i (body h source)) (\ts -> blocks may ts)) with
-          | Err e -> Err e
+          | Err e -> Err (refuser said e)
           | Ok ts -> match map (\ds -> if setHas may "records" then apart ds else ds) (declarations (if lib then ts else blockMain ts)) with
             | Err e -> Err e
             | Ok read -> match (if lib then Expecting imports read else expecting path source imports read) with | Expecting named ds -> (
@@ -78,6 +80,15 @@ readAll files remaining index done = match index with
               let reserved = if lib then foldl reserve taken ds else taken in
               let next = Index dir (if lib then paths else remember paths path i) (i + 1) reserved in
               readAll files rest next (Cons (Module i path lib (Header exports named lines start) ds) done)))
+
+-- Who refused the form, when somebody did: a message that asks for a flag would send a person the wrong way.
+refuser : Said -> Refusal -> Refusal
+refuser (Said project own command) (Refusal at message) = match split " needs this line at the top of the file: syntax " message with
+  | Cons what (Cons form Nil) -> (
+    let no = "no-" ++ form in
+    let by = \who -> Refusal at (what ++ " is refused " ++ who ++ "syntax " ++ no) in
+    if isIn no command then by "by this command: --" else if isIn no own then by "at the top of this file: " else if isIn no project then by "in gaucho.syntax: " else Refusal at message)
+  | _ -> Refusal at message
 
 -- What the library's files keep for themselves: the names they declare, and those they call without declaring them,
 -- the primitives. A name that only stands for an argument or a local there is free for anybody.

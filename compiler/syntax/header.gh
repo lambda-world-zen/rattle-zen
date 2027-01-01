@@ -1,19 +1,22 @@
 -- Header lines are blanked before parsing. Locations still refer to the original file.
-export (Header(..), Import(..), header, body, forms)
+export (Header(..), Import(..), header, body, Said(..), spoken, allowed, withFlags, saying)
 import syntax.tree (List(..), reversed)
 import syntax.token (At(..), Refusal(..))
 import syntax.items (Item(..), Part(..), items)
 import syntax.chars (code, piece, charEnd, inName, whiteWidth, nameEnd)
 import syntax.lexer (lineEnd, nextLine)
 import syntax.embedded (Taken(..), taken, asModule)
-import std.fold (Foldable, foldl, any)
+import std.fold (Foldable, Semigroup, foldl, append, between)
+import std.list (split)
 
 data Import = Import At Text (List Item)
 data Header = Header (Option (List Item)) (List Import) Nat Nat
 data Clause = Definition | Clause Nat Nat Bool (List Part)
 
 header : Nat -> Text -> Result Refusal Header
-header file source = readTop file (textBytes source) 1 0 (Header None Nil 0 0)
+header file source = map (\(Header exports imports lines start) -> (
+  let h = Header exports imports lines start in
+  if setHas (allowed (spoken file source h)) "tuples" then Header exports (Cons (tuples (At file 1 1)) imports) lines start else h)) (readTop file (textBytes source) 1 0 (Header None Nil 0 0))
 
 body : Header -> Text -> Text
 body h source = match h with
@@ -82,35 +85,85 @@ readTop file b line i h = match h with
 tuples : At -> Import
 tuples at = Import at "std.tuple" (map (\name -> Item at name True None) (Cons "Tuple2" (Cons "Tuple3" (Cons "Tuple4" Nil))))
 
--- The forms a line syntax braces, records allows, each of them known.
+-- What a line syntax braces, no-records says, each form known.
 known : List Part -> Result Refusal (List Text)
 known parts = match parts with
+  | Cons (Part at "no") (Cons (Part _ "-") rest) -> (match known rest with
+    | Ok (Cons name more) -> Ok (Cons ("no-" ++ name) more)
+    | other -> other)
   | Cons (Part at name) rest -> (
     if (if name == "braces" then True else if name == "records" then True else name == "tuples") then (match rest with
       | Nil -> Ok (Cons name Nil)
-      | Cons (Part _ ",") more -> map (\names -> Cons name names) (known more)
+      | Cons (Part _ ",") (Cons next more) -> map (\names -> Cons name names) (known (Cons next more))
       | Cons (Part spot _) _ -> Err (Refusal spot "the forms of a syntax line are parted by commas: syntax braces, records"))
     else Err (Refusal at ("there is no form of syntax called " ++ name ++ ": there are braces, records and tuples")))
   | Nil -> Ok Nil
 
--- What the syntax lines of a file whose header has been read allow.
-forms : Nat -> Text -> Header -> Set Text
-forms file source (Header _ _ _ start) = gather file (textBytes source) 1 0 start setEmpty
+-- What is said of the forms, first to last: by the project, by the file, by the command. The last word on a form counts.
+data Said = Said (List Text) (List Text) (List Text)
 
-gather : Nat -> Bytes -> Nat -> Nat -> Nat -> Set Text -> Set Text
+allowed : Said -> Set Text
+allowed (Said project own command) = foldl (\s n -> match split "no-" n with
+  | Cons "" (Cons form Nil) -> setCut s form
+  | _ -> setPut s n) setEmpty (append project (append own command))
+
+spoken : Nat -> Text -> Header -> Said
+spoken file source (Header _ _ _ start) =
+  let b = textBytes source
+  (match outside b with
+    | Cons project (Cons command Nil) -> Said (listed project) (gather file b 1 0 start Nil) (listed command)
+    | _ -> Said Nil (gather file b 1 0 start Nil) Nil)
+
+listed : Text -> List Text
+listed t = if t == "" then Nil else split "," t
+
+gather : Nat -> Bytes -> Nat -> Nat -> Nat -> List Text -> List Text
 gather file b line i end found = (
   if i < end then (
     let e = lineEnd b (bytesLength b) i in
     let next = if e == bytesLength b then e + 1 else nextLine b e in
-    if piece b i (nameEnd b i) == "syntax" then (match scan file b line i e 1 0 0 Nil with
+    let more = if piece b i (nameEnd b i) == "syntax" then (match scan file b line i e 1 0 0 Nil with
       | Clause _ _ _ parts -> (match reversed parts with
         | Cons _ names -> (match known names with
-          | Ok ns -> gather file b (line + 1) next end (foldl (\s n -> setPut s n) found ns)
-          | Err _ -> gather file b (line + 1) next end found)
-        | Nil -> gather file b (line + 1) next end found)
-      | Definition -> gather file b (line + 1) next end found)
-    else gather file b (line + 1) next end found)
+          | Ok ns -> append found ns
+          | Err _ -> found)
+        | Nil -> found)
+      | Definition -> found) else found in
+    gather file b (line + 1) next end more)
   else found)
+
+-- What is said outside a file stands behind its text, in a comment of its own that the command writes: it moves no line,
+-- and whoever reads the text finds all that was said of it.
+mark : Text
+mark = "--\t\tsyntax "
+
+withFlags : List Text -> List Text -> Text -> Text
+withFlags project command text = match append project command with
+  | Nil -> text
+  | Cons _ _ -> text ++ "\n" ++ mark ++ between "," project ++ ";" ++ between "," command
+
+-- The two lists of that comment, when the last line is one.
+outside : Bytes -> List Text
+outside b =
+  let n = bytesLength b
+  let start = lastLine b n
+  (if piece b start (start + textByteLength mark) == mark then split ";" (piece b (start + textByteLength mark) n) else Nil)
+
+lastLine : Bytes -> Nat -> Nat
+lastLine b i = if i == 0 then 0 else if code b (i - 1) == 10 then i else lastLine b (i - 1)
+
+-- What a text of syntax lines alone says: the file gaucho.syntax, or the word of a command.
+saying : Text -> Result Refusal (List Text)
+saying text = bind (header 0 text) (\(Header exports imports lines start) -> (
+  let b = textBytes text in
+  if start < bytesLength b then (if emptied b start then Ok (gather 0 b 1 0 start Nil) else Err (Refusal (At 0 (lines + 1) 1) "only syntax lines stand here: syntax braces, records"))
+  else Ok (gather 0 b 1 0 start Nil)))
+
+-- Whether nothing but empty lines and comments is left.
+emptied : Bytes -> Nat -> Bool
+emptied b i = (
+  if i < bytesLength b then (let e = lineEnd b (bytesLength b) i in if emptyLine b i e then emptied b (nextLine b e) else False)
+  else True)
 
 -- An import or export list, which may run over several lines; anything else ends the header.
 readClause : Nat -> Bytes -> Nat -> Nat -> Nat -> Text -> Header -> Result Refusal Header
@@ -133,7 +186,7 @@ readClause file b line i e first h = match h with
         | Clause last next _ parts -> (match reversed parts with
           | Cons _ (Cons n more) -> (match known (Cons n more) with
             | Err r -> Err r
-            | Ok names -> readTop file b (last + 1) next (Header exports (if any (\name -> name == "tuples") names then Cons (tuples (At file line 1)) imports else imports) last next))
+            | Ok names -> readTop file b (last + 1) next (Header exports imports last next))
           | _ -> Err (Refusal (At file line 1) "say which forms: syntax braces, records")))
     else finished)
 
