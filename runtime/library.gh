@@ -82,6 +82,12 @@ rawFits t w = rawFits t w
 
 rawLower : a -> Nat -> Nat
 rawLower t w = rawLower t w
+
+-- Cuts the number w out of a map where it stands and answers 1: when nobody else holds any piece on the way, the
+-- values are plain, w is in its leaf but not the first there, and the leaf keeps nine keys or more, so no first key
+-- changes and no piece wants joining. Else 0, and nothing is written: the general way decides.
+rawCut : a -> Nat -> Nat
+rawCut t w = rawCut t w
 -- Two walks down a map whose keys are plain numbers, by the layout of Tree below: a word that says which case, then its
 -- fields; two words before an object is how many hold it. The leaf where w is or belongs.
 rawLeaf : a -> Nat -> a
@@ -560,7 +566,7 @@ under : Nat -> Buffer k -> Buffer (Tree k v) -> Nat -> Nat -> Tree k v -> k -> v
 under n ks ts i had t k v kind = let new = into t k v kind in Branch (rawSub (n + mapLengthOf new) had) ks (rawOver ts i new)
 
 mapCutOf : Tree k v -> k -> Nat -> Tree k v
-mapCutOf t k kind = if setHasOf t k kind then top (cutFrom t k kind) else t
+mapCutOf t k kind = if kind == 0 then (if rawCut t (rawWord k) == 1 then t else (if setHasOf t k kind then top (cutFrom t k kind) else t)) else (if setHasOf t k kind then top (cutFrom t k kind) else t)
 
 -- A branch with one child is that child.
 top : Tree k v -> Tree k v
