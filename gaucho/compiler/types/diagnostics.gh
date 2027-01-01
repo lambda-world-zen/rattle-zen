@@ -129,10 +129,25 @@ explainOther bound a b = match a with
       | Some next -> Ok next
       | None -> Err (mismatch a b)
 
+-- Two names alone, i and n, do not say what they are of: where only such names differ the whole type is said, Fin i and
+-- Fin n. What differs in another way is said by itself, Nat and Text.
 explainPair : Solution -> TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm -> Result Text Solution
 explainPair bound f g x y = match explain bound f g with
-  | Err e -> Err e
-  | Ok next -> explain next x y
+  | Err e -> Err (if namesApart bound f g e then mismatch (resolve bound (Apply f x)) (resolve bound (Apply g y)) else e)
+  | Ok next -> (match explain next x y with
+    | Err e -> Err (if namesApart next x y e then mismatch (resolve next (Apply f x)) (resolve next (Apply g y)) else e)
+    | Ok last -> Ok last)
+
+-- Whether what was said, e, is that these two are not the same name, or not the same type because of two names.
+namesApart : Solution -> TypeTerm -> TypeTerm -> Text -> Bool
+namesApart s a b e = (match walk s a with
+  | Rigid _ _ -> (match walk s b with
+    | Rigid _ _ -> True
+    | _ -> False)
+  | Apply f x -> (match walk s b with
+    | Apply g y -> if (if sized (Apply f x) then True else if sized (Apply g y) then True else if isArrow (Apply f x) then True else isArrow (Apply g y)) then False else e == mismatch (resolve s (Apply f x)) (resolve s (Apply g y))
+    | _ -> False)
+  | _ -> False)
 
 unify : Solution -> TypeTerm -> TypeTerm -> At -> Text -> Result Refusal Solution
 unify state a b at context = match solve state a b with
