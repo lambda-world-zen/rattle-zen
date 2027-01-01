@@ -138,7 +138,7 @@ answer s t = match walk s t with
   | _ -> "u"
 
 runtimeName : Solution -> Text -> TypeTerm -> Text
-runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if name == "ioOnNet" then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
+runtimeName s name t = if name == "ioBoth" then name ++ "/" ++ answer s t else if (match name with | "ioOnNet" | "ioOnFiles" -> True | _ -> False) then name ++ "/" ++ okAnswer s t else if name == "print" then "print " ++ input s t else if collection name then (if keyed name then name ++ " " ++ keys s t else name) ++ "/" ++ elements s t else name
 
 -- A machine routine is no routine to jump to: what it was lent is given back after it.
 machine : Scene -> Step -> Bool
@@ -392,22 +392,24 @@ applied scene w callee needs ks args = match callee with
       | Known f -> told v f ks
       | _ -> v) callee needs ks xs)))
 
--- ioRunFiles files io, ioRunNet net io: what io asks for is done by a function made of the grant, for as long as it runs.
-lending : Work -> Text -> Text -> List Atom -> Last
-lending w asked serve xs = match xs with
-  | Cons files io -> (match partly w (Runtime asked) 2 "bb" (Cons files Nil) with
-    | Last made closure -> match put made None "b" closure with
-     | Got v reader -> match put v None "b" (Native serve (Cons reader (if serve == "ioServeNet" then Cons files io else io))) with
-       | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
-  | Nil -> Last w (Same Nothing)
+-- Wrap one action per grant, then enter the scheduler once.
+lending : Work -> Text -> List Atom -> Got
+lending w name xs = match xs with
+  | Cons grant io -> let network = name == "ioRunNet" in let asked = if network then "netAsked" else "readAsked" in let serve = if network then "ioServeNet" else "ioServe" in match partly w (Runtime asked) 2 "bb" (Cons grant Nil) with
+      | Last made closure -> match put made None "b" closure with
+        | Got v reader -> (if name == "ioRunFilesNet" then (match lending v "ioRunNet" io with
+          | Got u inner -> put u None "b" (Native serve (Cons reader (Cons grant (Cons inner Nil))))) else put v None "b" (Native serve (Cons reader (Cons grant io))))
+  | Nil -> Got w Nothing
 
 given : Work -> Callee -> Nat -> Text -> List Atom -> Last
 given w callee needs ks xs =
   let n = length xs
   (if n < needs then partly w callee needs ks xs
   else if n == needs then (match callee with
-    | Runtime "ioRunFiles" -> lending w "readAsked" "ioServe" xs
-    | Runtime "ioRunNet" -> lending w "netAsked" "ioServeNet" xs
+    | Runtime "ioRunFiles" | Runtime "ioRunNet" | Runtime "ioRunFilesNet" -> (match callee with
+      | Runtime name -> (match lending w name xs with
+        | Got u served -> Last u (Native "ioRun" (Cons served Nil)))
+      | _ -> Last w (Same Nothing))
     | _ -> Last w (full callee xs))
   else match cut xs needs Nil with
     | Cut now more -> match put w None "b" (full callee now) with

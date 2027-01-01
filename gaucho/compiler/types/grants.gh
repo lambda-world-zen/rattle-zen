@@ -49,18 +49,17 @@ of2 s x y answer = match newMeta s with
   | Fresh t r -> match of1 t y answer with
     | Builtin next inner loan -> Builtin next (functionType x inner r) loan
 
--- The answer of plain network code may not carry the network out, as with withNet.
-onNet : Solution -> At -> Builtin
-onNet s at = match newMeta s with
-  | Fresh next a -> match of1 next (functionType (Con "Net") a (Apply (Con "Net") (Con "pure"))) (later a) with
-    | Builtin after t none -> Builtin after t (Some (Loan a "Net" at))
+-- A plain callback borrows its grant only until it answers.
+onGrant : Solution -> At -> Text -> Builtin
+onGrant s at cap = match newMeta s with
+  | Fresh next a -> match of1 next (functionType (Con cap) a (Apply (Con cap) (Con "pure"))) (later a) with
+    | Builtin after t none -> Builtin after t (Some (Loan a cap at))
 
--- A run that is lent the folders or the network.
-runLent : Solution -> Text -> Builtin
-runLent s cap = match newMeta s with
+-- Only the last argument starts the run and needs the effects.
+runLent : Solution -> Text -> Bool -> Builtin
+runLent s cap both = match newMeta s with
   | Fresh t a -> match newMeta t with
-    | Fresh u r -> match newMeta u with
-      | Fresh next q -> Builtin next (functionType (Con cap) (functionType (Apply (Con "Io") a) (Apply (Con "Option") a) (Apply (Con cap) r)) q) None
+    | Fresh u r -> let row = Apply (Con cap) r in let run = functionType (Apply (Con "Io") a) (Apply (Con "Option") a) (if both then Apply (Con "Files") row else row) in if both then of2 u (Con "Files") (Con cap) run else of1 u (Con cap) run
 
 -- Beside the seed's operations, two that read bytes:
 --   readPart : Files -> Place -> Text -> Nat -> Nat ->{Files} Result HostError Bytes   from a place, at most so many;
@@ -69,6 +68,8 @@ runLent s cap = match newMeta s with
 -- and two for fibers. A fiber only describes a read, and it is done by the run that was lent the folders; a run that was
 -- lent none answers NotGranted:
 --   ioReadPart : Place -> Text -> Nat -> Nat -> Io (Result HostError Bytes)
+--   ioOnFiles : (Files ->{Files} a) -> Io (Result HostError a)
+--   ioRunFilesNet : Files -> Net -> Io a ->{Files, Net} Option a
 --   ioRunFiles : Files -> Io a ->{Files} Option a
 -- and for fibers on the network, done by the run that was lent it. A socket is a connection of that run, closed when it
 -- ends; one that was closed answers a failure. A fiber that waits here holds no worker:
@@ -112,9 +113,11 @@ hostOperation s at name = match name with
   | "readFile" -> Some (operation s "Files" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil)))) (hostResult (Con "Text")))
   | "readPart" -> Some (operation s "Files" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" (Cons "Files" Nil))))) (hostResult (Con "Bytes")))
   | "ioReadPart" -> Some (operation s "" (Cons "Nat" (Cons "Nat" (Cons "Text" (Cons "Place" Nil)))) (later (Con "Bytes")))
-  | "ioRunFiles" -> Some (runLent s "Files")
-  | "ioRunNet" -> Some (runLent s "Net")
-  | "ioOnNet" -> Some (onNet s at)
+  | "ioRunFiles" -> Some (runLent s "Files" False)
+  | "ioRunNet" -> Some (runLent s "Net" False)
+  | "ioRunFilesNet" -> Some (runLent s "Net" True)
+  | "ioOnFiles" -> Some (onGrant s at "Files")
+  | "ioOnNet" -> Some (onGrant s at "Net")
   | "ioAccept" -> Some (operation s "" Nil (later (Con "Socket")))
   | "ioDial" -> Some (operation s "" (Cons "Nat" Nil) (later (Con "Socket")))
   | "ioReceive" -> Some (operation s "" (Cons "Nat" (Cons "Socket" Nil)) (later (Con "Bytes")))

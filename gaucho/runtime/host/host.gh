@@ -531,11 +531,17 @@ wireReady fd events ms =
 wirePiece : Nat -> Nat -> Nat -> Result HostError Bytes
 wirePiece fd most ms = if most == 0 then Ok (textBytes "") else (match wireReady fd 1 ms with
   | Err e -> Err e
-  | Ok _ -> let room = rawSpace (smaller most 65536) in let r = rawReadInto fd room 0 (bytesLength room) in match failed r with
-    | Some 4 -> wirePiece fd most ms
-    | Some 35 -> wirePiece fd most ms
-    | Some n -> Err (wireBecause n)
-    | None -> Ok (rawShorten room r))
+  | Ok _ -> match wireAtOnce fd most with
+    | Err PastDeadline -> wirePiece fd most ms
+    | got -> got)
+
+-- What is there now, without asking first: a read of a connection never waits. PastDeadline when nothing is.
+wireAtOnce : Nat -> Nat -> Result HostError Bytes
+wireAtOnce fd most = if most == 0 then Ok (textBytes "") else (let room = rawSpace (smaller most 65536) in let r = rawReadInto fd room 0 (bytesLength room) in match failed r with
+  | Some 4 -> wireAtOnce fd most
+  | Some 35 -> Err PastDeadline
+  | Some n -> Err (wireBecause n)
+  | None -> Ok (rawShorten room r))
 
 wirePushed : Nat -> Bytes -> Nat -> Nat -> Result HostError Unit
 wirePushed fd b from ms = if from == bytesLength b then Ok () else (match wireReady fd 4 ms with
@@ -700,13 +706,11 @@ wireStarted place = match wireAnswer (rawSocket 2 1 0) with
 
 -- How many of the bytes went, at least one.
 wirePart : Nat -> Bytes -> Nat -> Reached
-wirePart fd b from = if from < bytesLength b then (match wireReady fd 4 0 with
-  | Err e -> wireSaid e
-  | Ok _ -> let r = rawWriteFrom fd b from (bytesLength b - from) in match failed r with
-    | Some 4 -> Later
-    | Some 35 -> Later
-    | Some n -> Said (Err (wireBecause n))
-    | None -> Numbered r) else Numbered 0
+wirePart fd b from = if from < bytesLength b then (let r = rawWriteFrom fd b from (bytesLength b - from) in match failed r with
+  | Some 4 -> Later
+  | Some 35 -> Later
+  | Some n -> Said (Err (wireBecause n))
+  | None -> Numbered r) else Numbered 0
 
 wireDone : Result HostError Unit -> Reached
 wireDone r = match r with
@@ -757,7 +761,7 @@ host_netAsked w want = match want with
     | 1 -> (match wirePlaceAt w n with
       | Err e -> Said (Err e)
       | Ok place -> wireNew (wireStarted place))
-    | 2 -> (match wirePiece fd n 0 with
+    | 2 -> (match wireAtOnce fd n with
       | Err e -> wireSaid e
       | Ok got -> Said (Ok got))
     | 3 -> wirePart fd b n

@@ -125,13 +125,15 @@ holdsBoxed (Know kinds _ _) a = match a with
 silently : Text -> List Atom -> Code -> Code
 silently name xs c = Do 0 (Native name xs) c
 
--- A machine routine may answer with a word it was lent, or lay one up: each such holder gets a count of its own.
+-- A machine routine may answer with a word it was lent, or lay one up: each such holder gets a count of its own. What
+-- rawSwap answers stood in the table and brings its count with it.
 lent : Know -> Nat -> Step -> Code -> Code
 lent k s step c = match step with
   | Call f xs -> (match calledName k f with
     | "rawRead" | "rawLeaf" | "rawHeld" | "rawValue" -> if boxed k s then keep s c else c
     | "rawShorten" -> keep s c
     | "rawStore" | "rawOver" | "rawPut" -> keep s (stored k xs c)
+    | "rawSwap" -> stored k xs c
     | "rawCopy" -> keep s (if holdsBoxed k (Slot s) then silently "share" (Cons (Slot s) Nil) c else c)
     | "rawTail" -> keep s (if holdsBoxed k (Slot s) then silently "share" (match xs with
       | Cons _ source -> source
@@ -567,7 +569,7 @@ lookStep : Know -> Map Nat Nat -> Step -> Seen -> Seen
 lookStep k lds step seen = match step with
   | Same _ -> seen
   | Call f xs -> if raw k f then (match calledName k f with
-    | "rawStore" | "rawOver" | "rawPut" -> misuse lds (thirdOf xs) seen
+    | "rawStore" | "rawOver" | "rawPut" | "rawSwap" -> misuse lds (thirdOf xs) seen
     | _ -> seen) else handed k lds f xs 0 False seen
   | Native _ xs -> if borrows k step then seen else misuse lds xs seen
   | _ -> misuse lds (given step) seen
