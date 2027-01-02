@@ -233,6 +233,8 @@ plain code after = match code with
     | None -> plain rest False
     | Some near -> if near then (if after then plain rest False else False) else False)
   | Link _ rest -> plain rest True
+  | Onward _ _ -> False
+  | Given _ _ -> False
   | Address _ _ rest -> plain rest False
   | Mark _ rest -> plain rest False
   | Go _ rest -> plain rest False

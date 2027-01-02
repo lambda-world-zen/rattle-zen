@@ -4,9 +4,10 @@ export (Encoded(..), Machine(..), Frame, frame, emit, copyReg, invoke, literal, 
 import arm64.words (Reg(..), Instruction(..), Condition(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
--- Keep instructions in reverse order until all branch targets are known.
+-- Keep instructions in reverse order until all branch targets are known. Onward goes on as another routine, which returns
+-- in this one's place; Given is a step the assembler here has no word for, as its encoding. Both only in routines written by hand.
 data Encoded = Encoded Words Relocs
-data Machine = Empty | Ins Instruction Machine | Link Text Machine | Address Reg Text Machine | Mark Nat Machine | Go Nat Machine | IfZero Reg Nat Machine | When Condition Nat Machine | Invalid Text
+data Machine = Empty | Ins Instruction Machine | Link Text Machine | Onward Text Machine | Given Nat Machine | Address Reg Text Machine | Mark Nat Machine | Go Nat Machine | IfZero Reg Nat Machine | When Condition Nat Machine | Invalid Text
 data Frame = Frame Nat Nat Nat Nat
 
 emit : Instruction -> Machine -> Machine
@@ -123,6 +124,8 @@ layout whole code n labels = match code with
   | Address _ _ rest -> layout whole rest (n + 8) labels
   | Ins _ rest -> layout whole rest (n + 4) labels
   | Link _ rest -> layout whole rest (n + 4) labels
+  | Onward _ rest -> layout whole rest (n + 4) labels
+  | Given _ rest -> layout whole rest (n + 4) labels
   | Go _ rest -> layout whole rest (n + 4) labels
   | IfZero _ _ rest -> layout whole rest (n + 4) labels
   | When _ _ rest -> layout whole rest (n + 4) labels
@@ -146,6 +149,8 @@ pack plan code pos ws rs = match code with
     | Err why -> Err why
     | Ok w -> pack plan rest (pos - 4) (Word w ws) rs
   | Link name rest -> pack plan (Ins (Call (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
+  | Onward name rest -> pack plan (Ins (Branch (Plus 0)) rest) pos ws (RMore (Reloc (pos - 4) branch26 name) rs)
+  | Given w rest -> pack plan rest (pos - 4) (Word w ws) rs
   | Address r name rest -> pack plan (Ins (Immediate Add r r 0 0) (Ins (Adrp r (Plus 0)) rest)) pos ws (RMore (Reloc (pos - 8) page21 name) (RMore (Reloc (pos - 4) pageoff12 name) rs))
   | Mark _ rest -> pack plan rest pos ws rs
   | Go k rest -> pack plan (resolve plan pos k (\to -> Branch to) rest) pos ws rs
