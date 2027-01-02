@@ -86,7 +86,7 @@ either op c = match op with
 -- Whether the flat steps must say which type the keys have: "mapPut Text".
 keyed : Text -> Bool
 keyed name = match name with
-  | "mapBetween" | "setBetween" | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
+  | "mapBetween" | "setBetween" | "mapRank" | "setRank" | "mapGet" | "mapPut" | "mapCut" | "hashGet" | "hashPut" | "hashCut" | "hsetHas" | "hsetPut" | "hsetCut" | "setHas" | "setPut" | "setCut" | "setUnion" | "setBoth" | "setMinus" | "arrayDistinct" -> True
   | _ -> False
 
 kindOf : Text -> Option Nat
@@ -105,6 +105,7 @@ ordered ks name key c = if hashed name then scattered ks name key c else match k
     | "mapPut" -> Some (more 3 kind (name ++ "_" ++ ks) c)
     | "mapCut" -> Some (more 2 kind (name ++ "_" ++ ks) c)
     | "setCut" -> Some (more 2 kind ("mapCut_" ++ ks ++ "u") c)
+    | "setRank" -> Some (more 2 kind ("mapRank_" ++ ks ++ "u") c)
     | "arrayDistinct" -> Some (more 1 kind (name ++ "_" ++ ks) c)
     | _ -> Some (more 2 kind (name ++ "_" ++ ks) c)
 
@@ -160,6 +161,7 @@ held op ks c = match spaced op 0 with
     | "setEmpty" -> Some (plain ("mapEmpty_" ++ ks ++ "u") c)
     | "setLength" -> Some (plain ("mapLength_" ++ ks ++ "u") c)
     | "setKeys" -> Some (plain ("mapKeys_" ++ ks ++ "u") c)
+    | "setKeyAt" -> Some (plain ("mapKeyAt_" ++ ks ++ "u") c)
     | "hsetEmpty" | "hsetLength" | "hsetKeys" -> Some (if code (textBytes ks) 0 == 117 then plain (unset op) c else Invalid ("a HashSet takes keys that are plain numbers: a Set takes any key with an order, in " ++ op))
     | "hashEmpty" | "hashLength" | "hashKeys" -> Some (if code (textBytes ks) 0 == 117 then plain (op ++ "_" ++ ks) c else Invalid ("a Hash takes keys that are plain numbers: a Map takes any key with an order, in " ++ op))
     | _ -> Some (plain (op ++ "_" ++ ks) c)

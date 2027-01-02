@@ -1,9 +1,9 @@
 -- Keys without repeats, in order.
-export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setBetween, setUnion, setBoth, setMinus, arrayDistinct)
+export (Set(..), setEmpty, setLength, setHas, setPut, setCut, setKeys, setKeyAt, setRank, setBetween, setUnion, setBoth, setMinus, arrayDistinct)
 import std.bytes (word64)
 import std.order (Ordered(..), bitOf, placeOf, choiceOf)
 import std.array (Array(..), arrayEmpty, arrayAt, arrayPush)
-import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapBetween, mapUnion, mapBoth, mapMinus)
+import std.map (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapKeyAt, mapRank, mapBetween, mapUnion, mapBoth, mapMinus)
 
 -- A set of named choices is Few, a bit for each choice that is in it. A set of any other keys is a tree. An empty set is a
 -- tree until a key says which it is.
@@ -61,6 +61,17 @@ chosen : Ordered k => U64 -> Nat -> Array k -> Array k
 chosen b i out = match choiceOf i with
   | None -> out
   | Some k -> chosen b (i + 1) (if within b (word64 (bitOf k)) then arrayPush out k else out)
+
+-- The key at a place, the smallest one at 0, and how many keys come before one, whether it is there or not.
+setKeyAt : Ordered k => Set k -> Nat -> Option k
+setKeyAt s i = match s with
+  | Set m -> mapKeyAt m i
+  | Few b -> arrayAt (chosen b 0 arrayEmpty) i
+
+setRank : Ordered k => Set k -> k -> Nat
+setRank s k = match s with
+  | Set m -> mapRank m k
+  | Few b -> ones (u64BitAnd b (u64WrappingSub (word64 (bitOf k)) (word64 1))) (word64 0) (word64 1) 0
 
 -- Folds over the keys from one up to another, which is not among them, in order.
 setBetween : Ordered k => (b -> k -> b) -> b -> k -> k -> Set k -> b

@@ -1,8 +1,8 @@
 -- Values by key, in the order of the keys. Putting a key again replaces its value.
-export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapBetween, mapUnion, mapBoth, mapMinus)
+export (Map(..), mapEmpty, mapLength, mapGet, mapPut, mapCut, mapKeys, mapKeyAt, mapRank, mapBetween, mapUnion, mapBoth, mapMinus)
 import std.order (Ordered(..), placeOf, choiceOf)
-import std.tree (Tree(..), size, balanced, joined, together)
-import std.array (Array(..), arrayPush)
+import std.tree (Tree(..), size, balanced, item, joined, together)
+import std.array (Array(..), arrayAt, arrayPush)
 import std.slots (Slots, slotsEmpty, slotsHeld, slotAt, slotPut, slotCut, slotsOver, slotsKept, slotsLength)
 
 data Entry k v = Entry k v
@@ -99,6 +99,34 @@ keysOf : Tree (Entry k v) -> Tree k
 keysOf t = match t with
   | Leaf -> Leaf
   | Node h n l (Entry k v) r -> Node h n (keysOf l) k (keysOf r)
+
+-- The key at a place, the smallest one at 0, and how many keys come before one, whether it is there or not:
+--   mapKeyAt m (mapRank m k) is the first key that is not before k
+-- Only the way down to it is looked at.
+mapKeyAt : Ordered k => Map k v -> Nat -> Option k
+mapKeyAt m i = match m with
+  | Map t -> (match item t i with
+    | Some (Entry k v) -> Some k
+    | None -> None)
+  | Table s -> arrayAt (filled s 0 (Array Leaf)) i
+
+mapRank : Ordered k => Map k v -> k -> Nat
+mapRank m k = match m with
+  | Map t -> passed t k 0
+  | Table s -> heldTo s 0 (placeOf k) 0
+
+-- How many of the places from i up to end hold a value.
+heldTo : Slots v -> Nat -> Nat -> Nat -> Nat
+heldTo s i end n = if i < end then heldTo s (i + 1) end (match slotAt s i with
+  | None -> n
+  | Some _ -> n + 1) else n
+
+passed : Ordered k => Tree (Entry k v) -> k -> Nat -> Nat
+passed t k before = match t with
+  | Leaf -> before
+  | Node h n l (Entry j v) r -> match compare j k with
+    | Less -> passed r k (before + size l + 1)
+    | _ -> passed l k before
 
 -- Folds over the keys from one up to another, which is not among them, in order, with their values:
 --   mapBetween (\n k v -> n + v) 0 10 20 m
