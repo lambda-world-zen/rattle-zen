@@ -30,7 +30,7 @@ string out t = tag (number out (textByteLength t)) t
 builtin : Text -> Bool
 builtin name = match name with
   | "showNat" | "ioPure" | "ioBind" | "ioBoth" | "ioRace" | "ioTimeout" | "ioSleep" | "ioGuarantee" | "ioNever" | "ioStart" | "ioJoin" | "ioCancel" | "ioPrint" | "ioRun" | "ioPromise" | "ioFill" | "ioAwait" | "ioShared" | "ioChange" -> True
-  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> True
+  | "withFiles" | "readFile" | "readPart" | "fileSize" | "listFolder" | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "renameFile" | "removeFile" | "linkFile" | "lockFile" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> True
   | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" -> True
   | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioRunFilesNetClock" | "ioRunNet" | "ioRunInputNet" | "ioOnInput" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" | "ioOnNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" -> True
   | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" -> True

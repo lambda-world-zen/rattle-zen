@@ -13,6 +13,8 @@ rawRenameat : Nat -> Bytes -> Nat -> Bytes -> Nat
 rawRenameat folder name to other = rawRenameat folder name to other
 rawUnlinkat : Nat -> Bytes -> Nat -> Nat
 rawUnlinkat folder name flags = rawUnlinkat folder name flags
+rawLinkat : Nat -> Bytes -> Nat -> Bytes -> Nat -> Nat
+rawLinkat folder name to other flags = rawLinkat folder name to other flags
 rawClose : Nat -> Nat
 rawClose fd = rawClose fd
 rawFstat : Nat -> Bytes -> Nat
@@ -410,6 +412,75 @@ host_writeProgram lent path b = match walk lent Output path True with
   | Err e -> Err e
   | Ok (Walked folder name) -> let done = replaced folder name b 493 in let shut = rawClose folder in done
 
+-- ---------------------------------------------------------------- what a file is called, and who has it
+
+-- Two names in the output folder, each in the folder that holds it; the folders of the second are made when they are missing.
+-- The file gets the second name beside the first when both is True, and instead of it when not.
+between : Lent -> Text -> Text -> Bool -> Result HostError Unit
+between lent path other both = match walk lent Output path False with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> match walk lent Output other True with
+    | Err e -> let shut = rawClose folder in Err e
+    | Ok (Walked to last) -> let r = (if both then rawLinkat folder (ended name) to (ended last) 0 else rawRenameat folder (ended name) to (ended last)) in let one = rawClose folder in let two = rawClose to in nothing r
+
+nothing : Nat -> Result HostError Unit
+nothing r = match answer r with
+  | Ok _ -> Ok ()
+  | Err e -> Err e
+
+-- In one step: the file has the old name or the new one, never both or neither, and what had the new one is gone.
+host_renameFile : Lent -> Text -> Text -> Result HostError Unit
+host_renameFile lent path other = between lent path other False
+
+-- A second name for the same file. One that is there already is never replaced.
+host_linkFile : Lent -> Text -> Text -> Result HostError Unit
+host_linkFile lent path other = between lent path other True
+
+-- The name goes; the file with it when it was the last one and nobody has it open. Never a folder.
+host_removeFile : Lent -> Text -> Result HostError Unit
+host_removeFile lent path = match walk lent Output path False with
+  | Err e -> Err e
+  | Ok (Walked folder name) -> let r = rawUnlinkat folder (ended name) 0 in let shut = rawClose folder in nothing r
+
+-- This program has the name to itself until it ends, however it ends: the system keeps the lock on a file that stays open.
+-- None when it is ours, now or from before; else the number of the process that has it. The file holds that number in 20
+-- digits and nothing else; a file that holds anything else is not touched.
+host_lockFile : Lent -> Text -> Result HostError (Option Nat)
+host_lockFile lent path = match openLast (walk lent Output path True) (noLink + 550) with
+  | Err (SystemError 35) -> holder lent path 200
+  | Err e -> Err e
+  | Ok fd -> match plainFile fd with
+    | Err e -> let shut = rawClose fd in Err e
+    | Ok size -> if (if size == 0 then True else if size == 21 then isSome (claimed fd) else False) then (match sent fd (record (rawGetpid 0)) 0 with
+      | None -> Ok None
+      | Some n -> let shut = rawClose fd in Err (because n)) else let shut = rawClose fd in Err BadPath
+
+-- Who has it says so right after it got it, so an empty file is asked again for a fifth of a second; then 0.
+holder : Lent -> Text -> Nat -> Result HostError (Option Nat)
+holder lent path times = match openLast (walk lent Output path False) (noLink + 4) with
+  | Err e -> Err e
+  | Ok fd -> let who = claimed fd in let shut = rawClose fd in match who with
+    | Some n -> Ok (if n == rawGetpid 0 then None else Some n)
+    | None -> if times == 0 then Ok (Some 0) else let waited = rawPoll (textBytes "") 0 1 in holder lent path (times - 1)
+
+-- The number a lock file holds, read without moving where the next write goes.
+claimed : Nat -> Option Nat
+claimed fd = let room = rawSpace 21 in let r = rawReadAt fd room 0 21 0 in if r == 21 then counted room 0 0 else None
+
+counted : Bytes -> Nat -> Nat -> Option Nat
+counted b i n = if i == 20 then (if at b 20 == 10 then Some n else None) else (let c = at b i in if c < 48 then None else if 57 < c then None else counted b (i + 1) (n * 10 + (c - 48)))
+
+record : Nat -> Bytes
+record n = let t = showNat n in bytesConcat (textBytes (zeros (20 - textByteLength t) t)) (byte 10)
+
+zeros : Nat -> Text -> Text
+zeros n t = if n == 0 then t else zeros (n - 1) ("0" ++ t)
+
+isSome : Option a -> Bool
+isSome o = match o with
+  | Some _ -> True
+  | None -> False
+
 replaced : Nat -> Text -> Bytes -> Nat -> Result HostError Unit
 replaced folder name b mode = match part folder mode 0 with
   | Err e -> Err e
@@ -450,7 +521,8 @@ main =
   let l = Lent 0 0
   let clock = Fixed 0 0
   let keepClock = kept (host_withClock (\t -> 0)) (kept (host_withClockAt 0 0 (\t -> 0)) (kept (host_wallMillis clock) (kept (host_steadyNanos clock) 0)))
-  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withReader l Source "" (\f -> 0)) (kept (host_readAt (Reading 0 0) 0 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) keepClock)))))))))))))))))
+  let names = kept (host_renameFile l "" "") (kept (host_linkFile l "" "") (kept (host_removeFile l "") (kept (host_lockFile l "") keepClock)))
+  print (wireKept (\r -> 0) (\x -> 0) (kept (host_withReader l Source "" (\f -> 0)) (kept (host_readAt (Reading 0 0) 0 0) (kept (host_withFiles (\f -> 0)) (kept (host_readFile l Source "" 0) (kept (host_readPart l Source "" 0 0) (kept (host_readAsked l (Part Source "" 0 0)) (kept (host_fileSize l Source "") (kept (host_listFolder l Source "") (kept (host_writeFile l "" "") (kept (host_writeBytes l "" (textBytes "")) (kept (host_writeBehind l "" (textBytes "")) (kept (host_writeProgram l "" (textBytes "")) (kept (host_withBehind l "" (\f -> 0)) (kept (host_writeOn (Opened 0) (textBytes "")) (kept (host_orderOn (Opened 0)) (kept (host_forceOn (Opened 0)) names)))))))))))))))))
 
 -- ---------------------------------------------------------------- standard input and the network (tools/gaucho-arm64-net)
 -- Appended to the native host unit. withInput lends descriptor 0 when the program was started with --input;

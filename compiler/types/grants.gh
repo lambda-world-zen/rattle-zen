@@ -118,6 +118,11 @@ runLentAnd s reversed also = match newMeta s with
 --   orderOn : Behind ->{Files} Result HostError Unit   what was written before is on the disk before anything written after
 --   forceOn : Behind ->{Files} Result HostError Unit   what was written is on the disk itself, not in its memory: much slower
 --   writeProgram : Files -> Text -> Bytes ->{Files} Result HostError Unit, a file that may be run
+-- and what a file of the output folder is called and who has it:
+--   renameFile : Files -> Text -> Text ->{Files} Result HostError Unit   in one step, in place of what had the new name
+--   linkFile : Files -> Text -> Text ->{Files} Result HostError Unit     a second name, never in place of another file
+--   removeFile : Files -> Text ->{Files} Result HostError Unit
+--   lockFile : Files -> Text ->{Files} Result HostError (Option Nat)     None: this program has it until it ends; else who has it
 hostOperation : Solution -> At -> Text -> Option Builtin
 hostOperation s at name = match name with
   | "withFiles" -> Some (lend s at "Files" (Con "HostError"))
@@ -166,6 +171,9 @@ hostOperation s at name = match name with
   | "listFolder" -> Some (operation s "Files" (Cons "Text" (Cons "Place" (Cons "Files" Nil))) (hostResult (Con "Entries")))
   | "writeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
   | "writeBytes" | "writeBehind" | "writeProgram" -> Some (operation s "Files" (Cons "Bytes" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
+  | "renameFile" | "linkFile" -> Some (operation s "Files" (Cons "Text" (Cons "Text" (Cons "Files" Nil))) (hostResult (Con "Unit")))
+  | "removeFile" -> Some (operation s "Files" (Cons "Text" (Cons "Files" Nil)) (hostResult (Con "Unit")))
+  | "lockFile" -> Some (operation s "Files" (Cons "Text" (Cons "Files" Nil)) (hostResult (Apply (Con "Option") (Con "Nat"))))
   | _ -> None
 
 -- What a queue of the scheduler needs of nobody.

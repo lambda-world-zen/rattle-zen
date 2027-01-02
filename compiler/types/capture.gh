@@ -280,7 +280,8 @@ namedCall ctx state at head args builtin sig = match builtin with
     | _ -> Failed (Refusal at "ioRunInputNet takes input, net and an action together"))
   | "fileSize" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
   | "listFolder" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
-  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
+  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "renameFile" | "linkFile" -> arguments ctx state (Operation (one "Files") 3) args setEmpty
+  | "removeFile" | "lockFile" -> arguments ctx state (Operation (one "Files") 2) args setEmpty
   | "fork" -> arguments ctx (need state (one "Fork")) Spawn args setEmpty
   | "await" -> arguments ctx (need state (one "Fork")) Discard args setEmpty
   | "print" -> arguments ctx (need state (one "Console")) Discard args setEmpty
@@ -351,7 +352,7 @@ declare own n = match n with
   | "readFile" -> setPut own n
   | "readPart" | "fileSize" | "ioReadPart" | "ioRunFiles" | "ioRunFilesNet" | "ioRunFilesNetClock" | "ioOnFiles" | "ioOpenBehind" | "ioOnBehind" | "ioCloseBehind" -> setPut own n
   | "listFolder" -> setPut own n
-  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
+  | "writeFile" | "writeBytes" | "writeBehind" | "writeProgram" | "renameFile" | "removeFile" | "linkFile" | "lockFile" | "withReader" | "readAt" | "withBehind" | "writeOn" | "orderOn" | "forceOn" -> setPut own n
   | "withClock" | "withClockAt" | "wallMillis" | "steadyNanos" | "ioRunClock" | "ioOnClock" | "ioRunInputNet" | "ioOnInput" | "withInput" | "readInput" | "withNet" | "netAccept" | "netConnect" | "netConnectAt" | "netSend" | "netReceive" | "netClose" | "ioRunNet" | "ioAccept" | "ioDial" | "ioReceive" | "ioSend" | "ioCloseSocket" | "ioChannel" | "ioTake" | "ioGive" | "ioChoose" | "ioHeld" | "ioOnNet" -> setPut own n
   | _ -> own
 
