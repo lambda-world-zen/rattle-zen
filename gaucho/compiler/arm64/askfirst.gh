@@ -3,7 +3,8 @@
 -- the case of a missing place still wants the old array, so somebody holds it when it is changed and all of it is
 -- copied. Whether the place exists is asked first instead: then the change is the last use of a on its path, and the
 -- case of a missing place has never handed a over. Nothing is changed when the other case uses a too: it needs the copy.
--- And since the place is there, the array itself is the answer, arrayPut, with no Some made of it.
+-- And since the place is there, the array itself is the answer, arrayPut, with no Some made of it. The same for eight
+-- bytes changed, bytesU64Set.
 export (askFirst)
 import syntax.tree (List(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
@@ -37,9 +38,9 @@ asked new s step rest = match step with
             else (
               let size = new + s + s in
               let has = size + 1 in
-              Some (Do size (Native ("arrayLength" ++ kind) (Cons (Slot a) Nil))
-                (Do has (Native "< Nat" (Cons i (Cons (Slot size) Nil)))
-                  (Choose (Slot has) (Do (answered fields s) (Native ("arrayPut" ++ kind) (Cons (Slot a) (Cons i xs))) (askFirst new body)) (askFirst new missing)))))))
+              let ways = Choose (Slot has) (Do (answered fields s) (Native (if kind == "eight" then "eightPut" else "arrayPut" ++ kind) (Cons (Slot a) (Cons i xs))) (askFirst new body)) (askFirst new missing) in
+              Some (if kind == "eight" then Do has (Native "eightFit" (Cons (Slot a) (Cons i Nil))) ways
+                else Do size (Native ("arrayLength" ++ kind) (Cons (Slot a) Nil)) (Do has (Native "< Nat" (Cons i (Cons (Slot size) Nil))) ways)))))
       | _ -> None)
   | _ -> None
 
@@ -49,10 +50,11 @@ answered fields s = match fields with
   | Cons (Some field) _ -> field
   | _ -> s
 
--- What an arraySet works on, as the end of its name says it.
+-- What an arraySet works on, as the end of its name says it; or eight bytes of some bytes.
 setting : Text -> Option Text
 setting op = match textSlice op 0 8 with
   | Some "arraySet" -> textSlice op 8 (textLength op)
+  | Some "bytesU64" -> if op == "bytesU64Set" then Some "eight" else None
   | _ -> None
 
 -- The case of a place that exists.
