@@ -4,7 +4,22 @@
 # The library compared with the seed, collections against the seed's own, digests against shasum's, the grant table against the receiver's answers, saved once, trees and
 # class laws against their definitions, and every refused example refused in its own words.
 set -euo pipefail
-[[ $# == 1 ]] || { echo 'usage: check.sh SEED_RELEASE_DIRECTORY' >&2; exit 2; }
+# Before landing a library change on Zen, stage it and run:
+#   bash gaucho/std/check/check.sh --before-commit
+# Use a private snapshot so the shared branch stays untouched until it passes.
+if [[ ${1:-} == --before-commit && $# == 1 ]]; then
+  cd "$(dirname "$0")/../../.."
+  inputs=(gaucho seed tools/gaucho-seed-manifest tools/gaucho-std-wired
+          tools/gaucho-rust-answers/grants.tar.xz lang/std/typeclass/refused)
+  git diff --quiet -- "${inputs[@]}" || { echo 'Stage the library and its inputs before checking.' >&2; exit 1; }
+  candidate=$(git commit-tree "$(git write-tree)" -p HEAD -m 'Check staged Gaucho library')
+  tools/run-heavy.sh --kind tests --needs gaucho-seed --commit "$candidate" --paths "${inputs[@]}" -- \
+    bash -c 'for s in /Volumes/TB4/zen-seed ~/zen-seed; do [[ ! -d $s/candidate-838259b ]] || exec bash gaucho/std/check/check.sh "$s/candidate-838259b"; done; echo "no frozen seed here" >&2; exit 1'
+  git diff --quiet "$candidate" -- "${inputs[@]}" && git diff --cached --quiet "$candidate" -- "${inputs[@]}" ||
+    { echo 'Library inputs changed during the run. Check again.' >&2; exit 1; }
+  exit 0
+fi
+[[ $# == 1 ]] || { echo 'usage: check.sh SEED_RELEASE_DIRECTORY | --before-commit' >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../../.." && pwd -P); here=$root/gaucho/std/check; seed=$1; export LC_ALL=C
 work=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$work"' EXIT
 staged() { mkdir "$work/$1"; cp -R "$root/gaucho/compiler/syntax" "$root/gaucho/compiler/types" "$root/gaucho/std" "$root/gaucho/store" "$work/$1/"; cp "$2" "$work/$1/main.gh"; }
@@ -72,14 +87,15 @@ library() {
     cmp "$l/$f" "$root/gaucho/std/${f%.*}.gh" || echo "FAIL $f"
   done
   # The frozen library predates shared values and still permits launching
-  # a process. Check every byte of both versions independently.
+  # a process. Since 31 December the current host gained only comments on the
+  # file operations and the plain type FailedGrant. Pin both versions separately.
   (cd "$root/gaucho/std" && shasum -a 256 -c - >/dev/null <<SUMS
 0f1edc5ec1ee40b3563ef25d7c2a8edf88db1b33e6af707aa1bb9cf84a78e594  $l/concurrent.rz
 4052a8ad9b35e203b90cedefda7417c45e28583972ab89356bd03deb4c225d80  concurrent.gh
 8b70e032d3d3220af387d53b8c44db984659c5be81a1d08ec911128ae78473fc  $l/host.gh
-9adce2bf668ebef1fa7aca786d8ae6cef8b4eef8f1b0694471fc9eda79761dda  host.gh
+4ae806c1c04dfe7223bdfd5977117d3cf757368aaa7ee12eca0df75f2b5582d2  host.gh
 SUMS
-  ) || echo "FAIL host or concurrent library changed since T1014 and T1051"
+  ) || echo "FAIL host or concurrent library differs from its reviewed version"
   # Apply only the two intended replacements to a copy of the seed.
   sed '
     /^data Option a = None | Some a$/s/$/ deriving Functor/
