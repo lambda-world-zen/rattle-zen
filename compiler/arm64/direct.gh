@@ -1,8 +1,7 @@
 -- Answers that are only looked at once make no object. A program reads a byte as match bytesAt b i with, which makes a
 -- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
--- matched at once and used nowhere else, the byte is asked for as one word, byteOrNone: 0 past the end, else the byte
--- and one more; and u8ToNat, which cannot fail, is the byte itself, as u64FromNat and u64ToNat are the number itself. An array is asked whether it has the place, then for
--- what stands there, with no Some made of it.
+-- matched at once and used nowhere else, the bytes are asked whether they have the place, then for the byte there; and
+-- u8ToNat, which cannot fail, is the byte itself, as u64FromNat and u64ToNat are the number itself. An array is asked in the same two steps.
 -- A piece of a text that is only compared or measured is no text of its own: the text is asked whether it has the piece,
 -- then whether the letters there are the same (arm64/text.gh, has and part).
 -- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
@@ -61,14 +60,7 @@ short s step rest = match rest with
 
 shorter : Nat -> Step -> Code -> Option Code
 shorter s step rest = match step with
-  | Native "bytesAt" xs -> (match looked s rest with
-    | None -> None
-    | Some (Switch a arms other) -> (match arm "Some" arms other with
-      | None -> None
-      | Some (Arm field some) -> match arm "None" arms other with
-        | None -> None
-        | Some (Arm none past) -> Some (Do s (Native "byteOrNone" xs) (Choose (Slot s) (named field (Native "-" (Cons (Slot s) (Cons (Number 1) Nil))) some) past)))
-    | Some _ -> None)
+  | Native "bytesAt" xs -> placed "byteItem" None s xs rest
   | Native "u8ToNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64FromNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64ToNat" (Cons x Nil) -> asItIs s x rest
@@ -106,7 +98,7 @@ placed item count s xs rest = match looked s rest with
           let yes = named field (Native item xs) some in
           let no = named error (Same (Words "  ")) past in
           match count with
-            | None -> Some (Do s (Native (if item == "eightItem" then "eightFit" else "arrayHas") xs) (Choose (Slot s) yes past))
+            | None -> Some (Do s (Native (if item == "eightItem" then "eightFit" else if item == "byteItem" then "byteHas" else "arrayHas") xs) (Choose (Slot s) yes past))
             | Some (Number n) -> Some (if n < 64 then yes else no)
             | Some n -> Some (Do s (Native "< Nat" (Cons n (Cons (Number 64) Nil))) (Choose (Slot s) yes no))))
   | _ -> None

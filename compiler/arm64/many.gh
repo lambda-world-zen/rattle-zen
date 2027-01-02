@@ -73,7 +73,9 @@ shaped body before = match body with
 
 reading : Code -> (Code -> Code) -> (Nat -> Option Stops) -> Option Shape
 reading body before ends = match body with
-  | Do s (Native "byteOrNone" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) yes _) -> if s == t then map (\stops -> Shape before stops False b i s yes) (ends i) else None
+  | Do s (Native "byteHas" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) there _) -> (match there with
+    | Do x (Native "byteItem" (Cons c (Cons j Nil))) yes -> if (if s == t then (if isSlot b c then isSlot i j else False) else False) then map (\stops -> Shape before stops False b i x yes) (ends i) else None
+    | _ -> if s == t then map (\stops -> Shape before stops False b i s there) (ends i) else None)
   | Do s (Native "arrayHas" (Cons (Slot b) (Cons (Slot i) Nil))) (Choose (Slot t) (Do x (Native "arrayItem/u" (Cons c (Cons j Nil))) yes) _) -> (
     if (if s == t then (if isSlot b c then isSlot i j else False) else False) then map (\stops -> Shape before stops True b i x yes) (ends i) else None)
   | _ -> None
@@ -127,7 +129,7 @@ tries : Bool -> Nat -> Nat -> Code -> List Nat -> List Nat -> Nat -> Nat -> Nat 
 tries numbers f s yes params weights guesses v a seen = (
   if v == (if numbers then 1 else 256) then Some seen
   else if a == guesses then tries numbers f s yes params weights guesses (v + 1) 0 seen
-  else match tried f (Guess (if numbers then None else Some v) a weights) (mapPut (arguments params 0 mapEmpty) s (if numbers then Item else Known (v + 1))) yes with
+  else match tried f (Guess (if numbers then None else Some v) a weights) (mapPut (arguments params 0 mapEmpty) s (if numbers then Item else Known v)) yes with
     | Some (Again xs) -> (match looked numbers xs seen weights 0 v a with
       | None -> None
       | Some now -> tries numbers f s yes params weights guesses v (a + 1) now)

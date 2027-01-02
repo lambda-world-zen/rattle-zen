@@ -70,17 +70,21 @@ allFrom so b i = if i < bytesLength b then (if so (byteAt b i) then allFrom so b
 
 -- Every character of a text as its number (its code point), first to last.
 foldText : (b -> Nat -> b) -> b -> Text -> b
-foldText f z t = let b = textBytes t in textFrom f z b (bytesLength b) 0
+foldText f z t = textFrom f z (textBytes t) 0
 
 -- From the byte i on, where a character begins. Its first byte says how many bytes it has; a Text is whole characters.
-textFrom : (b -> Nat -> b) -> b -> Bytes -> Nat -> Nat -> b
-textFrom f z b end i = (
-  if i == end then z else
-  let c = byteAt b i in
-  if c < 128 then textFrom f (f z c) b end (i + 1)
-  else if c < 224 then textFrom f (f z (c * 64 + byteAt b (i + 1) - 12416)) b end (i + 2)
-  else if c < 240 then textFrom f (f z ((c * 64 + byteAt b (i + 1)) * 64 + byteAt b (i + 2) - 925824)) b end (i + 3)
-  else textFrom f (f z (((c * 64 + byteAt b (i + 1)) * 64 + byteAt b (i + 2)) * 64 + byteAt b (i + 3) - 63447168)) b end (i + 4))
+textFrom : (b -> Nat -> b) -> b -> Bytes -> Nat -> b
+textFrom f z b i = match bytesAt b i with
+  | None -> z
+  | Some u -> (
+    let c = (match u8ToNat u with
+      | Ok n -> n
+      | Err e -> 0) in
+    if c < 128 then textFrom f (f z c) b (i + 1) else (
+      let two = c * 64 + byteAt b (i + 1) in
+      if c < 224 then textFrom f (f z (two - 12416)) b (i + 2) else (
+        let three = two * 64 + byteAt b (i + 2) in
+        if c < 240 then textFrom f (f z (three - 925824)) b (i + 3) else textFrom f (f z (three * 64 + byteAt b (i + 3) - 63447168)) b (i + 4))))
 
 -- The text before the first byte with this number; all of it when there is none. The number is that of an ASCII character.
 textUntil : Nat -> Text -> Text
