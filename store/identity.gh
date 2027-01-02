@@ -1,15 +1,25 @@
-export (Identity(..), identify, identifyOne, identifyData)
+export (Identity(..), Whole(..), whole, identify, identifyOne, identifyData)
 import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty)
 import syntax.token (Refusal(..))
-import types.check (checkUnit)
+import types.check (CheckedUnit(..), checkUnit)
+import types.datatypes (DataTable)
+import types.instances (Instances)
+import types.bodies (Program(..))
+import types.signed (Bodies(..))
+import types.unify (Solution)
 import types.groups (groups, listed)
 import store.identityBody (Part(..))
 import store.identityGroup (Context(..), MemberId(..), identifyGroup)
 import store.linked (Function(..), Target(..), link)
 import store.data (Types, dataObject, DataIds(..), dataIds, header, eight)
 import std.digest (sha256)
+import std.fold (foldEntries)
 
 data Identity = Identity Text Text Bytes
+
+-- A checked program with every identity in it: its types, its functions in the order they are reached, the groups that
+-- call each other, callees first, and the identity of each function by its number, methods too.
+data Whole = Whole DataTable Instances Solution (Map Text Bytes) (Array Function) (List (Array Nat)) (Map Nat Text)
 
 signatures : List Decl -> Map Text Ty -> Map Text Ty
 signatures Nil acc = acc
@@ -38,18 +48,33 @@ roots Nil i done out = Ok (reversed out)
 roots (Cons (Function (MethodOf _ _) _ _ _) rest) i done out = roots rest (i + 1) done out
 roots (Cons (Function (Definition name) _ _ _) rest) i done out = match mapGet done i with
   | None -> Err "root not identified"
-  | Some (MemberId group _ pos) -> let b = bytesConcat (header "gaucho-generic-v3") (bytesConcat group (eight pos)) in roots rest (i + 1) done (Cons (Identity name (sha256 b) b) out)
+  | Some member -> let b = rootBytes member in roots rest (i + 1) done (Cons (Identity name (sha256 b) b) out)
 
-identify : Set Nat -> Set Nat -> List Decl -> Result Text (List Identity)
-identify std unsigned ds = match checkUnit std unsigned ds with
+rootBytes : MemberId -> Bytes
+rootBytes (MemberId group _ pos) = bytesConcat (header "gaucho-generic-v3") (bytesConcat group (eight pos))
+
+data Linked = Linked CheckedUnit (Map Text Bytes) (Array Function) (List (Array Nat)) (Map Nat MemberId)
+
+linked : Set Nat -> Set Nat -> List Decl -> Result Text Linked
+linked std unsigned ds = match checkUnit std unsigned ds with
   | Err (Refusal _ why) -> Err why
   | Ok unit -> match dataIds ds with
     | Err why -> Err why
     | Ok (DataIds ids ctors) -> match link ctors unit with
       | Err why -> Err why
-      | Ok fs -> let ordered = listed fs in match encode (Context ds ids (signatures ds mapEmpty) fs) (groups (graph ordered arrayEmpty)) mapEmpty with
+      | Ok fs -> let order = groups (graph (listed fs) arrayEmpty) in match encode (Context ds ids (signatures ds mapEmpty) fs) order mapEmpty with
         | Err why -> Err why
-        | Ok done -> roots ordered 0 done Nil
+        | Ok done -> Ok (Linked unit ids fs order done)
+
+identify : Set Nat -> Set Nat -> List Decl -> Result Text (List Identity)
+identify std unsigned ds = match linked std unsigned ds with
+  | Err why -> Err why
+  | Ok (Linked _ _ fs _ done) -> roots (listed fs) 0 done Nil
+
+whole : Set Nat -> Set Nat -> List Decl -> Result Text Whole
+whole std unsigned ds = match linked std unsigned ds with
+  | Err why -> Err why
+  | Ok (Linked (CheckedUnit table instances _ (Program _ (Bodies solution _))) ids fs order done) -> Ok (Whole table instances solution ids fs order (foldEntries (\out i member -> mapPut out i (sha256 (rootBytes member))) mapEmpty done))
 
 identifyOne : List Identity -> Text -> Result Text Identity
 identifyOne Nil name = Err (name ++ " is not reachable from main")
