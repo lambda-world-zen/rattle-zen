@@ -11,6 +11,12 @@
 --   readAt      : FileReader -> Nat -> Nat ->{Files} Result HostError Bytes
 -- Read at an offset, up to the count or the size at open. A truncation may shorten the answer.
 -- The file closes when the callback returns. In a fiber put the callback inside ioOnFiles.
+--   renameFile  : Files -> Text -> Text ->{Files} Result HostError Unit              in Output, in one step
+--   linkFile    : Files -> Text -> Text ->{Files} Result HostError Unit              a second name for the same file
+--   removeFile  : Files -> Text ->{Files} Result HostError Unit
+--   lockFile    : Files -> Text ->{Files} Result HostError (Option Nat)
+-- A lock is between programs: None when this one has the name to itself, until it ends; else the process that has it. Use
+-- a file that serves for nothing else.
 --   withBehind  : Files -> Text -> (Behind ->{Files} a) ->{Files} Result HostError a  a file of Output kept open to add to
 --   writeOn     : Behind -> Bytes ->{Files} Result HostError Unit                    behind all it holds
 --   orderOn     : Behind ->{Files} Result HostError Unit      what was written is on the disk before anything written later

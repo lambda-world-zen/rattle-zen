@@ -115,7 +115,9 @@ lastBytes
 less
 let (a word of the language)
 liftA2
+linkFile
 listFolder
+lockFile
 map
 mapCut
 mapEmpty
@@ -147,6 +149,8 @@ readPart
 readText
 recover
 remainder
+removeFile
+renameFile
 run
 runProgram (refused, it would start another program)
 runProgramAt (refused, it would start another program)

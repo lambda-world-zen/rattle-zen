@@ -93,7 +93,7 @@ library() {
 0f1edc5ec1ee40b3563ef25d7c2a8edf88db1b33e6af707aa1bb9cf84a78e594  $l/concurrent.rz
 4052a8ad9b35e203b90cedefda7417c45e28583972ab89356bd03deb4c225d80  concurrent.gh
 8b70e032d3d3220af387d53b8c44db984659c5be81a1d08ec911128ae78473fc  $l/host.gh
-4ae806c1c04dfe7223bdfd5977117d3cf757368aaa7ee12eca0df75f2b5582d2  host.gh
+59f3a04944a60ced7f89ac6e01987be516fc3e7f93a74fb8f7f52f029b46d01b  host.gh
 SUMS
   ) || echo "FAIL host or concurrent library differs from its reviewed version"
   # Apply only the two intended replacements to a copy of the seed.
