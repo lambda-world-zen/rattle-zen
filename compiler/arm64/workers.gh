@@ -5,7 +5,7 @@ import std.fold (foldM)
 import syntax.tree (List(..))
 import arm64.atomics (atomicRoutines)
 import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, enterAfter, leave, finish, literal, invoke, emit)
-import arm64.memory (jump)
+import arm64.memory (jump, oneMore)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Offset(..), Shift(..), Condition(..), Transfer(..), Size(..), Mode(..))
 import macho.pack (Named(..))
 import macho.objects.macho (Words(..), Relocs(..))
@@ -367,6 +367,8 @@ ringLeave code =
 
 ringed : Text -> Machine -> Machine
 ringed name code = match name with
+  | "_raw_queueNew" -> placesNew code
+  | "_raw_queuePlaces" -> zero 0 (invoke "_gh_drop" (move 0 23 (st 0 19 32 (invoke "_gh_keep" (ld 0 20 16 (st 21 19 8 (st 9 19 16 (zero 9 (ld 23 19 32 code)))))))))
   | "_raw_ringNew" -> ringNew code
   | "_raw_ringEnter" -> ringEnter code
   | "_raw_ringLeave" -> ringLeave code
@@ -416,11 +418,11 @@ ticketRuns code =
   let waits = invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 parked))))
   zero 0 (Mark 9 (invoke "_gh_drop" (move 0 22 waits)))
 
--- What it waits for when that is only to be stopped, tag 7, taken from it: of all that come for it one gets it. Else nothing.
+-- What it waits for when that is to be stopped or one queue, tags 7 and 8, taken from it: of all that come for it one gets it. Else nothing.
 ticketHalted : Machine -> Machine
 ticketHalted code =
   let waits = ld 21 19 56 (grab 19 48 1 (nothingIn 20 (seen 19 code)))
-  let other = IfZero (X 9) 2 (minus 9 9 10 (literal (X 10) 7 (ld 9 21 0 waits)))
+  let other = IfZero (X 9) 2 (subi 9 9 1 (IfZero (X 9) 2 (minus 9 9 10 (literal (X 10) 7 (ld 9 21 0 waits)))))
   let left = Go 3 (move 21 20 other)
   move 0 21 (give 19 48 (Mark 3 (st 20 19 56 (Mark 2 left))))
 
@@ -513,7 +515,8 @@ countedNames =
   let locks = Cons "_raw_lockNew" (Cons "_raw_lockTry" (Cons "_raw_lockTake" (Cons "_raw_lockGive" slots)))
   let atoms = Cons "_raw_atomNew" (Cons "_raw_atomLoad" (Cons "_raw_atomStore" (Cons "_raw_atomCas" (Cons "_raw_atomAdd" (Cons "_raw_atomSub" locks)))))
   let rings = Cons "_raw_ringNew" (Cons "_raw_ringEnter" (Cons "_raw_ringLeave" (Cons "_raw_ringBefore" atoms)))
-  Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" rings))
+  let places = Cons "_raw_queueNew" (Cons "_raw_queueGive" (Cons "_raw_queueTake" (Cons "_raw_queueCount" (Cons "_raw_queueSize" (Cons "_raw_queuePut" (Cons "_raw_queuePull" (Cons "_raw_queueWaits" (Cons "_raw_queuePlaces" rings))))))))
+  Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" places))
 
 -- The smallest steps keep nothing for later, so they need no frame: what they are given stays in x0 and x1. A lock is
 -- taken without one when it is free at the first look; the lock itself orders what is read after it and written before.
@@ -522,6 +525,11 @@ small name = match name with
   | "_raw_lockTry" -> Some (jump "_atomCas" (literal (X 2) 1 (zero 1 Empty)))
   | "_raw_lockGive" -> Some (jump "_atomStore" (zero 1 Empty))
   | "_raw_slotTurn" -> Some (emit (Ret (X 30)) (move 0 9 (st 1 0 0 (ld 9 0 0 Empty))))
+  | "_raw_queueCount" -> Some (emit (Ret (X 30)) (ld 0 0 8 Empty))
+  | "_raw_queueSize" -> Some (emit (Ret (X 30)) (ld 0 0 0 (ld 0 0 32 Empty)))
+  | "_raw_queueWaits" -> Some (emit (Ret (X 30)) (zero 0 (st 1 0 24 Empty)))
+  | "_raw_queuePut" -> Some (emit (Ret (X 30)) (zero 0 (putLast 0 1 1 Empty)))
+  | "_raw_queuePull" -> Some (emit (Ret (X 30)) (pullFirst 8 (ld 11 8 8 (move 8 0 Empty))))
   | "_raw_ticketStopped" -> Some (emit (Ret (X 30)) (ld 0 0 40 Empty))
   | _ -> None
 
@@ -532,10 +540,76 @@ freeLock u =
   let won = emit (Ret (X 30)) (zero 0 (IfZero (X 0) 20 (move 30 5 tried)))
   move 0 6 (Mark 20 won)
 
+-- A queue: 1 its number, 2 how many at the most, 3 its lock, 4 who waits, 5 its places. Those: 1 how many are held, 2
+-- where the first stands, 3 whether somebody waits, 4 the buffer of their
+-- array, 5 what an empty place holds. A buffer has its length first and its items from the third word on.
+-- x<x> goes behind the last in the places x<p>, held once more; x<p> and x<x> are left as they are. Label k.
+putLast : Nat -> Nat -> Nat -> Machine -> Machine
+putLast p x k code =
+  let found = ld 14 p 16 (ld 13 12 0 (ld 12 p 32 (ld 11 p 8 code)))
+  let round = emit (Csel (X 14) (X 15) (X 14) (Cond 2)) (minus 15 14 13 (emit (Shifted Add (X 14) (X 14) (X 11) Lsl 0) found))
+  let put = st x 12 16 (emit (Shifted Add (X 12) (X 12) (X 14) Lsl 3) (st 11 p 8 (addi 11 11 1 round)))
+  Mark k (oneMore (IfZero (X 10) k (ld 10 9 0 (subi 9 x 16 put))))
+
+-- x0 = the first in the places x<p>, which goes out of them with the count it has; x11 says how many were held.
+pullFirst : Nat -> Machine -> Machine
+pullFirst p code =
+  let found = ld 13 12 0 (ld 12 p 32 (ld 14 p 16 (st 11 p 8 (subi 11 11 1 code))))
+  let next = st 15 p 16 (emit (Csel (X 15) XZR (X 15) (Cond 0)) (minus 10 15 13 (addi 15 14 1 found)))
+  let place = emit (Shifted Add (X 12) (X 12) (X 14) Lsl 3) next
+  st 10 12 16 (ld 10 p 40 (ld 0 12 16 place))
+
+placesNew : Machine -> Machine
+placesNew code =
+  let buffer = move 21 0 (invoke "_gh_boxes" (invoke "_gh_new" (addi 0 0 16 (left 0 19 3 code))))
+  let each = Mark 1 (addi 10 21 16 (st 19 21 8 (st 19 21 0 buffer)))
+  let filled = Mark 2 (Go 1 (emit (Memory Store Full (X 20) (X 10) Post (Plus 8)) (subi 19 19 1 (IfZero (X 19) 2 each))))
+  let fresh = st 20 0 40 (st 21 0 32 (st 9 0 24 (st 9 0 16 (st 9 0 8 (st 9 0 0 (zero 9 (invoke "_gh_new" (literal (X 0) 48 filled))))))))
+  invoke "_gh_mask" (literal (X 1) 48 fresh)
+
+some : Nat -> Nat -> Machine -> Machine
+some r k code = When (Cond 1) k (emit (Immediate Subs XZR (X r) 0 0) code)
+
+-- The lock whose address is in the queue x<c> is free again.
+unlocked : Nat -> Machine -> Machine
+unlocked c code = Given 3365928255 (ld 9 c 24 code)
+
+-- The queue x<c> is locked. Anything but the plain case goes on at label k with nothing changed.
+giveLocked : Nat -> Nat -> Nat -> Machine -> Machine
+giveLocked c x k code =
+  let calm = some 11 k (ld 11 x 0 (some 10 k (ld 10 8 24 (ld 8 c 40 code))))
+  let free = When (Cond 2) k (minus 14 11 13 (ld 13 12 0 (ld 12 8 32 (ld 11 8 8 calm))))
+  literal (X 0) 1 (unlocked c (putLast 8 x (k + 1) free))
+
+takeLocked : Nat -> Nat -> Machine -> Machine
+takeLocked c k code =
+  let calm = IfZero (X 11) k (ld 11 8 8 (some 10 k (ld 10 8 24 (ld 8 c 40 code))))
+  unlocked c (pullFirst 8 calm)
+
+-- The lock is free at the first look and nobody waits: no frame. _atomCas changes x0, x3 and x4 alone.
+queueFirst : (Nat -> Machine -> Machine) -> (Machine -> Machine) -> Machine
+queueFirst step refused =
+  let tried = invoke "_atomCas" (literal (X 2) 1 (zero 1 (ld 0 6 24 (move 7 1 (move 6 0 (move 5 30 Empty))))))
+  let done = emit (Ret (X 30)) (step 30 (IfZero (X 0) 20 (move 30 5 tried)))
+  let other = emit (Ret (X 30)) (refused (Mark 30 done))
+  move 1 7 (move 0 6 (Mark 20 other))
+
+queueLater : (Nat -> Machine -> Machine) -> (Machine -> Machine) -> Machine -> Machine
+queueLater step refused code =
+  let locked = grab 23 0 1 (ld 23 19 24 code)
+  Mark 9 (refused (Mark 40 (Go 9 (step 40 locked))))
+
+blankAnswer : Machine -> Machine
+blankAnswer code = ld 0 8 40 code
+
 countedRoutine : Frame -> Text -> Machine
 countedRoutine f name = match small name with
   | Some code -> code
-  | None -> leave f (counted name (if name == "_raw_lockTake" then enterAfter (freeLock ()) f 4 else enter f 4))
+  | None -> leave f (match name with
+    | "_raw_lockTake" -> counted name (enterAfter (freeLock ()) f 4)
+    | "_raw_queueGive" -> queueLater (\k c -> giveLocked 19 20 k c) (zero 0) (enterAfter (queueFirst (\k c -> giveLocked 6 7 k c) (zero 0)) f 4)
+    | "_raw_queueTake" -> queueLater (\k c -> takeLocked 19 k c) blankAnswer (enterAfter (queueFirst (\k c -> takeLocked 6 k c) blankAnswer) f 4)
+    | _ -> counted name (enter f 4))
 
 countedBuild : Frame -> List Text -> List Named -> Result Text (List Named)
 countedBuild f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (countedRoutine f name))) out names
