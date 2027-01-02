@@ -1,0 +1,90 @@
+-- The names of the code store: a line `LABEL ID` for each name, in the file names, and a line `LABEL OLD NEW` in the
+-- file history each time a name came to point at another function. Read and written here alone, for the store's
+-- program (gaucho/tools/codebase.gh) and for the pages that hold identities (tools/gaucho-doc-links/kept.gh).
+export (Label(..), labels, written, pointed, called, short, pointedAs, lastNamed)
+import std.list (List(..), reversed)
+import store.text (Halves(..), lines, words, halves)
+import syntax.chars (code, piece)
+
+-- A label and the identity it points at.
+data Label = Label Text Text
+
+labels : Text -> List Label
+labels text = labelled (lines text) Nil
+
+labelled : List Text -> List Label -> List Label
+labelled ls out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> labelled rest (match spaced (textBytes l) 0 with
+    | None -> out
+    | Some at -> Cons (Label (piece (textBytes l) 0 at) (piece (textBytes l) (at + 1) (bytesLength (textBytes l)))) out)
+
+spaced : Bytes -> Nat -> Option Nat
+spaced b i = if bytesLength b < i + 1 then None else if code b i == 32 then Some i else spaced b (i + 1)
+
+written : List Label -> Text
+written ls = match ls with
+  | Nil -> ""
+  | Cons (Label name id) rest -> name ++ " " ++ id ++ "\n" ++ written rest
+
+pointed : List Label -> Text -> Option Text
+pointed ls name = match ls with
+  | Nil -> None
+  | Cons (Label n id) rest -> if n == name then Some id else pointed rest name
+
+-- The first label that points at an identity.
+called : List Label -> Text -> Option Text
+called ls id = match ls with
+  | Nil -> None
+  | Cons (Label n i) rest -> if i == id then Some n else called rest id
+
+short : Text -> Text
+short id = "#" ++ piece (textBytes id) 0 8
+
+-- The identity of what was asked for: NAME is the function as it is now, NAME@1 the one the name pointed at before,
+-- NAME@2 the one before that. past is the file history.
+pointedAs : List Label -> Text -> Text -> Result Text Text
+pointedAs ls past asked = match halves asked "@" with
+  | None -> version ls past asked 0
+  | Some (Halves name back) -> match steps (textBytes back) 0 0 with
+    | None -> Err ("after @ comes a number: " ++ asked)
+    | Some k -> version ls past name k
+
+version : List Label -> Text -> Text -> Nat -> Result Text Text
+version ls past name k = match pointed ls name with
+  | None -> Err ("no function is called " ++ name)
+  | Some now -> match earlier (reversed (lines past)) now k with
+    | None -> Err (name ++ " has no version " ++ showNat k ++ " back")
+    | Some id -> Ok id
+
+-- The function a name pointed at k changes ago: the history read from its last line, by identity, so that a rename
+-- loses nothing.
+earlier : List Text -> Text -> Nat -> Option Text
+earlier past id k = if k == 0 then Some id else match past with
+  | Nil -> None
+  | Cons l rest -> match words l with
+    | Cons name (Cons old (Cons new Nil)) -> if new == id then earlier rest old (k - 1) else earlier rest id k
+    | _ -> earlier rest id k
+
+steps : Bytes -> Nat -> Nat -> Option Nat
+steps b i n = if i == bytesLength b then (if i == 0 then None else Some n) else if (if 47 < code b i then code b i < 58 else False) then steps b (i + 1) (n * 10 + (code b i - 48)) else None
+
+-- What to ask for to be given an identity that no name points at any more: NAME@2 when NAME has changed twice since.
+-- None when no name ever led there.
+lastNamed : List Label -> Text -> Text -> Option Text
+lastNamed ls past id = ledFrom ls (reversed (lines past)) id
+
+ledFrom : List Label -> List Text -> Text -> Option Text
+ledFrom ls past id = match ls with
+  | Nil -> None
+  | Cons (Label name now) rest -> match changesTo past now id 0 with
+    | Some k -> Some (name ++ "@" ++ showNat k)
+    | None -> ledFrom rest past id
+
+-- How many changes lie between an identity and the older one it came from.
+changesTo : List Text -> Text -> Text -> Nat -> Option Nat
+changesTo past now id k = if now == id then Some k else match past with
+  | Nil -> None
+  | Cons l rest -> match words l with
+    | Cons name (Cons old (Cons new Nil)) -> if new == now then changesTo rest old id (k + 1) else changesTo rest now id k
+    | _ -> changesTo rest now id k

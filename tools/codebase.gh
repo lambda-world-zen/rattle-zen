@@ -28,7 +28,7 @@
 -- stand in it; then, and only then, its name and its constructors' carry the start of its identity.
 -- A module is added on its own when the request names it in `module`: every public function of it is reached, as if
 -- a program used them all, and each one that has no comment above it is said.
-import std.list (List(..), reversed, filter, takeWhile, toList, split)
+import std.list (List(..), reversed, filter, takeWhile, toList, split, itemOr)
 import std.fold (append, concat, foldM, foldMap, foldl, foldEntries, any, isSome)
 import std.digest (sha256)
 import syntax.token (At(..), Refusal(..))
@@ -42,13 +42,11 @@ import syntax.chars (code, piece, nameEnd, charEnd, inName)
 import core.stage (libraryOf)
 import store.identity (Identity(..), identify)
 import store.request (asked, libraryGiven, numbered)
-import store.text (Halves(..), lines, words, halves, joinedWith, trim, starts)
+import store.text (Halves(..), lines, halves, joinedWith, trim, starts)
+import store.labels (Label(..), labels, written, pointed, called, short, pointedAs)
 import store.marks (Mark(..), marksOf, rewritten, idOf, short24, doubles, worded, plainly, bare)
 import store.uses (Use(..), usesOf, typeUses, defined)
 import docs.missing (Missing(..), missing, public)
-
--- A label and the identity it points at.
-data Label = Label Text Text
 
 -- Where in a line, in bytes, and the name that stands there.
 data Spot = Spot Nat Text
@@ -393,35 +391,6 @@ cut ls n starts name open begun out = match ls with
 
 -- ---------------------------------------------------------------- the store
 
-labels : Text -> List Label
-labels text = labelled (lines text) Nil
-
-labelled : List Text -> List Label -> List Label
-labelled ls out = match ls with
-  | Nil -> reversed out
-  | Cons l rest -> labelled rest (match spaced (textBytes l) 0 with
-    | None -> out
-    | Some at -> Cons (Label (piece (textBytes l) 0 at) (piece (textBytes l) (at + 1) (bytesLength (textBytes l)))) out)
-
-spaced : Bytes -> Nat -> Option Nat
-spaced b i = if bytesLength b < i + 1 then None else if code b i == 32 then Some i else spaced b (i + 1)
-
-written : List Label -> Text
-written ls = match ls with
-  | Nil -> ""
-  | Cons (Label name id) rest -> name ++ " " ++ id ++ "\n" ++ written rest
-
-pointed : List Label -> Text -> Option Text
-pointed ls name = match ls with
-  | Nil -> None
-  | Cons (Label n id) rest -> if n == name then Some id else pointed rest name
-
--- The first label that points at an identity.
-called : List Label -> Text -> Option Text
-called ls id = match ls with
-  | Nil -> None
-  | Cons (Label n i) rest -> if i == id then Some n else called rest id
-
 -- Only the first label of the name goes, as pointed reads only the first: not a filter, which would take all.
 without : List Label -> Text -> List Label
 without ls name = match ls with
@@ -436,9 +405,6 @@ moved : List Label -> Text -> Text -> List Label
 moved ls old new = match ls with
   | Nil -> Nil
   | Cons (Label n id) rest -> if n == old then Cons (Label new id) rest else Cons (Label n id) (moved rest old new)
-
-short : Text -> Text
-short id = "#" ++ piece (textBytes id) 0 8
 
 put : Files -> Text -> Text ->{Files} Result Text Unit
 put files path text = match writeFile files path text with
@@ -686,39 +652,18 @@ labelOf ls id = match called ls id with
   | Some n -> n
   | None -> short id
 
--- NAME is the function as it is now, NAME@1 the one the name pointed at before, NAME@2 the one before that.
+-- NAME is the function as it is now, NAME@1 the one the name pointed at before: store/labels.gh reads which.
 viewed : Files -> Text ->{Files} Result Text Text
-viewed files asked = match halves asked "@" with
-  | None -> seen files asked 0
-  | Some (Halves name back) -> match steps (textBytes back) 0 0 with
-    | None -> Err ("after @ comes a number: " ++ asked)
-    | Some k -> seen files name k
-
-seen : Files -> Text -> Nat ->{Files} Result Text Text
-seen files name k =
+viewed files asked =
   let ls = labels (concat (kept files "names"))
-  match pointed ls name with
-    | None -> Err ("no function is called " ++ name)
-    | Some now -> match earlier (reversed (lines (concat (kept files "history")))) now k with
-      | None -> Err (name ++ " has no version " ++ showNat k ++ " back")
-      | Some id -> match kept files ("text/" ++ id) with
-        | None -> Err ("the store has lost " ++ short id)
-        | Some text -> Ok (rewritten text (\mark -> match mark with
-          | Called other -> own (if other == id then name else labelOf ls other)
-          | Typed other word -> word
-          | Built other word -> word))
-
--- The function a name pointed at k changes ago: the history read from its last line, by identity, so that a rename
--- loses nothing.
-earlier : List Text -> Text -> Nat -> Option Text
-earlier past id k = if k == 0 then Some id else match past with
-  | Nil -> None
-  | Cons l rest -> match words l with
-    | Cons name (Cons old (Cons new Nil)) -> if new == id then earlier rest old (k - 1) else earlier rest id k
-    | _ -> earlier rest id k
-
-steps : Bytes -> Nat -> Nat -> Option Nat
-steps b i n = if i == bytesLength b then (if i == 0 then None else Some n) else if (if 47 < code b i then code b i < 58 else False) then steps b (i + 1) (n * 10 + (code b i - 48)) else None
+  match pointedAs ls (concat (kept files "history")) asked with
+    | Err why -> Err why
+    | Ok id -> match kept files ("text/" ++ id) with
+      | None -> Err ("the store has lost " ++ short id)
+      | Some text -> Ok (rewritten text (\mark -> match mark with
+        | Called other -> own (if other == id then itemOr asked 0 (split "@" asked) else labelOf ls other)
+        | Typed other word -> word
+        | Built other word -> word))
 
 renamed : Files -> Text -> Text ->{Files} Result Text Text
 renamed files old new =
