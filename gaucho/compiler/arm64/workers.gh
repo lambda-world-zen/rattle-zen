@@ -4,7 +4,8 @@ export (workerRoutines, actionRoutines, countedRoutines)
 import std.fold (foldM)
 import syntax.tree (List(..))
 import arm64.atomics (atomicRoutines)
-import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, leave, finish, literal, invoke, emit)
+import arm64.frame (Encoded(..), Machine(..), Frame, frame, enter, enterAfter, leave, finish, literal, invoke, emit)
+import arm64.memory (jump)
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Offset(..), Shift(..), Condition(..), Transfer(..), Size(..), Mode(..))
 import macho.pack (Named(..))
 import macho.objects.macho (Words(..), Relocs(..))
@@ -450,13 +451,10 @@ counted name code = match name with
   | "_raw_atomAdd" -> invoke "_atomAdd" (move 1 20 (move 0 19 (seen 19 code)))
   | "_raw_atomSub" -> invoke "_atomSub" (move 1 20 (move 0 19 code))
   | "_raw_lockNew" -> st 9 0 0 (zero 9 (invoke "_gh_new" (literal (X 0) 8 code)))
-  | "_raw_lockTry" -> invoke "_atomCas" (literal (X 2) 1 (zero 1 (move 0 19 (seen 19 code))))
   | "_raw_lockTake" -> lockTake code
-  | "_raw_lockGive" -> invoke "_atomStore" (zero 1 (move 0 19 (seen 19 code)))
   | "_raw_slotNew" -> holder code
   | "_raw_slotGet" -> slotGet code
   | "_raw_slotSwap" -> slotSwap code
-  | "_raw_slotTurn" -> move 0 21 (st 20 19 0 (ld 21 19 0 code))
   | "_raw_slotSet" -> zero 0 (invoke "_gh_drop" (invoke "_raw_slotSwap" (move 1 20 (move 0 19 code))))
   | "_raw_threadStart" -> threadStart code
   | "_raw_threadWait" -> threadWait code
@@ -500,7 +498,6 @@ counted name code = match name with
   | "_raw_ticketDoing" -> move 0 21 (give 19 48 (invoke "_gh_keep" (move 0 21 (ld 21 19 56 (grab 19 48 1 (seen 19 code))))))
   | "_raw_ticketPlace" -> invoke "_gh_keep" (ld 0 19 64 (seen 19 code))
   | "_raw_ticketNumber" -> ld 0 19 72 (seen 19 code)
-  | "_raw_ticketStopped" -> ld 0 19 40 code
   | "_raw_ticketEnded" -> ticketEnded code
   | _ -> ringed name code
 
@@ -518,8 +515,30 @@ countedNames =
   let rings = Cons "_raw_ringNew" (Cons "_raw_ringEnter" (Cons "_raw_ringLeave" (Cons "_raw_ringBefore" atoms)))
   Cons "_raw_cellSwap" (Cons "_raw_entry" (Cons "_raw_pinWalk" rings))
 
+-- The smallest steps keep nothing for later, so they need no frame: what they are given stays in x0 and x1. A lock is
+-- taken without one when it is free at the first look; the lock itself orders what is read after it and written before.
+small : Text -> Option Machine
+small name = match name with
+  | "_raw_lockTry" -> Some (jump "_atomCas" (literal (X 2) 1 (zero 1 Empty)))
+  | "_raw_lockGive" -> Some (jump "_atomStore" (zero 1 Empty))
+  | "_raw_slotTurn" -> Some (emit (Ret (X 30)) (move 0 9 (st 1 0 0 (ld 9 0 0 Empty))))
+  | "_raw_ticketStopped" -> Some (emit (Ret (X 30)) (ld 0 0 40 Empty))
+  | _ -> None
+
+-- _atomCas changes x0, x3 and x4 alone, so the way back and the lock wait in x5 and x6.
+freeLock : Unit -> Machine
+freeLock u =
+  let tried = invoke "_atomCas" (literal (X 2) 1 (zero 1 (move 6 0 (move 5 30 Empty))))
+  let won = emit (Ret (X 30)) (zero 0 (IfZero (X 0) 20 (move 30 5 tried)))
+  move 0 6 (Mark 20 won)
+
+countedRoutine : Frame -> Text -> Machine
+countedRoutine f name = match small name with
+  | Some code -> code
+  | None -> leave f (counted name (if name == "_raw_lockTake" then enterAfter (freeLock ()) f 4 else enter f 4))
+
 countedBuild : Frame -> List Text -> List Named -> Result Text (List Named)
-countedBuild f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (leave f (counted name (enter f 4))))) out names
+countedBuild f names out = foldM (\done name -> map (\routine -> Cons (Named name routine) done) (finish (countedRoutine f name))) out names
 
 -- Every operation of the counted scheduler, with the atomics, the fence and the empty constructor they lean on.
 countedRoutines : Result Text (List Named)

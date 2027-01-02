@@ -1,13 +1,14 @@
 -- Memory for native programs. Two words stand before every object: how many hold it, and its flags. Bit 0 of the flags
 -- says it is a buffer of boxed places, bits 1 to 7 its size in steps of 16 bytes or 0 if malloc made it, and from bit
 -- 8 on there is one bit for each boxed word. arm64/counts.gh says where these routines are called.
-export (memoryRoutines)
+export (memoryRoutines, jump)
 import syntax.tree (List(..))
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
 import arm64.frame (Machine(..), Frame, Encoded(..), frame, enter, enterAfter, leave, release, emit, invoke, literal, address, finish)
 import macho.objects.macho (Words(..), Relocs(..))
 import macho.pack (Named(..))
 
+-- The routine goes on as the one named, which returns in its place.
 jump : Text -> Machine -> Machine
 jump name c = emit (Br (X 10)) (address (X 10) name c)
 
