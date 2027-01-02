@@ -1,4 +1,4 @@
-export (primitive, quick, transfer, fetch, copyValue)
+export (primitive, unlessSole, quick, transfer, fetch, copyValue)
 import arm64.frame (Machine(..), Frame, literal, address, release, leave, invoke)
 import arm64.text (textRoutine)
 import arm64.std (stdCall)
@@ -44,13 +44,12 @@ compareFractions cond c = Ins (Csel (X 0) (X 9) XZR (Cond cond)) (fractions Comp
 bounded : Text -> Instruction -> Machine -> Machine
 bounded name fits c = invoke (stopping name) (Ins fits c)
 
--- X0 stays when it has one holder and its boxed fields are those in X1; any other case is the routine's. One jump, over the call
--- alone: a routine with any other counted jump is not made neat (arm64/neat.gh).
-soleOr : Text -> Machine -> Machine
-soleOr name c =
-  let words = fetch (X 11) (X 9) 1 (fetch (X 10) (X 9) 0 (Ins (Immediate Sub (X 9) (X 0) 16 0) c))
+-- To label k unless the object in r has one holder and its boxed fields are those in X1.
+unlessSole : Nat -> Reg -> Machine -> Machine
+unlessSole k r c =
+  let words = Ins (PairMem Load (X 10) (X 11) r Plain (Minus 16)) c
   let holders = Ins (Immediate Subs XZR (X 10) 1 0) (Ins (Shifted Add (X 12) XZR (X 11) Lsr 8) words)
-  invoke name (Ins (BranchIf (Cond 0) (Plus 8)) (Ins (Ccmp (X 12) (X 1) 0 (Cond 0)) holders))
+  When (Cond 1) k (Ins (Ccmp (X 12) (X 1) 0 (Cond 0)) holders)
 
 primitive : Text -> Machine -> Machine
 primitive name c = match operation name with
@@ -61,8 +60,7 @@ primitive name c = match operation name with
   | "share" -> invoke "_gh_share" c
   | "clear" -> invoke "_gh_clear" c
   | "take" -> invoke "_gh_take" c
-  | "reclaim" -> invoke "_gh_reclaim" c
-  | "reclaimAlone" -> soleOr "_gh_reclaim" c
+  | "reclaim" | "reclaimAlone" -> invoke "_gh_reclaim" c
   -- The builder and walk have proved the index in bounds. Both skip
   -- the two header words of rawBuffer. No boxed value is stored.
   | ".columnRead" -> fetch (X 0) (X 9) 2 (Ins (Shifted Add (X 9) (X 0) (X 1) Lsl 3) c)

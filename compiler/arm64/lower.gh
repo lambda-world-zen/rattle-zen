@@ -11,7 +11,7 @@ import arm64.neat (neat, brief)
 import arm64.straight (straight)
 import arm64.fractions (resident)
 import arm64.words (Reg(..))
-import arm64.ops (primitive, quick, transfer, fetch, copyValue)
+import arm64.ops (primitive, unlessSole, quick, transfer, fetch, copyValue)
 import arm64.text (literalName)
 import arm64.io (IoShape(..), ioShape)
 import arm64.closure (past, entryName, routineName, allocate, field, applyOne)
@@ -133,6 +133,7 @@ compile (Homes f n) own dest body (Built k c) =
   match body with
     | Give a -> Built k (result h dest (load h a (X 0) c))
     | Do s (Native "remake" (Cons r (Cons (Number tag) (Cons (Number mask) xs)))) rest -> compile h own dest rest (Built (k + 2) (save h s (X 0) (remake h k r tag mask xs c)))
+    | Do s (Native "reclaimAlone" (Cons o (Cons (Number mask) Nil))) rest -> compile h own dest rest (Built (k + 2) (soleOr h k s o mask c))
     | Do s (Native name xs) rest -> (match quick name k with
       | Some way -> twoWays h own dest s way name xs rest k c
       | None -> compile h own dest rest (Built k (if silent (Native name xs) then perform h (Native name xs) c else save h s (X 0) (perform h (Native name xs) c))))
@@ -170,6 +171,21 @@ remake h k r tag mask xs c =
   let fresh = allocate (1 + countArgs xs) (Mark k (Go (k + 1) (IfZero (X 0) k (load h r (X 0) c))))
   let ready = Mark (k + 1) (if mask == 0 then fresh else invoke "_gh_mask" (literal (X 1) mask fresh))
   fill h xs 1 (field 0 (X 9) (literal (X 9) tag ready))
+
+-- The object in o is the one in s when it has one holder and its boxed fields are those of mask; it is asked where it stands, and when s
+-- has the same place nothing is moved. Any other case is the routine's, behind label k, which a routine that goes round has behind it
+-- (arm64/straight.gh).
+soleOr : Homes -> Nat -> Nat -> Atom -> Nat -> Machine -> Machine
+soleOr h k s o mask c =
+  let asked = match o with
+    | Slot i -> if i < 9 then soleIn h k s i (X (19 + i)) mask c else soleIn h k s i (X 0) mask (load h o (X 0) c)
+    | _ -> save h s (X 0) (unlessSole k (X 0) (literal (X 1) mask (load h o (X 0) c)))
+  Mark (k + 1) (save h s (X 0) (invoke "_gh_reclaim" (literal (X 1) mask (load h o (X 0) (Mark k (Go (k + 1) asked))))))
+
+soleIn : Homes -> Nat -> Nat -> Nat -> Reg -> Nat -> Machine -> Machine
+soleIn h k s i r mask c =
+  let asked = unlessSole k r (literal (X 1) mask c)
+  if i == s then asked else save h s r asked
 
 itself : Option Nat -> Nat -> Bool
 itself own i = match own with
