@@ -63,7 +63,6 @@ signed op c = match op with
   | "Remainder" -> Some (plain "remainderSigned" c)
   | "ShiftLeft" -> Some (more 2 18446744073709551615 "left" c)
   | "ShiftRight" -> Some (plain "rightSigned" c)
-  | "Less" -> Some (plain "lessSigned" c)
   | "ToU8" -> Some (more 1 255 "fromSigned" c)
   | "ToU32" -> Some (more 1 4294967295 "fromSigned" c)
   | "ToU64" -> Some (more 1 18446744073709551615 "fromSigned" c)
@@ -395,7 +394,6 @@ rawRoutine name = match name with
   | "rawLeft" -> one 2596347904
   | "rawRight" -> one 2596348928
   | "rawRightSigned" -> one 2596349952
-  | "rawLessSigned" -> two 3942711327 2594154464
   | "rawWord" | "rawText" -> only Nil
   | "rawLength" | "rawTaken" -> one 4181721088
   | "rawRoom" -> one 4181722112

@@ -116,11 +116,15 @@ primitive name c = match operation name with
   -- The number of the constructor X0 stands for and X1 more, or the bit at that place.
   | "tagPlace" -> tagged c
   | "tagBit" -> Ins (Lslv (X 0) (X 9) (X 0)) (literal (X 9) 1 (tagged c))
-  | "u64Same" -> compareWords 0 c
+  | "u64Same" | "i64Same" -> compareWords 0 c
   | "u64Less" -> compareWords 3 c
-  | "u64WrappingAdd" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
-  | "u64WrappingSub" -> Ins (Shifted Sub (X 0) (X 0) (X 1) Lsl 0) c
-  | "u64WrappingMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "i64Less" -> compareWords 11 c
+  -- Whether a sum or a difference of numbers with a sign does not fit: what the machine notes beside it.
+  | "i64SubOver" -> compareWords 6 c
+  | "i64AddOver" -> Ins (Csel (X 0) (X 9) XZR (Cond 6)) (Ins (Shifted Adds XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c))
+  | "u64WrappingAdd" | "i64WrappingAdd" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64WrappingSub" | "i64WrappingSub" -> Ins (Shifted Sub (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64WrappingMul" | "i64WrappingMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
   | "+ Real" -> Ins (FractionOut (X 0) 0) (fractions Fadd c)
   | "- Real" -> Ins (FractionOut (X 0) 0) (fractions Fsub c)
   | "* Real" -> Ins (FractionOut (X 0) 0) (fractions Fmul c)
@@ -134,9 +138,9 @@ primitive name c = match operation name with
   | "realToNat" -> Ins (FractionWhole (X 0) 0) (Ins (FractionIn 0 (X 0)) c)
   | "rawLeft" -> Ins (Lslv (X 0) (X 0) (X 1)) c
   | "rawRight" -> Ins (Lsrv (X 0) (X 0) (X 1)) c
-  | "u64BitAnd" -> Ins (Shifted And (X 0) (X 0) (X 1) Lsl 0) c
-  | "u64BitOr" -> Ins (Shifted Orr (X 0) (X 0) (X 1) Lsl 0) c
-  | "u64BitXor" -> Ins (Shifted Eor (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64BitAnd" | "i64BitAnd" -> Ins (Shifted And (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64BitOr" | "i64BitOr" -> Ins (Shifted Orr (X 0) (X 0) (X 1) Lsl 0) c
+  | "u64BitXor" | "i64BitXor" -> Ins (Shifted Eor (X 0) (X 0) (X 1) Lsl 0) c
   | _ -> match textSlice name 0 12 with
    -- X1 is not 0 when the total is too large; behind the name stands the sum it was made of.
    | Some "sumOfNumbers" -> bounded (piece (textBytes name) 12 (textByteLength name)) (Cbz (X 1) (Plus 8)) (invoke "_gtext_total" c)
