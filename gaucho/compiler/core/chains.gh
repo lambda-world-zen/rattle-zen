@@ -1,8 +1,9 @@
 -- A list that is made only to be folded at once is never built. foldl g z over a list made by foldr step Nil ys, where
 -- step only ever answers its rest or puts items in front of it, is one foldl over ys: what step would put in front, g is
--- given at once. The library's map and filter are such foldrs, so a chain of them and a fold is one loop, and so is a
--- chain of a person's own. A fold is known by what its body does and not by its name; when a step uses its rest in any
--- other way, or when an argument would be worked out in another order, the code stays as it was written.
+-- given at once. The library's filter is such a foldr; its map is the same walk written out, which calls itself for the rest
+-- and is read as that foldr. So a chain of them and a fold is one loop, and so is a chain of a person's own. A fold is known
+-- by what its body does and not by its name; when a step uses its rest in any other way, or when an argument would be
+-- worked out in another order, the code stays as it was written.
 -- It runs on the linked functions before they are copied for each type, so all types here may still be open.
 export (chained)
 import syntax.token (At(..))
@@ -184,13 +185,15 @@ data Opened = Opened Work (List Early) Core
 
 -- Only a body that is itself a call is worth it here. One already copied for its types has no type of its own any more.
 opened : Scene -> Work -> Nat -> Core -> List Core -> Option Opened
-opened (Scene s types fs kinds) w k (Core _ _ used _) args = match mapGet fs k with
+opened (Scene s types fs kinds) w k h args = match mapGet fs k with
   | None -> None
-  | Some (Function name _ (Body params slots root) links) -> if both (isCall root) (length params == length args) then (match (match mapGet types name with
-    | None -> Some mapEmpty
-    | Some t -> standing (resolve s t) (nodeType s used)) with
-      | None -> None
-      | Some sub -> Some (settled (shifted s sub w slots root links) params args)) else None
+  | Some (Function name _ (Body params slots root) links) -> if both (isCall root) (length params == length args) then map (\copy -> settled copy params args) (copied (Scene s types fs kinds) w name slots root links h) else None
+
+-- Code of the function of this name, at the types it is used at here.
+copied : Scene -> Work -> Text -> List Slot -> Core -> Map Nat Nat -> Core -> Option Shifted
+copied (Scene s types _ _) w name slots root links (Core _ _ used _) = map (\sub -> shifted s sub w slots root links) (match mapGet types name with
+  | None -> Some mapEmpty
+  | Some t -> standing (resolve s t) (nodeType s used))
 
 isCall : Core -> Bool
 isCall (Core _ _ _ node) = match node with
@@ -280,12 +283,56 @@ making (Scene s types fs kinds) depth nil cons w (Core _ _ _ node) = if depth ==
     | Some k -> match mapGet kinds k with
       | Some (ToLeft _ _) -> None
       | Some (ToRight n c) -> if both (n == nil) (c == cons) then stepped nil cons w args else None
-      | None -> match opened (Scene s types fs kinds) w k h args with
-        | None -> None
-        | Some (Opened v early root) -> match making (Scene s types fs kinds) (depth - 1) nil cons v root with
+      | None -> match walk (Scene s types fs kinds) nil cons w k h args with
+        | Some made -> Some made
+        | None -> match opened (Scene s types fs kinds) w k h args with
           | None -> None
-          | Some (Making u more x rest b ys) -> Some (Making u (onto (reversed early) more) x rest b ys))
+          | Some (Opened v early root) -> match making (Scene s types fs kinds) (depth - 1) nil cons v root with
+            | None -> None
+            | Some (Making u more x rest b ys) -> Some (Making u (onto (reversed early) more) x rest b ys))
   | _ -> None
+
+-- A function that walks the list itself: of Nil it makes Nil, and for the rest it calls itself, all else handed on as it
+-- came. What that call answers is the rest of a foldr, whose step is what the function does with one item.
+walk : Scene -> Text -> Text -> Work -> Nat -> Core -> List Core -> Option Making
+walk (Scene s types fs kinds) nil cons w k h args = match mapGet fs k with
+  | Some (Function name _ (Body params slots (Core ri rat rt (NMatch (Core li lat lt (NLocal p)) (Cons (Branch (Fields n Nil) (Core ei eat et (NCon end))) (Cons (Branch (Fields c (Cons (Some x) (Cons (Some t) Nil))) b) Nil))))) links) -> (
+    let step = itself k links params p t b in
+    if both (both (both (n == nil) (end == nil)) (both (c == cons) (length params == length args))) (both (uses p step == 0) (front cons t step)) then bind (split p params args) (\(Split ps others ys) -> map (\(Shifted v by body) -> match given v by ps others body Nil with
+      | Opened u early done -> Making u early (x + by) (t + by) done ys) (copied (Scene s types fs kinds) w name slots step links h)) else None)
+  | _ -> None
+
+-- The parameters but the list, what each is given, and the list. What is written after the list is worked out before it
+-- here, so nothing may happen in it.
+data Split = Split (List Nat) (List Core) Core
+
+split : Nat -> List Nat -> List Core -> Option Split
+split p params args = match params with
+  | Nil -> None
+  | Cons q ps -> match args with
+    | Nil -> None
+    | Cons a rest -> if q == p then (if allStill rest then Some (Split ps rest a) else None) else map (\(Split qs others ys) -> Split (Cons q qs) (Cons a others) ys) (split p ps rest)
+
+-- The step, with the function's call of itself on the rest read as the rest: where it ends, and nowhere else.
+itself : Nat -> Map Nat Nat -> List Nat -> Nat -> Nat -> Core -> Core
+itself k links params p t (Core i at ty node) =
+  let go = itself k links params p t
+  Core i at ty (match node with
+    | NApp g xs -> if both (calls k links g) (handedOn params p t xs) then NLocal t else (match xs with
+      | Cons e (Cons b Nil) -> NApp g (Cons e (Cons (go b) Nil))
+      | _ -> node)
+    | NIf q a b -> NIf q (go a) (go b)
+    | NLet s a b -> NLet s a (go b)
+    | NSeq a b -> NSeq a (go b)
+    | NMatch x bs -> NMatch x (map (\(Branch q b) -> Branch q (go b)) bs)
+    | _ -> node)
+
+handedOn : List Nat -> Nat -> Nat -> List Core -> Bool
+handedOn params p t xs = match params with
+  | Nil -> length xs == 0
+  | Cons q ps -> match xs with
+    | Nil -> False
+    | Cons x rest -> both (is (if q == p then t else q) x) (handedOn ps p t rest)
 
 stepped : Text -> Text -> Work -> List Core -> Option Making
 stepped nil cons w args = match args with

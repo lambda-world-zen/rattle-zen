@@ -26,8 +26,11 @@ joined xs ys waiting = match xs with
   | Nil -> ys
   | Cons x rest -> if waiting == 1000 then Cons x (onto (reversed rest) ys) else Cons x (joined rest ys (waiting + 1))
 
+-- The call of itself stands in the new item, which the compiler makes first (arm64/tailcons.gh): a loop, for any length.
 instance Functor List
-  map f xs = foldr (\x rest -> Cons (f x) rest) Nil xs
+  map f xs = match xs with
+    | Nil -> Nil
+    | Cons x rest -> Cons (f x) (map f rest)
 
 instance Semigroup (List a)
   append xs ys = joined xs ys 0
