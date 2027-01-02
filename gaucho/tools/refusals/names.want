@@ -19,6 +19,7 @@ bytesCompare
 bytesConcat
 bytesLength
 bytesOne
+bytesOnes
 bytesSlice
 bytesU64At
 bytesU64Set
