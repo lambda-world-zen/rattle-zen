@@ -110,12 +110,12 @@ reports pending lines = match pending with
     | None -> "session stopped"
     | Some line -> line) ++ "\n" ++ lines))
 
+-- The owner sets the connection count. Only connected sessions have deadlines.
 listening : Setup -> Nat -> Shared Store -> Channel Request -> List (Fiber Text) -> Io Text
 listening s k cache queue pending = match s with
-  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then reports pending ("served " ++ showNat k ++ " connections") else ioBind (ioTimeout 30000 ioAccept) (\result -> match result with
-    | None -> reports pending ("accept: " ++ why PastDeadline)
-    | Some (Err e) -> reports pending ("accept: " ++ why e)
-    | Some (Ok socket) -> ioBind (ioStart (connected socket s k cache queue)) (\f -> listening s (k + 1) cache queue (Cons f pending)))
+  | Setup role me peers nonces -> if bytesLength nonces < 32 * (k + 1) then reports pending ("served " ++ showNat k ++ " connections") else ioBind ioAccept (\result -> match result with
+    | Err e -> reports pending ("accept: " ++ why e)
+    | Ok socket -> ioBind (ioStart (connected socket s k cache queue)) (\f -> listening s (k + 1) cache queue (Cons f pending)))
 
 receiver : Setup -> Io Text
 receiver s = ioBind (ioShared (ioPure empty)) (\cache -> ioBind (ioChannel 16) (\queue ->
