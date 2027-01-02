@@ -23,7 +23,7 @@ import arm64.program (executableOf)
 import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
-import macho.objects.macho (Written(..), write)
+import macho.objects.macho (Written(..), write, hexText)
 import std.list (onto)
 import std.fold (length)
 
@@ -85,7 +85,7 @@ accepted files (Job verb path) all (Ready definitions unit linked functions fuse
         | Err why -> refused files ("error: " ++ why)
         | Ok obj -> match write obj with
           | Refused why -> refused files ("error: " ++ why)
-          | Done hex -> written files "object.hex" hex said)
+          | Done object -> let hex = hexText object in written files "object.hex" hex said)
   else done files "ok" said)
 
 written : Files -> Text -> Text -> Text ->{Files, Console} Unit
