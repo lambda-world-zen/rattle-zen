@@ -21,6 +21,7 @@ bytesLength
 bytesOne
 bytesSlice
 bytesU64At
+bytesU64Set
 checkedAdd
 checkedMul
 checkedSub

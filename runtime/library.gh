@@ -45,6 +45,9 @@ rawByte : a -> Nat -> Nat
 rawByte b i = rawByte b i
 rawEight : Bytes -> Nat -> Nat
 rawEight b i = rawEight b i
+-- Eight bytes written there, answered with the same bytes: the caller has checked the place, and that nobody else holds them.
+rawEightPut : Bytes -> Nat -> Nat -> Bytes
+rawEightPut b i x = rawEightPut b i x
 rawOne : Nat -> Text
 rawOne v = rawOne v
 -- n bytes from i, copied.
@@ -131,8 +134,8 @@ rawHeld n = rawHeld n
 -- All that the second has written behind what the first has, which has room for it; answers with the first.
 rawTail : Buffer a -> Buffer a -> Buffer a
 rawTail out b = rawTail out b
--- Whether nobody else holds the buffer.
-rawSole : Buffer a -> Bool
+-- Whether nobody else holds the buffer or the bytes.
+rawSole : a -> Bool
 rawSole b = rawSole b
 -- n places of the second from i to the start of the first, an empty one; answers with the first.
 rawCopy : Buffer a -> Buffer a -> Nat -> Nat -> Buffer a
@@ -251,6 +254,17 @@ std_one v = rawOne v
 -- Nat subtraction stops at zero, even for an offset beyond the end.
 std_eightAt : Bytes -> Nat -> Option Nat
 std_eightAt b i = if rawLength b - i < 8 then None else Some (rawEight b i)
+
+-- Eight bytes of them changed: where they stand when nobody else holds them, else in a copy.
+std_eightSet : Bytes -> Nat -> Nat -> Option Bytes
+std_eightSet b i x = if rawLength b - i < 8 then None else Some (eightOver b i x)
+
+-- The same at a place that is known to be there; the compiled program does it by itself when nobody else holds them.
+std_eightPut : Bytes -> Nat -> Nat -> Bytes
+std_eightPut b i x = eightOver b i x
+
+eightOver : Bytes -> Nat -> Nat -> Bytes
+eightOver b i x = rawEightPut (if rawSole b then b else rawPiece b 0 (rawLength b)) i x
 
 std_byteAt : Bytes -> Nat -> Option Nat
 std_byteAt b i = if i < rawLength b then Some (rawByte b i) else None
@@ -1280,7 +1294,7 @@ placesKept : Nat -> Nat
 placesKept n = kept (std_mapKeyAt_bb std_mapEmpty_bb n) (kept (std_mapRank_bb std_mapEmpty_bb Held n) (kept (std_mapKeyAt_bu std_mapEmpty_bu n) (kept (std_mapRank_bu std_mapEmpty_bu Held n) (kept (std_mapKeyAt_ub std_mapEmpty_ub n) (kept (std_mapRank_ub std_mapEmpty_ub n n) (kept (std_mapKeyAt_uu std_mapEmpty_uu n) (kept (std_mapRank_uu std_mapEmpty_uu n n) (n))))))))
 
 main : Unit ->{Console} Unit
-main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightAt 0)) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + placesKept 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
+main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightSet (kept std_eightPut (kept std_eightAt 0)))) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + placesKept 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
 
 -- A set has no value buffer to read. Share the descent and select the
 -- step at the leaf. Both bounds use the same ordering as mapGet.

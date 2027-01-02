@@ -154,6 +154,7 @@ primitive name c = match operation name with
 quick : Text -> Nat -> Option (Machine -> Machine)
 quick name k = match name with
   | "arrayPut/u" -> Some (putInPlace k)
+  | "eightPut" -> Some (eightInPlace k)
   | "arrayPush/u" | "arrayPush/b" -> Some (pushInPlace k 9)
   | "arrayPushAt/u" | "arrayPushAt/b" -> Some (pushInPlace k 2)
   | _ -> None
@@ -164,6 +165,10 @@ putInPlace : Nat -> Machine -> Machine
 putInPlace k c =
   let alone = When (Cond 1) k (heldBy 9 10 (fetch (X 10) (X 0) 2 (When (Cond 1) k (heldBy 9 0 c))))
   Ins (Memory Store Full (X 2) (X 10) Plain (Plus 16)) (Ins (Shifted Add (X 10) (X 10) (X 1) Lsl 3) alone)
+
+-- The eight bytes X2 at place X1, which is there, of the bytes X0, when nobody else holds them. The bytes are the answer.
+eightInPlace : Nat -> Machine -> Machine
+eightInPlace k c = Ins (Memory Store Full (X 2) (X 10) Plain (Plus 8)) (Ins (Shifted Add (X 10) (X 0) (X 1) Lsl 0) (When (Cond 1) k (heldBy 9 0 c)))
 
 -- X1 behind the last item of the array X0: where it stands when nobody else holds the array, no longer one has taken the
 -- next place of the buffer and there is room. The three are asked with one jump, since a Mac takes few jumps in a cycle; what

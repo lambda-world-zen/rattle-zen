@@ -141,7 +141,7 @@ lent k s step c = match step with
   | Call f xs -> (match calledName k f with
     | "rawRead" | "rawLeaf" | "rawLeafSigned" | "rawLeafText" | "rawHeld" | "rawValue" -> if boxed k s then keep s c else c
     | "rawShorten" -> keep s c
-    | "rawStore" | "rawOver" | "rawPut" -> keep s (stored k xs c)
+    | "rawStore" | "rawOver" | "rawPut" | "rawEightPut" -> keep s (stored k xs c)
     | "rawSwap" -> stored k xs c
     | "rawCopy" -> keep s (if holdsBoxed k (Slot s) then silently "share" (Cons (Slot s) Nil) c else c)
     | "rawTail" -> keep s (if holdsBoxed k (Slot s) then silently "share" (match xs with
