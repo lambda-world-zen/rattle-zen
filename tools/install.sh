@@ -37,6 +37,8 @@ cmp "$kit/build" "$work/again" || { echo 'install: gaucho build does not build i
 # gaucho breaks, which reads two versions of a module and the files that use it.
 cp "$tools/breaks.gh" "$work/src/"; "$kit/gaucho" build "$work/src/breaks.gh" -o "$kit/breaks"
 cp "$tools/examples.gh" "$work/src/"; "$kit/gaucho" build "$work/src/examples.gh" -o "$kit/examples"
+# gaucho prove and gaucho carry, along two functions that undo each other.
+cp "$tools"/{carry,request}.gh "$work/src/"; "$kit/gaucho" build "$work/src/carry.gh" -o "$kit/carry"
 # The code store (gaucho add, view, rename, and build NAME from the store).
 cp "$tools/codebase.gh" "$work/src/"; cp -R "$tools/docs" "$work/src/docs"; "$kit/gaucho" build "$work/src/codebase.gh" -o "$kit/codebase"
 ready=1

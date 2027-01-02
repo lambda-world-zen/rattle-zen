@@ -1,11 +1,14 @@
 -- An equivalence as a stored object, and what is carried along it. Two functions undo each other, and a proof says so: the
--- object names the two types, the two functions and the proof by what they are, so it stands for those and no others. The
--- two types keep their two identities.
+-- object names the two types, the two functions, the proof, what was to be proved and the prover that accepted it, each by
+-- what it is, so it stands for those and no others. There is no object before the proof is accepted: accepted makes the
+-- statements again from the program and compares them with the receipt the prover's machine gives. The receipt is not
+-- signed: it guards against a mistake, and whoever doubts an object runs the proof again. The two types keep their two
+-- identities.
 --
 -- A function of the one type becomes a function of the other by going back first: what univalence computes to. It is written
 -- as ordinary Gaucho, so nothing of a path is left when it is compiled. An instance is carried method by method: what a
 -- method is given is taken back, and what it answers is taken over.
-export (Equiv(..), equivalence, equivObject, equivOf, carriedFunction, carriedInstance)
+export (Equiv(..), accepted, between, equivObject, equivOf, prover, carriedFunction, carriedInstance)
 import core.versions (standing)
 import std.bytes (byteAt)
 import std.digest (sha256, isHex)
@@ -13,7 +16,7 @@ import std.fold (any, foldM)
 import std.list (split)
 import store.bytes (hexOf)
 import store.data (header)
-import store.equivModel (plainName, foundFunction)
+import store.equivModel (Model(..), Wanted(..), modelOf, proofOf, plainName, foundFunction)
 import store.identity (Whole(..))
 import store.linked (Function(..), Target(..))
 import syntax.chars (piece)
@@ -25,8 +28,12 @@ import types.schemes (Poly(..), substitute)
 import types.signed (Checked(..))
 import types.unify (TypeTerm(..))
 
--- From the new type to the old one, back, and the proof: three identities, after the two types.
-data Equiv = Equiv Text Text Text Text Text
+-- The two types; the functions from the new to the old one and back; the proof, the statements and the prover.
+data Equiv = Equiv Text Text Text Text Text Text Text
+
+-- The one prover whose word is taken, as lang-bench/proofs.sh names it.
+prover : Text
+prover = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 
 -- What a carried function goes through: the types new and old, and the functions between them by name.
 data Way = Way TypeTerm TypeTerm Text Text
@@ -56,10 +63,31 @@ sameType a b = match a with
     | _ -> False)
   | _ -> False
 
--- The object for these two functions of the program and this proof.
-equivalence : Whole -> Text -> Text -> Text -> Result Text Equiv
-equivalence program forward backward proof = bind (wayOf program forward backward) (\(Way new old _ _) ->
-  bind (typeObject program new) (\a -> bind (typeObject program old) (\b -> bind (identityOf program forward) (\there -> bind (identityOf program backward) (\back -> Ok (Equiv a b there back (sha256 (textBytes proof))))))))
+-- What the two functions of the program join, before anything is proved of them: the first four parts.
+data Ends = Ends Text Text Text Text
+
+endsOf : Whole -> Text -> Text -> Result Text Ends
+endsOf program forward backward = bind (wayOf program forward backward) (\(Way new old _ _) ->
+  bind (typeObject program new) (\a -> bind (typeObject program old) (\b -> bind (identityOf program forward) (\there -> bind (identityOf program backward) (\back -> Ok (Ends a b there back))))))
+
+-- The receipt has three lines: the statements (definitions and theorem, one after the other), the proof and the prover.
+accepted : Whole -> Wanted -> Text -> List Text -> Result Text Equiv
+accepted program wanted proof receipt = match wanted with
+  | Wanted forward backward _ _ _ _ -> bind (modelOf program wanted) (\model -> bind (proofOf model proof) (\filled -> match model with
+    | Model definitions theorem _ -> match receipt with
+      | Cons said (Cons proved (Cons by Nil)) -> (
+        let statements = sha256 (textBytes (definitions ++ theorem)) in
+        if (if by == prover then False else True) then Err "the receipt is from another prover"
+        else if (if said == statements then False else True) then Err "what was proved is not what this program asks for"
+        else if (if proved == sha256 (textBytes filled) then False else True) then Err "the receipt is for another proof"
+        else map (\(Ends a b there back) -> Equiv a b there back proved statements by) (endsOf program forward backward))
+      | _ -> Err "a receipt has three lines: the statements, the proof, the prover"))
+
+-- Whether the object is for these two functions as the program has them.
+between : Whole -> Text -> Text -> Equiv -> Bool
+between program forward backward equiv = match opened program equiv forward backward with
+  | Ok _ -> True
+  | Err _ -> False
 
 identityOf : Whole -> Text -> Result Text Text
 identityOf program name = bind (foundFunction program name) (\(Function _ (Checked label _ _ _ _) _ _) -> match program with
@@ -82,24 +110,25 @@ typeObject program t = match t with
   | Apply f a -> bind (typeObject program f) (\x -> bind (typeObject program a) (\y -> Ok ("(" ++ x ++ " " ++ y ++ ")")))
   | _ -> Err "an equivalence joins two types without variables"
 
--- Five lines after the kind of the object: no identity and no name of a type has a line's end in it.
+-- Seven lines after the kind of the object: no identity and no name of a type has a line's end in it.
 equivObject : Equiv -> Bytes
-equivObject (Equiv new old forward backward proof) = bytesConcat (header "gaucho-equiv-v1") (textBytes (joinedWith "\n" (Cons new (Cons old (Cons forward (Cons backward (Cons proof Nil)))))))
+equivObject (Equiv new old forward backward proof statements by) = bytesConcat (header "gaucho-equiv-v1") (textBytes (joinedWith "\n" (Cons new (Cons old (Cons forward (Cons backward (Cons proof (Cons statements (Cons by Nil)))))))))
 
 -- Read back. The bytes must be just those the object is written with, its first words too.
 equivOf : Bytes -> Result Text Equiv
 equivOf bytes = match split "\n" (piece bytes (bytesLength (header "gaucho-equiv-v1")) (bytesLength bytes)) with
-  | Cons a (Cons b (Cons c (Cons d (Cons e Nil)))) -> (
-    let read = Equiv a b c d e in
-    if any (\id -> if textByteLength id == 64 then (if isHex id then False else True) else True) (Cons c (Cons d (Cons e Nil))) then Err "an equivalence names its functions and its proof by their SHA-256"
+  | Cons a (Cons b (Cons c (Cons d (Cons e (Cons f (Cons g Nil)))))) -> (
+    let read = Equiv a b c d e f g in
+    if any (\id -> if textByteLength id == 64 then (if isHex id then False else True) else True) (Cons c (Cons d (Cons e (Cons f (Cons g Nil))))) then Err "an equivalence names its functions and its proof by their SHA-256"
+    else if (if g == prover then False else True) then Err "no prover that is known accepted this equivalence"
     else match bytesCompare (equivObject read) bytes with
       | Equal -> Ok read
       | _ -> Err "this is not written as an equivalence is")
-  | _ -> Err "this is not an equivalence"
+  | _ -> Err "this is not an equivalence that was proved"
 
 -- The way of this object through this program, whose functions must be the ones it names.
 opened : Whole -> Equiv -> Text -> Text -> Result Text Way
-opened program (Equiv new old there back proof) forward backward = bind (equivalence program forward backward "") (\(Equiv a b c d _) ->
+opened program (Equiv new old there back _ _ _) forward backward = bind (endsOf program forward backward) (\(Ends a b c d) ->
   if c == there then (if d == back then (if a == new then (if b == old then wayOf program forward backward else Err "the equivalence is between other types") else Err "the equivalence is between other types") else Err (backward ++ " is not the function of this equivalence")) else Err (forward ++ " is not the function of this equivalence"))
 
 -- The same function for the other type, under this name.

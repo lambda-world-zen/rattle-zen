@@ -1,0 +1,89 @@
+-- gaucho prove and gaucho carry (deploy/plans/lang/hott.md): two functions that undo each other, and what is carried along
+-- them. Lent two folders. The first has the request: a program as tools/request.gh reads it, `verb`, and
+--   ask       `names`, six names on six lines (store/equivModel.gh), and the author's `proof`. Written to the second folder,
+--             for the machine that proves: Lib.antt, Proof.antt, Theorem.antt, and `names`, what each thing is called there.
+--   accept    the same and `receipt`, which that machine gives. The second folder is the code store, and it gets equiv/ID, the
+--             equivalence by the SHA-256 of its bytes.
+--   carry     `names`: the two functions on two lines, then on each line a class, or NAME=NEW for a function. The second
+--             folder is the store. The Gaucho to put in the program is said.
+import std.digest (sha256)
+import std.fold (foldM)
+import std.list (List(..), lines, split as splitText)
+import store.equiv (Equiv(..), accepted, between, equivObject, equivOf, carriedFunction, carriedInstance)
+import store.equivModel (Model(..), Wanted(..), modelOf, proofOf)
+import store.identity (Whole(..))
+import request (Answer(..), asked, kept, programOf)
+
+wantedOf : List Text -> Result Text Wanted
+wantedOf names = match names with
+  | Cons a (Cons b (Cons c (Cons d (Cons e (Cons f Nil))))) -> Ok (Wanted a b c d e f)
+  | _ -> Err "the names are six, a line each: the two functions, append and empty of the one type, append and empty of the other"
+
+-- ---------------------------------------------------------------- prove
+
+questions : Whole -> Text -> Text -> Result Text (List Answer)
+questions program names proof = bind (wantedOf (lines names)) (\wanted -> bind (modelOf program wanted) (\model -> bind (proofOf model proof) (\filled -> match model with
+  | Model definitions theorem called -> Ok (Cons (Answer "Lib.antt" definitions) (Cons (Answer "Proof.antt" filled) (Cons (Answer "Theorem.antt" theorem) (Cons (Answer "names" called) Nil)))))))
+
+object : Whole -> Text -> Text -> Text -> Result Text Answer
+object program names proof receipt = bind (wantedOf (lines names)) (\wanted -> bind (accepted program wanted proof (lines receipt)) (\equiv ->
+  let bytes = equivObject equiv in match textFromBytes bytes with
+    | Err _ -> Err "the object is not text"
+    | Ok text -> Ok (Answer ("equiv/" ++ sha256 bytes) text)))
+
+-- ---------------------------------------------------------------- carry
+
+carriedAll : Whole -> Equiv -> Text -> Text -> List Text -> Result Text Text
+carriedAll program equiv forward backward wanted = foldM (\out one -> map (\text -> if out == "" then text else out ++ "\n" ++ text) (match splitText "=" one with
+  | Cons name (Cons new Nil) -> carriedFunction program equiv forward backward name new
+  | _ -> carriedInstance program equiv forward backward one)) "" wanted
+
+-- The first equivalence of the store that is for these two functions. One whose bytes are not its name's is refused.
+found : Files -> Whole -> Text -> Text -> Entries ->{Files} Result Text Equiv
+found files program forward backward entries = match entries with
+  | NoEntries -> Err ("the store has no proved equivalence of " ++ forward ++ " and " ++ backward ++ " as they are now: gaucho prove makes one")
+  | Entry name _ rest -> match readFile files Output ("equiv/" ++ name) 1000000 with
+    | Err _ -> Err ("the store could not read equiv/" ++ name)
+    | Ok text -> if sha256 (textBytes text) == name then (match equivOf (textBytes text) with
+      | Err why -> Err ("equiv/" ++ name ++ ": " ++ why)
+      | Ok equiv -> if between program forward backward equiv then Ok equiv else found files program forward backward rest) else Err ("equiv/" ++ name ++ " is not what its name says")
+
+-- ---------------------------------------------------------------- the request
+
+carrying : Files -> Whole -> Text ->{Files} Result Text Text
+carrying files program names = match lines names with
+  | Cons forward (Cons backward wanted) -> (match found files program forward backward (stored files) with
+    | Err why -> Err why
+    | Ok equiv -> carriedAll program equiv forward backward wanted)
+  | _ -> Err "name the two functions first"
+
+stored : Files ->{Files} Entries
+stored files = match listFolder files Output "equiv" with
+  | Ok entries -> entries
+  | Err _ -> NoEntries
+
+proving : Files -> Whole -> Text -> Text ->{Files} Result Text Text
+proving files program verb names = match asked files "proof" with
+  | Err why -> Err why
+  | Ok proof -> if verb == "ask" then (match questions program names proof with
+    | Err why -> Err why
+    | Ok parts -> kept files "what has to be proved is written" parts) else match asked files "receipt" with
+      | Err why -> Err why
+      | Ok receipt -> match object program names proof receipt with
+        | Err why -> Err why
+        | Ok (Answer name text) -> kept files ("proved, and stored as " ++ name) (Cons (Answer name text) Nil)
+
+answered : Files ->{Files} Result Text Text
+answered files = match programOf files with
+  | Err why -> Err why
+  | Ok program -> match asked files "names" with
+    | Err why -> Err why
+    | Ok names -> match asked files "verb" with
+      | Err why -> Err why
+      | Ok verb -> if verb == "carry" then carrying files program names else proving files program verb names
+
+main : Unit ->{Grant, Console} Unit
+main = match withFiles answered with
+  | Err e -> print "refused: lent no folders"
+  | Ok (Err why) -> print ("refused: " ++ why)
+  | Ok (Ok t) -> print t
