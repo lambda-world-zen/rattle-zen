@@ -10,7 +10,7 @@
 -- What is not known here counts as read: a call reads every register that may hold an argument, x0 to x8, a jump back every
 -- place of a slot. No routine takes anything in x9 to x18, where the back end works things out. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
 -- where that cannot be done is left as it is.
-export (neat, brief, plain, loops, highestMark, earlier, behind, turnedBack, opposite, writes)
+export (neat, brief, plain, loops, highestMark, earlier, behind, turnedBack, opposite, writes, asks, control)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
 import arm64.stops (ending)

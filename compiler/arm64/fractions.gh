@@ -1,0 +1,158 @@
+-- A loop keeps its numbers with a fraction where the processor reckons with them. The rest of the back end holds each
+-- value in x19 to x27 and brings a Real over to a D register for every step and back again, which takes longer than the
+-- step. Here, in a routine that goes round, such a place that is mostly used so gets a D register for a home: x19 has
+-- d16, and so on. From the start of the loop on the home always holds the value, and the place itself is written only
+-- where something else asks for it: a step on whole numbers, or a call, which keeps x19 to x27 and no d16. What one step
+-- hands to the next inside a sum, in x0 to x6, stays in d25 to d31 when only such steps read it.
+export (resident)
+import syntax.tree (List(..))
+import std.fold (any, foldl)
+import std.list (filter)
+import arm64.frame (Machine(..))
+import arm64.stops (ending)
+import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..), FractionStep(..))
+import arm64.neat (plain, loops, earlier, behind, turnedBack, writes, asks, control)
+
+resident : Machine -> Machine
+resident code = if reckons code then (if loops code then (if plain code False then settled (chosen code 19) code else code) else code) else code
+
+reckons : Machine -> Bool
+reckons code = match code with
+  | Empty -> False
+  | Invalid _ -> False
+  | Ins (Fraction _ _ _ _) _ -> True
+  | _ -> reckons (earlier code)
+
+settled : List Nat -> Machine -> Machine
+settled homes code = match homes with
+  | Nil -> code
+  | _ -> let ahead = turnedBack code Empty in if steppedOver ahead then code else entry homes ahead Empty
+
+-- Whether a jump counts its way over a call that comes back: nothing can be put between the two.
+steppedOver : Machine -> Bool
+steppedOver ahead = match ahead with
+  | Empty -> False
+  | Ins (BranchIf _ _) (Link name rest) -> if ending name then steppedOver rest else True
+  | Ins (Cbz _ _) (Link name rest) -> if ending name then steppedOver rest else True
+  | Ins (Cbnz _ _) (Link name rest) -> if ending name then steppedOver rest else True
+  | _ -> steppedOver (earlier ahead)
+
+-- ---------------------------------------------------------------- which places
+
+chosen : Machine -> Nat -> List Nat
+chosen code r = if r == 28 then Nil else if worth r code mapEmpty False 0 0 then Cons r (chosen code (r + 1)) else chosen code (r + 1)
+
+-- Last to first, over the steps from which the loop can go round again, as known says of each label: how many crossings
+-- a home for r saves, and how many it costs.
+worth : Nat -> Machine -> Map Nat Bool -> Bool -> Nat -> Nat -> Bool
+worth r code known round gain cost = match code with
+  | Empty -> False
+  | Mark k rest -> if k == 0 then cost < gain else worth r rest (mapPut known k round) round gain cost
+  | Go k rest -> worth r rest known (comesRound known k) gain cost
+  | IfZero x k rest -> let on = (if round then True else comesRound known k) in worth r rest known on gain (if on then (if asks r (Cbz x (Plus 0)) then cost + 1 else cost) else cost)
+  | When _ k rest -> worth r rest known (if round then True else comesRound known k) gain cost
+  | Link name rest -> if ending name then worth r rest known round gain cost else worth r rest known round gain (if round then cost + 2 else cost)
+  | Ins (Ret _) rest -> worth r rest known False gain cost
+  | Ins (Br _) rest -> worth r rest known False gain cost
+  | Ins i rest -> if round then worth r rest known round (gain + saves r i) (cost + costs r i) else worth r rest known round gain cost
+  | _ -> worth r (earlier code) known round gain cost
+
+comesRound : Map Nat Bool -> Nat -> Bool
+comesRound known k = if k == 0 then True else match mapGet known k with
+  | Some round -> round
+  | None -> True
+
+saves : Nat -> Instruction -> Nat
+saves r i = match i with
+  | FractionIn _ (X a) -> if a == r then 1 else 0
+  | FractionOut (X a) _ -> if a == r then 1 else 0
+  | _ -> 0
+
+costs : Nat -> Instruction -> Nat
+costs r i = match i with
+  | FractionIn _ _ -> 0
+  | FractionOut _ _ -> 0
+  | Shifted Add (X _) XZR (X _) Lsl 0 -> 0
+  | Blr _ -> 2
+  | _ -> (if asks r i then 1 else 0) + (if sets r i then 1 else 0)
+
+sets : Nat -> Instruction -> Bool
+sets r i = match i with
+  | PairMem Load (X a) (X b) _ _ _ -> if a == r then True else b == r
+  | _ -> match writes i with
+    | Some d -> d == r
+    | None -> False
+
+-- ---------------------------------------------------------------- the code with homes
+
+lives : List Nat -> Nat -> Bool
+lives homes r = any (\h -> h == r) homes
+
+home : Nat -> Nat
+home r = if r < 19 then 25 + r else r - 3
+
+-- Whether r, one of x0 to x6, is read by nothing but steps on fractions until it is made anew. ahead: first to last.
+passing : Nat -> Machine -> Bool
+passing r ahead = if 6 < r then False else match ahead with
+  | Ins (FractionIn _ _) rest -> passing r rest
+  | Ins i rest -> if asks r i then False else if control i then False else if sets r i then True else passing r rest
+  | Go k _ -> k == 0
+  | _ -> False
+
+-- The homes of the places only, where ways meet or part.
+placesOf : List Nat -> List Nat
+placesOf homes = filter (\r -> 18 < r) homes
+
+bring : List Nat -> Machine -> Machine
+bring rs near = foldl (\c r -> Ins (FractionIn (home r) (X r)) c) near rs
+
+hand : List Nat -> Machine -> Machine
+hand rs near = foldl (\c r -> Ins (FractionOut (X r) (home r)) c) near rs
+
+-- ahead: first to last, what is still to be gone over. near: last to first, what is done.
+entry : List Nat -> Machine -> Machine -> Machine
+entry homes ahead near = match ahead with
+  | Empty -> near
+  | Mark 0 rest -> inside homes rest (Mark 0 (bring homes near))
+  | _ -> entry homes (earlier ahead) (behind ahead near)
+
+inside : List Nat -> Machine -> Machine -> Machine
+inside homes ahead near = match ahead with
+  | Empty -> near
+  | Ins (FractionIn 0 (X a)) (Ins (FractionIn 1 (X b)) (Ins (Fraction op 0 0 1) rest)) -> reckoned homes op (if lives homes a then home a else 0) (if lives homes b then home b else 1) rest (
+    let first = (if lives homes a then near else Ins (FractionIn 0 (X a)) near) in
+    if lives homes b then first else Ins (FractionIn 1 (X b)) first)
+  | Ins (FractionIn d (X a)) rest -> inside homes rest (Ins (if lives homes a then Fraction Copy d (home a) 0 else FractionIn d (X a)) near)
+  | Ins (FractionOut (X a) n) rest -> let now = given homes a rest in inside now rest (Ins (if lives now a then Fraction Copy (home a) n 0 else FractionOut (X a) n) near)
+  | Ins (Shifted Add (X d) XZR (X s) Lsl 0) rest -> let now = without homes d in inside now rest (Ins (copied now d s) near)
+  | Ins (Blr r) rest -> inside homes rest (bring homes (Ins (Blr r) (hand homes near)))
+  | Ins i rest -> if closing ahead then inside homes rest (Ins i near) else let now = filter (\r -> if r < 19 then (if sets r i then False else True) else True) homes in inside now rest (bring (filter (\r -> sets r i) now) (Ins i (hand (filter (\r -> asks r i) homes) near)))
+  | Link name rest -> let now = placesOf homes in inside now rest (if ending name then Link name near else bring now (Link name (hand now near)))
+  | IfZero x k rest -> inside (placesOf homes) rest (IfZero x k (hand (filter (\r -> asks r (Cbz x (Plus 0))) homes) near))
+  | _ -> inside (placesOf homes) (earlier ahead) (behind ahead near)
+
+-- A step of two numbers from where they are, its answer made at home when that is where it goes.
+reckoned : List Nat -> FractionStep -> Nat -> Nat -> Machine -> Machine -> Machine
+reckoned homes op n m rest near = match rest with
+  | Ins (FractionOut (X t) 0) more -> let now = given homes t more in if lives now t then inside now more (Ins (Fraction op (home t) n m) near) else inside homes rest (Ins (Fraction op 0 n m) near)
+  | _ -> inside homes rest (Ins (Fraction op 0 n m) near)
+
+-- The homes once r is made by a step on fractions, with the code behind it.
+given : List Nat -> Nat -> Machine -> List Nat
+given homes r rest = if 18 < r then homes else let others = without homes r in if passing r rest then Cons r others else others
+
+-- The homes once r is made by something else.
+without : List Nat -> Nat -> List Nat
+without homes r = if 18 < r then homes else filter (\h -> if h == r then False else True) homes
+
+copied : List Nat -> Nat -> Nat -> Instruction
+copied homes d s = (
+  if lives homes d then (if lives homes s then Fraction Copy (home d) (home s) 0 else FractionIn (home d) (X s))
+  else if lives homes s then FractionOut (X d) (home s) else Shifted Add (X d) XZR (X s) Lsl 0)
+
+-- The way out gives x19 to x27 back to the caller, and nobody asks the homes again.
+closing : Machine -> Bool
+closing ahead = match ahead with
+  | Ins (Memory Load Full _ SP Plain _) rest -> closing rest
+  | Ins (Immediate Add SP SP _ _) _ -> True
+  | _ -> False
