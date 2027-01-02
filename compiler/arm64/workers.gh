@@ -135,7 +135,7 @@ actionRoutines = match frame 3 2 with
     | Ok workers -> build f (Cons "_ioWord" (Cons "_applyAction" (Cons "_sayAction" Nil))) workers
 
 -- The counted form: the scheduler of a program
--- that gives memory back. An operation borrows what it is given and answers with a count of its own. Objects come
+-- that gives memory back. An operation borrows what it is given, but for what counts.gh names, and answers with a count of its own. Objects come
 -- from _gh_new, are held by _gh_keep and let go by _gh_drop; count and mask live in the 16 bytes before an object.
 -- Arguments arrive in x19 to x22, x23 and x24 are spare, x9 to x12 scratch between calls.
 
@@ -203,12 +203,12 @@ madeOf tag x mask code =
   let fresh = invoke "_gh_new" (literal (X 0) 16 code)
   invoke "_gh_mask" (move 1 mask (st x 0 8 (st 9 0 0 (literal (X 9) tag fresh))))
 
--- A cell of two words: what it holds, kept, and a lock. Slots and gates.
+-- A cell of two words: what it is given to hold, and a lock. Slots and gates.
 holder : Machine -> Machine
 holder code =
   let fresh = move 21 0 (invoke "_gh_new" (literal (X 0) 16 code))
-  let kept = st 0 21 0 (invoke "_gh_keep" (move 0 19 fresh))
-  invoke "_gh_mask" (literal (X 1) 1 (move 0 21 (st 9 21 8 (zero 9 kept))))
+  let put = st 19 21 0 fresh
+  invoke "_gh_mask" (literal (X 1) 1 (move 0 21 (st 9 21 8 (zero 9 put))))
 
 slotGet : Machine -> Machine
 slotGet code =
@@ -217,7 +217,7 @@ slotGet code =
 
 slotSwap : Machine -> Machine
 slotSwap code =
-  let locked = grab 19 8 1 (seen 19 (invoke "_gh_keep" (move 0 20 code)))
+  let locked = grab 19 8 1 (seen 19 code)
   move 0 21 (give 19 8 (st 20 19 0 (ld 21 19 0 locked)))
 
 lockTake : Machine -> Machine
@@ -256,10 +256,12 @@ parkerNew code =
   let sem = st 0 19 8 (checked (invoke "_dispatch_semaphore_create" (zero 0 fresh)))
   move 0 19 (st 9 10 0 (subi 10 19 8 (literal (X 9) 252 sem)))
 
+-- Uses up the function and the Return object: what that holds goes on to the function.
 applyAction : Machine -> Machine
 applyAction code =
-  let value = taken 20 21 1 code
-  invoke "_appApply" (move 1 21 (invoke "_gh_keep" (move 0 19 value)))
+  let value = ld 21 20 8 (seen 20 code)
+  let opened = invoke "_gh_take" (move 0 20 (right 1 9 8 (ld 9 9 0 (subi 9 20 8 value))))
+  invoke "_appApply" (move 1 21 (move 0 19 opened))
 
 -- The function on what is asked, and its answer, an action.
 askAction : Machine -> Machine
@@ -278,7 +280,8 @@ onNet code =
 -- boxed, the function, the two answers.
 pairAction : Machine -> Machine
 pairAction code =
-  let first = move 23 0 (invoke "_raw_applyAction" (move 1 21 (move 0 20 code)))
+  let held = move 0 20 (invoke "_gh_keep" (move 0 20 (invoke "_gh_keep" (move 0 21 code))))
+  let first = move 23 0 (invoke "_raw_applyAction" (move 1 21 held))
   let both = move 23 0 (invoke "_appApply" (move 1 24 (move 0 23 (taken 22 24 1 first))))
   let mask = emit (Csel (X 24) (X 9) XZR (Cond 1)) (emit (Shifted Subs XZR (X 19) XZR Lsl 0) (literal (X 9) 2 both))
   madeOf 0 23 24 mask
@@ -385,7 +388,7 @@ ticketEnded code =
 
 ticketPark : Machine -> Machine
 ticketPark code =
-  let locked = grab 19 48 1 (invoke "_gh_keep" (move 0 20 code))
+  let locked = grab 19 48 1 code
   let swapped = give 19 48 (st 20 19 16 (ld 21 19 16 locked))
   zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 (IfZero (X 9) 9 (minus 9 21 9 (nothingIn 9 swapped))))))
 
@@ -399,7 +402,7 @@ ticketStop code =
 -- What it waits for from now on, x20; the reader may be another thread.
 ticketWaits : Machine -> Machine
 ticketWaits code =
-  let locked = grab 19 48 1 (invoke "_gh_keep" (move 0 20 code))
+  let locked = grab 19 48 1 code
   zero 0 (invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 locked)))))
 
 -- It goes on. Only who runs or wakes it writes this word, so a look without the lock says whether there is anything to do.
@@ -450,7 +453,7 @@ counted name code = match name with
   | "_raw_slotNew" -> holder code
   | "_raw_slotGet" -> slotGet code
   | "_raw_slotSwap" -> slotSwap code
-  | "_raw_slotTurn" -> move 0 21 (st 20 19 0 (ld 21 19 0 (invoke "_gh_keep" (move 0 20 code))))
+  | "_raw_slotTurn" -> move 0 21 (st 20 19 0 (ld 21 19 0 code))
   | "_raw_slotSet" -> zero 0 (invoke "_gh_drop" (invoke "_raw_slotSwap" (move 1 20 (move 0 19 code))))
   | "_raw_threadStart" -> threadStart code
   | "_raw_threadWait" -> threadWait code

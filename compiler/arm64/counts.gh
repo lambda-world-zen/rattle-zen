@@ -100,10 +100,19 @@ masked k s step c =
     | _ -> 0)
   if n == 0 then c else if 36028797018963967 < n then Do 0 (Native "an object of more than 54 boxed words" Nil) c else Do 0 (Native "mask" (Cons (Slot s) (Cons (Number n) Nil))) c
 
--- rawLend runs a closure on what it is given and uses up both, as any application does.
+-- rawLend runs a closure on what it is given and uses up both, as any application does; so does the scheduler's
+-- raw_applyAction, and a new slot or gate what is put in it.
 raw : Know -> Nat -> Bool
-raw k f = let name = calledName k f in if name == "rawLend" then False else match textSlice name 0 3 with
-  | Some "raw" -> True
+raw k f = match calledName k f with
+  | "rawLend" | "raw_applyAction" | "raw_slotNew" | "raw_gateNew" -> False
+  | name -> match textSlice name 0 3 with
+    | Some "raw" -> True
+    | _ -> False
+
+-- What is put in a slot or a fiber's handle goes in with the count it has; the slot or handle is only looked at.
+fills : Know -> Nat -> Bool
+fills k f = match calledName k f with
+  | "raw_slotSet" | "raw_slotSwap" | "raw_slotTurn" | "raw_ticketPark" | "raw_ticketWaits" -> True
   | _ -> False
 
 -- Without the number of a copy.
@@ -202,10 +211,10 @@ after k s step (Used rest need) =
 
 -- The positions of a direct call whose routine borrows them.
 lentTo : Know -> Step -> Set Nat
-lentTo (Know _ _ lends) step = match step with
+lentTo (Know kinds names lends) step = match step with
   | Call f _ -> (match mapGet lends f with
     | Some ps -> ps
-    | None -> setEmpty)
+    | None -> if fills (Know kinds names lends) f then setPut setEmpty 0 else setEmpty)
   | _ -> setEmpty
 
 -- A call to a routine that borrows some of its arguments: what it owns is counted as usual, what it borrows stays the
@@ -579,6 +588,9 @@ lookStep k lds step seen = match step with
   | Same _ -> seen
   | Call f xs -> if raw k f then (match calledName k f with
     | "rawStore" | "rawOver" | "rawPut" | "rawSwap" -> misuse lds (thirdOf xs) seen
+    | "raw_slotSet" | "raw_slotSwap" | "raw_slotTurn" | "raw_ticketPark" | "raw_ticketWaits" -> (match xs with
+      | Cons _ put -> misuse lds put seen
+      | Nil -> seen)
     | _ -> seen) else handed k lds f xs 0 False seen
   | Native _ xs -> if borrows k step then seen else misuse lds xs seen
   | _ -> misuse lds (given step) seen

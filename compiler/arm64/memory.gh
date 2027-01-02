@@ -761,10 +761,22 @@ lessened next link alone c =
   let c10 = invoke "_gh_fence" c9
   Go link c10
 
+-- An object with no boxed field, no buffer of them either, has nothing to look through: it is given back with no frame
+-- made. On to 20 for any other.
+emptyFreed : Unit -> Machine
+emptyFreed u =
+  let c0 = emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) (emit (Immediate Sub (X 9) (X 0) 16 0) Empty)
+  let c1 = emit (Shifted Add (X 12) XZR (X 11) Lsl 63) c0
+  let c2 = IfZero (X 12) 21 c1
+  let c3 = Mark 21 (Go 20 c2)
+  let c4 = IfZero (X 12) 22 (emit (Shifted Add (X 12) XZR (X 11) Lsr 8) c3)
+  let c5 = Mark 22 (Go 20 c4)
+  Mark 20 (jump "_gh_give" c5)
+
 -- As freed, with every count taken down atomically; the objects go to this thread's lists.
 ioFreed : Frame -> Machine
 ioFreed f =
-  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 1)
+  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enterAfter (emptyFreed ()) f 1)
   let c1 = emit (Memory Store Full XZR (X 9) Plain (Plus 0)) c0
   let c2 = Mark 1 c1
   let c3 = emit (Shifted Add (X 20) XZR (X 19) Lsl 0) c2
@@ -858,13 +870,25 @@ ioOpened f =
   let c24 = emit (Shifted Add (X 0) XZR (X 20) Lsl 0) c23
   leave f c24
 
+-- Most often nobody else holds the value and all its boxed fields go on: it is given back with no frame made. Nor is one
+-- made for a count of 0. On to 20 for any other.
+wholeTaken : Unit -> Machine
+wholeTaken u =
+  let c0 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) (emit (Immediate Sub (X 9) (X 0) 16 0) Empty)
+  let c1 = When (Cond 1) 21 (emit (Immediate Subs XZR (X 10) 1 0) c0)
+  let c2 = emit (Shifted Add (X 11) XZR (X 11) Lsr 8) (emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c1)
+  let c3 = When (Cond 1) 20 (emit (Shifted Subs XZR (X 11) (X 1) Lsl 0) c2)
+  let c4 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c3))
+  let c5 = Mark 21 (jump "_gh_give" c4)
+  Mark 20 (emit (Ret (X 30)) (When (Cond 1) 20 (emit (Immediate Subs XZR (X 10) 0 0) c5)))
+
 -- The last use of a matched value, X1 the boxed fields read that go on. Alone: the other boxed fields are given back
 -- with it. Shared: the used ones get a holder of their own, then the value loses one.
 -- A count of 0 is a literal's or a pinned object's: all it leads to has count 0 too, so there is nothing to count. A
 -- pinned one also has its old count above its mask, and the walk below would go through those bits as if they were fields.
 ioTaken : Frame -> Machine
 ioTaken f =
-  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enter f 2)
+  let c0 = emit (Immediate Sub (X 9) (X 19) 16 0) (enterAfter (wholeTaken ()) f 2)
   let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
   let c2 = emit (Memory Load Full (X 21) (X 9) Plain (Plus 8)) c1
   let c3 = emit (Shifted Add (X 21) XZR (X 21) Lsr 8) c2
