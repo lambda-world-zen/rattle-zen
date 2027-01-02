@@ -435,11 +435,28 @@ textBoundary =
   let c4 = emit (Ret (X 30)) (literal (X 0) 1 c3)
   emit (Ret (X 30)) (literal (X 0) 0 (Mark 1 c4))
 
+-- One to eight letters X3 written over as many of the text X0, from byte X1 to byte X2, and done, when X0 is held once; on
+-- to 5 when not. The eight bytes that end where the letters end lie in the block of each, since a text's length stands
+-- before its letters; those before the first letter are written back as they were.
+put : Bool -> Machine
+put io =
+  let c1 = emit (Shifted Sub (X 10) (X 2) (X 1) Lsl 0) (emit (Memory Load Full (X 9) (X 3) Plain (Plus 0)) Empty)
+  let c2 = emit (Immediate Sub (X 11) (X 9) 1 0) (When (Cond 1) 5 (emit (Shifted Subs XZR (X 10) (X 9) Lsl 0) c1))
+  let c3 = emit (Immediate Sub (X 12) (X 0) 16 0) (When (Cond 8) 5 (emit (Immediate Subs XZR (X 11) 7 0) c2))
+  let c4 = When (Cond 1) 5 (emit (Immediate Subs XZR (X 12) 1 0) (emit (Memory Load Full (X 12) (X 12) Plain (Plus 0)) c3))
+  let c5 = if io then emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c4)) else c4
+  let c6 = emit (Memory Load Full (X 11) (X 11) Plain (Plus 0)) (emit (Shifted Add (X 11) (X 3) (X 9) Lsl 0) c5)
+  let c7 = emit (Memory Load Full (X 10) (X 12) Plain (Plus 0)) (emit (Shifted Add (X 12) (X 0) (X 2) Lsl 0) c6)
+  let c8 = emit (Shifted Eor (X 11) (X 11) (X 10) Lsl 0) (emit (Shifted Sub (X 13) XZR (X 9) Lsl 3) c7)
+  let c9 = emit (Lslv (X 11) (X 11) (X 13)) (emit (Lsrv (X 11) (X 11) (X 13)) c8)
+  let c10 = emit (Memory Store Full (X 10) (X 12) Plain (Plus 0)) (emit (Shifted Eor (X 10) (X 10) (X 11) Lsl 0) c9)
+  Mark 5 (emit (Ret (X 30)) c10)
+
 -- X19 original, X20 prefix length, X21 suffix offset, X22 replacement.
 -- X23 result, X24 replacement size, X25 suffix size, X26 new length.
 textSplice : Bool -> Bool -> Frame -> Machine
 textSplice io owned f =
-  let c1 = emit (Memory Load Full (X 24) (X 22) Plain (Plus 0)) (enter f 4)
+  let c1 = emit (Memory Load Full (X 24) (X 22) Plain (Plus 0)) (enterAfter (if owned then put io else Empty) f 4)
   let c2 = emit (Shifted Add (X 9) (X 20) (X 24) Lsl 0) c1
   let c3 = emit (Shifted Sub (X 9) (X 9) (X 21) Lsl 0) c2
   let c4 = IfZero (X 9) 1 c3
