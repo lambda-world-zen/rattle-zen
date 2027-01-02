@@ -104,6 +104,7 @@ primitive name c = match operation name with
   | "rawMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
   | "rawHigh" -> Ins (Umulh (X 0) (X 0) (X 1)) c
   | "rawDivide" -> Ins (Udiv (X 0) (X 0) (X 1)) c
+  | "rawRemainder" -> Ins (Msub (X 0) (X 9) (X 1) (X 0)) (Ins (Udiv (X 9) (X 0) (X 1)) c)
   | "rawDivideSigned" -> Ins (Sdiv (X 0) (X 0) (X 1)) c
   | "rawWord" | "rawText" -> c
   | "rawLength" | "rawTaken" -> fetch (X 0) (X 0) 0 c

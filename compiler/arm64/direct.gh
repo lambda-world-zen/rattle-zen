@@ -2,6 +2,8 @@
 -- Some for every byte, and turns it into a number with match u8ToNat u with, which makes an Ok. When such an answer is
 -- matched at once and used nowhere else, the bytes are asked whether they have the place, then for the byte there; and
 -- u8ToNat, which cannot fail, is the byte itself, as u64FromNat and u64ToNat are the number itself. An array is asked in the same two steps.
+-- A number made so may wait behind other steps before it is matched, and be matched in more than one place. A quotient and a
+-- remainder of plain numbers ask whether the divisor is 0, then divide, with no Ok made of the answer.
 -- A piece of a text that is only compared or measured is no text of its own: the text is asked whether it has the piece,
 -- then whether the letters there are the same (arm64/text.gh, has and part).
 -- Texts joined one after another are joined once: a ++ b ++ c would copy the letters of a and b twice, so when the
@@ -66,6 +68,12 @@ shorter s step rest = match step with
   | Native "u64ToNat" (Cons x Nil) -> asItIs s x rest
   | Native "u64ShiftLeft" (Cons x (Cons n Nil)) -> placed "rawLeft" (Some n) s (Cons x (Cons n Nil)) rest
   | Native "u64ShiftRight" (Cons x (Cons n Nil)) -> placed "rawRight" (Some n) s (Cons x (Cons n Nil)) rest
+  | Native "u8Divide" xs -> divided "rawDivide" s xs rest
+  | Native "u32Divide" xs -> divided "rawDivide" s xs rest
+  | Native "u64Divide" xs -> divided "rawDivide" s xs rest
+  | Native "u8Remainder" xs -> divided "rawRemainder" s xs rest
+  | Native "u32Remainder" xs -> divided "rawRemainder" s xs rest
+  | Native "u64Remainder" xs -> divided "rawRemainder" s xs rest
   | Native "bytesU64At" xs -> placed "eightItem" None s xs rest
   | Native "arrayAt/u" xs -> placed "arrayItem/u" None s xs rest
   | Native "arrayAt/b" xs -> placed "arrayItem/b" None s xs rest
@@ -75,10 +83,39 @@ shorter s step rest = match step with
 
 -- The match on a number made into one of another type that has room for all of its kind: it is that number.
 asItIs : Nat -> Atom -> Code -> Option Code
-asItIs s x rest = match looked s rest with
-  | Some (Switch a arms other) -> (match arm "Ok" arms other with
-    | None -> None
-    | Some (Arm field ok) -> Some (Do s (Same x) (named field (Same (Slot s)) ok)))
+asItIs s x rest = if inCode s rest then map (\made -> Do s (Same x) made) (opened s rest) else None
+
+-- The code with the arm of Ok in the place of each match on slot s, which holds the number itself. None when s is used in
+-- any other way.
+opened : Nat -> Code -> Option Code
+opened s c = if inCode s c then (match c with
+  | Do n step rest -> if inStep s step then None else map (\made -> Do n step made) (opened s rest)
+  | Join n first rest -> bind (opened s first) (\one -> map (\two -> Join n one two) (opened s rest))
+  | Choose a yes no -> if inAtoms s (Cons a Nil) then None else bind (opened s yes) (\one -> map (\two -> Choose a one two) (opened s no))
+  | Switch a arms other -> (
+    if inAtoms s (Cons a Nil) then (match arm "Ok" arms other with
+      | None -> None
+      | Some (Arm field ok) -> map (named field (Same (Slot s))) (opened s ok))
+    else bind (openedArms s arms) (\made -> match other with
+      | None -> Some (Switch a made None)
+      | Some o -> map (\more -> Switch a made (Some more)) (opened s o)))
+  | _ -> None) else Some c
+
+openedArms : Nat -> List (Case Code) -> Option (List (Case Code))
+openedArms s arms = match arms with
+  | Nil -> Some Nil
+  | Cons (Case tag name xs body) rest -> bind (opened s body) (\one -> map (\more -> Cons (Case tag name xs one) more) (openedArms s rest))
+
+-- DivideByZero has tag 1 in NumberError: one space, as below.
+divided : Text -> Nat -> List Atom -> Code -> Option Code
+divided op s xs rest = match looked s rest with
+  | Some (Switch a arms other) -> bind (arm "Ok" arms other) (\(Arm field ok) -> map (\(Arm error failed) -> (
+    let yes = named field (Native op xs) ok in
+    let no = named error (Same (Words " ")) failed in
+    match xs with
+      | Cons _ (Cons (Number n) _) -> if n == 0 then no else yes
+      | Cons _ (Cons by _) -> Do s (Native "< Nat" (Cons (Number 0) (Cons by Nil))) (Choose (Slot s) yes no)
+      | _ -> Do s (Native op xs) rest)) (arm "Err" arms other))
   | _ -> None
 
 -- Both a read and a shift check a position before taking a word. Only a shift

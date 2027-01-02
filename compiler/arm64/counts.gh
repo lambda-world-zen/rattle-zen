@@ -166,7 +166,7 @@ cleared k step c = match step with
 
 arithmetic : Text -> Bool
 arithmetic name = match operation name with
-  | "rawLeft" | "rawRight" -> True
+  | "rawLeft" | "rawRight" | "rawDivide" | "rawRemainder" -> True
   | "rangeChild" | "rangeBound" | "rangeFirst" | "rangeEnd" | "rangeTag" | "rangeKey" | "rangeValue" -> True
   | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteHas" | "byteItem" | "bytesLength" | "textByteLength" | "eightFit" | "eightItem" | "arrayHas" | "arrayItem/u" | "arrayItem/b" | "arrayLength/u" | "arrayLength/b" -> True
   | _ -> False
