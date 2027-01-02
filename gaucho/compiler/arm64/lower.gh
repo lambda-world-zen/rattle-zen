@@ -1,12 +1,12 @@
 export (lower, lowerFor, lowerAs)
 import syntax.tree (List(..))
-import std.list (onto)
-import std.fold (any)
+import std.list (onto, filter, sorted)
+import std.fold (any, length)
 import arm64.counts (silent)
 import arm64.steps (Atom(..), Step(..), Code(..), Routine(..), Case(..))
 import arm64.lives (housed)
 import arm64.slots (Homes(..), homesFor, countArgs)
-import arm64.frame (Machine(..), Encoded, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
+import arm64.frame (Machine(..), Encoded, copyReg, enter, leave, argument, readSlot, writeSlot, invoke, address, literal, finish)
 import arm64.neat (neat, brief)
 import arm64.straight (straight)
 import arm64.words (Reg(..))
@@ -142,7 +142,7 @@ compile (Homes f n) own dest body (Built k c) =
       | Built j one -> compile h own dest rest (Built j (save h s (X 0) (Mark k one)))
     | Choose a yes no -> match compile h own dest yes (Built (k + 1) (IfZero (X 0) k (load h a (X 0) c))) with
       | Built j one -> compile h own dest no (Built j (Mark k one))
-    | Switch a arms other -> selectArm h own dest arms other (Built k (load h a (X 10) c))
+    | Switch a arms other -> (if length arms < 4 then selectArm h own dest arms other else manyArms h own dest arms other) (Built k (load h a (X 10) c))
 
 -- A change that has a quick way: that one, and behind label k the library's call with the values fetched again. When the
 -- routine goes round soon after, each way does so by itself, and what the quick one has where it was stays there.
@@ -203,6 +203,46 @@ selectArm h own dest arms other (Built k c) = match arms with
     | None -> Built k (invoke "_abort" c)
   | Cons (Case tag name xs body) rest -> if alone rest other then compile h own dest body (Built k (extract h xs 1 c)) else match compile h own dest body (Built (k + 1) (extract h xs 1 (IfZero (X 0) k (testTag name tag c)))) with
     | Built j one -> selectArm h own dest rest other (Built j (Mark k one))
+
+-- From four cases on the number of the case is read once, into X11, and each question halves the cases that are left: is it
+-- below the middle one? Ten cases take four questions at most where one after another they took up to nine. What fits no
+-- case goes to label k, where the code for all others stands once.
+manyArms : Homes -> Option Nat -> Option Nat -> List (Case Code) -> Option Code -> Built -> Built
+manyArms h own dest arms other (Built k c) =
+  let inOrder = sorted (\(Case a _ _ _) (Case b _ _ _) -> a < b) arms
+  let asked = fetch (X 11) (X 10) 0 c
+  match other with
+    | None -> halved h own dest None (Span 0 None) inOrder (Built k asked)
+    | Some body -> match halved h own dest (Some k) (Span 0 None) inOrder (Built (k + 1) asked) with
+      | Built j done -> compile h own dest body (Built j (Mark k done))
+
+-- The numbers a case may still have: from the first on, and below the second when there is one.
+data Span = Span Nat (Option Nat)
+
+-- past: the label for what fits no case, when there is such a thing. One case left is asked for only when another number
+-- could still stand there.
+halved : Homes -> Option Nat -> Option Nat -> Option Nat -> Span -> List (Case Code) -> Built -> Built
+halved h own dest past (Span low high) arms (Built k c) = match arms with
+  | Nil -> Built k (Invalid "a match without cases")
+  | Cons (Case tag _ xs body) Nil -> compile h own dest body (Built k (extract h xs 1 (match (if only tag low high then None else past) with
+    | Some out -> IfZero (X 0) out (numberIs "== Nat" tag c)
+    | None -> c)))
+  | Cons (Case first _ _ _) _ -> let at = middle arms arms first in if at == first then Built k (Invalid "a case stands twice in a match") else match halved h own dest past (Span low (Some at)) (filter (\(Case tag _ _ _) -> tag < at) arms) (Built (k + 1) (IfZero (X 0) k (numberIs "< Nat" at c))) with
+    | Built j one -> halved h own dest past (Span at high) (filter (\(Case tag _ _ _) -> if tag < at then False else True) arms) (Built j (Mark k one))
+
+only : Nat -> Nat -> Option Nat -> Bool
+only tag low high = if tag == low then any (\n -> n == tag + 1) high else False
+
+numberIs : Text -> Nat -> Machine -> Machine
+numberIs question tag c = primitive question (literal (X 1) tag (copyReg (X 0) (X 11) c))
+
+-- The number of the case in the middle: the second list goes two steps for each of the first.
+middle : List (Case Code) -> List (Case Code) -> Nat -> Nat
+middle slow fast found = match slow with
+  | Cons (Case tag _ _ _) more -> (match fast with
+    | Cons _ (Cons _ further) -> middle more further tag
+    | _ -> tag)
+  | Nil -> found
 
 -- The last case with nothing behind it needs no test: the checker let no value through that fits none.
 alone : List (Case Code) -> Option Code -> Bool
