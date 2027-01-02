@@ -117,7 +117,7 @@ letter kind = if kind == "b" then "b" else if kind == "B" then "b" else "u"
 collection : Text -> Bool
 collection name = match name with
   | "mapForReads" | "mapForWrites" | "mapForOrder" | "mapForFew" | "setForReads" | "setForWrites" | "setForOrder" | "setForFew" -> True
-  | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "hashEmpty" | "hashLength" | "hashKeys" | "hsetEmpty" | "hsetLength" | "hsetKeys" | "setEmpty" | "setLength" | "setKeys" -> True
+  | "arrayEmpty" | "arrayLength" | "arrayAt" | "arrayPush" | "arraySet" | "arraySlice" | "mapEmpty" | "mapLength" | "mapKeys" | "mapKeyAt" | "hashEmpty" | "hashLength" | "hashKeys" | "hsetEmpty" | "hsetLength" | "hsetKeys" | "setEmpty" | "setLength" | "setKeys" | "setKeyAt" -> True
   | _ -> keyed name
 
 -- The letter of a in ... -> Io (Result e a).

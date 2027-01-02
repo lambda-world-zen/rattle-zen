@@ -133,9 +133,11 @@ mapForOrder
 mapForReads
 mapForWrites
 mapGet
+mapKeyAt
 mapKeys
 mapLength
 mapPut
+mapRank
 match (a word of the language)
 netAccept
 netClose
@@ -179,10 +181,12 @@ setForOrder
 setForReads
 setForWrites
 setHas
+setKeyAt
 setKeys
 setLength
 setMinus
 setPut
+setRank
 setUnion
 shiftLeft
 shiftRight

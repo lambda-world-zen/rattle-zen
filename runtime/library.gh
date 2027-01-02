@@ -656,6 +656,29 @@ roomy b = rawCopy (rawBuffer 32) b 0 (rawTaken b)
 joinedTo : Buffer a -> Buffer a -> Buffer a
 joinedTo a b = rawTail (roomy a) b
 
+-- The key at a place, the smallest at 0. Each branch knows how many keys are below it, so only the children passed on the
+-- way down are asked for theirs.
+keyAtOf : Tree k v -> Nat -> Option k
+keyAtOf t i = match t with
+  | Bare -> None
+  | Leaf ks _ -> if i < rawTaken ks then Some (rawRead ks i) else None
+  | Branch n _ ts -> if i < n then keyInOf ts 0 i else None
+  | Other _ _ _ _ -> keyAtOf (whole t) i
+
+keyInOf : Buffer (Tree k v) -> Nat -> Nat -> Option k
+keyInOf ts j i = let c = rawRead ts j in let n = mapLengthOf c in if i < n then keyAtOf c i else keyInOf ts (j + 1) (rawSub i n)
+
+-- How many keys come before k, whether it is there or not.
+rankOf : Tree k v -> k -> Nat -> Nat -> Nat
+rankOf t k kind before = match t with
+  | Bare -> before
+  | Leaf ks _ -> before + place ks k kind
+  | Branch _ ks ts -> let i = child ks k kind in rankOf (rawRead ts i) k kind (countedTo ts 0 i before)
+  | Other _ _ _ _ -> rankOf (whole t) k kind before
+
+countedTo : Buffer (Tree k v) -> Nat -> Nat -> Nat -> Nat
+countedTo ts j i n = if j < i then countedTo ts (j + 1) i (n + mapLengthOf (rawRead ts j)) else n
+
 mapKeysOf : Tree k v -> Vec k
 mapKeysOf t = let n = mapLengthOf t in Vec n (keys t (rawBuffer n))
 
@@ -866,6 +889,30 @@ std_mapCut_bb a0 a1 a2 = mapCutOf a0 a1 a2
 
 std_mapKeys_bb : Tree Held Held -> Vec Held
 std_mapKeys_bb a0 = mapKeysOf a0
+
+std_mapKeyAt_uu : Tree Nat Nat -> Nat -> Option Nat
+std_mapKeyAt_uu a0 a1 = keyAtOf a0 a1
+
+std_mapRank_uu : Tree Nat Nat -> Nat -> Nat -> Nat
+std_mapRank_uu a0 a1 a2 = rankOf a0 a1 a2 0
+
+std_mapKeyAt_ub : Tree Nat Held -> Nat -> Option Nat
+std_mapKeyAt_ub a0 a1 = keyAtOf a0 a1
+
+std_mapRank_ub : Tree Nat Held -> Nat -> Nat -> Nat
+std_mapRank_ub a0 a1 a2 = rankOf a0 a1 a2 0
+
+std_mapKeyAt_bu : Tree Held Nat -> Nat -> Option Held
+std_mapKeyAt_bu a0 a1 = keyAtOf a0 a1
+
+std_mapRank_bu : Tree Held Nat -> Held -> Nat -> Nat
+std_mapRank_bu a0 a1 a2 = rankOf a0 a1 a2 0
+
+std_mapKeyAt_bb : Tree Held Held -> Nat -> Option Held
+std_mapKeyAt_bb a0 a1 = keyAtOf a0 a1
+
+std_mapRank_bb : Tree Held Held -> Held -> Nat -> Nat
+std_mapRank_bb a0 a1 a2 = rankOf a0 a1 a2 0
 
 -- ---------------------------------------------------------------- what is kept: a function no one reaches is dropped
 
@@ -1216,8 +1263,11 @@ std_hashKeys_ub a0 = hashKeysOf a0
 held6 : Nat -> Nat
 held6 n = kept (std_hsetCut_u std_hashEmpty_uu n) (kept (std_hsetHas_u std_hashEmpty_uu n) (kept (std_hsetPut_u std_hashEmpty_uu n) (kept (std_hashKeys_uu std_hashEmpty_uu) (kept (std_hashCut_uu std_hashEmpty_uu n) (kept (std_hashPut_uu std_hashEmpty_uu n n) (kept (std_hashGet_uu std_hashEmpty_uu n) (kept (std_hashLength_uu std_hashEmpty_uu) (kept (std_hashEmpty_uu) (kept (std_hashKeys_ub std_hashEmpty_ub) (kept (std_hashCut_ub std_hashEmpty_ub n) (kept (std_hashPut_ub std_hashEmpty_ub n Held) (kept (std_hashGet_ub std_hashEmpty_ub n) (kept (std_hashLength_ub std_hashEmpty_ub) (kept (std_hashEmpty_ub) (n)))))))))))))))
 
+placesKept : Nat -> Nat
+placesKept n = kept (std_mapKeyAt_bb std_mapEmpty_bb n) (kept (std_mapRank_bb std_mapEmpty_bb Held n) (kept (std_mapKeyAt_bu std_mapEmpty_bu n) (kept (std_mapRank_bu std_mapEmpty_bu Held n) (kept (std_mapKeyAt_ub std_mapEmpty_ub n) (kept (std_mapRank_ub std_mapEmpty_ub n n) (kept (std_mapKeyAt_uu std_mapEmpty_uu n) (kept (std_mapRank_uu std_mapEmpty_uu n n) (n))))))))
+
 main : Unit ->{Console} Unit
-main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightAt 0)) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
+main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightAt 0)) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + placesKept 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
 
 -- A set has no value buffer to read. Share the descent and select the
 -- step at the leaf. Both bounds use the same ordering as mapGet.
