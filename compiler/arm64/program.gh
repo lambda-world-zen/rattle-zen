@@ -64,16 +64,28 @@ data Got = Got (List Named) (Map Text Text) (List Stop)
 placed : Map Text Text -> List Named -> List Named
 placed texts out = foldEntries (\rest name t -> if name == literalName "\n" then rest else Cons (literalRoutine t) rest) out texts
 
+-- The code with every step changed by f.
+eachStep : (Step -> Step) -> Code -> Code
+eachStep f c = match c with
+  | Do k s rest -> Do k (f s) (eachStep f rest)
+  | Join k first rest -> Join k (eachStep f first) (eachStep f rest)
+  | Choose a yes no -> Choose a (eachStep f yes) (eachStep f no)
+  | Switch a arms other -> Switch a (map (\arm -> match arm with
+    | Case tag name fields body -> Case tag name fields (eachStep f body)) arms) (map (eachStep f) other)
+  | _ -> c
+
 -- With the file and the line in the steps that start a fiber, which had their numbers.
 startedIn : List SourceFile -> Code -> Code
-startedIn files c = match c with
-  | Do k (Native "ioStart" (Cons body (Cons (Words place) Nil))) rest -> Do k (Native "ioStart" (Cons body (Cons (Words (placeIn files place)) Nil))) (startedIn files rest)
-  | Do k s rest -> Do k s (startedIn files rest)
-  | Join k first rest -> Join k (startedIn files first) (startedIn files rest)
-  | Choose a yes no -> Choose a (startedIn files yes) (startedIn files no)
-  | Switch a arms other -> Switch a (map (\arm -> match arm with
-    | Case tag name fields body -> Case tag name fields (startedIn files body)) arms) (map (startedIn files) other)
-  | _ -> c
+startedIn files c = eachStep (\s -> match s with
+  | Native "ioStart" (Cons body (Cons (Words place) Nil)) -> Native "ioStart" (Cons body (Cons (Words (placeIn files place)) Nil))
+  | _ -> s) c
+
+-- For a program without fibers: no other thread gives an object back meanwhile, so that whether anybody else holds one is asked
+-- in the code itself (arm64/ops.gh). With fibers the routine asks, and waits for what the others wrote.
+alone : Map Nat Routine -> Map Nat Routine
+alone table = foldEntries (\out key (Routine name params body) -> mapPut out key (Routine name params (eachStep (\s -> match s with
+  | Native "reclaim" xs -> Native "reclaimAlone" xs
+  | _ -> s) body))) table table
 
 routines : List SourceFile -> Bool -> Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
 routines files starts width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (told files stops acc)) else match arrayAt keys (left - 1) with
@@ -103,7 +115,8 @@ uncounted : Routines -> Result Text (List Named)
 uncounted app = withRuntime Nil True app
 
 withRuntime : List SourceFile -> Bool -> Routines -> Result Text (List Named)
-withRuntime files io (Routines n table) =
+withRuntime files io (Routines n written) =
+  let table = if io then written else alone written
   let width = widest table
   let room = keptIn table
   match (match runtimeFor io width room (startOf table) with
