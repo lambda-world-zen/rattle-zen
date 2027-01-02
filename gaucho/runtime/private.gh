@@ -273,7 +273,9 @@ data Items = NoItems | Item Action Items
 data Line = Line Entries Entries
 data Entries = NoEntries | More2 Entry Entries
 -- One who waits: whether it was decided (0 not yet), what it goes on with, how to wake it, what follows, what it gives.
-data Entry = Entry Atom (Slot Chosen) Gate Frames Action
+-- Or one that waits on this queue alone: whether it was decided, the fiber, what follows, its mask, what it gives. Who
+-- decides for it sends it on itself.
+data Entry = Entry Atom (Slot Chosen) Gate Frames Action | Lone Atom Ticket Frames Nat Action
 data Chosen = NotYet | Chosen Action Frames
 
 raw_channelAction : Pipe ->{Trusted} Action
@@ -1059,7 +1061,7 @@ onOpen (Cell lock slot) last f =
 -- What may happen first on each side of a choice, and what follows it.
 data Cases = NoCases | Taking Pipe Frames Cases | Giving Pipe Action Frames Cases | Due Nat Frames Cases | AtHand Action Frames Cases
 data Channels = NoChannels | AndChannel Pipe Channels
-data Gates = NoGates | AndGate Gate Gates
+data Gates = NoGates | AndGate Gate Gates | AndTurn Ticket Action Frames Nat Gates
 data Found = NotFound | Found Action Frames Gates
 
 newChannel : Engine -> Nat ->{Trusted} Action
@@ -1115,10 +1117,11 @@ freeAll all = match all with
   | NoChannels -> ()
   | AndChannel (Pipe number most lock slot) rest -> let free = raw_lockGive lock in freeAll rest
 
-wakeAll : Gates ->{Trusted} Unit
-wakeAll gates = match gates with
+wakeAll : Engine -> Gates ->{Trusted} Unit
+wakeAll engine gates = match gates with
   | NoGates -> ()
-  | AndGate gate rest -> let ran = raw_gatePoke gate in wakeAll rest
+  | AndGate gate rest -> let ran = raw_gatePoke gate in wakeAll engine rest
+  | AndTurn h x after mask rest -> let sent = resume engine h x after mask in wakeAll engine rest
 
 backwards : Cases -> Cases -> Cases
 backwards cases out = match cases with
@@ -1173,7 +1176,8 @@ turnedItems todo out = match todo with
 nextOf : Line ->{Trusted} Next1
 nextOf (Line first last) = match first with
   | More2 e rest -> (match e with
-    | Entry win slot gate frames x -> if raw_atomCas win 0 1 then Somebody e (Line rest last) else nextOf (Line rest last))
+    | Entry win slot gate frames x -> if raw_atomCas win 0 1 then Somebody e (Line rest last) else nextOf (Line rest last)
+    | Lone win h frames mask x -> if raw_atomCas win 0 1 then Somebody e (Line rest last) else nextOf (Line rest last))
   | NoEntries -> match last with
     | NoEntries -> Nobody
     | _ -> nextOf (Line (turnedEntries last NoEntries) NoEntries)
@@ -1192,6 +1196,7 @@ takenOut slot frames count x rest behind t1 t2 givers = match nextOf givers with
   | Nobody -> let saved = raw_slotTurn slot (Room (count - 1) rest behind t1 t2 NoEntries NoEntries) in Found x frames NoGates
   | Somebody e (Line g1 g2) -> match e with
     | Entry win result gate after y -> let saved = raw_slotTurn slot (Room count rest (Item y behind) t1 t2 g1 g2) in let told = raw_slotSet result (Chosen (Return 0) after) in Found x frames (AndGate gate NoGates)
+    | Lone win h after mask y -> let saved = raw_slotTurn slot (Room count rest (Item y behind) t1 t2 g1 g2) in Found x frames (AndTurn h (Return 0) after mask NoGates)
 
 -- Put the first item at the front so a one-item queue never needs reversing.
 queued : Nat -> Items -> Items -> Entries -> Entries -> Action -> Room
@@ -1205,7 +1210,8 @@ given2 slot most x frames room = match room with
 givenTo : Slot Room -> Nat -> Action -> Frames -> Nat -> Items -> Items -> Line -> Entries -> Entries ->{Trusted} Found
 givenTo slot most x frames count first last takers g1 g2 = match nextOf takers with
   | Somebody e (Line t1 t2) -> (match e with
-    | Entry win result gate after y -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 g2) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates))
+    | Entry win result gate after y -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 g2) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates)
+    | Lone win h after mask y -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 g2) in Found (Return 0) frames (AndTurn h x after mask NoGates))
   | Nobody -> if count < most then (let saved = raw_slotTurn slot (queued count first last g1 g2 x) in Found (Return 0) frames NoGates) else (let back = raw_slotTurn slot (Room count first last NoEntries NoEntries g1 g2) in NotFound)
 
 -- Both spread and gaveNow admit only Return payloads. After unlocking, charge
@@ -1259,7 +1265,8 @@ queueReturn engine h value frames mask fuel = match frames with
 -- The lock is still held and the room is out of its slot. Restore it before standing in line.
 -- The gate is laid up in the ticket before the lock is given: once it is given another worker may run the fiber on, to
 -- its next wait, and a gate laid up late would take the place of the next one, which a cancellation then never reaches.
--- Whoever decides for it pokes the gate; only a cancellation from before the gate was there is left to look for.
+-- Whoever decides for it sends it on; the gate is only for a cancellation, and one from before the gate was there is
+-- looked for at the end.
 contested : Engine -> Ticket -> Pipe -> Action -> Frames -> Nat -> Nat -> Room ->{Trusted} Unit
 contested engine h (Pipe number most lock slot) action frames mask fuel room =
   let got = (match action with
@@ -1268,27 +1275,31 @@ contested engine h (Pipe number most lock slot) action frames mask fuel room =
       | _ -> let back = raw_slotTurn slot room in NotFound)
     | _ -> taken2 slot frames room)
   match got with
-    | Found x after gates -> let free = raw_lockGive lock in let woke = wakeAll gates in advance engine h x after mask fuel
+    | Found x after gates -> let free = raw_lockGive lock in let woke = wakeAll engine gates in advance engine h x after mask fuel
     | NotFound -> match spread action frames NoCases with
       | AtHand x after rest -> let free = raw_lockGive lock in choosing engine h (AtHand x after rest) frames mask
       | cases -> (
         let win = raw_atomNew 0 in
-        let result = raw_slotNew NotYet in
-        let waiter = Waiter engine h (Pipe number most lock slot) frames mask win result in
-        let gate = raw_gateNew (\u -> told1 waiter) in
         let told = raw_ticketWaits h (OnQueues cases) in
-        let parked = if mask == 0 then raw_ticketPark h gate else () in
-        let stood = stand cases win result gate in
-        let free = raw_lockGive lock in
-        if cancelled h mask then raw_gatePoke gate else ())
+        if mask == 0 then (
+          let gate = raw_gateNew (\u -> gone engine h (Pipe number most lock slot) frames win) in
+          let parked = raw_ticketPark h gate in
+          let stood = alone1 slot win h action frames mask in
+          let free = raw_lockGive lock in
+          if raw_ticketStopped h then raw_gatePoke gate else ())
+        else let stood = alone1 slot win h action frames mask in raw_lockGive lock)
 
--- One that waits in the line of one queue, in one piece: its gate holds this and nothing else, so a poke counts one holder.
-data Waiter = Waiter Engine Ticket Pipe Frames Nat Atom (Slot Chosen)
+-- Asked to stop while it waits on one queue: it leaves the line, unless somebody has decided for it already.
+gone : Engine -> Ticket -> Pipe -> Frames -> Atom ->{Trusted} Bool
+gone engine h channel frames win = if raw_atomCas win 0 2 then (let left = leaveAll (AndChannel channel NoChannels) in let sent = resume engine h Forever frames 0 in True) else True
 
-told1 : Waiter ->{Trusted} Bool
-told1 (Waiter engine h channel frames mask win result) = match raw_slotGet result with
-  | Chosen x after -> let sent = resume engine h x after mask in True
-  | NotYet -> if (if cancelled h mask then raw_atomCas win 0 2 else False) then (let left = leaveAll (AndChannel channel NoChannels) in let sent = resume engine h Forever frames mask in True) else False
+-- Under the lock: stand in the line of the one queue.
+alone1 : Slot Room -> Atom -> Ticket -> Action -> Frames -> Nat ->{Trusted} Unit
+alone1 slot win h action frames mask = match raw_slotTurn slot Away with
+  | Away -> ()
+  | Room count first last t1 t2 g1 g2 -> match action with
+    | Give channel x -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 (More2 (Lone win h frames mask x) g2)) in ()
+    | _ -> let saved = raw_slotTurn slot (Room count first last t1 (More2 (Lone win h frames mask (Return 0)) t2) g1 g2) in ()
 
 -- Under the locks: stand in every line of the choice.
 stand : Cases -> Atom -> Slot Chosen -> Gate ->{Trusted} Unit
@@ -1308,6 +1319,7 @@ undecided todo out = match todo with
   | NoEntries -> turnedEntries out NoEntries
   | More2 e rest -> match e with
     | Entry win slot gate frames x -> undecided rest (if raw_atomLoad win == 0 then More2 e out else out)
+    | Lone win h frames mask x -> undecided rest (if raw_atomLoad win == 0 then More2 e out else out)
 
 -- One whose choice was decided elsewhere, or who was cancelled, leaves the lines it still stands in.
 leaveAll : Channels ->{Trusted} Unit
@@ -1347,7 +1359,7 @@ choosing engine h given frames mask =
     let first = found cases in
     let free = freeAll all in
     match first with
-      | Found x after gates -> let woke = wakeAll gates in advance engine h x after mask turnSteps
+      | Found x after gates -> let woke = wakeAll engine gates in advance engine h x after mask turnSteps
       | NotFound -> match atHand cases with
         | Found x after gates -> advance engine h x after mask turnSteps
         | NotFound -> standing engine h cases all frames mask)
@@ -1366,7 +1378,7 @@ standing engine h cases all frames mask =
     | _ -> raw_atomStore win 1)
   let free = freeAll all
   match second with
-    | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll gates in advance engine h x after mask turnSteps
+    | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll engine gates in advance engine h x after mask turnSteps
     | NotFound -> (
       let timed = (match time with
         | NoTime -> ()
