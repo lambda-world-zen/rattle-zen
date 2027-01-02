@@ -3,13 +3,14 @@
 --   the call that ends the program when a sum is too large stands behind the routine, and is jumped to when it is,
 --   a jump to a jump goes where that one goes,
 --   a question that only jumps over a jump asks the opposite and jumps itself,
---   and in a routine that goes round, its way out and a call that is mostly not made stand behind the routine too.
+--   and in a routine that goes round, its way out, a call that is mostly not made, and a number that stands for a byte or
+--   an item that is not there, stand behind the routine too.
 -- A stop still says its line: arm64/stops.gh finds it by where the call stands in the finished code.
 export (straight)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
 import arm64.stops (ending)
-import arm64.words (Instruction(..), Condition(..), Offset(..))
+import arm64.words (Instruction(..), Condition(..), Offset(..), WideMove(..))
 import arm64.again (askedOnce, Cut(..), cut)
 import arm64.neat (plain, loops, highestMark, earlier, behind, turnedBack, opposite)
 
@@ -52,7 +53,7 @@ laid rounds found code (Road near far k) = match code with
       | None -> laid rounds found rest (Road (When (Cond c) (led found 8 j) near) far k))
   | IfZero r j rest -> laid rounds found rest (Road (IfZero r (led found 8 j) near) far k)
   | Go j (Mark i rest) -> (match (if rounds then cut j 8 rest Empty else None) with
-    | Some (Cut block after) -> if calls block then laid rounds found after (Road near (Go j (onto block (Mark i far))) k) else laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k)
+    | Some (Cut block after) -> if (if calls block then True else answers block) then laid rounds found after (Road near (Go j (onto block (Mark i far))) k) else laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k)
     | None -> laid rounds found (Mark i rest) (Road (Go (led found 8 j) near) far k))
   | Go j rest -> laid rounds found rest (Road (Go (led found 8 j) near) far k)
   | _ -> laid rounds found (earlier code) (Road (behind code near) far k)
@@ -74,3 +75,9 @@ calls block = match block with
   | Empty -> False
   | Link _ _ -> True
   | _ -> calls (earlier block)
+
+-- Whether a block only says a small number: the answer for a place past the end, which a round asks for and seldom gets.
+answers : Machine -> Bool
+answers block = match block with
+  | Ins (Move Movz _ _ 0) Empty -> True
+  | _ -> False
