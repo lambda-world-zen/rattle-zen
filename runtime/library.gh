@@ -33,8 +33,6 @@ rawRight : Nat -> Nat -> Nat
 rawRight a n = rawRight a n
 rawRightSigned : Nat -> Nat -> Nat
 rawRightSigned a n = rawRightSigned a n
-rawLessSigned : Nat -> Nat -> Bool
-rawLessSigned a b = rawLessSigned a b
 -- The same word under another type.
 rawWord : a -> Nat
 rawWord x = rawWord x
@@ -234,9 +232,6 @@ std_remainderSigned a b = if b == 0 then Err DivideByZero else Ok (rawSub a (raw
 
 std_rightSigned : Nat -> Nat -> Result NumberError Nat
 std_rightSigned a n = if n < 64 then Ok (rawRightSigned a n) else Err ShiftTooLarge
-
-std_lessSigned : Nat -> Nat -> Bool
-std_lessSigned a b = rawLessSigned a b
 
 std_fromSigned : Nat -> Nat -> Result NumberError Nat
 std_fromSigned a most = if negative a then Err OutOfRange else within most a OutOfRange
@@ -977,7 +972,7 @@ numbersKept : Nat -> Nat
 numbersKept n = kept (std_add n n n) (kept (std_sub n n) (kept (std_mul n n n) (kept (std_wrapAdd n n n) (kept (std_wrapSub n n n) (kept (std_wrapMul n n n) (kept (std_divide n n) (kept (std_remainder n n) (kept (std_and n n) (kept (std_or n n) (kept (std_xor n n) (kept (std_left n n n) (kept (std_right n n n) (kept (std_less n n) (kept (std_same n n) (kept (std_to n n) (kept (std_show n) n))))))))))))))))
 
 signedKept : Nat -> Nat
-signedKept n = kept (std_addSigned n n) (kept (std_subSigned n n) (kept (std_mulSigned n n) (kept (std_divideSigned n n) (kept (std_remainderSigned n n) (kept (std_rightSigned n n) (kept (std_lessSigned n n) (kept (std_fromSigned n n) (kept (std_signed n) (kept (std_showSigned n) n)))))))))
+signedKept n = kept (std_addSigned n n) (kept (std_subSigned n n) (kept (std_mulSigned n n) (kept (std_divideSigned n n) (kept (std_remainderSigned n n) (kept (std_rightSigned n n) (kept (std_fromSigned n n) (kept (std_signed n) (kept (std_showSigned n) n))))))))
 
 textsKept : Bytes -> Nat -> Nat
 textsKept b n = kept (std_word b) (kept (std_length b) (kept (std_one n) (kept (std_byteAt b n) (kept (std_slice b n n) (kept (std_compare b b) (kept (std_textLength b) (kept (std_textSlice b n n) (kept (std_textFrom b) n))))))))
