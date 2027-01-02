@@ -1015,8 +1015,12 @@ advance engine h action frames mask fuel =
       | Send cell bytes from -> reaching engine h action frames mask
       | Shut cell -> reaching engine h action frames mask
       | Open most -> advance engine h (newChannel engine most) frames mask (fuel - 1)
-      | Take channel -> aloneOr engine h channel action frames mask (fuel - 1)
-      | Give channel x -> aloneOr engine h channel action frames mask (fuel - 1)
+      | Take channel -> (match tookNow channel with
+        | Got x -> queueReturn engine h x frames mask (fuel - 1)
+        | NotNow room -> contested engine h channel (Take channel) frames mask (fuel - 1) room)
+      | Give channel x -> (match gaveNow channel x with
+        | Gave -> queueReturn engine h (Return 0) frames mask (fuel - 1)
+        | Back y room -> contested engine h channel (Give channel y) frames mask (fuel - 1) room)
       | Choose a b -> choosing engine h (spread action frames NoCases) frames mask
       | Held channel -> advance engine h (Return (held channel)) frames mask (fuel - 1)
       | Forever -> if mask == 0 then halt engine h frames else suspendWith engine h mask OnStop (\u -> False)
@@ -1204,42 +1208,57 @@ givenTo slot most x frames count first last takers g1 g2 = match nextOf takers w
     | Entry win result gate after y -> let saved = raw_slotSet slot (Room count first last t1 t2 g1 g2) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates))
   | Nobody -> if count < most then (let saved = raw_slotSet slot (queued count first last g1 g2 x) in Found (Return 0) frames NoGates) else (let back = raw_slotSet slot (Room count first last NoEntries NoEntries g1 g2) in NotFound)
 
--- Both spread and aloneOr admit only Return payloads. After unlocking, charge
+-- Both spread and gaveNow admit only Return payloads. After unlocking, charge
 -- the same step as advance would for Return and hand it straight to the bind.
+-- One queue and no other choice, the commonest: asked once, under its lock. Where nobody waits on the other side it is
+-- done here. Otherwise the lock stays held and the room stays out of its slot, for contested.
+data Took = NotNow Room | Got Action
+data Given1 = Gave | Back Action Room
+
+tookNow : Pipe ->{Trusted} Took
+tookNow (Pipe number most lock slot) =
+  let held = raw_lockTake lock
+  match raw_slotSwap slot Away with
+    | Away -> NotNow Away
+    | Room count first last t1 t2 g1 g2 -> match first with
+      | NoItems -> (match turnedItems last NoItems with
+        | NoItems -> NotNow (Room count NoItems NoItems t1 t2 g1 g2)
+        | Item x rest -> tookFirst lock slot count x rest NoItems t1 t2 g1 g2)
+      | Item x rest -> tookFirst lock slot count x rest last t1 t2 g1 g2
+
+tookFirst : Lock -> Slot Room -> Nat -> Action -> Items -> Items -> Entries -> Entries -> Entries -> Entries ->{Trusted} Took
+tookFirst lock slot count x rest last t1 t2 g1 g2 = match g1 with
+  | More2 e more -> NotNow (Room count (Item x rest) last t1 t2 (More2 e more) g2)
+  | NoEntries -> match g2 with
+    | More2 e more -> NotNow (Room count (Item x rest) last t1 t2 NoEntries (More2 e more))
+    | NoEntries -> let saved = raw_slotSet slot (Room (count - 1) rest last t1 t2 NoEntries NoEntries) in let free = raw_lockGive lock in Got x
+
+gaveNow : Pipe -> Action ->{Trusted} Given1
+gaveNow (Pipe number most lock slot) x =
+  let held = raw_lockTake lock
+  match raw_slotSwap slot Away with
+    | Away -> Back x Away
+    | Room count first last t1 t2 g1 g2 -> match t1 with
+      | More2 e more -> Back x (Room count first last (More2 e more) t2 g1 g2)
+      | NoEntries -> match t2 with
+        | More2 e more -> Back x (Room count first last NoEntries (More2 e more) g1 g2)
+        -- The answer goes on whole: what it holds is not this unit's to write again.
+        | NoEntries -> if answers x then (if count < most then (let saved = raw_slotSet slot (queued count first last g1 g2 x) in let free = raw_lockGive lock in Gave) else Back x (Room count first last NoEntries NoEntries g1 g2)) else Back x (Room count first last NoEntries NoEntries g1 g2)
+
+answers : Action -> Bool
+answers x = match x with
+  | Return v -> True
+  | _ -> False
+
 queueReturn : Engine -> Ticket -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
 queueReturn engine h value frames mask fuel = match frames with
-  | Next f rest -> if fuel == 0 then yields False engine h value frames mask else if cancelled h mask then unwindAction engine h frames else advance engine h (raw_applyAction f value) rest mask (fuel - 1)
-  | _ -> advance engine h value frames mask fuel
-
--- One queue and no other choice, the commonest: asked once, under its lock. When it cannot be done now the fiber
--- stands in the line before the lock is given back, so nothing can slip in between.
-aloneOr : Engine -> Ticket -> Pipe -> Action -> Frames -> Nat -> Nat ->{Trusted} Unit
-aloneOr engine h (Pipe number most lock slot) action frames mask fuel =
-  let held = raw_lockTake lock
-  -- Only waiting receivers affect a give, and only waiting senders affect a take.
-  match action with
-    | Give channel x -> (match raw_slotSwap slot Away with
-      | Room count first last NoEntries NoEntries g1 g2 -> (match x with
-        | Return v -> if count < most then (
-          let saved = raw_slotSet slot (queued count first last g1 g2 x) in
-          let free = raw_lockGive lock in queueReturn engine h (Return 0) frames mask fuel)
-          else contested engine h channel action frames mask fuel (Room count first last NoEntries NoEntries g1 g2)
-        | _ -> contested engine h channel action frames mask fuel (Room count first last NoEntries NoEntries g1 g2))
-      | room -> contested engine h channel action frames mask fuel room)
-    | _ -> match raw_slotSwap slot Away with
-      | Away -> contested engine h (Pipe number most lock slot) action frames mask fuel Away
-      | Room count first last t1 t2 g1 g2 -> match first with
-        | Item x rest -> (match g1 with
-          | NoEntries -> (match g2 with
-            | NoEntries ->
-              let saved = raw_slotSet slot (Room (count - 1) rest last t1 t2 NoEntries NoEntries) in
-              let free = raw_lockGive lock in
-              queueReturn engine h x frames mask fuel
-            | _ -> contested engine h (Pipe number most lock slot) action frames mask fuel (Room count first last t1 t2 g1 g2))
-          | _ -> contested engine h (Pipe number most lock slot) action frames mask fuel (Room count first last t1 t2 g1 g2))
-        | NoItems -> contested engine h (Pipe number most lock slot) action frames mask fuel (Room count first last t1 t2 g1 g2)
+  | Next f rest -> if fuel == 0 then yields False engine h value (Next f rest) mask else if cancelled h mask then unwindAction engine h (Next f rest) else advance engine h (raw_applyAction f value) rest mask (fuel - 1)
+  | other -> advance engine h value other mask fuel
 
 -- The lock is still held and the room is out of its slot. Restore it before standing in line.
+-- The gate is laid up in the ticket before the lock is given: once it is given another worker may run the fiber on, to
+-- its next wait, and a gate laid up late would take the place of the next one, which a cancellation then never reaches.
+-- Whoever decides for it pokes the gate; only a cancellation from before the gate was there is left to look for.
 contested : Engine -> Ticket -> Pipe -> Action -> Frames -> Nat -> Nat -> Room ->{Trusted} Unit
 contested engine h (Pipe number most lock slot) action frames mask fuel room =
   let got = (match action with
@@ -1254,12 +1273,21 @@ contested engine h (Pipe number most lock slot) action frames mask fuel room =
       | cases -> (
         let win = raw_atomNew 0 in
         let result = raw_slotNew NotYet in
-        let gate = raw_gateNew (\u -> wakened engine h (AndChannel (Pipe number most lock slot) NoChannels) frames mask win result NoTime) in
+        let waiter = Waiter engine h (Pipe number most lock slot) frames mask win result in
+        let gate = raw_gateNew (\u -> told1 waiter) in
         let told = raw_ticketWaits h (OnQueues cases) in
+        let parked = if mask == 0 then raw_ticketPark h gate else () in
         let stood = stand cases win result gate in
         let free = raw_lockGive lock in
-        let stopped = if mask == 0 then raw_ticketPark h gate else () in
-        raw_gatePoke gate)
+        if cancelled h mask then raw_gatePoke gate else ())
+
+-- One that waits in the line of one queue, in one piece: its gate holds this and nothing else, so a poke counts one holder.
+data Waiter = Waiter Engine Ticket Pipe Frames Nat Atom (Slot Chosen)
+
+told1 : Waiter ->{Trusted} Bool
+told1 (Waiter engine h channel frames mask win result) = match raw_slotGet result with
+  | Chosen x after -> let sent = resume engine h x after mask in True
+  | NotYet -> if (if cancelled h mask then raw_atomCas win 0 2 else False) then (let left = leaveAll (AndChannel channel NoChannels) in let sent = resume engine h Forever frames mask in True) else False
 
 -- Under the locks: stand in every line of the choice.
 stand : Cases -> Atom -> Slot Chosen -> Gate ->{Trusted} Unit
@@ -1333,13 +1361,12 @@ standing engine h cases all frames mask =
   let locked = lockAll all
   let second = found cases
   let stood = (match second with
-    | NotFound -> stand cases win result gate
+    | NotFound -> let parked = if mask == 0 then raw_ticketPark h gate else () in stand cases win result gate
     | _ -> raw_atomStore win 1)
   let free = freeAll all
   match second with
     | Found x after gates -> let runs = raw_ticketRuns h in let woke = wakeAll gates in advance engine h x after mask turnSteps
     | NotFound -> (
-      let stopped = if mask == 0 then raw_ticketPark h gate else () in
       let timed = (match time with
         | NoTime -> ()
         | At when after -> addTimer engine when gate) in
