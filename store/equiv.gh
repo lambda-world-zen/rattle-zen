@@ -1,0 +1,164 @@
+-- An equivalence as a stored object, and what is carried along it. Two functions undo each other, and a proof says so: the
+-- object names the two types, the two functions and the proof by what they are, so it stands for those and no others. The
+-- two types keep their two identities.
+--
+-- A function of the one type becomes a function of the other by going back first: what univalence computes to. It is written
+-- as ordinary Gaucho, so nothing of a path is left when it is compiled. An instance is carried method by method: what a
+-- method is given is taken back, and what it answers is taken over.
+export (Equiv(..), equivalence, equivObject, equivOf, carriedFunction, carriedInstance)
+import core.versions (standing)
+import std.bytes (byteAt)
+import std.digest (sha256, isHex)
+import std.fold (any, foldM)
+import std.list (split)
+import store.bytes (hexOf)
+import store.data (header)
+import store.equivModel (plainName, foundFunction)
+import store.identity (Whole(..))
+import store.linked (Function(..), Target(..))
+import syntax.chars (piece)
+import store.text (joinedWith)
+import syntax.tree (List(..), Def(..))
+import types.diagnostics (render)
+import types.instances (Instances(..), Dictionary(..), Implementation(..))
+import types.schemes (Poly(..), substitute)
+import types.signed (Checked(..))
+import types.unify (TypeTerm(..))
+
+-- From the new type to the old one, back, and the proof: three identities, after the two types.
+data Equiv = Equiv Text Text Text Text Text
+
+-- What a carried function goes through: the types new and old, and the functions between them by name.
+data Way = Way TypeTerm TypeTerm Text Text
+
+-- Both functions as the program has them now.
+wayOf : Whole -> Text -> Text -> Result Text Way
+wayOf program forward backward = bind (oneStep program forward) (\(Way new old _ _) -> bind (oneStep program backward) (\(Way from to _ _) ->
+  if sameType new to then (if sameType old from then Ok (Way new old forward backward) else Err (backward ++ " does not start where " ++ forward ++ " ends")) else Err (backward ++ " does not end where " ++ forward ++ " starts")))
+
+oneStep : Whole -> Text -> Result Text Way
+oneStep program name = bind (foundFunction program name) (\(Function _ (Checked _ _ (Poly vars _ t _) _ _) _ _) -> match vars with
+  | Cons _ _ -> Err (name ++ " is for any type, and an equivalence joins two")
+  | Nil -> match t with
+    | Apply (Apply (Apply (Con "->") (Con "pure")) a) b -> Ok (Way a b "" "")
+    | _ -> Err (name ++ " is not a function of one value without effects"))
+
+sameType : TypeTerm -> TypeTerm -> Bool
+sameType a b = match a with
+  | Con n -> (match b with
+    | Con m -> n == m
+    | _ -> False)
+  | Rigid n _ -> (match b with
+    | Rigid m _ -> n == m
+    | _ -> False)
+  | Apply f x -> (match b with
+    | Apply g y -> if sameType f g then sameType x y else False
+    | _ -> False)
+  | _ -> False
+
+-- The object for these two functions of the program and this proof.
+equivalence : Whole -> Text -> Text -> Text -> Result Text Equiv
+equivalence program forward backward proof = bind (wayOf program forward backward) (\(Way new old _ _) ->
+  bind (typeObject program new) (\a -> bind (typeObject program old) (\b -> bind (identityOf program forward) (\there -> bind (identityOf program backward) (\back -> Ok (Equiv a b there back (sha256 (textBytes proof))))))))
+
+identityOf : Whole -> Text -> Result Text Text
+identityOf program name = bind (foundFunction program name) (\(Function _ (Checked label _ _ _ _) _ _) -> match program with
+  | Whole _ _ _ _ functions _ names -> numbered functions names label 0)
+
+numbered : Array Function -> Map Nat Text -> Text -> Nat -> Result Text Text
+numbered functions names label i = match arrayAt functions i with
+  | Some (Function _ (Checked other _ _ _ _) _ _) -> if other == label then (match mapGet names i with
+    | Some id -> Ok id
+    | None -> Err (label ++ " has no identity")) else numbered functions names label (i + 1)
+  | None -> Err (label ++ " has no identity")
+
+-- A type by its parts: a declared one by its identity, one of the compiler's own by its name.
+typeObject : Whole -> TypeTerm -> Result Text Text
+typeObject program t = match t with
+  | Con name -> (match program with
+    | Whole _ _ _ ids _ _ _ -> Ok (match mapGet ids name with
+      | Some id -> "#" ++ hexOf id
+      | None -> name))
+  | Apply f a -> bind (typeObject program f) (\x -> bind (typeObject program a) (\y -> Ok ("(" ++ x ++ " " ++ y ++ ")")))
+  | _ -> Err "an equivalence joins two types without variables"
+
+-- Five lines after the kind of the object: no identity and no name of a type has a line's end in it.
+equivObject : Equiv -> Bytes
+equivObject (Equiv new old forward backward proof) = bytesConcat (header "gaucho-equiv-v1") (textBytes (joinedWith "\n" (Cons new (Cons old (Cons forward (Cons backward (Cons proof Nil)))))))
+
+-- Read back. The bytes must be just those the object is written with, its first words too.
+equivOf : Bytes -> Result Text Equiv
+equivOf bytes = match split "\n" (piece bytes (bytesLength (header "gaucho-equiv-v1")) (bytesLength bytes)) with
+  | Cons a (Cons b (Cons c (Cons d (Cons e Nil)))) -> (
+    let read = Equiv a b c d e in
+    if any (\id -> if textByteLength id == 64 then (if isHex id then False else True) else True) (Cons c (Cons d (Cons e Nil))) then Err "an equivalence names its functions and its proof by their SHA-256"
+    else match bytesCompare (equivObject read) bytes with
+      | Equal -> Ok read
+      | _ -> Err "this is not written as an equivalence is")
+  | _ -> Err "this is not an equivalence"
+
+-- The way of this object through this program, whose functions must be the ones it names.
+opened : Whole -> Equiv -> Text -> Text -> Result Text Way
+opened program (Equiv new old there back proof) forward backward = bind (equivalence program forward backward "") (\(Equiv a b c d _) ->
+  if c == there then (if d == back then (if a == new then (if b == old then wayOf program forward backward else Err "the equivalence is between other types") else Err "the equivalence is between other types") else Err (backward ++ " is not the function of this equivalence")) else Err (forward ++ " is not the function of this equivalence"))
+
+-- The same function for the other type, under this name.
+carriedFunction : Whole -> Equiv -> Text -> Text -> Text -> Text -> Result Text Text
+carriedFunction program equiv forward backward name wanted = bind (opened program equiv forward backward) (\(Way new old _ _) -> bind (foundFunction program name) (\(Function _ (Checked _ _ (Poly _ _ t _) _ _) _ _) -> match t with
+  | Apply (Apply (Apply (Con "->") _) first) _ -> (match standing first old with
+    | None -> Err (name ++ " does not take what " ++ forward ++ " gives")
+    | Some known -> let whole = substitute known t in bind (method (Way new old forward backward) wanted name whole) (\line -> Ok (wanted ++ " : " ++ plainName (render (replaced new old whole) True) ++ "\n" ++ line)))
+  | _ -> Err (name ++ " is not a function")))
+
+replaced : TypeTerm -> TypeTerm -> TypeTerm -> TypeTerm
+replaced new old t = if sameType t old then new else match t with
+  | Apply f a -> Apply (replaced new old f) (replaced new old a)
+  | _ -> t
+
+-- The instance of this class that the old type has, for the new one.
+carriedInstance : Whole -> Equiv -> Text -> Text -> Text -> Result Text Text
+carriedInstance program equiv forward backward class_ = bind (opened program equiv forward backward) (\(Way new old _ _) -> match program with
+  | Whole _ (Instances _ _ _ all) _ _ _ _ _ -> match instanceFor all class_ old with
+    | None -> Err ("the type that " ++ forward ++ " gives has no instance of " ++ class_)
+    | Some (Dictionary _ _ _ heads _ methods _) -> match heads with
+      | Cons head Nil -> bind (foldM (\out (Implementation (Def name _ _ _) (Poly _ _ t _)) -> bind (method (Way new head forward backward) (plainName name) (plainName name) t) (\line -> Ok (out ++ "  " ++ line))) "" methods) (\body ->
+        Ok ("instance " ++ class_ ++ " " ++ plainName (render new False) ++ "\n" ++ body))
+      | _ -> Err "an instance of several types is not carried")
+
+instanceFor : List Dictionary -> Text -> TypeTerm -> Option Dictionary
+instanceFor all class_ old = match all with
+  | Nil -> None
+  | Cons (Dictionary slot name h heads own methods at) rest -> if plainName name == class_ then (match heads with
+    | Cons head Nil -> (match standing head old with
+      | Some _ -> Some (Dictionary slot name h heads own methods at)
+      | None -> instanceFor rest class_ old)
+    | _ -> instanceFor rest class_ old) else instanceFor rest class_ old
+
+-- One line: the name, a name for each thing it is given, and the old function between the two ways.
+method : Way -> Text -> Text -> TypeTerm -> Result Text Text
+method way wanted inner t = bind (given way t 0 "" inner) (\(Line names body) -> Ok (wanted ++ names ++ " = " ++ body ++ "\n"))
+
+data Line = Line Text Text
+
+given : Way -> TypeTerm -> Nat -> Text -> Text -> Result Text Line
+given way t i names call = match t with
+  | Apply (Apply (Apply (Con "->") row) a) b -> (match row with
+    | Con "pure" -> let x = "x" ++ showNat i in bind (taken way False a x (i + 1)) (\arg -> given way b (i + 1) (names ++ " " ++ x) (call ++ " " ++ arg))
+    | _ -> Err "a function with an effect is not carried")
+  | _ -> bind (taken way True t (if i == 0 then call else "(" ++ call ++ ")") i) (\body -> Ok (Line names (bare body)))
+
+-- A value taken over to the new type, or back to the old one; i is the next free number for a name.
+taken : Way -> Bool -> TypeTerm -> Text -> Nat -> Result Text Text
+taken way over t x i = match way with
+  | Way new old forward backward -> if sameType t old then Ok ("(" ++ (if over then backward else forward) ++ " " ++ x ++ ")") else if speaksOf old t then (match t with
+    | Apply (Apply (Apply (Con "->") (Con "pure")) a) b -> (let y = "x" ++ showNat i in bind (taken way (if over then False else True) a y (i + 1)) (\arg -> bind (taken way over b ("(" ++ x ++ " " ++ arg ++ ")") (i + 1)) (\body -> Ok ("(\\" ++ y ++ " -> " ++ bare body ++ ")"))))
+    | _ -> Err "a container of the carried type is not carried") else Ok x
+
+speaksOf : TypeTerm -> TypeTerm -> Bool
+speaksOf old t = if sameType t old then True else match t with
+  | Apply f a -> if speaksOf old f then True else speaksOf old a
+  | _ -> False
+
+-- Without the brackets round the whole, which every text of taken that has a space has.
+bare : Text -> Text
+bare t = let b = textBytes t in if bytesLength b < 2 then t else if byteAt b 0 == 40 then piece b 1 (bytesLength b - 1) else t
