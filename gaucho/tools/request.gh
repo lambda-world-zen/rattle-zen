@@ -1,0 +1,68 @@
+-- A program to be read whole: a folder with `program.gh`, files/, what stands beside it, and the library/ it is written with.
+export (Answer(..), Parsed(..), asked, kept, parsedOf, programOf)
+import std.list (List(..), reversed)
+import std.fold (append)
+import store.identity (Whole(..), whole)
+import syntax.load (Load(..), load, supply)
+import syntax.program (parseFiles)
+import syntax.spans (SourceFile(..))
+import syntax.token (Refusal(..))
+import syntax.tree (Decl(..))
+
+data Answer = Answer Text Text
+
+asked : Files -> Text ->{Files} Result Text Text
+asked files name = match readFile files Source name 60000000 with
+  | Err e -> Err ("the request has no " ++ name)
+  | Ok t -> Ok t
+
+library : Files -> List Text -> List SourceFile ->{Files} Result Text (List SourceFile)
+library files names out = match names with
+  | Nil -> Ok (reversed out)
+  | Cons name rest -> match asked files ("library/" ++ name ++ ".gh") with
+    | Err why -> Err why
+    | Ok text -> library files rest (Cons (SourceFile ("library/" ++ name ++ ".gh") text True) out)
+
+fetched : Files -> Load ->{Files} Result Text (List SourceFile)
+fetched files loading = match loading with
+  | Need path pending -> (match asked files ("files/" ++ path) with
+    | Ok t -> fetched files (supply pending (Some t))
+    | Err _ -> match asked files ("library/" ++ path) with
+      | Err why -> Err why
+      | Ok t -> fetched files (supply pending (Some t)))
+  | Stopped (Refusal at message) read -> Err message
+  | Loaded own -> Ok own
+
+numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
+numbered all i libraryOnly out = match all with
+  | Nil -> out
+  | Cons (SourceFile path text lib) rest -> numbered rest (i + 1) libraryOnly (if (if libraryOnly then lib else True) then setPut out i else out)
+
+-- What the checker is given: the files of the library, those that may leave out a signature, and what all of them declare.
+data Parsed = Parsed (Set Nat) (Set Nat) (List Decl)
+
+parsedOf : Files ->{Files} Result Text Parsed
+parsedOf files = match asked files "program.gh" with
+  | Err why -> Err why
+  | Ok text -> match library files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+    | Err why -> Err why
+    | Ok offered -> match fetched files (load "program.gh" text 0) with
+      | Err why -> Err why
+      | Ok own -> parsed (append offered own)
+
+parsed : List SourceFile -> Result Text Parsed
+parsed all = match parseFiles all with
+  | Err (Refusal at message) -> Err message
+  | Ok ds -> Ok (Parsed (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds)
+
+programOf : Files ->{Files} Result Text Whole
+programOf files = match parsedOf files with
+  | Err why -> Err why
+  | Ok (Parsed std unsigned ds) -> whole std unsigned ds
+
+kept : Files -> Text -> List Answer ->{Files} Result Text Text
+kept files done parts = match parts with
+  | Nil -> Ok done
+  | Cons (Answer name text) rest -> match writeFile files name text with
+    | Err e -> Err (name ++ " cannot be written")
+    | Ok u -> kept files done rest
