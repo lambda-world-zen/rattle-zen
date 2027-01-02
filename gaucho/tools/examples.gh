@@ -9,7 +9,7 @@
 -- exports and checks every example with std.expect: a wrong one says file, line, the expression as written and both
 -- values, and the others still run. A value is shown as std.expect shows it: a number, a text or a truth value.
 import std.list (List(..), reversed, split, lines)
-import std.fold (between)
+import std.fold (between, length)
 import store.text (trim, dropped)
 
 -- The line of the expression, the expression and what it must give.
@@ -47,11 +47,6 @@ program : Text -> Text -> Text -> List Example -> Text
 program file name names exs =
   (if name == "std.list" then "" else "import std.list (List(..))\n") ++ "import std.expect (expectSame, report)\nimport " ++ name ++ " " ++ names ++ "\n\nmain : Unit ->{Console} Bool\nmain = report (" ++ checks file exs ++ ")\n"
 
-size : List a -> Nat -> Nat
-size items n = match items with
-  | Nil -> n
-  | Cons x rest -> size rest (n + 1)
-
 asked : Files -> Text ->{Files} Result Text Text
 asked files name = match readFile files Source name 4000000 with
   | Err e -> Err ("nothing was given as " ++ name)
@@ -67,7 +62,7 @@ made files text name file =
       | None -> Err (file ++ " has examples and no export line: examples are for a module")
       | Some names -> match writeFile files "examples.gh" (program file name names exs) with
         | Err e -> Err "examples.gh could not be written"
-        | Ok u -> Ok (showNat (size exs 0) ++ " examples in " ++ file)
+        | Ok u -> Ok (showNat (length exs) ++ " examples in " ++ file)
 
 answered : Files ->{Files} Result Text Text
 answered files = match asked files "source" with
