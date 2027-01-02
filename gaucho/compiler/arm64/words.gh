@@ -13,8 +13,8 @@ data WideMove = Movz | Movk | Movn
 -- Architectural code from EQ (0) through AL (14).
 data Condition = Cond Nat
 -- Steps on the registers D0 to D31, which hold numbers with a fraction: the answer's first, then the two taken. Root
--- takes the second, and Compare gives no answer but the flags.
-data FractionStep = Fadd | Fsub | Fmul | Fdiv | Root | Compare
+-- and Copy take the second, and Compare gives no answer but the flags.
+data FractionStep = Fadd | Fsub | Fmul | Fdiv | Root | Compare | Copy
 data Instruction = Move WideMove Reg Nat Nat | Immediate Arithmetic Reg Reg Nat Nat | Shifted Arithmetic Reg Reg Reg Shift Nat | Madd Reg Reg Reg Reg | Msub Reg Reg Reg Reg | Udiv Reg Reg Reg | Umulh Reg Reg Reg | Lslv Reg Reg Reg | Sdiv Reg Reg Reg | Csel Reg Reg Reg Condition | Ccmp Reg Reg Nat Condition | Branch Offset | Call Offset | BranchIf Condition Offset | Cbz Reg Offset | Cbnz Reg Offset | Br Reg | Blr Reg | Ret Reg | Memory Transfer Size Reg Reg Mode Offset | PairMem Transfer Reg Reg Reg Mode Offset | Adrp Reg Offset | Lsrv Reg Reg Reg | Fraction FractionStep Nat Nat Nat | FractionIn Nat Reg | FractionOut Reg Nat | FractionOf Nat Reg | FractionWhole Reg Nat
 
 wide : Reg -> Bool
@@ -235,6 +235,7 @@ fraction op d n m = if (if d < 32 then (if n < 32 then m < 32 else False) else F
   | Fmul -> 509609984 + m * 65536 + n * 32 + d
   | Fdiv -> 509614080 + m * 65536 + n * 32 + d
   | Root -> 509722624 + n * 32 + d
+  | Copy -> 509624320 + n * 32 + d
   | Compare -> 509616128 + m * 65536 + n * 32) else Err "invalid D register"
 
 -- A step between an X register and a D register.
