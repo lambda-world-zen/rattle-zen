@@ -4,13 +4,13 @@
 export (memoryRoutines, jump)
 import syntax.tree (List(..))
 import arm64.words (Reg(..), Instruction(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
-import arm64.frame (Machine(..), Frame, Encoded(..), frame, enter, enterAfter, leave, release, emit, invoke, literal, address, finish)
+import arm64.frame (Machine(..), Frame, Encoded(..), frame, enter, enterAfter, leave, release, emit, invoke, literal, finish)
 import macho.objects.macho (Words(..), Relocs(..))
 import macho.pack (Named(..))
 
 -- The routine goes on as the one named, which returns in its place.
 jump : Text -> Machine -> Machine
-jump name c = emit (Br (X 10)) (address (X 10) name c)
+jump name c = Onward name c
 
 -- The program stops when the system has no more.
 sure : Machine -> Machine
@@ -119,7 +119,7 @@ widened io f =
   let c13 = When (Cond 1) 1 (emit (Shifted Subs XZR (X 11) (X 21) Lsl 0) c12)
   let c14 = emit (Memory Load Full (X 11) (X 0) Plain (Plus 8)) c13
   let c15 = When (Cond 1) 1 (emit (Shifted Subs XZR (X 11) (X 21) Lsl 0) c14)
-  let c16 = if io then invoke "_gh_fence" c15 else c15
+  let c16 = if io then fenced c15 else c15
   let c17 = emit (Shifted Add (X 0) XZR (X 10) Lsl 0) c16
   let c18 = emit (Shifted Add (X 1) XZR (X 22) Lsl 3) c17
   let c19 = emit (Immediate Add (X 1) (X 1) 47 0) c18
@@ -414,7 +414,7 @@ reclaimed io =
   let c9 = IfZero (X 13) 2 c8
   let c10 = jump "_gh_retake" c9
   let c11 = Mark 2 c10
-  emit (Ret (X 30)) (if io then emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c11)) else c11)
+  emit (Ret (X 30)) (if io then fenced c11 else c11)
 
 -- Any other is taken as always, and the answer is 0: there is nothing to write over.
 retaken : Frame -> Machine
@@ -489,20 +489,28 @@ memoryRoutines io rest =
 
 -- ---------------------------------------------------------------- a program that runs an Io
 -- Five small steps the assembler here has no words for, given as their encodings. Each takes the count's address in
--- X9 and changes X16 alone, so a routine without a frame keeps its return address in X15 around the call.
---   _gh_ainc: mov x16, #1 / stadd x16, [x9] / ret                    one holder more, no order needed
---   _gh_adec: mov x16, #-1 / ldaddal x16, x16, [x9] / ret            one less; X16 the count before, ordered both ways
---   _gh_fence: dmb ishld / ret                                       one who finds the count 1 sees all writes before
+-- X9 and changes X16 alone. Those on counts stand where they are needed, the fence for a text (arm64/text.gh) and the
+-- lock's two are routines.
+--   oneMore: mov x16, #1 / stadd x16, [x9]                           one holder more, no order needed
+--   oneLess: mov x16, #-1 / ldaddal x16, x16, [x9]                   one less; X16 the count before, ordered both ways
+--   fenced: dmb ishld                                                one who finds the count 1 sees all writes before
 --   _gh_lock: mov x16, #1 / swpal x16, x16, [x9] / ret               X16 is 0 for the one who has the lock now
 --   _gh_unlock: stlr xzr, [x9] / ret
+oneMore : Machine -> Machine
+oneMore c = Given 4163895615 (Given 3531604016 c)
+
+oneLess : Machine -> Machine
+oneLess c = Given 4176478512 (Given 2457862160 c)
+
+fenced : Machine -> Machine
+fenced c = Given 3573758399 c
+
 atomics : List Named -> List Named
 atomics rest =
-  let inc = Named "_gh_ainc" (Encoded (Word 3531604016 (Word 4163895615 (Word 3596551104 WEnd))) REnd)
-  let dec = Named "_gh_adec" (Encoded (Word 2457862160 (Word 4176478512 (Word 3596551104 WEnd))) REnd)
   let fence = Named "_gh_fence" (Encoded (Word 3573758399 (Word 3596551104 WEnd)) REnd)
   let lock = Named "_gh_lock" (Encoded (Word 3531604016 (Word 4176511280 (Word 3596551104 WEnd))) REnd)
   let unlock = Named "_gh_unlock" (Encoded (Word 3365928255 (Word 3596551104 WEnd)) REnd)
-  Cons inc (Cons dec (Cons fence (Cons lock (Cons unlock rest))))
+  Cons fence (Cons lock (Cons unlock rest))
 
 -- What only a program that runs an Io has: the steps above and the free objects of several threads.
 threadRoutines : List Named -> Result Text (List Named)
@@ -523,8 +531,7 @@ ioMade u =
   let c0 = emit (Immediate Add (X 9) (X 0) 31 0) Empty
   let c1 = emit (Shifted Add (X 9) XZR (X 9) Lsr 4) c0
   let c2 = emit (Immediate Subs XZR (X 9) 126 0) c1
-  let c3 = emit (BranchIf (Cond 3) (Plus 8)) c2
-  let c4 = Go 2 c3
+  let c4 = When (Cond 2) 2 c2
   let c5 = emit (Shifted Add (X 10) (X 28) (X 9) Lsl 3) c4
   let c6 = emit (Memory Load Full (X 11) (X 10) Plain (Plus 0)) c5
   let c7 = IfZero (X 11) 1 c6
@@ -606,8 +613,7 @@ given u =
   let c3 = emit (Shifted Add (X 13) XZR (X 13) Lsr 57) c2
   let c4 = IfZero (X 13) 1 c3
   let c5 = emit (Immediate Subs XZR (X 13) 126 0) c4
-  let c6 = emit (BranchIf (Cond 1) (Plus 8)) c5
-  let c7 = Go 2 c6
+  let c7 = When (Cond 0) 2 c5
   let c8 = emit (Shifted Add (X 10) (X 28) (X 13) Lsl 3) c7
   let c9 = emit (Memory Load Full (X 12) (X 10) Plain (Plus 0)) c8
   let c10 = emit (Memory Store Full (X 12) (X 0) Plain (Plus 0)) c9
@@ -718,11 +724,8 @@ ioKept u =
   let c0 = emit (Immediate Sub (X 9) (X 0) 16 0) Empty
   let c1 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c0
   let c2 = IfZero (X 10) 1 c1
-  let c3 = emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c2
-  let c4 = invoke "_gh_ainc" c3
-  let c5 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) c4
-  let c6 = Mark 1 c5
-  emit (Ret (X 30)) c6
+  let c3 = Mark 1 (oneMore c2)
+  emit (Ret (X 30)) c3
 
 -- One holder less. The one who finds it alone, or takes the count from 1 to 0, gives it back.
 ioDropped : Unit -> Machine
@@ -732,18 +735,12 @@ ioDropped u =
   let c2 = IfZero (X 10) 1 c1
   let c3 = emit (Immediate Sub (X 11) (X 10) 1 0) c2
   let c4 = IfZero (X 11) 2 c3
-  let c5 = emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c4
-  let c6 = invoke "_gh_adec" c5
-  let c7 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) c6
-  let c8 = emit (Immediate Sub (X 11) (X 16) 1 0) c7
+  let c8 = emit (Immediate Sub (X 11) (X 16) 1 0) (oneLess c4)
   let c9 = IfZero (X 11) 3 c8
   let c10 = Mark 1 c9
   let c11 = emit (Ret (X 30)) c10
   let c12 = Mark 2 c11
-  let c13 = emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c12
-  let c14 = invoke "_gh_fence" c13
-  let c15 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) c14
-  let c16 = Mark 3 c15
+  let c16 = Mark 3 (fenced c12)
   jump "_gh_free" c16
 
 -- One holder less of the object in X0, inside a routine with a frame: Go next while others hold it, else on to link.
@@ -754,12 +751,12 @@ lessened next link alone c =
   let c2 = IfZero (X 10) next c1
   let c3 = emit (Immediate Sub (X 11) (X 10) 1 0) c2
   let c4 = IfZero (X 11) alone c3
-  let c5 = invoke "_gh_adec" c4
+  let c5 = oneLess c4
   let c6 = emit (Immediate Sub (X 11) (X 16) 1 0) c5
   let c7 = IfZero (X 11) link c6
   let c8 = Go next c7
   let c9 = Mark alone c8
-  let c10 = invoke "_gh_fence" c9
+  let c10 = fenced c9
   Go link c10
 
 -- An object with no boxed field, no buffer of them either, has nothing to look through: it is given back with no frame
@@ -826,19 +823,17 @@ ioShared : Unit -> Machine
 ioShared u =
   let c0 = emit (Memory Load Full (X 2) (X 0) Plain (Plus 0)) Empty
   let c1 = emit (Immediate Add (X 3) (X 0) 16 0) c0
-  let c2 = emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c1
-  let c3 = Mark 1 c2
+  let c3 = Mark 1 c1
   let c4 = IfZero (X 2) 2 c3
   let c5 = emit (Immediate Sub (X 2) (X 2) 1 0) c4
   let c6 = emit (Memory Load Full (X 4) (X 3) Post (Plus 8)) c5
   let c7 = emit (Immediate Sub (X 9) (X 4) 16 0) c6
   let c8 = emit (Memory Load Full (X 10) (X 9) Plain (Plus 0)) c7
   let c9 = IfZero (X 10) 1 c8
-  let c10 = invoke "_gh_ainc" c9
+  let c10 = oneMore c9
   let c11 = Go 1 c10
   let c12 = Mark 2 c11
-  let c13 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) c12
-  emit (Ret (X 30)) c13
+  emit (Ret (X 30)) c12
 
 -- A closure whose words have been read: alone, it goes back and its words go on; shared, each boxed word gets a holder
 -- of its own before the closure loses one. Answers with its boxed words.
@@ -879,7 +874,7 @@ wholeTaken u =
   let c1 = When (Cond 1) 21 (emit (Immediate Subs XZR (X 10) 1 0) c0)
   let c2 = emit (Shifted Add (X 11) XZR (X 11) Lsr 8) (emit (Memory Load Full (X 11) (X 9) Plain (Plus 8)) c1)
   let c3 = When (Cond 1) 20 (emit (Shifted Subs XZR (X 11) (X 1) Lsl 0) c2)
-  let c4 = emit (Shifted Add (X 30) XZR (X 15) Lsl 0) (invoke "_gh_fence" (emit (Shifted Add (X 15) XZR (X 30) Lsl 0) c3))
+  let c4 = fenced c3
   let c5 = Mark 21 (jump "_gh_give" c4)
   Mark 20 (emit (Ret (X 30)) (When (Cond 1) 20 (emit (Immediate Subs XZR (X 10) 0 0) c5)))
 
