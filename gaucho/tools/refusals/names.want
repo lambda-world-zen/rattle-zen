@@ -15,6 +15,10 @@ bitOr
 bitXor
 both
 bytesAt
+bytesBitAnd
+bytesBitOr
+bytesBitWithout
+bytesBitXor
 bytesCompare
 bytesConcat
 bytesLength

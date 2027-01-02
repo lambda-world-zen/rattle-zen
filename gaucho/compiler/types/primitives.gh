@@ -101,6 +101,10 @@ stdPrims =
   (Cons (Sig "bytesU64At" "Bytes -> Nat -> Option U64")
   (Cons (Sig "bytesU64Set" "Bytes -> Nat -> U64 -> Option Bytes")
   (Cons (Sig "bytesOnes" "Bytes -> Nat -> Nat -> Nat")
+  (Cons (Sig "bytesBitAnd" "Bytes -> Bytes -> Bytes")
+  (Cons (Sig "bytesBitOr" "Bytes -> Bytes -> Bytes")
+  (Cons (Sig "bytesBitXor" "Bytes -> Bytes -> Bytes")
+  (Cons (Sig "bytesBitWithout" "Bytes -> Bytes -> Bytes")
   (Cons (Sig "bytesAt" "Bytes -> Nat -> Option U8")
   (Cons (Sig "bytesSlice" "Bytes -> Nat -> Nat -> Option Bytes")
   (Cons (Sig "bytesConcat" "Bytes -> Bytes -> Bytes")
@@ -164,7 +168,7 @@ stdPrims =
   (Cons (Sig "realRoot" "Real -> Real")
   (Cons (Sig "realOfNat" "Nat -> Real")
   (Cons (Sig "realToNat" "Real -> Nat")
-  Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 stdSig : Text -> List Sig -> Option Text
 stdSig name sigs = match sigs with

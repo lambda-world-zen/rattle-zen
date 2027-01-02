@@ -53,6 +53,10 @@ rawOne v = rawOne v
 -- How many bits are 1 in n bytes from place i, all of them there.
 rawOnes : Bytes -> Nat -> Nat -> Nat
 rawOnes b i n = rawOnes b i n
+-- The bits of the first bytes joined with those of the second, written over the first; 1 is and, 3 the first without the
+-- second, 6 in one of them, 7 or. Places the second lacks hold none. Nobody else may hold the first.
+rawJoined : Bytes -> Bytes -> Nat -> Nat
+rawJoined a b way = rawJoined a b way
 -- n bytes from i, copied.
 rawPiece : Bytes -> Nat -> Nat -> Bytes
 rawPiece b i n = rawPiece b i n
@@ -272,6 +276,22 @@ eightOver b i x = rawEightPut (if rawSole b then b else rawPiece b 0 (rawLength 
 -- How many bits are 1 in the bytes from place i up to the one before place j; places behind the last byte hold none.
 std_onesIn : Bytes -> Nat -> Nat -> Nat
 std_onesIn b i j = let stop = if j < rawLength b then j else rawLength b in if i < stop then rawOnes b i (rawSub stop i) else 0
+
+-- As long as the first, which is changed where it stands when nobody else holds it, else in a copy.
+std_bothIn : Bytes -> Bytes -> Bytes
+std_bothIn a b = joinedOver a b 1
+
+std_eitherIn : Bytes -> Bytes -> Bytes
+std_eitherIn a b = joinedOver a b 7
+
+std_oneIn : Bytes -> Bytes -> Bytes
+std_oneIn a b = joinedOver a b 6
+
+std_lessIn : Bytes -> Bytes -> Bytes
+std_lessIn a b = joinedOver a b 3
+
+joinedOver : Bytes -> Bytes -> Nat -> Bytes
+joinedOver a b way = let own = (if rawSole a then a else rawPiece a 0 (rawLength a)) in if rawJoined own b way == 1 then own else b
 
 std_byteAt : Bytes -> Nat -> Option Nat
 std_byteAt b i = if i < rawLength b then Some (rawByte b i) else None
@@ -1301,7 +1321,7 @@ placesKept : Nat -> Nat
 placesKept n = kept (std_mapKeyAt_bb std_mapEmpty_bb n) (kept (std_mapRank_bb std_mapEmpty_bb Held n) (kept (std_mapKeyAt_bu std_mapEmpty_bu n) (kept (std_mapRank_bu std_mapEmpty_bu Held n) (kept (std_mapKeyAt_ub std_mapEmpty_ub n) (kept (std_mapRank_ub std_mapEmpty_ub n n) (kept (std_mapKeyAt_uu std_mapEmpty_uu n) (kept (std_mapRank_uu std_mapEmpty_uu n n) (n))))))))
 
 main : Unit ->{Console} Unit
-main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightSet (kept std_eightPut (kept std_onesIn (kept std_eightAt 0))))) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + placesKept 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
+main = print (kept std_rangeBound (kept std_rangeChild (kept std_eightSet (kept std_eightPut (kept std_onesIn (kept std_bothIn (kept std_eitherIn (kept std_oneIn (kept std_lessIn (kept std_eightAt 0))))))))) + numbersKept 0 + signedKept 0 + textsKept (textBytes "") 0 + held0 0 + held1 0 + held2 0 + held3 0 + held4 0 + held5 0 + held6 0 + placesKept 0 + (kept std_mapBetween_uuu (kept std_mapBetween_uub (kept std_mapBetween_ubu (kept std_mapBetween_ubb (kept std_mapBetween_buu (kept std_mapBetween_bub (kept std_mapBetween_bbu (kept std_mapBetween_bbb (kept std_setBetween_uu (kept std_setBetween_ub (kept std_setBetween_bu (kept std_setBetween_bb (0))))))))))))))
 
 -- A set has no value buffer to read. Share the descent and select the
 -- step at the leaf. Both bounds use the same ordering as mapGet.
