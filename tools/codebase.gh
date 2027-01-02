@@ -27,12 +27,13 @@
 -- checked with one more file, gaucho/stored.gh, made here from the store and never kept. Two versions of a type may
 -- stand in it; then, and only then, its name and its constructors' carry the start of its identity.
 -- A module is added on its own when the request names it in `module`: every public function of it is reached, as if
--- a program used them all, and each one that has no comment above it is said.
+-- a program used them all, and each one that has no comment above it is said. One whose type names a class is checked
+-- as it is written and used at no type, so it goes under the SHA-256 of its text, as a function only instances reach does.
 import std.list (List(..), reversed, filter, takeWhile, toList, split, itemOr)
 import std.fold (append, concat, foldM, foldMap, foldl, foldEntries, any, isSome)
 import std.digest (sha256)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (Decl(..), Def(..), Ctor(..))
+import syntax.tree (Decl(..), Def(..), Ctor(..), Method(..), Scheme(..), Expr(..), Form(..))
 import syntax.spans (SourceFile(..))
 import syntax.load (Load(..), load, supply, takes, moduleAt, pathOf)
 import syntax.header (Header(..), Import(..), header, body as afterHeader, spoken, allowed, withFlags, saying)
@@ -480,11 +481,11 @@ addedTo files offered text alone source = match together files offered text alon
   | Err why -> Err why
   | Ok (Drawn all taken_ before) -> match parseFiles all with
     | Err (Refusal at message) -> Err message
-    | Ok ds -> match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
+    | Ok parsed -> let open = (if alone == "" then setEmpty else classed parsed) in let ds = map (spared open) parsed in match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
       | Err why -> Err why
       | Ok found -> match put files "shapes" before with
         | Err why -> Err why
-        | Ok u -> let names = known all 0 ds (Names setEmpty setEmpty setEmpty) in let given = givenFull all 0 ds taken_ in match namedAll all ds names (helped all ds names (identities found mapEmpty)) given with
+        | Ok u -> let names = known all 0 ds (Names setEmpty setEmpty setEmpty) in let given = givenFull all 0 ds taken_ in match namedAll all ds names (helped all ds names (givenOut open parsed) (identities found mapEmpty)) given with
           | Named ids marks -> match filedAll files all 0 ds names ids marks alone with
             | Err why -> Err why
             | Ok said -> beside files (foldEntries (\out name id -> if isSome (mapGet given name) then out else Cons id out) Nil ids) (concat (kept files "shapes")) said
@@ -510,6 +511,29 @@ module files offered name source = match public source with
   | Nil -> Err ("the module " ++ name ++ " has no public function")
   | names -> match missing source with
     | Missing bare n -> let u = uncommented name bare in added files offered ("import " ++ name ++ " (" ++ joinedWith ", " names ++ ")\nmain : Unit ->{Console} Unit\nmain = " ++ reaching names 0 ++ "print \"\"\n") name source
+
+-- The functions whose type names a class, and the methods of classes: bound to a name, as the made-up program does,
+-- nothing says which instance. A method has no text of its own; the class is stored with the rest of the module.
+classed : List Decl -> Set Text
+classed ds = foldl (\out d -> match d with
+  | DSig name (Scheme (Cons c cs) t) at -> setPut out name
+  | DClass name params supers methods at -> foldl (\o (Method m scheme spot) -> setPut o m) out methods
+  | _ -> out) setEmpty ds
+
+-- The made-up program without the lines that bind one of these.
+spared : Set Text -> Decl -> Decl
+spared open d = match d with
+  | DDef (Def "main" ps body at) -> DDef (Def "main" ps (unbound open body) at)
+  | _ -> d
+
+unbound : Set Text -> Expr -> Expr
+unbound open e = match e with
+  | Expr at (ELet name (Expr spot (EVar f)) rest) -> if setHas open f then unbound open rest else Expr at (ELet name (Expr spot (EVar f)) (unbound open rest))
+  | _ -> e
+
+-- Those of them that the module gives out, as the made-up program names them.
+givenOut : Set Text -> List Decl -> List Text
+givenOut open ds = foldMap (\(Use owner name at) -> if owner == "main" then Cons name Nil else Nil) (usesOf open ds Nil)
 
 reaching : List Text -> Nat -> Text
 reaching names i = match names with
@@ -605,14 +629,14 @@ inInstances ds = foldMap (\d -> match d with
   | DInstance name types defs at -> map DDef defs
   | _ -> Nil) ds
 
--- The identities, and one for each function that only instances reach. Its names come from the texts themselves, so a
--- changed helper is another object, as a changed function is.
-helped : List SourceFile -> List Decl -> Names -> Map Text Text -> Map Text Text
-helped all ds (Names names tops types) ids =
+-- The identities, and one for each function that only instances or these open ones reach. Its names come from the texts
+-- themselves, so a changed helper is another object, as a changed function is.
+helped : List SourceFile -> List Decl -> Names -> List Text -> Map Text Text -> Map Text Text
+helped all ds (Names names tops types) open ids =
   let lacks = \(Use owner name at) -> if setHas names name then (if isSome (mapGet ids name) then False else (owner == name) == False) else False
   let calls = foldl (\m (Use owner name at) -> mapPut m owner (append (foldMap (\ns -> ns) (mapGet m owner)) (Cons name Nil))) mapEmpty (filter lacks (usesOf names ds Nil))
   let texts = helpTexts all 0 ds (Names names tops types) (foldEntries (\m name id -> mapPut m name ("#" ++ id)) mapEmpty ids) mapEmpty
-  let wanted = onward calls (map (\(Use owner name at) -> name) (filter lacks (usesOf names (inInstances ds) Nil))) Nil
+  let wanted = onward calls (map (\(Use owner name at) -> name) (filter lacks (append (map (\name -> Use "" name (At 0 0 0)) open) (usesOf names (inInstances ds) Nil)))) Nil
   let content = \name -> foldMap (\n -> bare n ++ "\n" ++ concat (mapGet texts n) ++ "\n") (onward calls (Cons name Nil) Nil)
   foldl (\m name -> mapPut m name (sha256 (textBytes (content name)))) ids wanted
 
