@@ -1,193 +1,461 @@
--- A private copy of a countdown builder fills columns in reverse order.
--- Only the caller owns one buffer. All generated calls borrow it.
+-- A list of records of plain numbers, kept field beside field in one block. Nobody writes that in the source: it is chosen
+-- here, from how the list is used. A list qualifies when a countdown makes it, n records put before an empty list, and
+-- everything done with it afterwards is one of these: walked from its first record to its last by a loop, mapped to
+-- such a list, handed on as it is to a routine for which the same holds, kept, given back. Then it is one counted
+-- object, a buffer in the very slot the list stood in: how many records, then all first fields, all second fields, and
+-- so on. Any routine may make one, of any length. Where anything else is done with the list, it stays cells.
+-- A map over a list that nobody else holds writes over the same block, and only the fields that change.
+-- Runs on counted code: who gives the list back is settled, and holds for the block as it did for the cells.
 export (columns)
+import syntax.tree (List(..))
+import std.list (reversed, item)
+import std.fold (append, length, any, all, foldl)
+import std.shape (Both(..))
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import arm64.inline (highest, highestOf)
 import arm64.direct (inCode)
-import syntax.tree (List(..), reversed)
-import std.fold (Foldable, Semigroup, append, length, any, all)
+import arm64.tailcons (isSlot)
 
--- Record name, list constructor, column count and the rewritten loop.
-data Builder = Builder Text Text Nat Routine
+-- What a routine answers once its list is a block: the same as before, a block of records of so many fields, or not yet
+-- known, which only a routine that calls itself meets.
+data Answers = Before | Striped Nat | Unknown
 
-uses : Nat -> Atom -> Bool
-uses s a = match a with
-  | Slot t -> s == t
-  | _ -> False
+-- The copy of a routine that is given a block.
+data View = View Nat Answers
 
--- Each column starts limit words after the previous one.
-store : Nat -> Nat -> Nat -> Nat -> Nat -> List Atom -> Code -> Code
-store scratch index buffer limit offset values after = match values with
-  | Nil -> after
-  | Cons a rest -> (
-    let pos = if offset == 0 then index else scratch in
-    let more = store (scratch + 2) index buffer limit (offset + limit) rest after in
-    let write = Do (scratch + 1) (Native ".columnStore" (Cons (Slot buffer) (Cons (Slot pos) (Cons a Nil)))) more in
-    if offset == 0 then write else Do scratch (Native "+" (Cons (Slot index) (Cons (Number offset) Nil))) write)
+-- The next free number, the routines, and the copies made so far, by routine, argument and fields of a record.
+data Work = Work Nat (Map Nat Routine) (Map Nat View)
 
--- No mask on the record means all fields are plain words. The list cell
--- owns exactly its head and tail. Neither object may be used elsewhere.
-data Fill = Fill Text Text Nat Code
-data Loop = Loop Nat Nat Nat Nat Nat Nat
+data Done = Done Code Answers Work
 
-finish : Loop -> Nat -> Text -> List Atom -> Code -> Option Fill
-finish (Loop old copy tail index fresh limit) record name values c = match c with
-  | Do cell (Make 1 cons (Cons (Slot head) (Cons (Slot prior) Nil))) (Do _ (Native "mask" (Cons (Slot box) (Cons (Number 6) Nil))) (Jump target (Cons (Slot next) args))) -> (
-    let checks = Cons (head == record) (Cons (prior == tail) (Cons (cell == box) (Cons (target == old) (Cons (next == index) Nil)))) in
-    if all (\b -> b) checks then (match reversed args with
-      | Cons (Slot last) back -> (
-        let escapes = any (\a -> if uses tail a then True else if uses cell a then True else uses record a) back in
-        if escapes then None else if last == cell then (
-          let jump = Jump copy (Cons (Slot index) (append (reversed back) (Cons (Slot fresh) Nil))) in
-          Some (Fill name cons (length values) (store (fresh + 1) index fresh limit 0 values jump))) else None)
-      | _ -> None) else None)
-  | _ -> None
+atoms : Step -> List Atom
+atoms step = match step with
+  | Same a -> Cons a Nil
+  | Make _ _ xs -> xs
+  | Native _ xs -> xs
+  | Call _ xs -> xs
+  | Close _ xs -> xs
+  | Enter f xs -> Cons f xs
 
-fill : Loop -> Code -> Option Fill
-fill loop c = match loop with
-  | Loop _ _ tail _ _ _ -> match c with
-    | Do s (Make 0 name values) rest -> (if length values == 0 then None else if any (uses tail) values then None else finish loop s name values rest)
-    | Do s step rest -> (if inCode tail (Do s step (Give Nothing)) then None else map (\(Fill name cons bs r) -> Fill name cons bs (Do s step r)) (fill loop rest))
-    | Join s first rest -> (if inCode tail first then None else map (\(Fill name cons bs r) -> Fill name cons bs (Join s first r)) (fill loop rest))
-    | _ -> None
+among : Nat -> List Atom -> Bool
+among s args = any (isSlot s) args
 
-builder : Nat -> Nat -> Nat -> Routine -> Option Builder
-builder limit old copy (Routine name params body) = match params with
-  | Cons n more -> (match body with
-    | Do test (Native "== Nat" (Cons (Slot x) (Cons (Number 0) Nil))) (Choose (Slot check) (Give (Slot tail)) (Do index (Native "-" (Cons (Slot y) (Cons (Number 1) Nil))) rest)) -> (
-      let fresh = 1 + highest body (highestOf params 0) in
-      if all (\b -> b) (Cons (n == x) (Cons (n == y) (Cons (test == check) Nil))) then (match reversed more with
-        | Cons last back -> (if last == tail then map (\(Fill record cons bs code) ->
-          let start = Do test (Native "== Nat" (Cons (Slot n) (Cons (Number 0) Nil))) (Choose (Slot test) (Give Nothing) (Do index (Native "-" (Cons (Slot n) (Cons (Number 1) Nil))) code)) in
-          Builder record cons bs (Routine ".columns" (Cons n (append (reversed back) (Cons fresh Nil))) start)) (fill (Loop old copy tail index fresh limit) rest) else None)
-        | Nil -> None) else None)
-    | _ -> None)
-  | Nil -> None
+slotted : List Nat -> List Atom
+slotted params = map (\s -> Slot s) params
 
--- The bound comes from the original literal at the allocation site.
-data Layout = Layout Nat Text Text Nat
+pair : Atom -> Atom -> List Atom
+pair a b = Cons a (Cons b Nil)
 
--- Find the parameter receiving a unique occurrence of the tracked value.
--- Repeated, missing and partial applications cannot share the private layout.
-receives : Nat -> List Nat -> List Atom -> Option Nat
-receives value params args = match params with
-  | Nil -> None
-  | Cons p more -> match args with
-    | Nil -> None
-    | Cons a rest -> if uses value a then (if any (uses value) rest then None else Some p) else receives value more rest
+-- ---------------------------------------------------------------- places in the block
 
--- Only the fields the body actually reads need a load.
-loads : Nat -> Nat -> Nat -> Nat -> Nat -> List (Option Nat) -> Code -> Code
-loads scratch index buffer limit offset fields body = match fields with
+-- Word 0 says how many records there are. Record i of n, counted from 1, has its first field in word i and each next one
+-- n words on. The places of the fields up to the last that is asked stand in the slots after base, but for those
+-- nothing in the code behind them asks for.
+places : Nat -> Nat -> Nat -> Nat -> Nat -> Code -> Code
+places base i n f last c = if last < f then c else (
+  let next = places base i n (f + 1) last c in
+  if inCode (base + f) next then Do (base + f) (Native ".columnPlus" (pair (Slot (place base i (f - 1))) (Slot n))) next else next)
+
+place : Nat -> Nat -> Nat -> Nat
+place base i f = if f == 0 then i else base + f
+
+loads : Nat -> Nat -> Nat -> Nat -> List (Option Nat) -> Code -> Code
+loads base i list f fields body = match fields with
   | Nil -> body
   | Cons field more -> (
-    let next = loads (scratch + 1) index buffer limit (offset + limit) more body in
+    let next = loads base i list (f + 1) more body in
     match field with
       | None -> next
-      | Some s -> (if inCode s body then (
-        let pos = if offset == 0 then index else scratch in
-        let read = Do s (Native ".columnRead" (Cons (Slot buffer) (Cons (Slot pos) Nil))) next in
-        if offset == 0 then read else Do scratch (Native ".columnPlus" (Cons (Slot index) (Cons (Number offset) Nil))) read) else next))
+      | Some s -> if inCode s body then Do s (Native ".columnRead" (pair (Slot list) (Slot (place base i f)))) next else next)
 
--- The tail must be passed straight to the next iteration in the exact
--- position of the old list. Reject even a second use in the loop body.
-walker : Layout -> Nat -> Nat -> Nat -> List Nat -> Nat -> Code -> Option Code
-walker (Layout limit record cons width) old copy index params buffer code = match code with
-  | Switch (Slot list) (Cons (Case 0 _ Nil done) (Cons (Case 1 cell (Cons (Some head) (Cons (Some tail) Nil)) step) Nil)) None -> (match step with
-    | Join out (Switch (Slot item) (Cons (Case 0 name fields body) Nil) None) (Jump target args) -> (
-      let checks = Cons (index == list) (Cons (head == item) (Cons (name == record) (Cons (cell == cons) (Cons (target == old) Nil)))) in
-      let shape = Cons (length fields == width) (Cons (length params == length args) Nil) in
-      let hidden = any (\s -> inCode s body) (Cons index (Cons head (Cons tail Nil))) in
-      let shared = any (\a -> if uses index a then True else uses head a) args in
-      if hidden then None else if shared then None else if inCode index done then None else if all (\b -> b) (append checks shape) then (match receives tail params args with
-        | Some p -> (if p == index then (
-          let test = buffer + 1 in
-          let next = Do tail (Native ".columnPlus" (Cons (Slot index) (Cons (Number 1) Nil))) (Jump copy (append args (Cons (Slot buffer) Nil))) in
-          let work = Join out (loads (test + 1) index buffer limit 0 fields body) next in
-          Some (Do test (Native "< Nat" (Cons (Slot index) (Cons (Number limit) Nil))) (Choose (Slot test) work done))) else None)
-        | None -> None) else None)
+-- A field that stays as it was is not written over itself: same has the slot each field was read into.
+stores : Nat -> Nat -> Nat -> Nat -> List Atom -> List (Option Nat) -> Code -> Code
+stores base i list f values same after = match values with
+  | Nil -> after
+  | Cons a more -> (
+    let next = stores base i list (f + 1) more same after in
+    let stays = (match item f same with
+      | Some (Some s) -> isSlot s a
+      | _ -> False) in
+    if stays then next else Do (base + 54 + f) (Native ".columnStore" (Cons (Slot list) (pair (Slot (place base i f)) a))) next)
+
+-- A new block in the slot out for n records of so many fields, and what comes then. Uses the two slots after out.
+making : Nat -> Nat -> Nat -> Nat -> Code -> Code
+making maker out n width after =
+  let filled = Do (out + 120) (Native ".columnStore" (Cons (Slot out) (pair (Number 0) (Slot n)))) after
+  let words = Do (out + 2) (Native "+" (pair (Slot (out + 1)) (Number 1))) (Do out (Call maker (Cons (Slot (out + 2)) Nil)) filled)
+  Do (out + 1) (Native "*" (pair (Slot n) (Number width))) words
+
+maker : Routine
+maker = Routine ".buffer" (Cons 0 Nil) (Give Nothing)
+
+-- ---------------------------------------------------------------- the countdown that makes the list
+
+-- The fields of the record a round puts before the list, and the loop's next arguments without the list.
+data Put = Put (List Atom) (List Atom)
+
+-- less is the slot with one less than the number the round was given: the next round must get just that, or the places
+-- in the block would not be those of the records.
+ending : Nat -> Nat -> Nat -> Code -> Option Put
+ending self tail less c = match c with
+  | Do x (Make 0 _ values) (Do cell (Make 1 _ (Cons (Slot h) (Cons (Slot t) Nil))) (Do _ (Native "mask" (Cons (Slot m) (Cons (Number 6) Nil))) (Jump target args))) -> (match reversed args with
+    | Cons last back -> (
+      let right = Cons (h == x) (Cons (t == tail) (Cons (m == cell) (Cons (target == self) (Cons (isSlot cell last) (Cons (any (isSlot less) (firstOf args)) Nil))))) in
+      let again = any (\a -> if isSlot x a then True else if isSlot cell a then True else isSlot tail a) back in
+      if again then None else if among tail values then None else if all (\b -> b) right then Some (Put values (reversed back)) else None)
+    | Nil -> None)
+  | _ -> None
+
+firstOf : List Atom -> List Atom
+firstOf args = match args with
+  | Nil -> Nil
+  | Cons a _ -> Cons a Nil
+
+-- The round with the record written into the block, and how many fields it has.
+data Round = Round Nat Code
+
+rounded : Nat -> Nat -> Nat -> (Put -> Code) -> Code -> Option Round
+rounded self tail less made c = match ending self tail less c with
+  | Some (Put values args) -> if length values == 0 then None else if 54 < length values then None else Some (Round (length values) (made (Put values args)))
+  | None -> match c with
+    | Do s step rest -> if among tail (atoms step) then None else map (\(Round w r) -> Round w (Do s step r)) (rounded self tail less made rest)
+    | Join s first rest -> if inCode tail first then None else map (\(Round w r) -> Round w (Join s first r)) (rounded self tail less made rest)
+    | _ -> None
+
+-- The routine as one that makes the block. It is not given the empty list. Its number, counting down, is the place.
+builder : Nat -> Work -> Option (Both View Work)
+builder self (Work next table seen) = match mapGet table self with
+  | Some (Routine _ (Cons n more) (Do test (Native "== Nat" (Cons (Slot x) (Cons (Number 0) Nil))) (Choose (Slot check) (Give (Slot tail)) (Do less_ (Native "-" (Cons (Slot y) (Cons (Number 1) Nil))) rest)))) -> (match reversed more with
+    | Cons last back -> (
+      let middle = reversed back in
+      let out = 1 + highest rest (highestOf (Cons n more) (test + less_)) in
+      let total = out + 3 in
+      let base = out + 4 in
+      let write = (\(Put values args) -> places base n total 1 (length values - 1) (stores base n out 0 values Nil (Jump (next + 1) (append args (pair (Slot out) (Slot total)))))) in
+      let right = Cons (x == n) (Cons (y == n) (Cons (check == test) (Cons (last == tail) Nil))) in
+      if 8 < length middle + 3 then None else if all (\b -> b) right then map (\(Round width code) ->
+        let inner = Do test (Native "== Nat" (pair (Slot n) (Number 0))) (Choose (Slot test) (Give (Slot out)) (Do less_ (Native "-" (pair (Slot n) (Number 1))) code)) in
+        let loop = Routine ".columns" (Cons n (append middle (Cons out (Cons total Nil)))) inner in
+        let start = making (next + 2) out n width (Jump (next + 1) (Cons (Slot n) (append (slotted middle) (pair (Slot out) (Slot n))))) in
+        Both (View next (Striped width)) (Work (next + 3) (mapPut (mapPut (mapPut table next (Routine ".rows" (Cons n middle) start)) (next + 1) loop) (next + 2) maker) seen)) (rounded self tail less_ write rest) else None)
+    | Nil -> None)
+  | _ -> None
+
+-- ---------------------------------------------------------------- a loop over the list
+
+-- A loop over the cells: its number, its parameters, which of them has the list, the slots of the record and of the
+-- rest. Its copy: the number, the slot the places count from, the slots of the record's number and of how many there are.
+data Loop = Loop Nat (List Nat) Nat Nat Nat Nat Nat Nat Nat
+
+-- How a round ends: with the loop's jump to itself, or also with a new record, for a block in this slot, of so many
+-- fields, in place or not.
+data Ends = Walks | Writes Nat Nat Bool
+
+-- The arguments of the next round: the rest of the list where the list stood, and nowhere else.
+again : Loop -> List Nat -> List Atom -> Option (List Atom)
+again loop params args = match loop with
+  | Loop _ _ list head tail _ _ _ _ -> match params with
+    | Nil -> (match args with
+      | Nil -> Some Nil
+      | _ -> None)
+    | Cons p more -> match args with
+      | Nil -> None
+      | Cons a rest -> (
+        let uses = (if isSlot tail a then True else if isSlot head a then True else isSlot list a) in
+        if p == list then (if isSlot tail a then map (\xs -> Cons (Slot list) xs) (again loop more rest) else None)
+        else if uses then None else map (\xs -> Cons a xs) (again loop more rest))
+
+-- The jump to the next round, whose record's number stands in the slot base.
+onward : Loop -> Ends -> List Atom -> Code
+onward loop ends args = match loop with
+  | Loop _ _ _ _ _ copy base i n -> (
+    let out = (match ends with
+      | Writes out _ False -> Cons (Slot out) Nil
+      | _ -> Nil) in
+    Jump copy (append args (append (pair (Slot base) (Slot n)) out)))
+
+-- A new record put before what the loop answers for the rest: its fields, and the arguments of that call.
+celled : Nat -> Code -> Option Put
+celled self c = match c with
+  | Do x (Make 0 _ values) (Do r (Call target args) (Do cell (Make 1 _ (Cons (Slot h) (Cons (Slot t) Nil))) (Do _ (Native "mask" (Cons (Slot m) (Cons (Number 6) Nil))) (Give (Slot g))))) -> whole self x h r t cell m g target values args
+  | Do r (Call target args) (Do x (Make 0 _ values) (Do cell (Make 1 _ (Cons (Slot h) (Cons (Slot t) Nil))) (Do _ (Native "mask" (Cons (Slot m) (Cons (Number 6) Nil))) (Give (Slot g))))) -> whole self x h r t cell m g target values args
+  | _ -> None
+
+whole : Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> List Atom -> List Atom -> Option Put
+whole self x h r t cell m g target values args =
+  let right = Cons (x == h) (Cons (r == t) (Cons (cell == m) (Cons (cell == g) (Cons (target == self) Nil))))
+  if among r values then None else if among x args then None else if all (\b -> b) right then Some (Put values args) else None
+
+-- A round over the cells as one over the block. fields has the slots the record's fields were read into.
+turned : Loop -> Ends -> List (Option Nat) -> Code -> Option Code
+turned loop ends fields c = match loop with
+  | Loop self params list head tail copy base i n -> (
+    let uses = (\s -> if s == list then True else if s == head then True else s == tail) in
+    let used = (\xs -> any (\a -> match a with
+      | Slot s -> uses s
+      | _ -> False) xs) in
+    let written = (match ends with
+      | Walks -> None
+      | Writes out width inPlace -> bind (celled self c) (\(Put values args) -> if used values then None else if length values == width then map (\next ->
+        stores base i out 0 values (if inPlace then fields else Nil) (onward loop ends next)) (again loop params args) else None)) in
+    match written with
+      | Some done -> Some done
+      | None -> match c with
+        | Do s (Native "take" (Cons (Slot x) (Cons (Number mask) Nil))) rest -> if x == list then (if mask == 6 then turned loop ends fields rest else None) else if x == head then (if mask == 0 then turned loop ends fields rest else None) else if x == tail then None else map (\r -> Do s (Native "take" (pair (Slot x) (Number mask))) r) (turned loop ends fields rest)
+        | Do s (Native "drop" (Cons (Slot x) Nil)) rest -> if x == list then None else if x == head then turned loop ends fields rest else if x == tail then (if inCode head rest then None else map (\r -> Do s (Native "drop" (Cons (Slot list) Nil)) r) (turned loop ends fields rest)) else map (\r -> Do s (Native "drop" (Cons (Slot x) Nil)) r) (turned loop ends fields rest)
+        | Do s step rest -> if used (atoms step) then None else map (\r -> Do s step r) (turned loop ends fields rest)
+        | Join s first rest -> bind (turned loop Walks fields first) (\f -> map (\r -> Join s f r) (turned loop ends fields rest))
+        | Choose a yes no -> if used (Cons a Nil) then None else bind (turned loop ends fields yes) (\y -> map (\z -> Choose a y z) (turned loop ends fields no))
+        | Switch (Slot x) (Cons (Case tag name slots body) Nil) None -> if x == head then map (\r -> loads base i list 0 slots r) (turned loop ends slots body) else if uses x then None else map (\r -> Switch (Slot x) (Cons (Case tag name slots r) Nil) None) (turned loop ends fields body)
+        | Switch a arms other -> if used (Cons a Nil) then None else bind (turnedArms loop ends fields arms) (\done -> match other with
+          | None -> Some (Switch a done None)
+          | Some o -> map (\r -> Switch a done (Some r)) (turned loop ends fields o))
+        | Give a -> if used (Cons a Nil) then None else (match ends with
+          | Walks -> Some c
+          | _ -> None)
+        | Jump target args -> (match ends with
+          | Walks -> if target == self then map (\next -> onward loop ends next) (again loop params args) else if used args then None else Some c
+          | _ -> None)
+        | Leap f args -> (match ends with
+          | Walks -> if used (Cons f args) then None else Some c
+          | _ -> None))
+
+turnedArms : Loop -> Ends -> List (Option Nat) -> List (Case Code) -> Option (List (Case Code))
+turnedArms loop ends fields arms = match arms with
+  | Nil -> Some Nil
+  | Cons (Case tag name slots body) rest -> bind (turned loop ends fields body) (\b -> map (\more -> Cons (Case tag name slots b) more) (turnedArms loop ends fields rest))
+
+-- The last field of the record a round reads or writes, for which a place is wanted.
+lastRead : Nat -> Code -> Nat
+lastRead head c = match c with
+  | Do _ (Make 0 _ values) rest -> larger (length values - 1) (lastRead head rest)
+  | Do _ _ rest -> lastRead head rest
+  | Join _ first rest -> larger (lastRead head first) (lastRead head rest)
+  | Choose _ yes no -> larger (lastRead head yes) (lastRead head no)
+  | Switch a arms other -> (
+    let rest = (match other with
+      | None -> 0
+      | Some o -> lastRead head o) in
+    foldl (\most (Case _ _ slots body) -> larger most (larger (lastRead head body) (if isSlot head a then lastUsed slots body 0 0 else 0))) rest arms)
+  | _ -> 0
+
+lastUsed : List (Option Nat) -> Code -> Nat -> Nat -> Nat
+lastUsed slots body f most = match slots with
+  | Nil -> most
+  | Cons (Some s) more -> lastUsed more body (f + 1) (if inCode s body then f else most)
+  | Cons None more -> lastUsed more body (f + 1) most
+
+larger : Nat -> Nat -> Nat
+larger a b = if a < b then b else a
+
+-- How many fields the records have that the rounds of a map make.
+widthMade : Nat -> Code -> Option Nat
+widthMade self c = match celled self c with
+  | Some (Put values _) -> if length values == 0 then None else if 54 < length values then None else Some (length values)
+  | None -> match c with
+    | Do _ _ rest -> widthMade self rest
+    | Join _ _ rest -> widthMade self rest
+    | Choose _ yes no -> (match widthMade self yes with
+      | Some w -> Some w
+      | None -> widthMade self no)
+    | Switch _ arms other -> (match foldl (\found (Case _ _ _ body) -> match found with
+        | Some w -> Some w
+        | None -> widthMade self body) None arms with
+      | Some w -> Some w
+      | None -> bind other (\o -> widthMade self o))
+    | _ -> None
+
+-- The end of the list when the loop only walks it: the same, with the block given back where the empty list was.
+past : Nat -> Code -> Option Code
+past list c = match c with
+  | Do s (Native "take" (Cons (Slot x) (Cons (Number 0) Nil))) rest -> if x == list then (if inCode list rest then None else Some (Do s (Native "drop" (Cons (Slot list) Nil)) rest)) else if inCode list c then None else Some c
+  | _ -> if inCode list c then None else Some c
+
+-- Whether the end of the list is the empty list, as a map answers.
+emptied : Nat -> Code -> Bool
+emptied list c = match c with
+  | Do _ (Native "take" (Cons (Slot x) (Cons (Number 0) Nil))) rest -> if x == list then emptied list rest else False
+  | Give (Words "") -> True
+  | Give a -> isSlot list a
+  | _ -> False
+
+-- Whether an arm of the loop takes the cell it was given for good, which is its first step, or only looks at it.
+data Hold = Takes | Looks | Neither
+
+hold : Nat -> Code -> Hold
+hold list c = match c with
+  | Do _ (Native "take" (Cons (Slot x) _)) rest -> if x == list then (if inCode list rest then Neither else Takes) else if inCode list c then Neither else Looks
+  | _ -> if inCode list c then Neither else Looks
+
+-- held is how many fields the records of the block have that it is given: a map to records with more of them does not fit
+-- in that block, and makes a new one.
+looped : Nat -> Nat -> Nat -> Routine -> Work -> Option (Both View Work)
+looped self list held (Routine name params body) (Work next table seen) = match body with
+  | Switch (Slot s) (Cons (Case 0 _ Nil done) (Cons (Case 1 _ (Cons head (Cons (Some tail) Nil)) step) Nil)) None -> if s == list then (
+    let i = 1 + highest body (highestOf params 0) in
+    let n = i + 1 in
+    let test = i + 2 in
+    let out = i + 3 in
+    let base = i + 6 in
+    let h = (match head with
+      | Some x -> x
+      | None -> tail) in
+    let loopAt = (\copy -> Loop self params list h tail copy base i n) in
+    let around = (\extra end code -> Routine ".walk" (append params (append (Cons i (Cons n Nil)) extra)) (Do test (Native "< Nat" (pair (Slot n) (Slot i))) (Choose (Slot test) end (Do base (Native ".columnPlus" (pair (Slot i) (Number 1))) (places base i n 1 (lastRead h step) code))))) in
+    let first = append (slotted params) (pair (Number 1) (Slot n)) in
+    let start = (\c -> Routine ".walk" params (Do n (Native ".columnRead" (pair (Slot list) (Number 0))) c)) in
+    let walks = (if 8 < length params + 2 then None else bind (past list done) (\end -> map (\code ->
+      Both (View next Before) (Work (next + 2) (mapPut (mapPut table next (start (Jump (next + 1) first))) (next + 1) (around Nil end code)) seen)) (turned (loopAt (next + 1)) Walks Nil step))) in
+    let mine = (match hold list step with
+      | Takes -> True
+      | _ -> False) in
+    let same = (match hold list step with
+      | Takes -> (match hold list done with
+        | Takes -> True
+        | _ -> False)
+      | Looks -> (match hold list done with
+        | Looks -> True
+        | _ -> False)
+      | Neither -> False) in
+    let clear = (match hold list step with
+      | Neither -> False
+      | _ -> True) in
+    match (if same then walks else None) with
+      | Some both -> Some both
+      | None -> if (if clear then False else True) then None else if 8 < length params + 3 then None else if emptied list done then bind (widthMade self step) (\width -> bind (turned (loopAt (next + 1)) (Writes out width False) Nil step) (\fresh -> bind (turned (loopAt (next + 2)) (Writes list width True) Nil step) (\over ->
+        let afresh = making (next + 3) out n width (Jump (next + 1) (append first (Cons (Slot out) Nil))) in
+        let inside = (if mine then (if held < width then False else True) else False) in
+        let entry = (if inside then Do test (Native "rawSole" (Cons (Slot list) Nil)) (Choose (Slot test) (Jump (next + 2) first) afresh) else afresh) in
+        let end = (if mine then Do 0 (Native "drop" (Cons (Slot list) Nil)) (Give (Slot out)) else Give (Slot out)) in
+        let first_ = mapPut (mapPut (mapPut table next (start entry)) (next + 1) (around (Cons out Nil) end fresh)) (next + 3) maker in
+        let made = (if inside then mapPut first_ (next + 2) (around Nil (Give (Slot list)) over) else first_) in
+        Some (Both (View next (Striped width)) (Work (next + 4) made seen))))) else None) else None
+  | _ -> None
+
+-- ---------------------------------------------------------------- everything done with the list
+
+-- The copy of a routine whose argument at this place is a block of records of so many fields.
+view : Nat -> Nat -> Nat -> Work -> Option (Both View Work)
+view self at width (Work next table seen) =
+  let key = (self * 64 + at) * 64 + width
+  match mapGet seen key with
+    | Some found -> Some (Both found (Work next table seen))
+    | None -> bind (mapGet table self) (\routine -> match routine with
+      | Routine _ params body -> bind (item at params) (\list ->
+        match looped self list width routine (Work next table seen) with
+          | Some (Both found (Work n made kept)) -> Some (Both found (Work n made (mapPut kept key found)))
+          | None -> map (\(Done code answers (Work n made kept)) ->
+            let found = View next answers in
+            Both found (Work n (mapPut made next (Routine ".walk" params code)) (mapPut kept key found))) (carried (mapPut mapEmpty list width) body (Work (next + 1) table (mapPut seen key (View next Unknown))))))
+
+-- Which arguments are blocks: the place, and the fields of a record.
+handed : Map Nat Nat -> Nat -> List Atom -> List (Both Nat Nat)
+handed held at args = match args with
+  | Nil -> Nil
+  | Cons (Slot s) rest -> (match mapGet held s with
+    | Some w -> Cons (Both at w) (handed held (at + 1) rest)
+    | None -> handed held (at + 1) rest)
+  | Cons _ rest -> handed held (at + 1) rest
+
+free : Map Nat Nat -> List Atom -> Bool
+free held args = length (handed held 0 args) == 0
+
+-- The code with these slots holding blocks.
+carried : Map Nat Nat -> Code -> Work -> Option Done
+carried held c work = match c with
+  | Do s step rest -> (
+    let after = (\made more later -> map (\(Done r answers last) -> Done (Do s made r) answers last) (carried more rest later)) in
+    if free held (atoms step) then after step held work else match step with
+      | Call target args -> (match handed held 0 args with
+        | Cons (Both at width) Nil -> bind (view target at width work) (\(Both (View copy answers) later) -> match answers with
+          | Before -> after (Call copy args) held later
+          | Striped w -> after (Call copy args) (mapPut held s w) later
+          | Unknown -> None)
+        | _ -> None)
+      | Native "drop" _ -> after step held work
+      | Native "keep" _ -> if s == 0 then after step held work else None
+      | _ -> None)
+  | Join s first rest -> bind (carried held first work) (\(Done f answers later) ->
+    let more = (match answers with
+      | Striped w -> mapPut held s w
+      | _ -> held) in
+    map (\(Done r last done) -> Done (Join s f r) last done) (carried more rest later))
+  | Choose a yes no -> bind (carried held yes work) (\(Done y one later) -> bind (carried held no later) (\(Done z two last) -> map (\both -> Done (Choose a y z) both last) (agreed one two)))
+  | Switch a arms other -> if free held (Cons a Nil) then bind (carriedArms held arms work) (\(Both done (Done _ one later)) -> match other with
+    | None -> Some (Done (Switch a done None) one later)
+    | Some o -> bind (carried held o later) (\(Done r two last) -> map (\both -> Done (Switch a done (Some r)) both last) (agreed one two))) else None
+  | Give a -> (match handed held 0 (Cons a Nil) with
+    | Cons (Both _ w) _ -> Some (Done c (Striped w) work)
+    | Nil -> Some (Done c Before work))
+  | Jump target args -> (match handed held 0 args with
+    | Nil -> Some (Done c Before work)
+    | Cons (Both at width) Nil -> map (\(Both (View copy answers) later) -> Done (Jump copy args) answers later) (view target at width work)
+    | _ -> None)
+  | Leap f args -> if free held (Cons f args) then Some (Done c Before work) else None
+
+carriedArms : Map Nat Nat -> List (Case Code) -> Work -> Option (Both (List (Case Code)) Done)
+carriedArms held arms work = match arms with
+  | Nil -> Some (Both Nil (Done (Give Nothing) Unknown work))
+  | Cons (Case tag name slots body) rest -> bind (carried held body work) (\(Done b one later) -> bind (carriedArms held rest later) (\(Both more (Done c two last)) -> map (\both -> Both (Cons (Case tag name slots b) more) (Done c both last)) (agreed one two)))
+
+agreed : Answers -> Answers -> Option Answers
+agreed one two = match one with
+  | Unknown -> Some two
+  | Before -> (match two with
+    | Striped _ -> None
+    | _ -> Some Before)
+  | Striped v -> match two with
+    | Unknown -> Some one
+    | Before -> None
+    | Striped w -> if v == w then Some one else None
+
+-- ---------------------------------------------------------------- where such a list is made
+
+-- Every call of a countdown with an empty list, whose list is used so to the end of its routine.
+sites : Code -> Work -> Both Code Work
+sites c work = match c with
+  | Do s step rest -> (match made s step rest work with
+    | Some (Both (Do x better more) later) -> (match sites more later with
+      | Both r last -> Both (Do x better r) last)
+    | _ -> match sites rest work with
+      | Both r last -> Both (Do s step r) last)
+  | Join s first rest -> (match sites first work with
+    | Both f later -> match sites rest later with
+      | Both r last -> Both (Join s f r) last)
+  | Choose a yes no -> (match sites yes work with
+    | Both y later -> match sites no later with
+      | Both z last -> Both (Choose a y z) last)
+  | Switch a arms other -> (match sitesArms arms work with
+    | Both done later -> match other with
+      | None -> Both (Switch a done None) later
+      | Some o -> match sites o later with
+        | Both r last -> Both (Switch a done (Some r)) last)
+  | _ -> Both c work
+
+sitesArms : List (Case Code) -> Work -> Both (List (Case Code)) Work
+sitesArms arms work = match arms with
+  | Nil -> Both Nil work
+  | Cons (Case tag name slots body) rest -> match sites body work with
+    | Both b later -> match sitesArms rest later with
+      | Both more last -> Both (Cons (Case tag name slots b) more) last
+
+made : Nat -> Step -> Code -> Work -> Option (Both Code Work)
+made s step rest work = match step with
+  | Call target args -> (match reversed args with
+    | Cons (Words "") back -> bind (builder target work) (\(Both (View copy answers) later) -> match answers with
+      | Striped width -> bind (carried (mapPut mapEmpty s width) rest later) (\(Done r ends last) -> match ends with
+        | Striped _ -> None
+        | _ -> Some (Both (Do s (Call copy (reversed back)) r) last))
+      | _ -> None)
     | _ -> None)
   | _ -> None
 
--- Each copied wrapper must lead to a real walk. A bounded search leaves
--- cycles and indirect calls alone. A repeated query can keep the index
--- only by forwarding it unchanged to the same parameter of its own loop.
-data Plan = Plan Layout (Map Nat Routine)
-data Visit = Visit Nat Nat Nat (List Nat) (List Nat)
-data Change = Change Code Routines
-
-repeatAt : Visit -> Code -> Option Code
-repeatAt visit code = match visit with
-  | Visit old copy index params bs -> match code with
-    | Do s step rest -> if inCode index (Do s step (Give Nothing)) then None else map (\c -> Do s step c) (repeatAt visit rest)
-    | Jump target args -> (if target == old then (match receives index params args with
-      | Some p -> if p == index then Some (Jump copy (append args (map (\s -> Slot s) bs))) else None
-      | None -> None) else None)
-    | _ -> None
-
-through : Plan -> Nat -> Visit -> Code -> Option Change
-through plan fuel visit code = match visit with
-  | Visit old copy index params bs -> match code with
-    | Jump target args -> map (\rs -> Change (Jump (copy + 1) (append args (map (\s -> Slot s) bs))) rs) (follow plan fuel (copy + 1) target index args)
-    | Choose a yes no -> (if uses index a then None else if inCode index yes then None else map (\(Change c rs) -> Change (Choose a yes c) rs) (through plan fuel visit no))
-    | Do s step rest -> (
-      if inCode index (Do s step (Give Nothing)) then (match step with
-        | Call target args -> (match repeatAt visit rest with
-          | None -> None
-          | Some next -> map (\rs -> Change (Do s (Call (copy + 1) (append args (map (\s -> Slot s) bs))) next) rs) (follow plan fuel (copy + 1) target index args))
-        | _ -> None)
-      else map (\(Change c rs) -> Change (Do s step c) rs) (through plan fuel visit rest))
-    | _ -> None
-
-follow : Plan -> Nat -> Nat -> Nat -> Nat -> List Atom -> Option Routines
-follow plan fuel copy old value args = if fuel == 0 then None else match plan with
-  | Plan layout table -> match mapGet table old with
-    | None -> None
-    | Some (Routine _ params code) -> (if 8 < length params + 1 then None else match receives value params args with
-      | None -> None
-      | Some index -> (
-        let buffer = 1 + highest code (highestOf params 0) in
-        let bs = Cons buffer Nil in
-        let visit = Visit old copy index params bs in
-        let changed = (match walker layout old copy index params buffer code with
-          | Some c -> Some (Change c (Routines (copy + 1) table))
-          | None -> through plan (fuel - 1) visit code) in
-        map (\(Change c (Routines n made)) -> Routines n (mapPut made copy (Routine ".walk" (append params bs) c))) changed))
-
-site : Routines -> Nat -> Code -> Option Change
-site (Routines n table) fresh code = match code with
-  | Do list (Call old (Cons (Number limit) args)) (Do result (Call query xs) (Do _ (Native "drop" (Cons (Slot last) Nil)) rest)) -> (
-    if 100000000 < limit then None else if inCode list rest then None else if last == list then (match reversed args with
-      | Cons (Words "") back -> (match mapGet table old with
-        | None -> None
-        | Some original -> (match builder limit old (n + 1) original with
-          | None -> None
-          | Some (Builder record cons shape routine) -> (
-            let passed = Cons (Slot fresh) Nil in
-            let plan = Plan (Layout limit record cons shape) table in
-            if 54 < shape then None else if 8 < 2 + length back then None else match follow plan 5 (n + 2) query list xs with
-              | None -> None
-              | Some (Routines next made) -> (
-                let start = Cons (Number limit) (append (reversed back) passed) in
-                let inputs = map (\a -> if uses list a then Number 0 else a) xs in
-                let ask = Do result (Call (n + 2) (append inputs passed)) (Do 0 (Native "drop" passed) rest) in
-                let allocation = Routine ".buffer" (Cons 0 Nil) (Give Nothing) in
-                let work = Do list (Call (n + 1) start) ask in
-                Some (Change (Do fresh (Call n (Cons (Number (limit * shape)) Nil)) work) (Routines next (mapPut (mapPut made (n + 1) routine) n allocation)))))))
-      | _ -> None) else None)
-  | _ -> None
-
-scan : Routines -> Nat -> Code -> Option Change
-scan rs fresh code = match site rs fresh code with
-  | Some change -> Some change
-  | None -> match code with
-    | Do s step rest -> map (\(Change c made) -> Change (Do s step c) made) (scan rs fresh rest)
-    | _ -> None
+everyRoutine : Nat -> Work -> Work
+everyRoutine at (Work next table seen) = if at == next then Work next table seen else everyRoutine (at + 1) (match mapGet table at with
+  | None -> Work next table seen
+  | Some (Routine name params body) -> match sites body (Work next table seen) with
+    | Both code (Work n later kept) -> if n == next then Work next table seen else Work n (mapPut later at (Routine name params code)) kept)
 
 columns : Routines -> Routines
-columns rs = match rs with
-  | Routines _ table -> match mapGet table 0 with
-    | None -> rs
-    | Some (Routine name params code) -> match scan rs (1 + highest code (highestOf params 0)) code with
-      | None -> rs
-      | Some (Change c (Routines n made)) -> Routines n (mapPut made 0 (Routine name params c))
+columns (Routines n table) = match everyRoutine 0 (Work n table mapEmpty) with
+  | Work next all_ _ -> Routines next all_
