@@ -1,0 +1,519 @@
+-- What AnTT is given to prove an equivalence about: the types and functions of a checked program as definitions of its
+-- logic, each named by the identity it has in the code store, and the statements. All of it is written here, so the author
+-- of a proof gives proofs only: a weaker statement, or a proof about other functions, has nowhere to stand.
+--
+-- Numbers, texts and what the compiler does with them are left open, as the fields of one record: what is proved holds
+-- whatever they do. A function is taken when it always ends by going down into what it was given; any other is refused,
+-- and so is one with an effect, or a match on something worked out.
+export (Model(..), Wanted(..), modelOf, proofOf, plainName, foundFunction)
+import std.bytes (byteAt)
+import std.list (filter, split as splitText)
+import std.fold (any, concat, foldl, foldM, foldEntries, isSome, length)
+import store.bytes (hexOf)
+import store.identity (Whole(..))
+import store.identityBody (Part(..))
+import store.linked (Function(..), Target(..))
+import store.text (joinedWith)
+import syntax.tree (List(..), reversed, Def(..), Pat(..), PatForm(..), Form(..), Arm(..))
+import types.datatypes (DataTable(..), Family(..), Variant(..))
+import types.groups (listed)
+import types.instances (Instances(..), Dictionary(..))
+import types.primitives (pureArrow)
+import types.schemes (Poly(..), Predicate(..), substitute)
+import types.signed (Checked(..))
+import types.typed (Typed(..), typeOf)
+import types.unify (TypeTerm(..), Solution(..), resolve)
+
+-- The definitions with the statements, the theorem that follows from the proofs, and a line for each name of the program
+-- with what it is called here.
+data Model = Model Text Text Text
+
+-- forward and backward, then append and empty of the type that has them, then of the type they are carried to. A method is
+-- asked for by its instance: Semigroup List.append.
+data Wanted = Wanted Text Text Text Text Text Text
+
+-- A constructor: its type, its place there and how many fields it has.
+data Place = Place Text Nat Nat
+
+data Known = Known (Map Text Text) (Map Text Family) (Map Text Place) (Map Text Dictionary) Solution
+
+-- A body with every name settled: a value by its number, a constructor by its place, a function by its number.
+data Term = Local Nat | Make Place | Ref Nat | Const Text | Call Term (List Term) | Fun Nat Term | Choose Term Term Term | Put Nat Term Term | Case Term (List Branch)
+
+-- No constructor: whatever it is, by the one name.
+data Branch = Branch (Option Place) (List Nat) Term
+
+-- The next number, the calls still to come in the order the identity was made from, what is left open with its type, and
+-- the types met.
+data State = State Nat (List Part) (Map Text TypeTerm) (Set Text)
+
+data Got a = Got a State
+
+data Named = Named (Map Text Nat) (List Nat) Nat
+
+placesOf : Map Text Family -> Map Text Place
+placesOf families = foldEntries (\out name (Family _ variants) -> placed name variants 0 out) mapEmpty families
+
+placed : Text -> List Variant -> Nat -> Map Text Place -> Map Text Place
+placed owner variants i out = match variants with
+  | Nil -> out
+  | Cons (Variant name fields) rest -> placed owner rest (i + 1) (mapPut out name (Place owner i (length fields)))
+
+-- Every name in a type, those of its effects too.
+namesIn : TypeTerm -> Set Text -> Set Text
+namesIn t out = match t with
+  | Con name -> setPut out name
+  | Apply f a -> namesIn a (namesIn f out)
+  | _ -> out
+
+opened : Text -> TypeTerm -> State -> Got Term
+opened name t (State n uses fields types) = Got (Const ("given." ++ name)) (State n uses (mapPut fields name t) (namesIn t types))
+
+term : Known -> Map Text Nat -> Typed -> State -> Result Text (Got Term)
+term known names (Typed _ _ t form) state = match known with
+  | Known _ _ places _ solution -> match form with
+    | ENat x -> Ok (opened ("nat_" ++ showNat x) (Con "Nat") state)
+    | EBool b -> Ok (Got (Const (if b then "True" else "False")) state)
+    | EUnit -> Ok (Got (Const "tt") state)
+    | ECon name -> constructor places name state
+    | EVar name -> (match mapGet names name with
+      | Some slot -> Ok (Got (Local slot) state)
+      | None -> if isSome (mapGet places name) then constructor places name state else called name (resolve solution t) state)
+    | EApp h args -> bind (term known names h state) (\(Got first next) -> bind (terms known names args next) (\(Got rest last) -> Ok (Got (Call first rest) last)))
+    | ELam name body -> (match state with
+      | State n uses fields types -> bind (term known (mapPut names name n) body (State (n + 1) uses fields types)) (\(Got inside next) -> Ok (Got (Fun n inside) next)))
+    | EIf c a b -> bind (terms known names (Cons c (Cons a (Cons b Nil))) state) chosen
+    | EOp op a b -> bind (terms known names (Cons a (Cons b Nil)) state) (operated op (resolve solution (typeOf a)) (resolve solution t))
+    | ELet name a b -> bind (term known names a state) (\(Got value (State n uses fields types)) -> bind (term known (mapPut names name n) b (State (n + 1) uses fields types)) (\(Got inside next) -> Ok (Got (Put n value inside) next)))
+    | EMatch x arms -> bind (term known names x state) (\(Got first next) -> bind (foldM (arm known names) (Got Nil next) arms) (\(Got out last) -> Ok (Got (Case first (reversed out)) last)))
+    | EText _ -> Err "a written text is not in the model"
+    | _ -> Err "this expression is not in the model"
+
+chosen : Got (List Term) -> Result Text (Got Term)
+chosen (Got ts state) = match ts with
+  | Cons c (Cons a (Cons b Nil)) -> Ok (Got (Choose c a b) state)
+  | _ -> Err "an if without its three parts"
+
+operated : Text -> TypeTerm -> TypeTerm -> Got (List Term) -> Result Text (Got Term)
+operated op of answer (Got ts state) = match of with
+  | Con name -> bind (operation op) (\word -> match opened (word ++ "_" ++ name) (pureArrow of (pureArrow of answer)) state with
+    | Got f next -> Ok (Got (Call f ts) next))
+  | _ -> Err ("the sign " ++ op ++ " at this type is not in the model")
+
+operation : Text -> Result Text Text
+operation op = match op with
+  | "+" -> Ok "add"
+  | "-" -> Ok "less"
+  | "*" -> Ok "times"
+  | "<" -> Ok "before"
+  | "==" -> Ok "same"
+  | "++" -> Ok "join"
+  | _ -> Err ("the sign " ++ op ++ " is not in the model")
+
+terms : Known -> Map Text Nat -> List Typed -> State -> Result Text (Got (List Term))
+terms known names xs state = bind (foldM (\(Got out now) x -> bind (term known names x now) (\(Got t next) -> Ok (Got (Cons t out) next))) (Got Nil state) xs) (\(Got out last) -> Ok (Got (reversed out) last))
+
+constructor : Map Text Place -> Text -> State -> Result Text (Got Term)
+constructor places name (State n uses fields types) = match mapGet places name with
+  | None -> Err ("the constructor " ++ name ++ " is not in the model")
+  | Some (Place owner i count) -> Ok (Got (Make (Place owner i count)) (State n uses fields (setPut types owner)))
+
+-- The calls come in the order the identity was made from, each with its name: one that is not next is the compiler's own.
+called : Text -> TypeTerm -> State -> Result Text (Got Term)
+called name t (State n uses fields types) = match uses with
+  | Cons (Use i next) rest -> if next == name then Ok (Got (Ref i) (State n rest fields types)) else Ok (opened name t (State n uses fields types))
+  | _ -> Ok (opened name t (State n uses fields types))
+
+arm : Known -> Map Text Nat -> Got (List Branch) -> Arm Typed -> Result Text (Got (List Branch))
+arm known names (Got out state) (Arm p guard body) = match guard with
+  | Some _ -> Err "a guard is not in the model"
+  | None -> match p with
+    | Pat _ (PCon name ps) -> (match known with
+      | Known _ _ places _ _ -> bind (constructor places name state) (\(Got made next) -> match made with
+        | Make place -> branched known names (Some place) ps body out next
+        | _ -> Err "a pattern without its constructor"))
+    | _ -> branched known names None (Cons p Nil) body out state
+
+branched : Known -> Map Text Nat -> Option Place -> List Pat -> Typed -> List Branch -> State -> Result Text (Got (List Branch))
+branched known names place ps body out (State n uses fields types) = bind (bound names ps n) (\(Named inner slots next) ->
+  bind (term known inner body (State next uses fields types)) (\(Got t last) -> Ok (Got (Cons (Branch place slots t) out) last)))
+
+-- Each pattern takes the next number, with its name when it has one.
+bound : Map Text Nat -> List Pat -> Nat -> Result Text Named
+bound names ps n = bind (foldM (\(Named now slots i) (Pat _ form) -> match form with
+  | PWild -> Ok (Named now (Cons i slots) (i + 1))
+  | PVar name -> Ok (Named (mapPut now name i) (Cons i slots) (i + 1))
+  | _ -> Err "a pattern inside a pattern is not in the model") (Named names Nil n) ps) (\(Named now slots next) -> Ok (Named now (reversed slots) next))
+
+typeText : Known -> Map Nat Text -> Bool -> TypeTerm -> Result Text Text
+typeText known vars within t = match t with
+  | Rigid n _ -> (match mapGet vars n with
+    | Some name -> Ok name
+    | None -> Err "a type variable without a place")
+  | Meta _ -> Err "a type that is not known"
+  | Apply (Apply (Apply (Con "->") row) a) b -> (match row with
+    | Con "pure" -> bind (typeText known vars within a) (\x -> bind (typeText known vars within b) (\y -> Ok ("(" ++ x ++ " → " ++ y ++ ")")))
+    | _ -> Err "a function with an effect is not in the model")
+  | _ -> applied known vars within t Nil
+
+applied : Known -> Map Nat Text -> Bool -> TypeTerm -> List TypeTerm -> Result Text Text
+applied known vars within t args = match t with
+  | Apply f a -> applied known vars within f (Cons a args)
+  | Con name -> bind (foldM (\out a -> bind (typeText known vars within a) (\x -> Ok (out ++ " " ++ x))) "" args) (\rest -> conText known within name rest)
+  | _ -> Err "a type applied to another is not in the model"
+
+-- Within the record of what is left open its own fields have no prefix, and a declared type cannot be named yet.
+conText : Known -> Bool -> Text -> Text -> Result Text Text
+conText (Known ids _ _ _ _) within name rest = match mapGet ids name with
+  | Some id -> if within then Err ("the type " ++ name ++ " in what the compiler provides is not in the model") else Ok ("(T_" ++ id ++ " given" ++ rest ++ ")")
+  | None -> if name == "Unit" then Ok "⊤" else if name == "Bool" then Ok "Two" else if rest == "" then Ok (if within then name else "given." ++ name) else Err ("the type " ++ name ++ " is not in the model")
+
+-- What a value of this number has been found to be.
+data Shape = Built Place (List Nat) | Same Nat | Worth Text
+
+rootOf : Map Nat Shape -> Nat -> Nat
+rootOf shapes n = match mapGet shapes n with
+  | Some (Same other) -> rootOf shapes other
+  | _ -> n
+
+localText : Known -> Map Nat Shape -> Nat -> Text
+localText known shapes n = match mapGet shapes n with
+  | None -> "x" ++ showNat n
+  | Some (Same other) -> localText known shapes other
+  | Some (Worth text) -> text
+  | Some (Built place slots) -> if length slots == 0 then placeText known place else "(" ++ foldl (\out s -> out ++ " " ++ localText known shapes s) (placeText known place) slots ++ ")"
+
+placeText : Known -> Place -> Text
+placeText (Known ids _ _ _ _) (Place owner i _) = match mapGet ids owner with
+  | Some id -> "C_" ++ id ++ "_" ++ showNat i
+  | None -> owner
+
+exprText : Known -> Map Nat Text -> Map Nat Shape -> Term -> Result Text Text
+exprText known functions shapes t = match t with
+  | Local n -> Ok (localText known shapes n)
+  | Make place -> Ok (placeText known place)
+  | Const text -> Ok text
+  | Ref i -> (match mapGet functions i with
+    | Some name -> Ok ("(" ++ name ++ " given)")
+    | None -> Err "a call of something that has no identity yet")
+  | Call f args -> bind (foldM (\out a -> bind (exprText known functions shapes a) (\x -> Ok (out ++ " " ++ x))) "" args) (\rest -> bind (exprText known functions shapes f) (\first -> Ok ("(" ++ first ++ rest ++ ")")))
+  | Fun n body -> bind (exprText known functions shapes body) (\x -> Ok ("(λ x" ++ showNat n ++ ". " ++ x ++ ")"))
+  | Choose c a b -> bind (exprText known functions shapes c) (\x -> bind (exprText known functions shapes a) (\y -> bind (exprText known functions shapes b) (\z -> Ok ("(choose " ++ x ++ " " ++ y ++ " " ++ z ++ ")"))))
+  | Put n a b -> bind (exprText known functions shapes a) (\x -> exprText known functions (mapPut shapes n (Worth x)) b)
+  | Case _ _ -> Err "a match that is not the whole of a function or of an arm is not in the model"
+
+-- One equation for each way the matches can go.
+data Head = Head Known (Map Nat Text) Text (List Nat)
+
+equations : Head -> Map Nat Shape -> Nat -> Term -> Result Text Text
+equations (Head known functions name params) shapes next t = match t with
+  | Case (Local n) branches -> split (Head known functions name params) shapes next (rootOf shapes n) branches
+  | Case _ _ -> Err "a match on something worked out is not in the model"
+  | Put s (Local n) body -> equations (Head known functions name params) (mapPut shapes s (Same n)) next body
+  | Put s value body -> bind (exprText known functions shapes value) (\x -> equations (Head known functions name params) (mapPut shapes s (Worth x)) next body)
+  | _ -> bind (exprText known functions shapes t) (\x -> Ok (foldl (\out p -> out ++ " " ++ localText known shapes p) (name ++ " given") params ++ " = " ++ x ++ "\n"))
+
+split : Head -> Map Nat Shape -> Nat -> Nat -> List Branch -> Result Text Text
+split head shapes next n branches = match mapGet shapes n with
+  | Some (Built place slots) -> taken head shapes next n place slots branches
+  | Some _ -> Err "a match on something worked out is not in the model"
+  | None -> match ownerOf branches with
+    | None -> (match branches with
+      | Cons (Branch _ (Cons s Nil) body) _ -> equations head (mapPut shapes s (Same n)) next body
+      | _ -> Err "a match without an arm")
+    | Some owner -> match head with
+      | Head (Known _ families _ _ _) _ _ _ -> match mapGet families owner with
+        | None -> Err "a match on an unknown type"
+        | Some (Family _ variants) -> each head shapes next n owner branches variants 0 ""
+
+ownerOf : List Branch -> Option Text
+ownerOf branches = match branches with
+  | Nil -> None
+  | Cons (Branch (Some (Place owner _ _)) _ _) _ -> Some owner
+  | Cons _ rest -> ownerOf rest
+
+each : Head -> Map Nat Shape -> Nat -> Nat -> Text -> List Branch -> List Variant -> Nat -> Text -> Result Text Text
+each head shapes next n owner branches variants i out = match variants with
+  | Nil -> Ok out
+  | Cons (Variant _ fields) rest -> (let count = length fields in
+    bind (taken head shapes (next + count) n (Place owner i count) (upFrom next count) branches) (\text -> each head shapes next n owner branches rest (i + 1) (out ++ text)))
+
+upFrom : Nat -> Nat -> List Nat
+upFrom i count = if count == 0 then Nil else Cons i (upFrom (i + 1) (count - 1))
+
+-- The first arm that takes this constructor; its own names stand for the fields.
+taken : Head -> Map Nat Shape -> Nat -> Nat -> Place -> List Nat -> List Branch -> Result Text Text
+taken head shapes next n place slots branches = match branches with
+  | Nil -> Err "a match that leaves out a constructor"
+  | Cons (Branch wanted names body) rest -> match wanted with
+    | None -> (match names with
+      | Cons s Nil -> equations head (mapPut (mapPut shapes n (Built place slots)) s (Same n)) next body
+      | _ -> Err "an arm for the rest has one name")
+    | Some other -> if samePlace other place then equations head (paired names slots (mapPut shapes n (Built place slots))) next body else taken head shapes next n place slots rest
+
+samePlace : Place -> Place -> Bool
+samePlace (Place a i _) (Place b j _) = if a == b then i == j else False
+
+paired : List Nat -> List Nat -> Map Nat Shape -> Map Nat Shape
+paired names slots shapes = match names with
+  | Nil -> shapes
+  | Cons a rest -> match slots with
+    | Nil -> shapes
+    | Cons b more -> paired rest more (mapPut shapes a (Same b))
+
+-- The type a copy of a function has: where it asks for an instance of a container, that container.
+ownType : Known -> List Text -> Poly -> Result Text TypeTerm
+ownType (Known _ _ _ dictionaries _) keys (Poly _ needs t _) = bind (contained dictionaries keys needs mapEmpty) (\found -> Ok (substitute found t))
+
+contained : Map Text Dictionary -> List Text -> List Predicate -> Map Nat TypeTerm -> Result Text (Map Nat TypeTerm)
+contained dictionaries keys needs found = match needs with
+  | Nil -> Ok found
+  | Cons (Predicate _ args _) more -> match keys with
+    | Nil -> Err "a copy without its instance"
+    | Cons key rest -> match mapGet dictionaries key with
+      | Some (Dictionary _ _ _ (Cons (Con name) Nil) _ _ _) -> (match args with
+        | Cons (Rigid v _) Nil -> contained dictionaries rest more (mapPut found v (Con name))
+        | _ -> Err "an instance of several types is not in the model")
+      | _ -> Err ("a copy for " ++ key ++ " is not in the model")
+
+variables : TypeTerm -> Map Nat Text -> Map Nat Text
+variables t out = match t with
+  | Rigid n _ -> if isSome (mapGet out n) then out else mapPut out n ("a" ++ showNat (mapLength out))
+  | Apply f a -> variables a (variables f out)
+  | _ -> out
+
+quantified : Map Nat Text -> Text
+quantified vars = if mapLength vars == 0 then "" else "{" ++ foldEntries (\out _ name -> out ++ name ++ " ") "" vars ++ ": Type 0} → "
+
+-- A function's definition, and what it leaves open.
+data Written = Written Text (Map Text TypeTerm) (Set Text)
+
+definition : Known -> Map Nat Text -> Written -> Nat -> Function -> Result Text Written
+definition known functions (Written out fields types) i (Function _ (Checked label (Def _ ps _ _) poly body _) keys parts) =
+  let said = (\why -> label ++ ": " ++ why)
+  let name = nameAt functions i
+  explained said (bind (ownType known (listed keys) poly) (\t -> let vars = variables t mapEmpty in
+    bind (typeText known vars False t) (\shown -> bind (bound mapEmpty ps 0) (\(Named names params next) ->
+      bind (term known names body (State next (filter isUse (listed parts)) fields (namesIn t types))) (\(Got inside (State last _ more seen)) ->
+        bind (equations (Head known functions name params) mapEmpty last inside) (\text ->
+          Ok (Written (out ++ "abbrev pub " ++ name ++ " : (given : Given) → " ++ quantified vars ++ shown ++ "\n" ++ text ++ "\n") more seen)))))))
+
+explained : (Text -> Text) -> Result Text a -> Result Text a
+explained say r = match r with
+  | Err why -> Err (say why)
+  | Ok x -> Ok x
+
+isUse : Part -> Bool
+isUse p = match p with
+  | Use _ _ -> True
+  | _ -> False
+
+nameAt : Map Nat Text -> Nat -> Text
+nameAt functions i = match mapGet functions i with
+  | Some name -> name
+  | None -> "missing"
+
+-- Every function reached from these, by number.
+reached : Array Function -> List Nat -> Set Nat -> Set Nat
+reached functions todo seen = match todo with
+  | Nil -> seen
+  | Cons i rest -> if setHas seen i then reached functions rest seen else match arrayAt functions i with
+    | None -> reached functions rest seen
+    | Some (Function _ _ _ parts) -> reached functions (foldl (\out p -> match p with
+      | Use j _ -> Cons j out
+      | _ -> out) rest (listed parts)) (setPut seen i)
+
+-- The declared types these reach, those used by others first. Two types of one structure have one identity, and are one here.
+declaredIn : Known -> List Text -> Set Text -> List Text -> Result Text (List Text)
+declaredIn known names above done = foldM (declaredOne known above) done names
+
+declaredOne : Known -> Set Text -> List Text -> Text -> Result Text (List Text)
+declaredOne known above done name = match known with
+  | Known _ families _ _ _ -> match mapGet families name with
+    | None -> Ok done
+    | Some (Family _ variants) -> if any (\d -> if d == name then True else concat (idOf known d) == concat (idOf known name)) done then Ok done else if setHas above name then Err ("types that name each other are not in the model: " ++ name) else (
+      let inside = foldl (\out (Variant _ fields) -> foldl (\now t -> namesIn t now) out fields) setEmpty variants in
+      bind (declaredIn known (listed (setKeys (setCut inside name))) (setPut above name) done) (\before -> Ok (Cons name before)))
+
+typeDefinition : Known -> Text -> Text -> Result Text Text
+typeDefinition known out name = match known with
+  | Known ids families _ _ _ -> match mapGet families name with
+    | None -> Ok out
+    | Some (Family params variants) -> (let id = concat (mapGet ids name) in let vars = foldl (\now t -> variables t now) mapEmpty params in
+      let whole = foldEntries (\now _ v -> now ++ " " ++ v) ("T_" ++ id ++ " given") vars in
+      bind (fieldsText known vars id whole variants 0 "") (\rows -> Ok (out ++ "pub data T_" ++ id ++ " (given : Given)" ++ foldEntries (\now _ v -> now ++ " (" ++ v ++ " : Type 0)") "" vars ++ " : Type 0 where\n" ++ rows ++ "\n")))
+
+fieldsText : Known -> Map Nat Text -> Text -> Text -> List Variant -> Nat -> Text -> Result Text Text
+fieldsText known vars id whole variants i out = match variants with
+  | Nil -> Ok out
+  | Cons (Variant _ fields) rest -> bind (foldM (\now t -> bind (typeText known vars False t) (\x -> Ok (now ++ x ++ " → "))) "" fields) (\row -> fieldsText known vars id whole rest (i + 1) (out ++ "  C_" ++ id ++ "_" ++ showNat i ++ " : " ++ row ++ whole ++ "\n"))
+
+-- The types left open first, then the values.
+givenText : Known -> Map Text TypeTerm -> Set Text -> Result Text Text
+givenText known fields types = match known with
+  | Known ids _ _ _ _ -> (
+    let kinds = foldl (\out name -> if isOpen ids name then out ++ "  pub " ++ name ++ " : Type 0\n" else out) "" (setKeys types) in
+    bind (foldM (\out name -> match mapGet fields name with
+      | None -> Ok out
+      | Some t -> bind (typeText known mapEmpty True t) (\x -> Ok (out ++ "  pub " ++ name ++ " : " ++ x ++ "\n"))) "" (mapKeys fields)) (\values -> Ok ("pub record Given : Type 1 where\n  pub nothing : ⊤\n" ++ kinds ++ values ++ "\n")))
+
+isOpen : Map Text Text -> Text -> Bool
+isOpen ids name = match name with
+  | "->" | "pure" | "Unit" | "Bool" -> False
+  | _ -> if isSome (mapGet ids name) then False else True
+
+-- Where the one function of this name stands.
+found : Array Function -> Text -> Nat -> Option Nat -> Result Text Nat
+found functions wanted i known = match arrayAt functions i with
+  | None -> (match known with
+    | None -> Err (wanted ++ " is not reached from main")
+    | Some at -> Ok at)
+  | Some (Function _ (Checked label _ _ _ _) _ _) -> if plainName label == wanted then (match known with
+    | None -> found functions wanted (i + 1) (Some i)
+    | Some at -> Err ("two functions are called " ++ wanted)) else found functions wanted (i + 1) known
+
+foundFunction : Whole -> Text -> Result Text Function
+foundFunction (Whole _ _ _ _ functions _ _) name = bind (found functions name 0 None) (\i -> match arrayAt functions i with
+  | Some f -> Ok f
+  | None -> Err (name ++ " is not reached from main"))
+
+-- The name as its file has it: a file that is imported gets its number put before each of its names (syntax/names.gh).
+plainName : Text -> Text
+plainName label = joinedWith " " (map (\word -> joinedWith "." (map unnumbered (splitText "." word))) (splitText " " label))
+
+unnumbered : Text -> Text
+unnumbered name = match splitText "_" name with
+  | Cons head (Cons next rest) -> if isNumber (textBytes head) then joinedWith "_" (Cons next rest) else name
+  | _ -> name
+
+isNumber : Bytes -> Bool
+isNumber b = if bytesLength b < 4 then False else if (if byteAt b 0 == 77 then True else byteAt b 0 == 109) then (if byteAt b 1 == 111 then (if byteAt b 2 == 100 then digitsLeft b 3 else False) else False) else False
+
+digitsLeft : Bytes -> Nat -> Bool
+digitsLeft b i = if i == bytesLength b then True else let c = byteAt b i in (if c < 48 then False else if c < 58 then digitsLeft b (i + 1) else if c == 122 then digitsLeft b (i + 1) else False)
+
+-- What forward takes and gives.
+data Ends = Ends Text Text
+
+endsOf : Known -> Function -> Result Text Ends
+endsOf known (Function _ (Checked _ _ (Poly _ _ t _) _ _) _ _) = match t with
+  | Apply (Apply (Apply (Con "->") (Con "pure")) a) b -> bind (typeText known mapEmpty False a) (\x -> bind (typeText known mapEmpty False b) (\y -> Ok (Ends x y)))
+  | _ -> Err "the way there is not a function of one value without effects"
+
+modelOf : Whole -> Wanted -> Result Text Model
+modelOf (Whole (DataTable _ _ _ families _) (Instances _ _ dictionaries _) solution ids functions order names) (Wanted forward backward append empty carried start) =
+  let known = Known (foldEntries (\out name digest -> mapPut out name (hexOf digest)) mapEmpty ids) families (placesOf families) dictionaries solution
+  let called = foldEntries (\out i id -> mapPut out i ("F_" ++ id)) mapEmpty names
+  bind (foldM (\out name -> bind (found functions name 0 None) (\i -> Ok (arrayPush out i))) arrayEmpty (Cons forward (Cons backward (Cons append (Cons empty (Cons carried (Cons start Nil))))))) (\six ->
+    let used = reached functions (listed six) setEmpty in
+    bind (foldM (\out group -> grouped known called functions used out (listed group)) (Written "" mapEmpty setEmpty) order) (\(Written bodies fields types) ->
+      bind (declaredIn known (listed (setKeys types)) setEmpty Nil) (\declared -> bind (foldM (typeDefinition known) "" (reversed declared)) (\shapes ->
+        bind (givenText known fields (foldl (\out name -> typesInside families name out) types declared)) (\given -> match arrayAt functions (numberAt six 0) with
+          | None -> Err "no way there"
+          | Some way -> bind (endsOf known way) (\(Ends new old) -> let f = (\i -> "(" ++ nameAt called (numberAt six i) ++ " given)") in
+            Ok (Model (opening ++ given ++ shapes ++ bodies ++ statements new old f) (theorem new old f) (foldEntries (constructorNames known) (functionNames functions called used) (placesOf families)))))))))
+
+functionNames : Array Function -> Map Nat Text -> Set Nat -> Text
+functionNames functions called used = foldl (\out i -> match arrayAt functions i with
+  | None -> out
+  | Some (Function _ (Checked label _ _ _ _) _ _) -> out ++ plainName label ++ "\t" ++ nameAt called i ++ "\n") "" (setKeys used)
+
+constructorNames : Known -> Text -> Text -> Place -> Text
+constructorNames known out name place = match place with
+  | Place owner i _ -> (if i == 0 then out ++ "type " ++ plainName owner ++ "\tT_" ++ concat (idOf known owner) ++ "\n" else out) ++ plainName name ++ "\t" ++ placeText known place ++ "\n"
+
+idOf : Known -> Text -> Option Text
+idOf (Known ids _ _ _ _) name = mapGet ids name
+
+typesInside : Map Text Family -> Text -> Set Text -> Set Text
+typesInside families name out = match mapGet families name with
+  | None -> out
+  | Some (Family _ variants) -> foldl (\now (Variant _ fields) -> foldl (\more t -> namesIn t more) now fields) out variants
+
+numberAt : Array Nat -> Nat -> Nat
+numberAt xs i = match arrayAt xs i with
+  | Some n -> n
+  | None -> 0
+
+grouped : Known -> Map Nat Text -> Array Function -> Set Nat -> Written -> List Nat -> Result Text Written
+grouped known called functions used out group = match group with
+  | Cons i rest -> if setHas used i then (match rest with
+    | Nil -> (match arrayAt functions i with
+      | None -> Err "a function without a body"
+      | Some f -> definition known called out i f)
+    | _ -> Err "functions that call each other are not in the model") else Ok out
+  | Nil -> Ok out
+
+opening : Text
+opening = joinedWith "\n" (
+  Cons "-- Written by gaucho/store/equivModel.gh: T_ and C_ a type and its constructors, F_ a function, by identity." (
+  Cons "from RattleGenerated.Prelude use ⊤, ◌≡◌\n" (
+  Cons "pub data Two : Type 0 where\n  False : Two\n  True : Two\n" (
+  Cons "abbrev pub choose : {a : Type 0} → Two → a → a → a\nchoose True x y = x\nchoose False x y = y\n\n" Nil))))
+
+statements : Text -> Text -> (Nat -> Text) -> Text
+statements new old f = joinedWith "\n" (
+  Cons "pub record Laws (X : Type 0) (e : X) (op : X → X → X) : Type 0 where" (
+  Cons "  pub left : (a : X) → op e a ≡ a" (
+  Cons "  pub right : (a : X) → op a e ≡ a" (
+  Cons "  pub assoc : (a b c : X) → op (op a b) c ≡ op a (op b c)\n" (
+  Cons "-- What the author of the proof owes." (
+  Cons "pub record Owed (given : Given) : Type 0 where" (
+  Cons ("  pub there : (a : " ++ new ++ ") → " ++ f 1 ++ " (" ++ f 0 ++ " a) ≡ a") (
+  Cons ("  pub back : (b : " ++ old ++ ") → " ++ f 0 ++ " (" ++ f 1 ++ " b) ≡ b") (
+  Cons ("  pub laws : Laws " ++ old ++ " (" ++ f 3 ++ " tt) " ++ f 2) (
+  Cons ("  pub empty : " ++ f 1 ++ " (" ++ f 3 ++ " tt) ≡ " ++ f 5 ++ " tt") (
+  Cons ("  pub append : (x y : " ++ old ++ ") → " ++ f 1 ++ " (" ++ f 2 ++ " x y) ≡ " ++ f 4 ++ " (" ++ f 1 ++ " x) (" ++ f 1 ++ " y)\n") Nil)))))))))))
+
+-- The line that takes from the model what this text names of it.
+taking : Text -> Text
+taking text =
+  let words = foldl (\out word -> if isOurs word then setPut out word else out) setEmpty (splitText " " (joinedWith " " (splitText "(" (joinedWith " " (splitText ")" (joinedWith " " (splitText "\n" text)))))))
+  "from Rattle.hott.specs use " ++ joinedWith ", " (listed (setKeys words))
+
+isOurs : Text -> Bool
+isOurs word = if word == "Given" then True else if word == "Laws" then True else (
+  let b = textBytes word in if bytesLength b < 66 then False else if byteAt b 1 == 95 then (if byteAt b 0 == 84 then True else if byteAt b 0 == 67 then True else byteAt b 0 == 70) else False)
+
+-- The author's proof with the identity of each function, type and constructor put where its name stands between marks.
+proofOf : Model -> Text -> Result Text Text
+proofOf (Model _ _ names) text =
+  let known = foldl (\out line -> match splitText "\t" line with
+    | Cons name (Cons id Nil) -> mapPut out name (match mapGet out name with
+      | None -> id
+      | Some before -> if before == id then id else "")
+    | _ -> out) mapEmpty (splitText "\n" names)
+  match splitText "«" text with
+    | Nil -> Ok ""
+    | Cons start rest -> bind (foldM (\out piece -> match splitText "»" piece with
+      | Cons name (Cons after Nil) -> (match mapGet known name with
+        | None -> Err ("the proof speaks of " ++ name ++ ", which is not in the model")
+        | Some "" -> Err ("the proof speaks of " ++ name ++ ", and two things have that name")
+        | Some id -> Ok (out ++ id ++ after))
+      | _ -> Err "the proof has a mark without its pair") start rest) (\whole -> Ok (taking whole ++ "\n" ++ whole))
+
+theorem : Text -> Text -> (Nat -> Text) -> Text
+theorem new old f = joinedWith "\n" (
+  Cons "-- Written by gaucho/store/equivModel.gh: what follows from the proofs in Proof.antt." (
+  Cons "from std.Equiv use Iso, iso_to_equiv" (
+  Cons "from std.Path use subst, ◌≡◌" (
+  Cons "from std.Sip use RawMonoid, raw_monoid_univalent, sip" (
+  Cons "from std.Univalence use ua" (
+  Cons (taking ("Given Laws " ++ new ++ " " ++ old ++ foldl (\out i -> out ++ " " ++ f i) "" (upFrom 0 6))) (
+  Cons "from Rattle.hott.crate.proofs.Proof use owed\n" (
+  Cons ("abbrev pub same : (given : Given) → Iso " ++ old ++ " " ++ new) (
+  Cons ("same given = record { fun = " ++ f 1 ++ "; inv = " ++ f 0 ++ "; rinv = (owed given).there; linv = (owed given).back }\n") (
+  Cons "-- A function carried along the path is that function after the way back." (
+  Cons ("pub carried_function : (given : Given) {C : Type 0} (g : " ++ old ++ " → C) (a : " ++ new ++ ")") (
+  Cons ("  → subst (λ X. X → C) (ua (iso_to_equiv (same given))) g a ≡ g (" ++ f 0 ++ " a)") (
+  Cons ("carried_function given {C = C} g a = λ i. coe i 1 (_. C) (g (" ++ f 0 ++ " (coe 1 i (_. " ++ new ++ ") a)))\n") (
+  Cons "abbrev pub old_monoid : Given → RawMonoid {0}" (
+  Cons ("old_monoid given = (" ++ old ++ ", record { ε = " ++ f 3 ++ " tt; ◌·◌ = " ++ f 2 ++ " })\n") (
+  Cons "abbrev pub new_monoid : Given → RawMonoid {0}" (
+  Cons ("new_monoid given = (" ++ new ++ ", record { ε = " ++ f 5 ++ " tt; ◌·◌ = " ++ f 4 ++ " })\n") (
+  Cons "pub same_monoid : (given : Given) → old_monoid given ≡ new_monoid given" (
+  Cons "unfolding std.Sip.RawMonoidEquiv" (
+  Cons "same_monoid given = sip raw_monoid_univalent _ _ (iso_to_equiv (same given), ((owed given).empty, (owed given).append))\n" (
+  Cons "-- The laws of the one, carried to the other along that equality." (
+  Cons ("pub carried_laws : (given : Given) → Laws " ++ new ++ " (" ++ f 5 ++ " tt) " ++ f 4) (
+  Cons "carried_laws given = subst (λ M. Laws M.0 M.1.ε M.1.◌·◌) (same_monoid given) (owed given).laws\n" Nil)))))))))))))))))))))))
