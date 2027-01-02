@@ -136,7 +136,8 @@ builtins names =
   let unary = Arrow Star Star
   let io = fallback (fallback (fallback (fallback names "Io" unary) "Fiber" unary) "Shared" unary) "Promise" unary
   let fixed = fallback (fallback (fallback (fallback io "U8" Star) "U32" Star) "U64" Star) "I64" Star
-  let std = fallback (fallback (fallback (fallback (fallback (fallback fixed "Bytes" Star) "Array" unary) "Set" unary) "HashSet" unary) "Map" (Arrow Star unary)) "Hash" (Arrow Star unary)
+  let real = fallback fixed "Real" Star
+  let std = fallback (fallback (fallback (fallback (fallback (fallback real "Bytes" Star) "Array" unary) "Set" unary) "HashSet" unary) "Map" (Arrow Star unary)) "Hash" (Arrow Star unary)
   fallback (fallback (fallback std "Socket" Star) "Adding" Star) "Channel" (Arrow Star Star)
 
 hostName : Text -> List Decl -> Map Text K -> Result Refusal (Map Text K)

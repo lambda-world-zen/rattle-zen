@@ -99,7 +99,7 @@ scan file b e line i column depth done =
   else if c == 32 then scan file b e line (i + 1) (column + 1) depth done
   else if c == 9 then scan file b e line (i + 1) (column + 1) depth done
   else if comment b i then Ok (Scanned depth (chars b i e column) done)
-  else if isDigit c then digits file b e line i (digitsEnd b i) column depth done
+  else if isDigit c then digits file b e line i (numberEnd b i) column depth done
   else if startsName c then word file b e line (piece b i (nameEnd b i)) (nameEnd b i) column depth done
   else if c == 34 then (match textEnd b e (i + 1) with
     | None -> (let v = opening b e (i + 1) in if v < e then Err (Refusal (At file line (chars b i v column)) "the value that begins here has no closing bracket before the line ends") else unexpected file b i line column)
@@ -124,8 +124,21 @@ pieces file b q line i column depth first done =
       | Err r -> Err r
       | Ok (Scanned _ next more) -> let end = At file line next in pieces file b q line (c + 1) (next + 1) depth False (Next (Placed end (Name "show")) (Next (Placed end (Symbol ")")) more)))
 
+-- A number ends behind its digits. With a point and a digit behind it, it is one with a fraction, which may have an
+-- exponent: 1.5, 6.02e23, 1.0e-9. A whole number takes no exponent, and xs.1 is no number.
+numberEnd : Bytes -> Nat -> Nat
+numberEnd b i = let j = digitsEnd b i in if code b j == 46 then (if isDigit (code b (j + 1)) then exponentEnd b (digitsEnd b (j + 1)) else j) else j
+
+exponentEnd : Bytes -> Nat -> Nat
+exponentEnd b j = if code b j == 101 then (
+  let k = (if code b (j + 1) == 45 then j + 2 else if code b (j + 1) == 43 then j + 2 else j + 1) in
+  if isDigit (code b k) then digitsEnd b k else j) else j
+
+fraction : Bytes -> Nat -> Nat -> Bool
+fraction b i j = digitsEnd b i < j
+
 digits : Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
-digits file b e line i j column depth done = scan file b e line j (column + (j - i)) depth (Next (Placed (At file line column) (Number (piece b i j))) done)
+digits file b e line i j column depth done = scan file b e line j (column + (j - i)) depth (Next (Placed (At file line column) (if fraction b i j then Fraction (piece b i j) else Number (piece b i j))) done)
 
 word : Nat -> Bytes -> Nat -> Nat -> Text -> Nat -> Nat -> Nat -> Tokens -> Result Refusal Scanned
 word file b e line name j column depth done = (
@@ -172,7 +185,7 @@ symbolWidth : Nat -> Nat -> Nat
 symbolWidth c d = match Two c d with
   | Two 46 n -> if 96 < n then (if n < 123 then 1 else 0) else 0
   | Two 45 62 | Two 60 45 | Two 61 62 | Two 43 43 | Two 61 61 -> 2
-  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 40 | 41 | 44 | 91 | 93 | 123 | 125 | 64 | 59) _ -> 1
+  | Two (45 | 43 | 42 | 60 | 58 | 61 | 124 | 92 | 47 | 40 | 41 | 44 | 91 | 93 | 123 | 125 | 64 | 59) _ -> 1
   | _ -> 0
 
 -- What a quoted text stands for: \n is a new line, \t a tab, a backslash before anything else is dropped.

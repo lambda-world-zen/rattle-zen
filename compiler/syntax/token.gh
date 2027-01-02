@@ -7,7 +7,7 @@ data At = At Nat Nat Nat
 data Refusal = Refusal At Text
 
 -- Quoted keeps its quotes and backslashes; unescaped (syntax.lexer) gives the text it stands for.
-data Token = Name Text | Keyword Text | Number Text | Quoted Text | Symbol Text | Newline | Indent | Dedent | End
+data Token = Name Text | Keyword Text | Number Text | Fraction Text | Quoted Text | Symbol Text | Newline | Indent | Dedent | End
 
 data Placed = Placed At Token
 
