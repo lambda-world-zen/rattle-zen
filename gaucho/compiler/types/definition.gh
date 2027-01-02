@@ -39,6 +39,7 @@ checkTests label s Nil answer = Ok answer
 checkTests label s (Cons (Test at t what) rest) answer = match walk s t with
   | Con "Nat" | Con "Text" | Con "Bool" -> checkTests label s rest answer
   | Meta _ -> Err (Refusal at (what ++ " Nat, Text or Bool, and the type here is not known: write a signature for " ++ label))
+  | Con "Real" -> Err (Refusal at (if what == "== compares" then "== does not compare Real, where a number may differ from itself: write realSame a b, or a < b" else what ++ " Nat, Text or Bool, not Real: write showReal x"))
   | _ -> Err (Refusal at (what ++ " Nat, Text or Bool, not " ++ showType s t))
 
 -- Publish evidence in source order only after the result type is known.

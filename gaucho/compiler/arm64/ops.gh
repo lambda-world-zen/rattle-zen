@@ -5,7 +5,7 @@ import arm64.std (stdCall)
 import arm64.stops (operation, stopping)
 import arm64.host (hostCall)
 import syntax.chars (piece)
-import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..))
+import arm64.words (Instruction(..), Reg(..), Arithmetic(..), Condition(..), Shift(..), Transfer(..), Mode(..), Offset(..), Size(..), FractionStep(..))
 
 fetch : Reg -> Reg -> Nat -> Machine -> Machine
 fetch dst base i c = Ins (Memory Load Full dst base Plain (Plus (8 * i))) c
@@ -30,6 +30,14 @@ compareWords : Nat -> Machine -> Machine
 compareWords cond c =
   let flags = Ins (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 c)
   Ins (Csel (X 0) (X 9) XZR (Cond cond)) flags
+
+-- Numbers with a fraction come and go as their 64 bits, and are reckoned with in D0 and D1.
+fractions : FractionStep -> Machine -> Machine
+fractions op c = Ins (Fraction op 0 0 1) (Ins (FractionIn 1 (X 1)) (Ins (FractionIn 0 (X 0)) c))
+
+-- False when one of them is no number, whichever is asked: lower is condition 4 and the same is 0.
+compareFractions : Nat -> Machine -> Machine
+compareFractions cond c = Ins (Csel (X 0) (X 9) XZR (Cond cond)) (fractions Compare (literal (X 9) 1 c))
 
 -- A Nat has 64 bits. A sum or product past them ends the program, as the compiler in Rust makes it, and never goes on
 -- as another number: the branch steps over the end when the result is right.
@@ -105,6 +113,17 @@ primitive name c = match operation name with
   | "u64WrappingAdd" -> Ins (Shifted Add (X 0) (X 0) (X 1) Lsl 0) c
   | "u64WrappingSub" -> Ins (Shifted Sub (X 0) (X 0) (X 1) Lsl 0) c
   | "u64WrappingMul" -> Ins (Madd (X 0) (X 0) (X 1) XZR) c
+  | "+ Real" -> Ins (FractionOut (X 0) 0) (fractions Fadd c)
+  | "- Real" -> Ins (FractionOut (X 0) 0) (fractions Fsub c)
+  | "* Real" -> Ins (FractionOut (X 0) 0) (fractions Fmul c)
+  | "/ Real" -> Ins (FractionOut (X 0) 0) (fractions Fdiv c)
+  | "< Real" -> compareFractions 4 c
+  | "realSame" -> compareFractions 0 c
+  | "realOfBits" | "realBits" -> c
+  | "realRoot" -> Ins (FractionOut (X 0) 0) (Ins (Fraction Root 0 0 0) (Ins (FractionIn 0 (X 0)) c))
+  | "realOfNat" -> Ins (FractionOut (X 0) 0) (Ins (FractionOf 0 (X 0)) c)
+  -- Toward zero; below it or no number is 0, and past the largest Nat is that.
+  | "realToNat" -> Ins (FractionWhole (X 0) 0) (Ins (FractionIn 0 (X 0)) c)
   | "rawLeft" -> Ins (Lslv (X 0) (X 0) (X 1)) c
   | "rawRight" -> Ins (Lsrv (X 0) (X 0) (X 1)) c
   | "u64BitAnd" -> Ins (Shifted And (X 0) (X 0) (X 1) Lsl 0) c

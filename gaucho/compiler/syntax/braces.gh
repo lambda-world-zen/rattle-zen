@@ -130,7 +130,7 @@ goesOn : Bool -> Token -> Bool
 goesOn arms t = match t with
   | Keyword ("then" | "else" | "in" | "with") -> True
   | Symbol "|" -> arms == False
-  | Symbol ("+" | "++" | "-" | "*" | "==" | "<" | "->" | "=" | "}" | ";") -> True
+  | Symbol ("+" | "++" | "-" | "*" | "/" | "==" | "<" | "->" | "=" | "}" | ";") -> True
   | _ -> False
 
 -- Whether the step above is over already: nothing of the next stands there yet.

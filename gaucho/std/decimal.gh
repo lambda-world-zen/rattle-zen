@@ -1,0 +1,194 @@
+-- A number with a fraction as text, and a text as such a number, to the last
+-- bit. The number is its 64 bits as IEEE 754 lays them out, so that the
+-- compiler, which cannot use Real itself, reads its own literals with this.
+export (decimalBits, decimalText, infinityBits, signBit)
+import std.bytes (byteAt, byteOf, noBytes, sameBytes, slice)
+
+unitBit : Nat
+unitBit = 4503599627370496
+
+infinityBits : Nat
+infinityBits = 2047 * unitBit
+
+signBit : Nat
+signBit = 2048 * unitBit
+
+-- Where the point stands before the first digit. Places before and behind it
+-- are counted from here, since a Nat has no sign.
+origin : Nat
+origin = 1099511627776
+
+-- Decimal digits with the place of the point, counted from origin. Multiplying by
+-- five and moving the point left divides by two without losing a bit.
+data Dec = Dec Bytes Nat
+
+-- How often by goes into n.
+portion : Nat -> Nat -> Nat
+portion n by = match bind (u64FromNat n) (\a -> bind (u64FromNat by) (\b -> bind (u64Divide a b) u64ToNat)) with
+  | Ok q -> q
+  | Err _ -> 0
+
+timesDigits : Bytes -> Nat -> Nat -> Nat -> Bytes -> Bytes
+timesDigits b at factor carry out = if at == 0 then (if carry == 0 then out else bytesConcat (textBytes (showNat carry)) out) else (
+  let n = (byteAt b (at - 1) - 48) * factor + carry in
+  let q = portion n 10 in
+  timesDigits b (at - 1) factor q (bytesConcat (byteOf (48 + n - q * 10)) out))
+
+scaled : Dec -> Nat -> Nat -> Dec
+scaled (Dec b p) factor left = (
+  let next = timesDigits b (bytesLength b) factor 0 noBytes in
+  Dec next (p + bytesLength next - bytesLength b - left))
+
+prefixDigits : Bytes -> Nat -> Nat -> Nat -> Nat
+prefixDigits b at stop n = if at == stop then n else prefixDigits b (at + 1) stop (10 * n + (if at < bytesLength b then byteAt b at - 48 else 0))
+
+nonzero : Bytes -> Nat -> Bool
+nonzero b at = if at < bytesLength b then (if byteAt b at == 48 then nonzero b (at + 1) else True) else False
+
+nearest : Bytes -> Nat -> Nat -> Nat
+nearest b stop n = (
+  let c = byteAt b stop in
+  if c < 53 then n else if 53 < c then n + 1 else if nonzero b (stop + 1) then n + 1 else
+    if portion n 2 * 2 == n then n else n + 1)
+
+-- n is the whole part at the current binary scale. Stop at the
+-- smallest numbers, or when exactly 53 bits are there.
+binary : Dec -> Nat -> Nat
+binary (Dec b p) e = (
+  let d = Dec b p in
+  if 2046 < e then infinityBits
+  else if origin + 20 < p then binary (scaled d 390625 8) (e + 8)
+  else if origin + 16 < p then binary (scaled d 5 1) (e + 1)
+  else if p < origin + 11 then (if 16 < e then binary (scaled d 65536 0) (e - 16) else if 1 < e then binary (scaled d 2 0) (e - 1) else if p < origin then 0 else placed b p (prefixDigits b 0 (p - origin) 0) e)
+  else let n = prefixDigits b 0 (p - origin) 0 in
+    if n < unitBit then (if 1 < e then binary (scaled d 2 0) (e - 1) else placed b p n e)
+    else if n < 2 * unitBit then placed b p n e else binary (scaled d 5 1) (e + 1))
+
+placed : Bytes -> Nat -> Nat -> Nat -> Nat
+placed b p n e = (e - 1) * unitBit + nearest b (p - origin) n
+
+-- An exponent past this many is as good as endless: no text is that long.
+far : Nat
+far = 1000000000
+
+powerDigits : Bytes -> Nat -> Nat -> Option Nat
+powerDigits b at n = if at == bytesLength b then Some n else (
+  let c = byteAt b at in
+  if c < 48 then None else if 57 < c then None else powerDigits b (at + 1) (if far < n then n else n * 10 + c - 48))
+
+skipSign : Bytes -> Nat -> Nat
+skipSign b at = if byteAt b at == 43 then at + 1 else if byteAt b at == 45 then at + 1 else at
+
+-- The exponent after the letter at this place, added to origin.
+powerOf : Bytes -> Nat -> Option Nat
+powerOf b at = if at == bytesLength b then Some origin else (
+  let start = skipSign b (at + 1) in
+  if start == bytesLength b then None else match powerDigits b start 0 with
+    | None -> None
+    | Some n -> Some (if byteAt b (at + 1) == 45 then origin - n else origin + n))
+
+mantissa : Bytes -> Nat -> Bool -> Nat -> Nat -> Bytes -> Option Nat
+mantissa b at dot count fraction digits = (
+  let c = byteAt b at in
+  if at == bytesLength b then finishDigits b at count fraction digits
+  else if (if c == 101 then True else c == 69) then finishDigits b at count fraction digits
+  else if c == 46 then (if dot then None else mantissa b (at + 1) True count fraction digits)
+  else if c < 48 then None else if 57 < c then None else
+    let more = (if bytesLength digits == 0 then (if c == 48 then noBytes else byteOf c) else bytesConcat digits (byteOf c)) in
+    mantissa b (at + 1) dot (count + 1) (if dot then fraction + 1 else fraction) more)
+
+finishDigits : Bytes -> Nat -> Nat -> Nat -> Bytes -> Option Nat
+finishDigits b at count fraction digits = if count == 0 then None else match powerOf b at with
+  | None -> None
+  | Some shift -> if bytesLength digits == 0 then Some 0 else Some (binary (Dec digits (shift + bytesLength digits - fraction)) 1075)
+
+-- The bits nearest to the number written, a tie to the even one. Too large is
+-- infinity and too small is zero, as IEEE 754 rounds.
+decimalBits : Bytes -> Option Nat
+decimalBits b = (
+  let at = skipSign b 0 in
+  let sign = (if byteAt b 0 == 45 then signBit else 0) in
+  match mantissa b at False 0 0 noBytes with
+    | Some n -> Some (sign + n)
+    | None -> let word = lowered b at noBytes in
+      if sameBytes word (textBytes "inf") then Some (sign + infinityBits)
+        else if sameBytes word (textBytes "infinity") then Some (sign + infinityBits)
+        else if sameBytes word (textBytes "nan") then Some (sign + infinityBits + portion unitBit 2) else None)
+
+lowered : Bytes -> Nat -> Bytes -> Bytes
+lowered b at out = if at == bytesLength b then out else (
+  let c = byteAt b at in
+  lowered b (at + 1) (bytesConcat out (byteOf (if c < 65 then c else if c < 91 then c + 32 else c))))
+
+-- Exact decimal expansion of n * 2^(e - 1077). The two extra bits
+-- let us express both halfway points even at a power of two.
+expand : Dec -> Nat -> Dec
+expand d e = (
+  if e == 1077 then d
+  else if e < 1070 then expand (scaled d 390625 8) (e + 8)
+  else if e < 1077 then expand (scaled d 5 1) (e + 1)
+  else if 1092 < e then expand (scaled d 65536 0) (e - 16)
+  else expand (scaled d 2 0) (e - 1))
+
+decimal : Nat -> Nat -> Dec
+decimal n e = let b = textBytes (showNat n) in expand (Dec b (origin + bytesLength b)) e
+
+-- Compare candidate c with a halfway point in units of its last digit.
+-- A midpoint belongs to this number precisely when the mantissa is even.
+inside : Dec -> Nat -> Nat -> Bool -> Bool -> Bool
+inside (Dec b p) c place lower even = if p < place then lower else (
+  let stop = p - place in
+  let k = prefixDigits b 0 stop 0 in
+  if k < c then lower else if c < k then (if lower then False else True)
+  else if nonzero b stop then (if lower then False else True) else even)
+
+zeros : Bytes -> Nat -> Bytes
+zeros b count = if count == 0 then b else zeros (bytesConcat b (byteOf 48)) (count - 1)
+
+withPoint : Bytes -> Nat -> Bytes
+withPoint b i = if i == bytesLength b then b else bytesConcat (slice b 0 i) (bytesConcat (byteOf 46) (slice b i (bytesLength b)))
+
+printed : Nat -> Nat -> Bytes
+printed n place = if (if 9 < n then portion n 10 * 10 == n else False) then printed (portion n 10) (place + 1) else (
+  let b = textBytes (showNat n) in written b (place + bytesLength b))
+
+-- A point while it stands from four places before the digits to sixteen behind
+-- their first, and an exponent of at least two digits otherwise.
+written : Bytes -> Nat -> Bytes
+written b p = (
+  let size = bytesLength b in
+  if p < origin - 3 then powered b "e-" (origin + 1 - p)
+  else if origin + 16 < p then powered b "e+" (p - origin - 1)
+  else if p < origin + 1 then bytesConcat (zeros (textBytes "0.") (origin - p)) b
+  else if p < origin + size then withPoint b (p - origin)
+  else bytesConcat (zeros b (p - origin - size)) (textBytes ".0"))
+
+powered : Bytes -> Text -> Nat -> Bytes
+powered b sign n = bytesConcat (withPoint b 1) (textBytes (sign ++ (if n < 10 then "0" else "") ++ showNat n))
+
+shortest : Dec -> Dec -> Dec -> Bool -> Nat -> Bytes
+shortest (Dec b p) low high even size = (
+  let place = p - size in
+  let n = prefixDigits b 0 size 0 in
+  let down = inside low n place True even in
+  let up = inside high (n + 1) place False even in
+  if down then printed (if up then nearest b size n else n) place
+  else if up then printed (n + 1) place
+  else shortest (Dec b p) low high even (size + 1))
+
+finite : Nat -> Nat -> Bytes
+finite n e = match decimal (4 * n) e with
+  | Dec b p -> (
+    let gap = (if n == unitBit then (if 1 < e then 1 else 2) else 2) in
+    shortest (Dec b p) (decimal (4 * n - gap) e) (decimal (4 * n + 2) e) (portion n 2 * 2 == n) 1)
+
+-- The fewest digits that read back as the same bits, of those the nearest.
+decimalText : Nat -> Text
+decimalText bits = if bits < signBit then decimalPlain bits else if infinityBits < bits - signBit then "nan" else "-" ++ decimalPlain (bits - signBit)
+
+decimalPlain : Nat -> Text
+decimalPlain bits = if infinityBits < bits then "nan" else if bits == infinityBits then "inf" else if bits == 0 then "0.0" else (
+  let e = portion bits unitBit in
+  match textFromBytes (if e == 0 then finite bits 1 else finite (bits - e * unitBit + unitBit) e) with
+    | Ok t -> t
+    | Err _ -> "")

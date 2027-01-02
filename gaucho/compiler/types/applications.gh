@@ -1,6 +1,6 @@
-export (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType)
+export (Application(..), applyArgument, checkPrint, printType, Operation(..), operatorType, operands)
 import syntax.token (At(..), Refusal(..))
-import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType)
+import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk)
 import types.abilities (Call(..))
 import types.diagnostics (unify)
 
@@ -35,9 +35,20 @@ operatorType state op left lat right rat =
       | Ok done -> Ok (Operation done (Con "Bool") (Some "== compares"))
     | _ -> fixedOperator state op left lat right rat
 
+-- What an operator takes: two texts, or two numbers of one kind. They are of type Real when one of them is known to be,
+-- or the operator is /, and otherwise Nat.
+operands : Solution -> Text -> TypeTerm -> TypeTerm -> TypeTerm
+operands state op left right =
+  if op == "++" then Con "Text" else if op == "/" then Con "Real" else if isReal state left then Con "Real" else if isReal state right then Con "Real" else Con "Nat"
+
+isReal : Solution -> TypeTerm -> Bool
+isReal state t = match walk state t with
+  | Con name -> name == "Real"
+  | _ -> False
+
 fixedOperator : Solution -> Text -> TypeTerm -> At -> TypeTerm -> At -> Result Refusal Operation
 fixedOperator state op left lat right rat =
-  let input = if op == "++" then Con "Text" else Con "Nat"
+  let input = operands state op left right
   let context = op ++ ": "
   match unify state input left lat context with
     | Err e -> Err e

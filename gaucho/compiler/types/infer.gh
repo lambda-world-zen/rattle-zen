@@ -1,4 +1,4 @@
-export (Context(..), Scope(..), Coverage(..), Branch(..), emptyScope, bindLocal, infer, answering, patternScope, isPrint, waits)
+export (Context(..), Scope(..), Coverage(..), Branch(..), emptyScope, bindLocal, infer, answering, patternScope, isPrint, waits, stateOf)
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..))
 import syntax.facts (factReader, factSetter, mayLack, factMethod)
 import syntax.token (At(..), Refusal(..))

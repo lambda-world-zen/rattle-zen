@@ -5,6 +5,7 @@ import syntax.lexer (unescaped)
 import syntax.tree (List(..), reversed, Pat(..), PatForm(..), Expr(..), Form(..), Arm(..))
 import syntax.cursor (Parsed(..), refused, here, beyond, sees, take, newline, indent, dedent, atNewline, atDedent, atAtom, expected, isUpper)
 import syntax.lists (items)
+import std.decimal (decimalBits, infinityBits)
 import syntax.fields (givens, changed, dotted)
 import syntax.patterns (pattern, apattern, apatterns, natural, tupled, tuple)
 
@@ -108,7 +109,7 @@ precedence op = match op with
   | "==" | "<" -> 1
   | "+" | "++" -> 2
   | "-" -> 2
-  | "*" -> 3
+  | "*" | "/" -> 3
   | _ -> 0
 
 binary : Nat -> Tokens -> Result Refusal (Parsed Expr)
@@ -157,6 +158,9 @@ atom ts = match single ts with
 single : Tokens -> Result Refusal (Parsed Expr)
 single ts = match ts with
   | Next (Placed at (Number s)) rest -> bind (natural at s rest) (\(Parsed n end) -> Ok (Parsed (Expr at (ENat n)) end))
+  | Next (Placed at (Fraction s)) rest -> (match decimalBits (textBytes s) with
+    | Some n -> if n == infinityBits then refused at (s ++ " is too large: a Real ends at 1.7976931348623157e308") else Ok (Parsed (Expr at (EApp (Expr at (EVar "realOfBits")) (Cons (Expr at (ENat n)) Nil))) rest)
+    | None -> refused at (s ++ " is no number"))
   | Next (Placed at (Quoted s)) rest -> Ok (Parsed (Expr at (EText (unescaped s))) rest)
   | Next (Placed at (Name s)) (Next (Placed _ (Symbol "{")) rest) -> if (if isUpper s then given rest else False) then bind (givens expr rest Nil) (\(Parsed all end) -> Ok (Parsed (Expr at (EMake s all)) end)) else Ok (Parsed (Expr at (name s)) (beyond ts))
   | Next (Placed at (Symbol "{")) rest -> changed expr at rest

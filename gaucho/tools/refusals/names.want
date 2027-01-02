@@ -20,6 +20,7 @@ bytesConcat
 bytesLength
 bytesOne
 bytesSlice
+bytesU64At
 checkedAdd
 checkedMul
 checkedSub
@@ -90,7 +91,9 @@ ioHeld
 ioJoin
 ioNever
 ioOnBehind
+ioOnClock
 ioOnFiles
+ioOnInput
 ioOnNet
 ioOpenBehind
 ioPrint
@@ -100,8 +103,11 @@ ioRace
 ioReadPart
 ioReceive
 ioRun
+ioRunClock
 ioRunFiles
 ioRunFilesNet
+ioRunFilesNetClock
+ioRunInputNet
 ioRunNet
 ioSend
 ioShared
@@ -119,6 +125,7 @@ linkFile
 listFolder
 lockFile
 map
+mapBetween
 mapCut
 mapEmpty
 mapForFew
@@ -143,10 +150,17 @@ print
 pure
 race
 raise
+readAt
 readFile
 readInput
 readPart
 readText
+realBits
+realOfBits
+realOfNat
+realRoot
+realSame
+realToNat
 recover
 remainder
 removeFile
@@ -156,6 +170,7 @@ runProgram (refused, it would start another program)
 runProgramAt (refused, it would start another program)
 same
 sameText
+setBetween
 setBoth
 setCut
 setEmpty
@@ -174,6 +189,7 @@ shiftRight
 showFixed
 showNat
 sleep
+steadyNanos
 textByteLength
 textBytes
 textCompare
@@ -254,12 +270,17 @@ u8ToU8
 u8WrappingAdd
 u8WrappingMul
 u8WrappingSub
+wallMillis
 with (a word of the language)
 withBehind
+withClock
+withClockAt
+withFileGrants
 withFiles
 withInput
 withNet
 withProcess (refused, it would start another program)
+withReader
 wrappingAdd
 wrappingMul
 wrappingSub

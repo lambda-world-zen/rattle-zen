@@ -427,6 +427,8 @@ writes i = match i with
   | Umulh d _ _ -> name d
   | Lslv d _ _ -> name d
   | Lsrv d _ _ -> name d
+  | FractionOut d _ -> name d
+  | FractionWhole d _ -> name d
   | Sdiv d _ _ -> name d
   | Csel d _ _ _ -> name d
   | Memory Load _ d _ Plain _ -> name d
@@ -468,6 +470,11 @@ reads i s = match i with
   | Blr a -> also a s
   | Ret a -> also a s
   | Adrp _ _ -> s
+  | Fraction _ _ _ _ -> s
+  | FractionIn _ a -> also a s
+  | FractionOf _ a -> also a s
+  | FractionOut _ _ -> s
+  | FractionWhole _ _ -> s
 
 -- Whether an instruction reads register d.
 asks : Nat -> Instruction -> Bool
@@ -482,6 +489,8 @@ asks d i = match i with
   | Umulh _ a b -> either d a b
   | Lslv _ a b -> either d a b
   | Lsrv _ a b -> either d a b
+  | FractionIn _ a -> is d a
+  | FractionOf _ a -> is d a
   | Sdiv _ a b -> either d a b
   | Csel _ a b _ -> either d a b
   | Ccmp a b _ _ -> either d a b
@@ -572,6 +581,8 @@ renamed d s i = match i with
   | Umulh t a b -> Some (Umulh t (as d s a) (as d s b))
   | Lslv t a b -> Some (Lslv t (as d s a) (as d s b))
   | Lsrv t a b -> Some (Lsrv t (as d s a) (as d s b))
+  | FractionIn t a -> Some (FractionIn t (as d s a))
+  | FractionOf t a -> Some (FractionOf t (as d s a))
   | Sdiv t a b -> Some (Sdiv t (as d s a) (as d s b))
   | Csel t a b c -> Some (Csel t (as d s a) (as d s b) c)
   | Ccmp a b f c -> Some (Ccmp (as d s a) (as d s b) f c)
@@ -634,6 +645,8 @@ aimed h i = match i with
   | Umulh t a b -> Umulh (to h t) a b
   | Lslv t a b -> Lslv (to h t) a b
   | Lsrv t a b -> Lsrv (to h t) a b
+  | FractionOut t n -> FractionOut (to h t) n
+  | FractionWhole t n -> FractionWhole (to h t) n
   | Sdiv t a b -> Sdiv (to h t) a b
   | Csel t a b c -> Csel (to h t) a b c
   | Memory Load z t a m o -> Memory Load z (to h t) a m o

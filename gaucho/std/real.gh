@@ -1,0 +1,52 @@
+-- Numbers with a fraction, 64 bits as IEEE 754 says: 1.5, 6.02e23. Sums, differences, products, / and < are written as
+-- for Nat, with two Reals. == is refused, since the number that is none (nan) is not the same as itself: realSame says what
+-- IEEE 754 says, and sameBits whether two are the same in every bit.
+export (showReal, readReal, infinity, notNumber, isNumber, isFinite, sameBits, negated, magnitude, wholeOf, lowerReal, higherReal)
+import std.classes (Show, show)
+import std.decimal (decimalBits, decimalText, infinityBits, signBit)
+
+instance Show Real
+  show x = showReal x
+
+-- The fewest digits that read back as the same number: 0.1, 1e-09, 5.0, inf, nan.
+showReal : Real -> Text
+showReal x = decimalText (realBits x)
+
+-- The nearest number to the one written. Too large is inf and too small is zero.
+readReal : Text -> Option Real
+readReal t = match decimalBits (textBytes t) with
+  | Some bits -> Some (realOfBits bits)
+  | None -> None
+
+infinity : Real
+infinity = realOfBits infinityBits
+
+notNumber : Real
+notNumber = 0.0 / 0.0
+
+isNumber : Real -> Bool
+isNumber x = realSame x x
+
+isFinite : Real -> Bool
+isFinite x = magnitude x < infinity
+
+sameBits : Real -> Real -> Bool
+sameBits a b = realBits a == realBits b
+
+-- The other sign, of zero too.
+negated : Real -> Real
+negated x = let bits = realBits x in realOfBits (if bits < signBit then bits + signBit else bits - signBit)
+
+magnitude : Real -> Real
+magnitude x = if realBits x < signBit then x else negated x
+
+-- The whole part, or OutOfRange below zero, from 2^64 on and for nan.
+wholeOf : Real -> Result NumberError Nat
+wholeOf x = if x < 18446744073709551616.0 then (if x < 0.0 then Err OutOfRange else Ok (realToNat x)) else Err OutOfRange
+
+-- The lower and the higher of two; the second when one of them is nan.
+lowerReal : Real -> Real -> Real
+lowerReal a b = if a < b then a else b
+
+higherReal : Real -> Real -> Real
+higherReal a b = if b < a then a else b

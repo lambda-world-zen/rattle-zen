@@ -16,8 +16,8 @@ import types.cases (forgotten)
 import types.named (making)
 import types.schemes (Poly(..))
 import types.locals (closedLambda)
-import types.applications (Application(..), applyArgument)
-import types.infer (Context(..), Scope(..), Coverage(..), Branch(..), bindLocal, infer, patternScope, isPrint, waits)
+import types.applications (Application(..), applyArgument, operands as taken)
+import types.infer (Context(..), Scope(..), Coverage(..), Branch(..), bindLocal, infer, patternScope, isPrint, waits, stateOf)
 
 -- The checker is asked to look for the part to blame by a mark among the library's names that nobody can write, as the
 -- hole reporter marks its hole; without it every refusal is the one the frozen compiler gives.
@@ -172,9 +172,15 @@ function ctx scope work at name body (Asked t reason near) = match fresh work wi
         | Err e -> Err e
         | Ok next -> part ctx (bindLocal scope name arg) inner next body (Asked result "argument: " near)
 
+-- The type of a part read by itself, and nothing known when it is wrong in itself.
+known : Context -> Scope -> TypeTerm -> Work -> Expr -> TypeTerm
+known ctx scope row work expr = match infer ctx scope row work expr with
+  | Ok (Inferred next x) -> walk (stateOf next) (typeOf x)
+  | Err _ -> Con "Nat"
+
 operands : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Expr -> Expr -> Asked -> Result Refusal Work
 operands ctx scope row work at op a b asked =
-  let input = Con (if op == "++" then "Text" else "Nat")
+  let input = taken (stateOf work) op (known ctx scope row work a) (known ctx scope row work b)
   let answer = if op == "==" then Con "Bool" else if op == "<" then Con "Bool" else input
   match (if op == "==" then fresh work else Opened work input) with
     | Opened first side -> match part ctx scope row first a (Asked side (op ++ ": ") Nowhere) with

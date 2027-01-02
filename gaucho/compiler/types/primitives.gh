@@ -152,7 +152,13 @@ stdPrims =
   (Cons (Sig "setUnion" "Set k -> Set k -> Set k")
   (Cons (Sig "setBoth" "Set k -> Set k -> Set k")
   (Cons (Sig "setMinus" "Set k -> Set k -> Set k")
-  Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  (Cons (Sig "realOfBits" "Nat -> Real")
+  (Cons (Sig "realBits" "Real -> Nat")
+  (Cons (Sig "realSame" "Real -> Real -> Bool")
+  (Cons (Sig "realRoot" "Real -> Real")
+  (Cons (Sig "realOfNat" "Nat -> Real")
+  (Cons (Sig "realToNat" "Real -> Nat")
+  Nil))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 stdSig : Text -> List Sig -> Option Text
 stdSig name sigs = match sigs with
