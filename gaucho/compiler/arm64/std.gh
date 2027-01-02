@@ -166,12 +166,6 @@ held op ks c = match spaced op 0 with
     | "hashEmpty" | "hashLength" | "hashKeys" -> Some (if code (textBytes ks) 0 == 117 then plain (op ++ "_" ++ ks) c else Invalid ("a Hash takes keys that are plain numbers: a Map takes any key with an order, in " ++ op))
     | _ -> Some (plain (op ++ "_" ++ ks) c)
 
--- Byte X1 of the bytes X0 and one more, or 0 past their end; arm64/direct.gh asks for it.
-byteOrNone : Machine -> Machine
-byteOrNone c =
-  let inside = emit (BranchIf (Cond 2) (Plus 12)) (emit (Shifted Subs XZR (X 1) (X 9) Lsl 0) (literal (X 0) 0 (sum 10 0 1 0 (load 9 0 0 c))))
-  plus 0 0 1 (emit (Memory Load Octet (W 0) (X 10) Plain (Plus 8)) inside)
-
 plainCall : Text -> Machine -> Option Machine
 plainCall name c = match name with
   | "rangeBound" | "rangeChild" -> Some (plain name c)
@@ -192,7 +186,11 @@ plainCall name c = match name with
     Some (emit (Csel (X 0) (X 0) XZR (Cond 2)) flags))
   | "eightItem" | "rawEight" -> Some (load 0 0 8 (sum 0 0 1 0 c))
   | "bytesAt" -> Some (plain "byteAt" c)
-  | "byteOrNone" -> Some (byteOrNone c)
+  -- Whether X1 is less than the length of the bytes X0, and the byte there; arm64/direct.gh asks for them.
+  | "byteHas" -> (
+    let sides = emit (Shifted Add (X 1) XZR (X 9) Lsl 0) (emit (Shifted Add (X 0) XZR (X 1) Lsl 0) (load 9 0 0 c)) in
+    Some (emit (Csel (X 0) (X 9) XZR (Cond 3)) (emit (Shifted Subs XZR (X 0) (X 1) Lsl 0) (literal (X 9) 1 sides))))
+  | "byteItem" -> Some (emit (Memory Load Octet (W 0) (X 0) Plain (Plus 8)) (sum 0 0 1 0 c))
   | "bytesSlice" -> Some (plain "slice" c)
   | "bytesConcat" | "textConcat" -> Some (invoke "_gtext_join" c)
   | "bytesCompare" | "textCompare" -> Some (plain "compare" c)

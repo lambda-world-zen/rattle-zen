@@ -19,6 +19,7 @@ import arm64.mixed (mixed)
 import arm64.series (inSeries)
 import arm64.lengths (lengthsKnown)
 import arm64.carry (carried)
+import arm64.roomy (roomy)
 import std.fold (any, foldl)
 
 -- A side of the question: what its slots only rename, the one sum it makes, and what it hands on.
@@ -31,7 +32,13 @@ data Sum = Sum Nat Text Atom Atom
 data Pair = Pair Atom Atom
 
 selected : Routines -> Routines
-selected (Routines n table) = carried (Routines n (foldl (\out f -> match mapGet out f with
+selected program = match unforked program with
+  | Routines n table -> Routines n (foldl (\out f -> match mapGet out f with
+    | Some (Routine name params body) -> mapPut out f (Routine name params (roomy body))
+    | None -> out) table (numbers (mapKeys table) 0))
+
+unforked : Routines -> Routines
+unforked (Routines n table) = carried (Routines n (foldl (\out f -> match mapGet out f with
   | Some (Routine name params body) -> mapPut out f (Routine name params (lengthsKnown (inSeries (if goesRound f body then (let ready = fits (asked f (15 < steps body) True (highest body (highestOf params 0) + 1) body) in mixed (highest ready (highestOf params 0) + 1) ready) else fits body))))
   | None -> out) table (numbers (mapKeys table) 0)))
 

@@ -8,8 +8,8 @@
 --   a comparison that is only asked for once jumps by itself, with no 1 or 0 made of it.
 -- brief goes over it once more when its jumps stand where they stay.
 -- What is not known here counts as read: a call reads every register that may hold an argument, x0 to x8, a jump back every
--- place of a slot. No routine takes anything in x9 to x18, where the back end works things out. A jump over a counted number of bytes, save over one call, is first made a jump to a label; a routine
--- where that cannot be done is left as it is.
+-- place of a slot. No routine takes anything in x9 to x18, where the back end works things out. A routine with a jump over a counted
+-- number of bytes, save over one call, is left as it is, and one that holds a refusal.
 export (neat, brief, plain, loops, highestMark, earlier, behind, turnedBack, opposite, writes, asks, control)
 import syntax.tree (List(..))
 import arm64.frame (Machine(..))
@@ -61,9 +61,7 @@ data State = State Tail Live Labels
 data Value = From Nat | Small Nat
 
 neat : Machine -> Machine
-neat code = if refused code then code else if plain code False then met code else (
-  let named = turnedBack (labelled (1 + highestMark code 0) code Empty) Empty in
-  if plain named False then met named else code)
+neat code = if plain code False then met code else code
 
 -- With the copies behind each meeting of two ways made on the ways themselves.
 met : Machine -> Machine
@@ -145,39 +143,6 @@ earlier code = match code with
   | When _ _ rest -> rest
   | _ -> Empty
 
--- The code first to last, its jumps over so many bytes made jumps to labels from number k on. after: what stands behind.
-labelled : Nat -> Machine -> Machine -> Machine
-labelled k code after = match code with
-  | Empty -> after
-  | Ins (BranchIf c (Plus n)) rest -> (match (if single after then None else planted (n - 4) k after) with
-    | None -> labelled k rest (behind code after)
-    | Some more -> labelled (k + 1) rest (When c k more))
-  | Ins (Branch (Plus n)) rest -> (match (if n == 8 then pastCall k after else None) with
-    | None -> labelled k rest (behind code after)
-    | Some more -> labelled (k + 1) rest (Go k more))
-  | _ -> labelled k (earlier code) (behind code after)
-
--- The call at hand, first to last, with label k behind it.
-pastCall : Nat -> Machine -> Option Machine
-pastCall k after = match after with
-  | Link name rest -> Some (Link name (Mark k rest))
-  | _ -> None
-
-single : Machine -> Bool
-single after = match after with
-  | Link _ _ -> True
-  | _ -> False
-
--- Code first to last with label k behind so many bytes of it; None when a call or an address stands there. A jump that
--- has a label already is one instruction like any other.
-planted : Nat -> Nat -> Machine -> Option Machine
-planted bytes k code = if bytes == 0 then Some (Mark k code) else match code with
-  | Ins i rest -> map (\more -> Ins i more) (planted (bytes - 4) k rest)
-  | Mark j rest -> map (\more -> Mark j more) (planted bytes k rest)
-  | When c j rest -> map (\more -> When c j more) (planted (bytes - 4) k rest)
-  | Go j rest -> map (\more -> Go j more) (planted (bytes - 4) k rest)
-  | _ -> None
-
 -- The labels that a jump with a question goes to: a step cannot stand on that way alone.
 landed : Machine -> Set Nat -> Set Nat
 landed code found = match code with
@@ -228,13 +193,18 @@ turnedBack code before = match code with
   | Empty -> before
   | _ -> turnedBack (earlier code) (behind code before)
 
--- What a jump back to the start needs is at first taken to be every place of a slot. What the first walk found read from
--- the start on is less; a second walk may count on it when it finds no more than that itself.
+-- What a jump back to the start needs is at first taken to be every place of a slot, and that is always right. But a way
+-- round the loop that leaves a place alone then keeps it read for ever, by nobody but the jump itself. So the start is
+-- next taken to need nothing, then what such a walk found read there, until a walk finds no more than it was told. After
+-- a few it is what the first walk found, and when that is too little the first walk's code stands.
 again : Machine -> Tail -> Live -> Machine
-again code tail first = match gone code first with
+again code tail first = rising code tail first nothing 4
+
+rising : Machine -> Tail -> Live -> Live -> Nat -> Machine
+rising code tail first start left = match gone code start with
   | State better _ (Labels known _ _ _) -> match mapGet known 0 with
-    | Some found -> turned (if size (both first found) == size first then better else tail) Empty
     | None -> turned tail Empty
+    | Some found -> let need = both start found in if size need == size start then turned better Empty else if left == 0 then turned tail Empty else rising code tail first (if left == 1 then first else need) (left - 1)
 
 gone : Machine -> Live -> State
 gone code start = back code (State End nothing (Labels mapEmpty start (between 0 8 nothing) (between 0 30 nothing)))

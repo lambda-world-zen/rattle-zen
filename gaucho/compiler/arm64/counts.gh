@@ -168,7 +168,7 @@ arithmetic : Text -> Bool
 arithmetic name = match operation name with
   | "rawLeft" | "rawRight" -> True
   | "rangeChild" | "rangeBound" | "rangeFirst" | "rangeEnd" | "rangeTag" | "rangeKey" | "rangeValue" -> True
-  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteOrNone" | "bytesLength" | "textByteLength" | "eightFit" | "eightItem" | "arrayHas" | "arrayItem/u" | "arrayItem/b" | "arrayLength/u" | "arrayLength/b" -> True
+  | "+" | "-" | "*" | "== Nat" | "== Bool" | "< Nat" | "bytesConcat" | "textConcat" | "byteHas" | "byteItem" | "bytesLength" | "textByteLength" | "eightFit" | "eightItem" | "arrayHas" | "arrayItem/u" | "arrayItem/b" | "arrayLength/u" | "arrayLength/b" -> True
   | _ -> False
 
 borrows : Know -> Step -> Bool

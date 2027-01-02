@@ -1,0 +1,114 @@
+-- A sum or product that cannot be too large asks nothing. A Nat past 64 bits stops the program, so each sum is followed
+-- by a question and each product by a second product for its upper half. Here the greatest value of a slot is known
+-- where the program shows it, and the question goes where the answer is known to fit:
+--   a byte is at most 255, and what is made of bytes and numbers written in the source follows from that;
+--   a place that a text, a list of bytes or an array was asked about and has is less than its length, and a length is at
+--   most 2^47, all the memory a program can name on these machines;
+--   on the way of yes of i < n, i is not the greatest number, so that i + 1 is one.
+-- A difference is at most what it is taken from.
+export (roomy)
+import syntax.tree (List(..))
+import arm64.steps (Atom(..), Step(..), Code(..), Case(..))
+import arm64.stops (operation)
+import arm64.apart (numbers, filledIn)
+import std.fold (foldl)
+
+-- The most a slot may be, where that is known, and the last question.
+data Most = Most (Map Nat Nat) (Option Below)
+
+-- When the first slot says yes, the second is at most the number.
+data Below = Below Nat Nat Nat
+
+-- The code, and the most it may give.
+data Sized = Sized Code Nat
+
+roomy : Code -> Code
+roomy c = match sized (Most mapEmpty None) c with
+  | Sized made _ -> made
+
+greatest : Nat
+greatest = 18446744073709551615
+
+longest : Nat
+longest = 140737488355328
+
+sized : Most -> Code -> Sized
+sized k c = match c with
+  | Do s step rest -> (
+    let easier = unasked k step in
+    match sized (learned (wrote k s (most k easier)) s easier) rest with
+      | Sized r m -> Sized (Do s easier r) m)
+  | Join s first rest -> (match sized k first with
+    | Sized f m -> match sized (wrote (foldl (\z x -> wrote z x greatest) k (numbers (setKeys (filledIn first setEmpty)) 0)) s m) rest with
+      | Sized r n -> Sized (Join s f r) n)
+  | Choose a yes no -> (match sized (agreed k a) yes with
+    | Sized y m -> match sized k no with
+      | Sized n o -> Sized (Choose a y n) (if m < o then o else m))
+  | Switch a arms other -> Sized (Switch a (map (\(Case tag name fields body) -> Case tag name fields (codeOf (sized (foldl (\z f -> foldl (\y x -> wrote y x greatest) z f) k fields) body))) arms) (map (\o -> codeOf (sized k o)) other)) greatest
+  | Give a -> Sized c (ofAtom k a)
+  | _ -> Sized c greatest
+
+codeOf : Sized -> Code
+codeOf (Sized c _) = c
+
+ofAtom : Most -> Atom -> Nat
+ofAtom (Most known _) a = match a with
+  | Slot s -> (match mapGet known s with
+    | Some m -> m
+    | None -> greatest)
+  | Number n -> n
+  | _ -> greatest
+
+-- The sum or product without its question, when the two fit.
+unasked : Most -> Step -> Step
+unasked k step = match step with
+  | Native op (Cons a (Cons b Nil)) -> (match operation op with
+    | "+" -> if adds (ofAtom k a) (ofAtom k b) then Native "rawAdd" (Cons a (Cons b Nil)) else step
+    | "*" -> if multiplies (ofAtom k a) (ofAtom k b) then Native "rawMul" (Cons a (Cons b Nil)) else step
+    | _ -> step)
+  | _ -> step
+
+adds : Nat -> Nat -> Bool
+adds m n = if greatest - m < n then False else True
+
+multiplies : Nat -> Nat -> Bool
+multiplies m n = if m < 4294967296 then n < 4294967296 else False
+
+most : Most -> Step -> Nat
+most k step = match step with
+  | Same a -> ofAtom k a
+  | Native op xs -> (match xs with
+    | Cons a (Cons b Nil) -> (match operation op with
+      | "rawAdd" -> if adds (ofAtom k a) (ofAtom k b) then ofAtom k a + ofAtom k b else greatest
+      | "rawMul" -> if multiplies (ofAtom k a) (ofAtom k b) then ofAtom k a * ofAtom k b else greatest
+      | "-" -> ofAtom k a
+      | "byteItem" -> 255
+      | _ -> greatest)
+    | _ -> match op with
+      | "bytesLength" | "textByteLength" | "arrayLength/u" | "arrayLength/b" -> longest
+      | _ -> greatest)
+  | _ -> greatest
+
+-- The slot is written: what was known of it, and a question about it or answered by it, holds no more.
+wrote : Most -> Nat -> Nat -> Most
+wrote (Most known last) s m = Most (mapPut known s m) (match last with
+  | Some (Below t x n) -> if (if t == s then True else x == s) then None else last
+  | None -> None)
+
+learned : Most -> Nat -> Step -> Most
+learned k s step = match step with
+  | Native "< Nat" (Cons (Slot x) (Cons b Nil)) -> asking k s x (ofAtom k b - 1)
+  | Native "byteHas" (Cons _ (Cons (Slot x) Nil)) -> asking k s x longest
+  | Native "eightFit" (Cons _ (Cons (Slot x) Nil)) -> asking k s x longest
+  | Native "arrayHas" (Cons _ (Cons (Slot x) Nil)) -> asking k s x longest
+  | _ -> k
+
+asking : Most -> Nat -> Nat -> Nat -> Most
+asking (Most known last) s x m = if x == s then Most known last else Most known (Some (Below s x m))
+
+agreed : Most -> Atom -> Most
+agreed (Most known last) answer = match last with
+  | Some (Below s x m) -> (match answer with
+    | Slot t -> if t == s then (if m < ofAtom (Most known last) (Slot x) then Most (mapPut known x m) last else Most known last) else Most known last
+    | _ -> Most known last)
+  | None -> Most known last
