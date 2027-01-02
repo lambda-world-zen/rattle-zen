@@ -2,11 +2,11 @@
 -- a body, unless a nearer name of the same spelling hides it there (a parameter, a let, a lambda, a pattern).
 -- A constructor asked for by name is found too, where it makes a value and in a pattern; nothing hides one.
 -- From these places a definition's text is rewritten with identities where names stood, and back.
-export (Use(..), usesOf, defined)
+export (Use(..), usesOf, typeUses, defined)
 import std.list (List(..), reversed)
 import std.fold (Foldable, foldl)
 import syntax.token (At(..))
-import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Def(..), Decl(..))
+import syntax.tree (Pat(..), PatForm(..), Expr(..), Form(..), Arm(..), Given(..), Def(..), Decl(..), Ty(..), TyForm(..), Constraint(..), Scheme(..), Ctor(..), Method(..), InstanceClass(..))
 
 -- The definition a place belongs to, the name that stands there, and the place.
 data Use = Use Text Text At
@@ -89,3 +89,34 @@ usesOf tops ds out = match ds with
   | Cons (DSig name scheme at) rest -> usesOf tops rest (if setHas tops name then Cons (Use name name at) out else out)
   | Cons (DDef (Def name ps body at)) rest -> usesOf tops rest (inside name tops (boundAll ps setEmpty) body (stood name tops ps (Cons (Use name name at) out)))
   | Cons other rest -> usesOf tops rest out
+
+-- Where the types in tops are named, a type being written :NAME here, for it may share its name with a constructor.
+-- A data type and its constructors count as uses of themselves, where they are declared. Two places are not the
+-- name's own but that of the word data: the type's, and that of the constructor of a type with a rule, written =NAME.
+typeUses : Set Text -> List Decl -> List Use -> List Use
+typeUses tops ds out = match ds with
+  | Nil -> reversed out
+  | Cons d rest -> typeUses tops rest (match d with
+    | DSig name scheme at -> schemed name tops scheme out
+    | DData name ps cs at -> foldl (\found (Ctor c ts spot) -> Cons (Use (":" ++ name) c spot) (typed (":" ++ name) tops ts found)) (Cons (Use (":" ++ name) (":" ++ name) at) out) cs
+    | DRule name c low high at -> Cons (Use (":" ++ name) ("=" ++ c) at) out
+    | DMakes c t at -> typed "" tops (Cons t Nil) out
+    | DClass name ps supers ms at -> foldl (\found (Method m scheme spot) -> schemed "" tops scheme found) out ms
+    | DInstance (InstanceClass cs name) ts defs at -> typed "" tops ts (constrained "" tops cs out)
+    | _ -> out)
+
+schemed : Text -> Set Text -> Scheme -> List Use -> List Use
+schemed owner tops scheme out = match scheme with
+  | Scheme cs t -> typed owner tops (Cons t Nil) (constrained owner tops cs out)
+
+constrained : Text -> Set Text -> List Constraint -> List Use -> List Use
+constrained owner tops cs out = foldl (\found (Constraint name ts at) -> typed owner tops ts found) out cs
+
+typed : Text -> Set Text -> List Ty -> List Use -> List Use
+typed owner tops ts out = match ts with
+  | Nil -> out
+  | Cons (Ty at form) rest -> typed owner tops rest (match form with
+    | TCon n -> if setHas tops n then Cons (Use owner (":" ++ n) at) out else out
+    | TApp a b -> typed owner tops (Cons a (Cons b Nil)) out
+    | TFun a b abilities -> typed owner tops (Cons a (Cons b Nil)) out
+    | _ -> out)

@@ -1,0 +1,138 @@
+-- What stands in a stored text where a name stood: #ID for a function, @ID.Shape for a data type, @ID!Square for a
+-- constructor of it. A function's own name is a label and may move; a type's and a constructor's stay beside their
+-- identity, for they are part of what the type is. Here such a text is read, written out with names again, and a
+-- type of which one program holds two versions is told apart.
+export (Mark(..), marksOf, rewritten, idOf, short24, doubles, worded, plainly, bare)
+import std.list (List(..), reversed, filter)
+import std.fold (Foldable, append, foldl, foldMap, any)
+import store.text (joinedWith, starts)
+import syntax.chars (code, piece, nameEnd, charEnd, inName, digitsEnd)
+import syntax.items (capital)
+
+data Mark = Called Text | Typed Text Text | Built Text Text
+
+-- No shared one: Remote's unhex reads pairs of digits and gives bytes, this counts digits.
+isHexDigit : Nat -> Bool
+isHexDigit c = if c < 48 then False else if c < 58 then True else if c < 97 then False else c < 103
+
+hexes : Bytes -> Nat -> Nat -> Nat
+hexes b i n = if n == 64 then n else if bytesLength b < i + 1 then n else if isHexDigit (code b i) then hexes b (i + 1) (n + 1) else n
+
+markAt : Bytes -> Nat -> Option Mark
+markAt b i =
+  let c = code b i
+  if (if c == 35 then False else (c == 64) == False) then None else if hexes b (i + 1) 0 < 64 then None else markOf c (code b (i + 65)) (piece b (i + 1) (i + 65)) (piece b (i + 66) (nameEnd b (i + 66)))
+
+markOf : Nat -> Nat -> Text -> Text -> Option Mark
+markOf sign after id name = if sign == 35 then Some (Called id) else if after == 46 then Some (Typed id name) else if after == 33 then Some (Built id name) else None
+
+-- Where the mark that starts at i ends.
+markEnd : Bytes -> Nat -> Mark -> Nat
+markEnd b i mark = match mark with
+  | Called id -> i + 65
+  | _ -> nameEnd b (i + 66)
+
+idOf : Mark -> Text
+idOf mark = match mark with
+  | Called id -> id
+  | Typed id name -> id
+  | Built id name -> id
+
+-- Every mark of a text, in order.
+marksOf : Text -> List Mark
+marksOf text = marksFrom (textBytes text) 0 Nil
+
+marksFrom : Bytes -> Nat -> List Mark -> List Mark
+marksFrom b i out = if bytesLength b < i + 1 then reversed out else match markAt b i with
+  | None -> marksFrom b (i + 1) out
+  | Some mark -> marksFrom b (markEnd b i mark) (Cons mark out)
+
+-- A text with every mark given through shown.
+rewritten : Text -> (Mark -> Text) -> Text
+rewritten text shown = rewrittenFrom (textBytes text) 0 0 shown
+
+rewrittenFrom : Bytes -> Nat -> Nat -> (Mark -> Text) -> Text
+rewrittenFrom b from i shown = if bytesLength b < i + 1 then piece b from i else match markAt b i with
+  | None -> rewrittenFrom b from (i + 1) shown
+  | Some mark -> piece b from i ++ shown mark ++ rewrittenFrom b (markEnd b i mark) (markEnd b i mark) shown
+
+-- The start of an identity, as a name can carry it.
+short24 : Text -> Text
+short24 id = piece (textBytes id) 0 24
+
+-- The types, by the start of their identity, of which these texts hold two under one name, or whose constructors share
+-- a name with those of another.
+doubles : List Text -> Set Text
+doubles texts = match foldl (\found text -> foldl noted found (marksOf text)) (Noted mapEmpty setEmpty) texts with
+  | Noted first twice -> twice
+
+data Noted = Noted (Map Text Text) (Set Text)
+
+noted : Noted -> Mark -> Noted
+noted found mark = match mark with
+  | Called id -> found
+  | Typed id name -> notedAs found (":" ++ name) (short24 id)
+  | Built id name -> notedAs found name (short24 id)
+
+notedAs : Noted -> Text -> Text -> Noted
+notedAs found name id = match found with
+  | Noted first twice -> match mapGet first name with
+    | None -> Noted (mapPut first name id) twice
+    | Some other -> if other == id then found else Noted first (setPut (setPut twice id) other)
+
+-- A mark as a name of a program: a type keeps its own, and carries its identity only when twice has it.
+worded : Set Text -> Mark -> Text
+worded twice mark = match mark with
+  | Called id -> "h" ++ short24 id
+  | Typed id name -> told twice id name
+  | Built id name -> told twice id name
+
+told : Set Text -> Text -> Text -> Text
+told twice id name = if setHas twice (short24 id) then name ++ "_" ++ short24 id else name
+
+-- What the checker says of such a program, in the names a person knows: called gives a function's label from the start
+-- of its identity. When it names two versions of one type, that is said after it.
+plainly : (Text -> Text) -> Text -> Text
+plainly called message =
+  let b = textBytes message
+  let both = twiceIn (versionsIn b 0 Nil) Nil
+  plainFrom called b 0 ++ foldMap (\name -> "; these are two versions of " ++ bare name) both
+
+plainFrom : (Text -> Text) -> Bytes -> Nat -> Text
+plainFrom called b i = if bytesLength b < i + 1 then "" else if inName (code b i) then plainWord called (piece b i (nameEnd b i)) ++ plainFrom called b (nameEnd b i) else piece b i (charEnd b i) ++ plainFrom called b (charEnd b i)
+
+data Version = Version Text Text
+
+plainWord : (Text -> Text) -> Text -> Text
+plainWord called word = match versioned word with
+  | Some (Version name id) -> bare name
+  | None -> let b = textBytes word in if (if bytesLength b == 25 then (if code b 0 == 104 then hexes b 1 0 == 24 else False) else False) then called (piece b 1 25) else bare word
+
+-- Shape_ and the start of an identity.
+versioned : Text -> Option Version
+versioned word =
+  let b = textBytes word
+  let n = bytesLength b
+  if n < 26 then None else if (if capital word then code b (n - 25) == 95 else False) then (if hexes b (n - 24) 0 == 24 then Some (Version (piece b 0 (n - 25)) (piece b (n - 24) n)) else None) else None
+
+versionsIn : Bytes -> Nat -> List Version -> List Version
+versionsIn b i out = if bytesLength b < i + 1 then reversed out else if inName (code b i) then versionsIn b (nameEnd b i) (match versioned (piece b i (nameEnd b i)) with
+  | None -> out
+  | Some found -> Cons found out) else versionsIn b (i + 1) out
+
+-- The names that stand there with more than one identity, each once.
+twiceIn : List Version -> List Text -> List Text
+twiceIn found out = match found with
+  | Nil -> reversed out
+  | Cons (Version name id) rest -> twiceIn rest (if (if any (\n -> n == name) out then False else any (\(Version n other) -> if n == name then (other == id) == False else False) rest) then Cons name out else out)
+
+-- The compiler keeps the names of an imported file apart by writing mod, the file's number and _ before them, and a z after
+-- mod for each z that follows a mod in the program's own text, and one more (syntax/names.gh): the name as its author wrote it.
+bare : Text -> Text
+bare name = if (if starts name "mod" then True else starts name "Mod") then unnumbered (textBytes name) (pastZ (textBytes name) 3) name else name
+
+pastZ : Bytes -> Nat -> Nat
+pastZ b i = if code b i == 122 then pastZ b (i + 1) else i
+
+unnumbered : Bytes -> Nat -> Text -> Text
+unnumbered b i name = if (if i < digitsEnd b i then code b (digitsEnd b i) == 95 else False) then piece b (digitsEnd b i + 1) (bytesLength b) else name

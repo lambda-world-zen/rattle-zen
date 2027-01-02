@@ -7,7 +7,7 @@
 --   book : Files -> Request -> Nat ->{Files} Text
 -- With a Request it is given the number of the asking, and may be asked again: see builder.sh. Without one it may not.
 -- Sources that import files are not taken: nothing but the library is here.
-import std.fold (Foldable, length)
+import std.fold (Foldable, append, length)
 import syntax.token (At(..), Refusal(..))
 import syntax.tree (List(..), reversed, Decl(..), Scheme(..), Ty(..), TyForm(..))
 import syntax.spans (SourceFile(..))
@@ -17,26 +17,11 @@ import syntax.program (parseFiles)
 import core.stage (Failure(..), libraryOf, compile)
 import core.report (report)
 import store.identity (Identity(..), identify, identifyOne)
+import store.request (asked, libraryGiven, numbered)
+import store.text (joinedWith)
 import remote.wrap (standIn)
 
 data Shape = Shape (List Text) Text
-
-read : Files -> Text ->{Files} Result Text Text
-read files name = match readFile files Source name 60000000 with
-  | Err e -> Err ("this receiver cannot read its file " ++ name)
-  | Ok t -> Ok t
-
-library : Files -> List Text -> List SourceFile ->{Files} Result Text (List SourceFile)
-library files names out = match names with
-  | Nil -> Ok (reversed out)
-  | Cons name rest -> let path = "library/" ++ name ++ ".gh" in match read files path with
-    | Err why -> Err why
-    | Ok text -> library files rest (Cons (SourceFile path text True) out)
-
-append : List SourceFile -> List SourceFile -> List SourceFile
-append xs ys = match xs with
-  | Nil -> ys
-  | Cons x rest -> Cons x (append rest ys)
 
 -- The files a program of this one text is checked with.
 files : List SourceFile -> Text -> Result Text (List SourceFile)
@@ -111,18 +96,6 @@ why all f = match f with
   | Mistake r -> report all r
   | Unlinked message -> message
 
-words : List Text -> Text
-words ts = match ts with
-  | Nil -> ""
-  | Cons t Nil -> t
-  | Cons t rest -> t ++ " " ++ words rest
-
--- The files' numbers: the library's alone, or all, every one of which may leave out signatures.
-numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
-numbered all i libraryOnly out = match all with
-  | Nil -> out
-  | Cons (SourceFile path text lib) rest -> numbered rest (i + 1) libraryOnly (if (if libraryOnly then lib else True) then setPut out i else out)
-
 judged : List SourceFile -> Text -> Text -> Shape -> Result Text Text
 judged offered entry text shape = match shape with
   | Shape params output -> match files offered (text ++ standIn entry params) with
@@ -137,14 +110,14 @@ judged offered entry text shape = match shape with
             | Err _ -> identifyOne found entry
             | own -> own) with
             | Err e -> Err e
-            | Ok (Identity name id bytes) -> Ok (id ++ "\n" ++ words params ++ "\n" ++ output)
+            | Ok (Identity name id bytes) -> Ok (id ++ "\n" ++ joinedWith " " params ++ "\n" ++ output)
 
 verified : Files ->{Files} Result Text Text
-verified lent = match read lent "entry" with
+verified lent = match asked lent "entry" with
   | Err e -> Err e
-  | Ok entry -> match read lent "program" with
+  | Ok entry -> match asked lent "program" with
     | Err e -> Err e
-    | Ok text -> match library lent (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+    | Ok text -> match libraryGiven lent with
       | Err e -> Err e
       | Ok offered -> match files offered text with
         | Err e -> Err e
