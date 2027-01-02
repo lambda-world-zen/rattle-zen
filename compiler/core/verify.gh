@@ -21,7 +21,7 @@ import types.primitives (libraryPrimitive)
 import types.marks (madeKey)
 import core.tree (Core(..), Node(..), Branch(..), Shape(..), Slot(..), Body(..))
 import core.bindings (resolveBody)
-import std.fold (length, Semigroup, append)
+import std.fold (length, Semigroup, append, foldM)
 import std.list (item)
 
 -- Signatures by name, methods with their class, classes, constructors with their type, types, how many instances.
@@ -168,11 +168,7 @@ node cx scope head (Core i at t n) =
       | _ -> Ok ()
 
 every : Ctx -> Set Nat -> List Core -> Result Refusal Unit
-every cx scope xs = match xs with
-  | Nil -> Ok ()
-  | Cons x rest -> match node cx scope False x with
-    | Err r -> Err r
-    | Ok _ -> every cx scope rest
+every cx scope xs = foldM (\_ x -> node cx scope False x) () xs
 
 seenHas : List Text -> Text -> Bool
 seenHas xs k = match xs with
@@ -252,10 +248,6 @@ verifyUnit : Text -> CheckedUnit -> Result Refusal Unit
 verifyUnit pass (CheckedUnit d i p (Program g (Bodies s checked))) = everyBody (factsOf (CheckedUnit d i p (Program g (Bodies s checked)))) pass checked
 
 everyBody : Facts -> Text -> List Checked -> Result Refusal Unit
-everyBody facts pass cs = match cs with
-  | Nil -> Ok ()
-  | Cons (Checked name d poly tree (Pending a b c wanted e f)) rest -> match resolveBody (Checked name d poly tree (Pending a b c wanted e f)) with
-    | Err why -> Err (Refusal (At 0 0 0) ("compiler check after " ++ pass ++ " failed in " ++ name ++ ": " ++ why))
-    | Ok body -> match verifyBody facts pass name poly (proofsOf wanted mapEmpty) body with
-      | Err r -> Err r
-      | Ok _ -> everyBody facts pass rest
+everyBody facts pass cs = foldM (\_ (Checked name d poly tree (Pending a b c wanted e f)) -> match resolveBody (Checked name d poly tree (Pending a b c wanted e f)) with
+  | Err why -> Err (Refusal (At 0 0 0) ("compiler check after " ++ pass ++ " failed in " ++ name ++ ": " ++ why))
+  | Ok body -> verifyBody facts pass name poly (proofsOf wanted mapEmpty) body) () cs

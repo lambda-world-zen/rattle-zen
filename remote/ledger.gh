@@ -6,6 +6,7 @@
 -- arm one timer for nextDue and give Poll to the call it names. The peer is who the authenticated channel says is
 -- speaking, never something read from the call.
 export (Ledger(..), Entry(..), Phase(..), Action(..), Event(..), Step(..), Due(..), ledger, reserve, receive, nextDue, event)
+import std.fold (foldEntries)
 import remote.protocol (Limits(..), Message(..), Call(..), Reply(..), Outcome(..), encode, digest, small, eight)
 
 -- Kill: kill the worker and take back every handle before sending this reply.
@@ -73,19 +74,13 @@ unknown : Bytes -> Action
 unknown id = Answer (Reply id Unknown)
 
 -- Without the reservations and receipts whose time has run out.
-swept : Map Bytes Entry -> Array Bytes -> Nat -> U64 -> Map Bytes Entry
-swept entries keys i now = match arrayAt keys i with
-  | None -> entries
-  | Some k -> match mapGet entries k with
-    | None -> swept entries keys (i + 1) now
-    | Some (Entry request phase until lease) -> (
-      if resting phase then (if u64Less now until then swept entries keys (i + 1) now else swept (mapCut entries k) keys (i + 1) now)
-      else swept entries keys (i + 1) now)
+swept : Map Bytes Entry -> U64 -> Map Bytes Entry
+swept entries now = foldEntries (\left k (Entry _ phase until _) -> if (if resting phase then u64Less now until else True) then left else mapCut left k) entries entries
 
 -- A fresh id for a peer, or none when the ledger is full.
 reserve : Ledger -> Bytes -> U64 -> Step (Option Bytes)
 reserve l peer now = match l with
-  | Ledger epoch sequence capacity retry cleanup lease limits entries -> let kept = swept entries (mapKeys entries) 0 now in (
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> let kept = swept entries now in (
     if mapLength kept < capacity then (match u64CheckedAdd sequence (small 1) with
       | Err e -> Step (Ledger epoch sequence capacity retry cleanup lease limits kept) None
       | Ok next -> let id = bytesConcat (eight epoch) (eight next) in
@@ -162,14 +157,7 @@ arrived l peer call now = match call with
 -- The first call whose time comes, the smaller peer and id first among equals.
 nextDue : Ledger -> Option Due
 nextDue l = match l with
-  | Ledger epoch sequence capacity retry cleanup lease limits entries -> soonest entries (mapKeys entries) 0 None
-
-soonest : Map Bytes Entry -> Array Bytes -> Nat -> Option Due -> Option Due
-soonest entries keys i best = match arrayAt keys i with
-  | None -> best
-  | Some k -> match mapGet entries k with
-    | None -> soonest entries keys (i + 1) best
-    | Some e -> soonest entries keys (i + 1) (sooner best (dueOf e) k)
+  | Ledger epoch sequence capacity retry cleanup lease limits entries -> foldEntries (\best k e -> sooner best (dueOf e) k) None entries
 
 sooner : Option Due -> U64 -> Bytes -> Option Due
 sooner best when k = match best with

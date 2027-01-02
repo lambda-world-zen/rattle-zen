@@ -5,7 +5,7 @@ import syntax.tree (List(..), reversed, Decl(..), Ctor(..), Ty(..), TyForm(..))
 import types.kinds (K(..), Kinds(..), Scope(..), Inferred(..), emptyKinds, freshKind, kindOf, requireKind, defaultKind, showTy, walkKind)
 import types.schemes (Variables(..), Converted(..), convert, valueIndex)
 import types.unify (TypeTerm(..), simplest)
-import std.fold (between, foldl)
+import std.fold (between, foldl, foldM)
 
 data Variant = Variant Text (List TypeTerm)
 data Family = Family (List TypeTerm) (List Variant)
@@ -205,13 +205,9 @@ putVariant owners c ts acc = match mapGet owners c with
     | Cons (Variant n xs) rest -> if n == c then Cons (Variant c ts) rest else Cons (Variant n xs) (putVariant owners c ts rest)
 
 variants : Text -> Map Text Text -> Scope -> Variables -> List Ctor -> Variants -> Result Refusal Variants
-variants name previous scope vars cs (Variants state used acc owners) = match cs with
-  | Nil -> Ok (Variants state used (reversed acc) owners)
-  | Cons (Ctor c xs at) rest -> match mapGet previous c with
-    | Some _ -> Err (Refusal at ("constructor " ++ c ++ " is defined twice"))
-    | None -> match fields scope vars at xs (Fields state used Nil) with
-      | Err e -> Err e
-      | Ok (Fields s seen ts) -> variants name previous scope vars rest (Variants s seen (putVariant owners c ts acc) (mapPut owners c name))
+variants name previous scope vars cs found = map (\(Variants s used acc owners) -> Variants s used (reversed acc) owners) (foldM (\(Variants state used acc owners) (Ctor c xs at) -> match mapGet previous c with
+  | Some _ -> Err (Refusal at ("constructor " ++ c ++ " is defined twice"))
+  | None -> map (\(Fields s seen ts) -> Variants s seen (putVariant owners c ts acc) (mapPut owners c name)) (fields scope vars at xs (Fields state used Nil))) found cs)
 
 familyKind : Kinds -> List K -> K -> At -> Text -> K -> Result Refusal Kinds
 familyKind state ks acc at name own = match ks with

@@ -2,7 +2,7 @@ export (Context(..), Scope(..), Coverage(..), Branch(..), emptyScope, bindLocal,
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), PatForm(..), Expr(..), Form(..), Given(..))
 import syntax.facts (factReader, factSetter, mayLack, factMethod)
 import syntax.token (At(..), Refusal(..))
-import std.fold (Foldable, any, find, foldl, foldr)
+import std.fold (Foldable, any, find, foldl, foldr, foldM)
 import types.unify (Solution(..), TypeTerm(..), Fresh(..), newMeta, functionType, walk, headOf, resolve)
 import types.diagnostics (unify, showType)
 import types.typed (Test(..), Typed(..), Work(..), Pending(..), Inferred(..), finish, changeSolution, typeOf, placeOf, recordUse)
@@ -532,7 +532,7 @@ marked (Context _ _ _ _ library) name = match mapGet library name with
 sighted : Context -> Scope -> TypeTerm -> Work -> At -> Text -> Result Refusal Inferred
 sighted ctx (Scope mono copies names) row work at name = match newMeta (stateOf work) with
   | Fresh next t -> match monoLocals (changeSolution work next) at mono (mapKeys mono) 0 Nil with
-    | Locals w0 ls0 -> match copyLocals ctx row w0 at copies (mapKeys copies) 0 ls0 with
+    | Locals w0 ls0 -> match copyLocals ctx row w0 at copies ls0 with
       | Err e -> Err e
       | Ok (Locals w1 ls) -> match finish w1 at t (EVar name) with
         | Inferred w2 h -> Ok (finish w2 at t (EApp h (reversed ls)))
@@ -547,12 +547,8 @@ monoLocals work at mono keys i acc = match arrayAt keys i with
     | Some t -> match finish work at t (EVar k) with
       | Inferred next x -> monoLocals next at mono keys (i + 1) (Cons x acc)
 
-copyLocals : Context -> TypeTerm -> Work -> At -> Map Text Expr -> Array Text -> Nat -> List Typed -> Result Refusal Locals
-copyLocals ctx row work at copies keys i acc = match arrayAt keys i with
-  | None -> Ok (Locals work acc)
-  | Some k -> match mapGet copies k with
-    | None -> copyLocals ctx row work at copies keys (i + 1) acc
-    | Some value -> match infer ctx emptyScope row work value with
-      | Err e -> Err e
-      | Ok (Inferred next v) -> match finish next at (typeOf v) (EVar k) with
-        | Inferred last x -> copyLocals ctx row last at copies keys (i + 1) (Cons x acc)
+copyLocals : Context -> TypeTerm -> Work -> At -> Map Text Expr -> List Typed -> Result Refusal Locals
+copyLocals ctx row work at copies acc = foldM (\(Locals w xs) k -> match mapGet copies k with
+  | None -> Ok (Locals w xs)
+  | Some value -> map (\(Inferred next v) -> match finish next at (typeOf v) (EVar k) with
+    | Inferred last x -> Locals last (Cons x xs)) (infer ctx emptyScope row w value)) (Locals work acc) (mapKeys copies)

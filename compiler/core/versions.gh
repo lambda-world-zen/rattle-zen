@@ -1,7 +1,7 @@
 -- Specialise only closed uses. The signature table grows with the graph.
 -- Node numbers are local to a Function, so a copy can keep its slots and call keys.
 export (Versions(..), concrete, everywhere, nodeType, nodes, standing)
-import std.fold (foldEntries)
+import std.fold (foldEntries, foldM)
 import core.places (places)
 import syntax.tree (List(..), reversed)
 import syntax.chars (code)
@@ -270,23 +270,17 @@ visit (Table facts src) todo (Work made (Queue seen fresh) graph) =
 order : Nat -> Nat -> Set Nat -> Map Nat (List Nat) -> List Nat -> List Nat
 order i n seen groups out = if i == n then reversed out else let acc = if setHas seen i then Cons i out else out in order (i + 1) n seen groups (match mapGet groups i with | None -> acc | Some xs -> onto (reversed xs) acc)
 
-redirect : Map Nat Nat -> Array Nat -> Nat -> Map Nat Nat -> Result Text (Map Nat Nat)
-redirect index keys i calls = match arrayAt keys i with
-  | None -> Ok calls
-  | Some h -> match mapGet calls h with
-    | None -> Err "missing edge"
-    | Some old -> match mapGet index old with
-      | None -> Err "unreachable target"
-      | Some new -> redirect index keys (i + 1) (mapPut calls h new)
+redirect : Map Nat Nat -> Map Nat Nat -> Result Text (Map Nat Nat)
+redirect index calls = foldM (\out h -> match mapGet out h with
+  | None -> Err "missing edge"
+  | Some old -> match mapGet index old with
+    | None -> Err "unreachable target"
+    | Some new -> Ok (mapPut out h new)) calls (mapKeys calls)
 
-emit : Facts -> Map Nat Function -> List Nat -> Map Nat Nat -> List Function -> Result Text Versions
-emit facts graph xs index out = match xs with
-  | Nil -> Ok (Versions facts (reversed out))
-  | Cons i rest -> match mapGet graph i with
-    | None -> Err "missing version"
-    | Some (Function name ids body calls) -> match redirect index (mapKeys calls) 0 calls with
-      | Err e -> Err e
-      | Ok links -> emit facts graph rest index (Cons (Function name ids body links) out)
+emit : Facts -> Map Nat Function -> List Nat -> Map Nat Nat -> Result Text Versions
+emit facts graph xs index = map (\fs -> Versions facts (reversed fs)) (foldM (\out i -> match mapGet graph i with
+  | None -> Err "missing version"
+  | Some (Function name ids body calls) -> map (\links -> Cons (Function name ids body links) out) (redirect index calls)) Nil xs)
 
 finish : Facts -> Map Nat Function -> List Nat -> Map Text TypeTerm -> Result Text Versions
-finish (Facts s types lib) graph xs extra = emit (Facts s (foldEntries mapPut types extra) lib) graph xs (places xs 0 mapEmpty) Nil
+finish (Facts s types lib) graph xs extra = emit (Facts s (foldEntries mapPut types extra) lib) graph xs (places xs 0 mapEmpty)

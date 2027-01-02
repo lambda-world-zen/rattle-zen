@@ -18,7 +18,7 @@ import types.check (CheckedUnit(..))
 import core.tree (results, Core(..), Node(..), Branch(..), Shape(..), Binder(..), Slot(..), Body(..))
 import core.linked (Function(..))
 import std.list (onto)
-import std.fold (length, Semigroup, append, Foldable)
+import std.fold (length, Semigroup, append, Foldable, foldM)
 
 -- Heads by node: a pure that is now Ok, a raise that is now Err, and a call whose answer is already the Result.
 -- Then, by match, the constructor that passes through a bind or a recover unchanged.
@@ -153,7 +153,7 @@ plain scene w (Core i at t node) = match node with
   | NSeq a b -> bind (plain scene w a) (\(Out v x) -> bind (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
   | NOp op a b -> bind (plain scene w a) (\(Out v x) -> bind (plain scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NOp op x y)))))
   | NIf c a b -> bind (plain scene w c) (\(Out v x) -> bind (plain scene v a) (\(Out u y) -> bind (plain scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
-  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs False Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs False) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
   | _ -> Ok (Out w (Core i at t node))
 
 application : Scene -> Work -> Place -> Core -> List Core -> Result Text Out
@@ -161,26 +161,20 @@ application scene w (Place i at t) h args =
   (if observes scene h then (match args with
     | Cons x Nil -> bind (made scene w x) (\(Out v y) -> Ok (Out v (Core i at t (NApp h (Cons y Nil)))))
     | _ -> Err (nameOf h ++ " called with " ++ showNat (length args) ++ " arguments"))
-  else bind (plain scene w h) (\(Out v f) -> bind (many scene v args Nil) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs))))))
+  else bind (plain scene w h) (\(Out v f) -> bind (many scene v args) (\(Outs u xs) -> Ok (Out u (Core i at t (NApp f xs))))))
 
 nameOf : Core -> Text
 nameOf (Core _ _ _ node) = match node with
   | NGlobal name -> name
   | _ -> "a function"
 
-many : Scene -> Work -> List Core -> List Core -> Result Text Outs
-many scene w xs out = match xs with
-  | Nil -> Ok (Outs w (reversed out))
-  | Cons x rest -> match plain scene w x with
-    | Err e -> Err e
-    | Ok (Out v y) -> many scene v rest (Cons y out)
+many : Scene -> Work -> List Core -> Result Text Outs
+many scene w xs = map (\(Outs v ys) -> Outs v (reversed ys)) (foldM (\(Outs v ys) x ->
+  map (\(Out u y) -> Outs u (Cons y ys)) (plain scene v x)) (Outs w Nil) xs)
 
-branches : Scene -> Work -> List (Branch Core) -> Bool -> List (Branch Core) -> Result Text Arms
-branches scene w bs making out = match bs with
-  | Nil -> Ok (Arms w (reversed out))
-  | Cons (Branch s b) rest -> match (if making then made scene w b else plain scene w b) with
-    | Err e -> Err e
-    | Ok (Out v x) -> branches scene v rest making (Cons (Branch s x) out)
+branches : Scene -> Work -> List (Branch Core) -> Bool -> Result Text Arms
+branches scene w bs making = map (\(Arms v ys) -> Arms v (reversed ys)) (foldM (\(Arms v ys) (Branch s b) ->
+  map (\(Out u x) -> Arms u (Cons (Branch s x) ys)) (if making then made scene v b else plain scene v b)) (Arms w Nil) bs)
 
 -- ---------------------------------------------------------------- code whose answer is the Effect being run
 
@@ -189,7 +183,7 @@ made scene w (Core i at t node) = match node with
   | NIf c a b -> bind (plain scene w c) (\(Out v x) -> bind (made scene v a) (\(Out u y) -> bind (made scene u b) (\(Out z q) -> Ok (Out z (Core i at t (NIf x y q))))))
   | NSeq a b -> bind (plain scene w a) (\(Out v x) -> bind (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NSeq x y)))))
   | NLet slot a b -> bind (plain scene w a) (\(Out v x) -> bind (made scene v b) (\(Out u y) -> Ok (Out u (Core i at t (NLet slot x y)))))
-  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs True Nil) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
+  | NMatch x bs -> bind (plain scene w x) (\(Out v s) -> bind (branches scene v bs True) (\(Arms u ys) -> Ok (Out u (Core i at t (NMatch s ys)))))
   | NApp (Core hi ha ht hn) args -> effect scene w (Place i at t) (called scene (Core hi ha ht hn)) (Core hi ha ht hn) hi args
   | NGlobal _ -> match scene with
     | Scene _ _ found -> match mapGet found i with

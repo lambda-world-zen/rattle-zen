@@ -17,7 +17,7 @@ import syntax.rename (rename, ctorKey, lookupName)
 import syntax.open (gathered)
 import syntax.facts (withFacts)
 import syntax.scopes (Scope(..), Members(..), importsFor, checkExports, addOwn, Own(..))
-import std.fold (Foldable, foldl)
+import std.fold (Foldable, foldl, foldM)
 import std.list (onto, filter, split)
 import std.classes (isIn)
 
@@ -144,20 +144,13 @@ calledArm bound out arm = match arm with
 
 -- Check constructors before clause expansion looks up their field counts.
 checkCtors : List Ctor -> Set Text -> Result Refusal Unit
-checkCtors cs taken = match cs with
-  | Nil -> Ok ()
-  | Cons (Ctor n _ at) rest -> if setHas taken (ctorKey n) then Err (Refusal at ("constructor " ++ n ++ " is defined twice")) else checkCtors rest taken
+checkCtors cs taken = foldM (\_ (Ctor n _ at) -> if setHas taken (ctorKey n) then Err (Refusal at ("constructor " ++ n ++ " is defined twice")) else Ok ()) () cs
 
 separate : List Decl -> Set Text -> Text -> Nat -> Map Text Text -> Result Refusal (Map Text Text)
-separate ds taken pre i ns = match ds with
-  | Nil -> Ok ns
-  | Cons (DData n _ cs at) rest -> match (if setHas taken (typeKey n) then Err (Refusal at ("type " ++ n ++ " is defined twice")) else checkCtors cs taken) with
-    | Err e -> Err e
-    | Ok _ -> separate rest taken pre i ns
-  | Cons (DDef (Def n _ _ _)) rest -> (
-    let next = if n == "main" then ns else if setHas taken n then mapPut ns n (generated pre i n) else ns in
-    separate rest taken pre i next)
-  | Cons _ rest -> separate rest taken pre i ns
+separate ds taken pre i ns = foldM (\out d -> match d with
+  | DData n _ cs at -> if setHas taken (typeKey n) then Err (Refusal at ("type " ++ n ++ " is defined twice")) else map (\_ -> out) (checkCtors cs taken)
+  | DDef (Def n _ _ _) -> Ok (if n == "main" then out else if setHas taken n then mapPut out n (generated pre i n) else out)
+  | _ -> Ok out) ns ds
 
 -- A caller supplying buffers directly may repeat a path. Imports refer to its first file.
 remember : Map Text Nat -> Text -> Nat -> Map Text Nat

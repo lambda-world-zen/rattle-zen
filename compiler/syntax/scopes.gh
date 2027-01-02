@@ -7,7 +7,7 @@ import syntax.token (At(..), Refusal(..))
 import syntax.rename (ctorKey)
 import syntax.header (Import(..))
 import syntax.load (pathOf)
-import std.fold (foldl)
+import std.fold (foldl, foldM)
 
 data Scope = Scope (Option (List Item)) (Map Text Text)
 data Member = Member Text Text
@@ -47,13 +47,9 @@ missing : At -> Text -> Refusal
 missing at n = Refusal at (n ++ " is exported but not declared here")
 
 checkExports : Members -> Map Text Text -> List Item -> Result Refusal Unit
-checkExports ms ns xs = match xs with
-  | Nil -> Ok ()
-  | Cons (Item at n all alias) rest -> match mapGet ns n with
-    | None -> Err (missing at n)
-    | Some target -> match checkParts ns at n (if all then partsOf ms target else Nil) with
-      | Err e -> Err e
-      | Ok u -> checkExports ms ns rest
+checkExports ms ns xs = foldM (\_ (Item at n all _) -> match mapGet ns n with
+  | None -> Err (missing at n)
+  | Some target -> checkParts ns at n (if all then partsOf ms target else Nil)) () xs
 
 checkParts : Map Text Text -> At -> Text -> List Member -> Result Refusal Unit
 checkParts ns at n xs = match xs with
@@ -74,11 +70,7 @@ insertName ns at key n target = match mapGet ns key with
   | Some old -> if old == target then Ok ns else Err (Refusal at (n ++ " already means something else in this file; import it under another name with as"))
 
 includeParts : Map Text Text -> At -> List Member -> Result Refusal (Map Text Text)
-includeParts ns at parts = match parts with
-  | Nil -> Ok ns
-  | Cons (Member part target) rest -> match insertName ns at (ctorKey part) part target with
-    | Err e -> Err e
-    | Ok next -> includeParts next at rest
+includeParts ns at parts = foldM (\out (Member part target) -> insertName out at (ctorKey part) part target) ns parts
 
 -- A class that comes with its methods brings what deriving it calls (syntax.shapes), where this file has no such name.
 withDeriving : Text -> Text -> List Item -> Map Text Text -> Map Text Text -> Map Text Text
@@ -96,28 +88,19 @@ lent source from to ns = match mapGet ns to with
     | Some target -> mapPut ns to target
 
 includeItems : Members -> Text -> List Item -> Map Text Text -> Map Text Text -> List Item -> Result Refusal (Map Text Text)
-includeItems ms modName exports source ns xs = match xs with
-  | Nil -> Ok ns
-  | Cons (Item at n all alias) rest -> match findItem n exports with
-    | None -> Err (Refusal at (modName ++ " does not export " ++ n))
-    | Some (Item there name given unused) -> (
-      if (if all then given == False else False) then Err (Refusal at (modName ++ " exports " ++ n ++ " without its constructors or methods"))
-      else match mapGet source n with
-        | None -> Err (missing there n)
-        | Some target -> (
-          let local = (match alias with | None -> n | Some new -> new) in
-          match insertName ns at local local target with
-            | Err e -> Err e
-            | Ok next -> match includeParts next at (if all then partsOf ms target else Nil) with
-              | Err e -> Err e
-              | Ok complete -> includeItems ms modName exports source (if all then withDeriving n local exports source complete else complete) rest))
+includeItems ms modName exports source ns xs = foldM (\out (Item at n all alias) -> match findItem n exports with
+  | None -> Err (Refusal at (modName ++ " does not export " ++ n))
+  | Some (Item there name given unused) -> (
+    if (if all then given == False else False) then Err (Refusal at (modName ++ " exports " ++ n ++ " without its constructors or methods"))
+    else match mapGet source n with
+      | None -> Err (missing there n)
+      | Some target -> (
+        let local = (match alias with | None -> n | Some new -> new) in
+        bind (insertName out at local local target) (\next ->
+          map (\complete -> if all then withDeriving n local exports source complete else complete) (includeParts next at (if all then partsOf ms target else Nil)))))) ns xs
 
 importsFor : Members -> Text -> Map Text Scope -> Map Text Text -> List Import -> Result Refusal (Map Text Text)
-importsFor ms root scopes ns imports = match imports with
-  | Nil -> Ok ns
-  | Cons (Import at name xs) rest -> match mapGet scopes (pathOf root name) with
-    | None -> Err (Refusal at (name ++ " must be read before the file that imports it"))
-    | Some (Scope None source) -> Err (Refusal at (name ++ " has no export list, so nothing in it can be imported"))
-    | Some (Scope (Some exports) source) -> match includeItems ms name exports source ns xs with
-      | Err e -> Err e
-      | Ok next -> importsFor ms root scopes next rest
+importsFor ms root scopes ns imports = foldM (\out (Import at name xs) -> match mapGet scopes (pathOf root name) with
+  | None -> Err (Refusal at (name ++ " must be read before the file that imports it"))
+  | Some (Scope None source) -> Err (Refusal at (name ++ " has no export list, so nothing in it can be imported"))
+  | Some (Scope (Some exports) source) -> includeItems ms name exports source out xs) ns imports
