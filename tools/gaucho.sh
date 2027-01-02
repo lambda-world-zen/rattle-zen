@@ -12,9 +12,6 @@
 #   gaucho breaks OLD.gh NEW.gh FILE.gh...     every place in the files that a change of a module breaks
 #   gaucho add FILE.gh [as MODULE] [--syntax FORMS]     gaucho view NAME[@N]     gaucho rename OLD NEW     gaucho build NAME [-o OUT]
 #       the code store of this folder, .gaucho/store: functions kept by what they are, names as labels over them
-#   gaucho prove FILE.gh NAMES PROOF.antt -o FOLDER     what has to be proved for two functions to undo each other
-#   gaucho prove FILE.gh NAMES PROOF.antt --accepted RECEIPT     once it is proved: the equivalence goes into that code store
-#   gaucho carry FILE.gh FORWARD BACKWARD WHAT...     along it: an instance by its CLASS, a function as NAME=NEW; the Gaucho is said
 #   gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]
 # test runs from the folder the list's paths start in; each line is PROGRAM SAVED_OUTPUT [FOLDER_TO_LEND]. run lends the program only what its options name; --listen PORT is loopback, with an address before it that address of this machine. The kit is this file's folder, made by install.sh.
 set -euo pipefail
@@ -38,7 +35,6 @@ usage() {
   echo 'check, emit, build and run take plugins after FILE.gh: gaucho build app.gh greet.gh shout.gh' >&2
   echo 'gaucho breaks OLD.gh NEW.gh FILE.gh...   what the change breaks, from the folder the imports start in' >&2
   echo 'gaucho add FILE.gh [as MODULE] [--syntax FORMS]   gaucho view NAME[@N]   gaucho rename OLD NEW   gaucho build NAME [-o OUT]   the code store, .gaucho/store here' >&2
-  echo 'gaucho prove FILE.gh NAMES PROOF.antt -o FOLDER|--accepted RECEIPT   gaucho carry FILE.gh FORWARD BACKWARD CLASS|NAME=NEW...   along two functions that undo each other' >&2
   echo 'gaucho run FILE.gh [--files SOURCE OUTPUT] [--input] [--listen [A.B.C.D:]PORT] [--connect A.B.C.D:PORT]' >&2; exit 64; }
 given= # the folder of the program as it was written on the command line
 placed() { # An error, its places named from where the command runs: the driver knows only the program's folder.
@@ -66,20 +62,6 @@ if [[ $1 == breaks ]]; then # OLD.gh may stand anywhere; the others stand here o
   cp "$old" "$work/old.gh"; printf '%s\n' "${asked[@]}" > "$work/request"
   said=$("$kit/breaks" "$(pwd -P)" "$work")
   [[ $said != error:* ]] || { printf '%s\n' "$said" >&2; exit 1; }
-  printf '%s\n' "$said"; exit 0
-fi
-if [[ $1 == prove || $1 == carry ]]; then
-  verb=$1; [[ $# -ge 5 && ( $verb == carry || ( $# == 6 && ( $5 == -o || $5 == --accepted ) ) ) ]] || usage
-  [[ $2 == *.gh && -f $2 ]] || { echo "gaucho: $2 is not a .gh file here" >&2; exit 66; }
-  work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gaucho.XXXXXX")" && pwd -P); trap 'rm -rf "$work"' EXIT; mkdir "$work/in"; cp -R "$kit/library" "$work/in/library"
-  parted "$2"; cp "$2" "$work/in/program.gh"; cp -R "$dir" "$work/in/files"; into=$(pwd -P)/.gaucho/store # the files it imports stand beside it
-  if [[ $verb == carry ]]; then shift 2; printf '%s\n' "$@" > "$work/in/names"
-  else
-    for f in "$3" "$4"; do [[ -f $f ]] || { echo "gaucho: there is no file $f" >&2; exit 66; }; done; cp "$3" "$work/in/names"; cp "$4" "$work/in/proof"
-    if [[ $5 == -o ]]; then verb=ask into=$6; else verb=accept; [[ -f $6 ]] || { echo "gaucho: there is no receipt $6" >&2; exit 66; }; cp "$6" "$work/in/receipt"; fi
-  fi
-  printf %s "$verb" > "$work/in/verb"; mkdir -p "$into"; said=$("$kit/carry" "$work/in" "$into")
-  [[ $said != refused:* ]] || { printf 'gaucho: %s\n' "${said#refused: }" >&2; exit 1; }
   printf '%s\n' "$said"; exit 0
 fi
 plain() { [[ $1 =~ ^[A-Za-z][A-Za-z0-9_.]*(@[0-9]+)?$ ]]; } # a name in the store

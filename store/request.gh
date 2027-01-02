@@ -1,8 +1,8 @@
--- A program to be read whole: a folder with `program.gh`, files/, what stands beside it, and the library/ it is written with.
-export (Answer(..), Parsed(..), asked, kept, parsedOf, programOf)
+-- What a program is asked with: a folder it is lent, with a file for each word of the request and the library/ that programs are
+-- written with; for a whole program also `program.gh` and files/, what stands beside it.
+export (Answer(..), Parsed(..), asked, libraryGiven, numbered, kept, parsedOf)
 import std.list (List(..), reversed)
 import std.fold (append)
-import store.identity (Whole(..), whole)
 import syntax.load (Load(..), load, supply)
 import syntax.program (parseFiles)
 import syntax.spans (SourceFile(..))
@@ -23,6 +23,10 @@ library files names out = match names with
     | Err why -> Err why
     | Ok text -> library files rest (Cons (SourceFile ("library/" ++ name ++ ".gh") text True) out)
 
+-- The five files of the library that every program is written with, in the order the checker takes them.
+libraryGiven : Files ->{Files} Result Text (List SourceFile)
+libraryGiven files = library files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil
+
 fetched : Files -> Load ->{Files} Result Text (List SourceFile)
 fetched files loading = match loading with
   | Need path pending -> (match asked files ("files/" ++ path) with
@@ -33,6 +37,7 @@ fetched files loading = match loading with
   | Stopped (Refusal at message) read -> Err message
   | Loaded own -> Ok own
 
+-- The files by their number, added to out: the library's alone, or all, every one of which may leave out signatures.
 numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
 numbered all i libraryOnly out = match all with
   | Nil -> out
@@ -44,7 +49,7 @@ data Parsed = Parsed (Set Nat) (Set Nat) (List Decl)
 parsedOf : Files ->{Files} Result Text Parsed
 parsedOf files = match asked files "program.gh" with
   | Err why -> Err why
-  | Ok text -> match library files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+  | Ok text -> match libraryGiven files with
     | Err why -> Err why
     | Ok offered -> match fetched files (load "program.gh" text 0) with
       | Err why -> Err why
@@ -54,11 +59,6 @@ parsed : List SourceFile -> Result Text Parsed
 parsed all = match parseFiles all with
   | Err (Refusal at message) -> Err message
   | Ok ds -> Ok (Parsed (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds)
-
-programOf : Files ->{Files} Result Text Whole
-programOf files = match parsedOf files with
-  | Err why -> Err why
-  | Ok (Parsed std unsigned ds) -> whole std unsigned ds
 
 kept : Files -> Text -> List Answer ->{Files} Result Text Text
 kept files done parts = match parts with

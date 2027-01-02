@@ -1,8 +1,12 @@
 -- Code kept by identity, the first step (deploy/plans/lang/codebase.md). A native program lent two folders. The first
 -- holds the request: `verb` (add, view, rename or write), `program` (a source, for add), `name`, `new` (for rename)
 -- and library/. The second is the store, and it alone is written:
---   text/ID    a function as its author wrote it, with #ID wherever it names a stored function, itself too
---   shape/ID   a data type, class or instance, as text, under the SHA-256 of that text
+--   text/ID    a function as its author wrote it, with #ID wherever it names a stored function, itself too, @ID.Shape
+--              where it names a data type and @ID!Square where it names a constructor (store/marks.gh)
+--   shape/ID   a data type, class or instance, as text. A data type's ID is the SHA-256 of its text without comments
+--              and of those of the types it reaches, so its name is part of it: two types of one structure stay two,
+--              for each may have instances of its own. A class's or an instance's is the SHA-256 of its text
+--   types      a line `MODULE.Shape ID` for each data type, as names is for functions
 --   with/ID    the shapes that stood with a function when it was last added, a line for each; the function's identity
 --              holds the types it uses, so a program is written with these and with no other version of them
 --              A text or a shape from a file that may use other forms of syntax begins with the line that says so, syntax
@@ -14,61 +18,78 @@
 --   history    a line `LABEL OLD NEW` each time a name came to point at another function; nothing is ever removed
 -- The identity is the one gaucho/store/identity.gh gives: no name of the function, of its variables or of what it calls
 -- is in it. So the same function under another name, or with other variable names, is one object with two labels, and
--- a rename writes `names` and nothing else. Only what main reaches has an identity, so a source without main, or a
+-- a rename writes `names` and nothing else. A function that reaches data types of the program's own goes under the
+-- SHA-256 of that identity and of theirs, for the checker's leaves the names of types out. Only what main reaches has an identity, so a source without main, or a
 -- function main never reaches, is said and not stored. A file the source imports is read from files/ in the request, and
 -- a module of the library that is not there, such as std/list.gh, from library/. What files/gaucho.syntax and `syntax`, the
 -- word of the command, say counts for the program's own.
+-- A module that no file gives and the store has is taken from there, as its names and types stand now: the program is
+-- checked with one more file, gaucho/stored.gh, made here from the store and never kept. Two versions of a type may
+-- stand in it; then, and only then, its name and its constructors' carry the start of its identity.
 -- A module is added on its own when the request names it in `module`: every public function of it is reached, as if
 -- a program used them all, and each one that has no comment above it is said.
-import std.list (List(..), reversed, filter, takeWhile, split)
-import std.fold (append, concat, foldMap, foldl, any, isSome)
+import std.list (List(..), reversed, filter, takeWhile, toList, split)
+import std.fold (append, concat, foldM, foldMap, foldl, foldEntries, any, isSome)
 import std.digest (sha256)
 import syntax.token (At(..), Refusal(..))
-import syntax.tree (Decl(..), Def(..))
+import syntax.tree (Decl(..), Def(..), Ctor(..))
 import syntax.spans (SourceFile(..))
-import syntax.load (Load(..), load, supply, takes, moduleAt)
-import syntax.header (Header(..), header, spoken, allowed, withFlags, saying)
+import syntax.load (Load(..), load, supply, takes, moduleAt, pathOf)
+import syntax.header (Header(..), Import(..), header, body as afterHeader, spoken, allowed, withFlags, saying)
+import syntax.items (Item(..), capital)
 import syntax.program (parseFiles)
-import syntax.chars (code, piece, nameEnd, charEnd)
+import syntax.chars (code, piece, nameEnd, charEnd, inName)
 import core.stage (libraryOf)
 import store.identity (Identity(..), identify)
+import store.request (asked, libraryGiven, numbered)
 import store.text (Halves(..), lines, words, halves, joinedWith, trim, starts)
-import store.uses (Use(..), usesOf, defined)
+import store.marks (Mark(..), marksOf, rewritten, idOf, short24, doubles, worded, plainly, bare)
+import store.uses (Use(..), usesOf, typeUses, defined)
 import docs.missing (Missing(..), missing, public)
 
 -- A label and the identity it points at.
 data Label = Label Text Text
 
--- A column and the name that stands there.
+-- Where in a line, in bytes, and the name that stands there.
 data Spot = Spot Nat Text
 
 -- A stretch of a source: the name it defines ("" for a shape), and its lines.
 data Block = Block Text (List Text)
-
-asked : Files -> Text ->{Files} Result Text Text
-asked files name = match readFile files Source name 60000000 with
-  | Err e -> Err ("the request has no " ++ name)
-  | Ok t -> Ok t
 
 kept : Files -> Text ->{Files} Option Text
 kept files path = match readFile files Output path 60000000 with
   | Err e -> None
   | Ok t -> Some t
 
-library : Files -> List Text -> List SourceFile ->{Files} Result Text (List SourceFile)
-library files names out = match names with
-  | Nil -> Ok (reversed out)
-  | Cons name rest -> match asked files ("library/" ++ name ++ ".gh") with
-    | Err why -> Err why
-    | Ok text -> library files rest (Cons (SourceFile ("library/" ++ name ++ ".gh") text True) out)
+-- The library's files and then the program's own; what the names of gaucho/stored.gh stand for, when something is taken
+-- from the store; and the shapes that come with it.
+data Drawn = Drawn (List SourceFile) (Map Text Text) Text
 
--- The library's files and then the program's own: the one that was given and every file it imports, each read from
--- files/ in the request.
+-- The first time the files are read nobody knows yet what the store is asked for. The second time the file made from
+-- the store is there, and the types that stand in it twice.
+data Reading = Looking | Settled Text (Map Text (List Text))
+
+-- The program is the one that was given and every file it imports, each read from files/ in the request.
 -- A module added on its own is handed over when the made-up program asks for it; alone is "" for a program.
-together : Files -> List SourceFile -> Text -> Text -> Text ->{Files} Result Text (List SourceFile)
+together : Files -> List SourceFile -> Text -> Text -> Text ->{Files} Result Text Drawn
 together files offered text alone source = match project files with
   | Err why -> Err why
-  | Ok change -> if alone == "" then fetched files offered change (change text) alone source (load "program.gh" (change text) 0) else fetched files offered change text alone (change source) (load "program.gh" text 0)
+  | Ok change -> match readWith files offered change Looking text alone source with
+    | Err why -> Err why
+    | Ok all -> match wantedIn all with
+      | Nil -> Ok (Drawn all mapEmpty "")
+      | wanted -> match stored files wanted with
+        | Err why -> Err why
+        | Ok (Stored made twice given shapes) -> match readWith files offered change (Settled made twice) text alone source with
+          | Err why -> Err why
+          | Ok whole -> Ok (Drawn whole given shapes)
+
+readWith : Files -> List SourceFile -> (Text -> Text) -> Reading -> Text -> Text -> Text ->{Files} Result Text (List SourceFile)
+readWith files offered change reading text alone source = match ownText files alone reading (if alone == "" then change text else text) with
+  | Err why -> Err why
+  | Ok first -> match ownText files alone reading (if alone == "" then source else change source) with
+    | Err why -> Err why
+    | Ok under -> fetched files offered change reading first alone under (load "program.gh" first 0)
 
 -- What the file gaucho.syntax beside the source says of the forms of syntax, and over it the word of the command, as the
 -- change the program's own files are read through.
@@ -85,22 +106,155 @@ told files path start = match readFile files Source path 100000 with
   | Err e -> Ok Nil
   | Ok text -> saying (start ++ text)
 
-fetched : Files -> List SourceFile -> (Text -> Text) -> Text -> Text -> Text -> Load ->{Files} Result Text (List SourceFile)
-fetched files offered change text alone source loading = match loading with
-  | Need path pending -> if (if alone == "" then False else moduleAt "" path == alone) then fetched files offered change text alone source (supply pending (Some source)) else (match readFile files Source ("files/" ++ path) 60000000 with
-    | Ok t -> fetched files offered change text alone source (supply pending (Some (if takes pending then t else change t)))
+fetched : Files -> List SourceFile -> (Text -> Text) -> Reading -> Text -> Text -> Text -> Load ->{Files} Result Text (List SourceFile)
+fetched files offered change reading text alone source loading = match loading with
+  | Need path pending -> if path == storedPath then fetched files offered change reading text alone source (supply pending (Some (madeFile reading))) else if (if alone == "" then False else moduleAt "" path == alone) then fetched files offered change reading text alone source (supply pending (Some source)) else (match readFile files Source ("files/" ++ path) 60000000 with
+    | Ok t -> if takes pending then fetched files offered change reading text alone source (supply pending (Some t)) else (match ownText files alone reading (change t) with
+      | Err why -> Err why
+      | Ok mine -> fetched files offered change reading text alone source (supply pending (Some mine)))
     | Err e -> match (if starts path "std/" then readFile files Source ("library/" ++ path) 60000000 else Err e) with
       | Err e -> Err ("the source imports " ++ path ++ ", which was not given with it")
-      | Ok t -> fetched files offered change text alone source (supply pending (Some t)))
+      | Ok t -> fetched files offered change reading text alone source (supply pending (Some t)))
   | Stopped (Refusal at message) read -> Err message
   | Loaded own -> Ok (append (libraryOf offered text own) own)
 
--- The same as numbered of remote/verify.gh, which is no library module: taking it from there would build the whole
--- of Remote's checker into the store program. Both should move beside libraryOf in core/stage.gh.
-numbered : List SourceFile -> Nat -> Bool -> Set Nat -> Set Nat
-numbered all i libraryOnly out = match all with
-  | Nil -> out
-  | Cons (SourceFile path text lib) rest -> numbered rest (i + 1) libraryOnly (if (if libraryOnly then lib else True) then setPut out i else out)
+-- ---------------------------------------------------------------- what is taken from the store
+
+storedPath : Text
+storedPath = "gaucho/stored.gh"
+
+storedLine : Text
+storedLine = "import gaucho.stored ("
+
+madeFile : Reading -> Text
+madeFile reading = match reading with
+  | Looking -> ""
+  | Settled made twice -> made
+
+-- A file of the program's own, with its imports of modules that only the store has turned to gaucho.stored.
+ownText : Files -> Text -> Reading -> Text ->{Files} Result Text Text
+ownText files alone reading text = match header 0 text with
+  | Err e -> Ok text
+  | Ok (Header exported imports n start) -> match lacking files alone imports Nil with
+    | Nil -> Ok text
+    | missed -> match foldM (brought (labels (concat (kept files "names"))) (labels (concat (kept files "types")))) mapEmpty missed with
+      | Err why -> Err why
+      | Ok instead -> let drawn = joinedWith "\n" (relined (lines text) 1 instead 0 Nil) ++ "\n" in match reading with
+        | Looking -> Ok drawn
+        | Settled made twice -> settled twice drawn
+
+-- The imports for which there is no file, neither beside the program nor in the library, though the store has the module.
+lacking : Files -> Text -> List Import -> List Import ->{Files} List Import
+lacking files alone imports out = match imports with
+  | Nil -> reversed out
+  | Cons (Import at name items) rest -> if name == alone then lacking files alone rest out else match readFile files Source ("files/" ++ pathOf "" name) 60000000 with
+    | Ok t -> lacking files alone rest out
+    | Err e -> match readFile files Source ("library/" ++ pathOf "" name) 60000000 with
+      | Ok t -> lacking files alone rest out
+      | Err e -> lacking files alone rest (if any (\l -> starts l (name ++ ".")) (append (lines (concat (kept files "names"))) (lines (concat (kept files "types")))) then Cons (Import at name items) out else out)
+
+-- Line to what stands there instead: each name on a line of its own, since two names may be one function.
+brought : List Label -> List Label -> Map Nat Text -> Import -> Result Text (Map Nat Text)
+brought functions types out (Import (At file line col) name items) = map (\found -> mapPut out line (joinedWith "\n" (reversed found))) (foldM (\found (Item at n all alias) -> map (\taken -> Cons (storedLine ++ taken ++ " as " ++ foldl (\old new -> new) n alias ++ ")") found) (if capital n then (match pointed types (name ++ "." ++ n) with
+  | None -> Err ("the store has no type " ++ name ++ "." ++ n)
+  | Some id -> Ok (n ++ "_" ++ short24 id ++ (if all then "(..)" else ""))) else match pointed functions (name ++ "." ++ n) with
+  | None -> Err ("the store has no function " ++ name ++ "." ++ n)
+  | Some id -> Ok ("h" ++ short24 id))) Nil items)
+
+-- open counts the parentheses of a replaced import that are still to close: its other lines go with it.
+relined : List Text -> Nat -> Map Nat Text -> Nat -> List Text -> List Text
+relined ls n instead open out = match ls with
+  | Nil -> reversed out
+  | Cons l rest -> if 0 < open then relined rest (n + 1) instead (stillOpen (textBytes l) 0 open) out else match mapGet instead n with
+    | None -> relined rest (n + 1) instead 0 (Cons l out)
+    | Some t -> relined rest (n + 1) instead (stillOpen (textBytes l) 0 0) (Cons t out)
+
+stillOpen : Bytes -> Nat -> Nat -> Nat
+stillOpen b i open = if bytesLength b < i + 1 then open else stillOpen b (i + 1) (if code b i == 40 then open + 1 else if code b i == 41 then open - 1 else open)
+
+-- What the program's own files ask the store for: h and the start of an identity, or Shape_ and one.
+wantedIn : List SourceFile -> List Text
+wantedIn all = foldl (\out (SourceFile path text lib) -> if lib then out else foldl (\found l -> match taken l with
+  | None -> found
+  | Some word -> if any (\w -> w == word) found then found else Cons word found) out (lines text)) Nil all
+
+-- The name that a line written by brought takes.
+taken : Text -> Option Text
+taken l = if starts l storedLine then (let b = textBytes l in let at = textByteLength storedLine in Some (piece b at (nameEnd b at))) else None
+
+-- The last 24 bytes of such a name.
+startOf : Text -> Text
+startOf word = let b = textBytes word in piece b (bytesLength b - 24) (bytesLength b)
+
+-- The file, the types that stand in it twice with their constructors, what each of its names stands for, and its shapes.
+data Stored = Stored Text (Map Text (List Text)) (Map Text Text) Text
+
+stored : Files -> List Text ->{Files} Result Text Stored
+stored files wanted =
+  let all = append (labels (concat (kept files "names"))) (labels (concat (kept files "types")))
+  let whole = \word -> foldl (\out (Label name id) -> if short24 id == startOf word then id else out) "" all
+  let functions = map whole (filter (\word -> capital word == False) wanted)
+  let types = map whole (filter capital wanted)
+  let shapes = withAll files (append functions types) types
+  match closure files functions shapes with
+    | Err why -> Err why
+    | Ok (Closure written_ bodies) -> (
+      let every = append written_ bodies in
+      let twice = doubles every in
+      let forms = allForms every in
+      let marks = foldMap marksOf every in
+      let exported = append (map (\id -> "h" ++ short24 id) functions) (foldl (\out id -> match typeNamed marks id with
+        | None -> out
+        | Some mark -> Cons (worded twice mark ++ "(..)") out) Nil types) in
+      let given = foldl (givenBy twice) (foldl (\m id -> mapPut m ("h" ++ short24 id) ("#" ++ id)) mapEmpty (append functions (foldMap (\mark -> Cons (idOf mark) Nil) marks))) marks in
+      Ok (Stored ((if forms == "" then "" else "syntax " ++ forms ++ "\n") ++ "export (" ++ joinedWith ", " (foldl once Nil exported) ++ ")\n\n" ++ texts every "" (worded twice)) (foldl (builders twice) mapEmpty marks) given (foldMap (\id -> id ++ "\n") shapes)))
+
+once : List Text -> Text -> List Text
+once out word = if any (\w -> w == word) out then out else Cons word out
+
+typeNamed : List Mark -> Text -> Option Mark
+typeNamed marks id = foldl (\found mark -> match mark with
+  | Typed other name -> if other == id then Some mark else found
+  | _ -> found) None marks
+
+-- A name of the file made from the store, as it is known in a checked program, and the mark it came from.
+givenBy : Set Text -> Map Text Text -> Mark -> Map Text Text
+givenBy twice out mark = match mark with
+  | Called id -> out
+  | Typed id name -> mapPut out (":" ++ worded twice mark) ("@" ++ id ++ "." ++ name)
+  | Built id name -> mapPut out (worded twice mark) ("@" ++ id ++ "!" ++ name)
+
+builders : Set Text -> Map Text (List Text) -> Mark -> Map Text (List Text)
+builders twice out mark = match mark with
+  | Built id name -> if setHas twice (short24 id) then mapPut out (short24 id) (once (foldMap (\names -> names) (mapGet out (short24 id))) name) else out
+  | Typed id name -> if setHas twice (short24 id) then mapPut out (short24 id) (foldMap (\names -> names) (mapGet out (short24 id))) else out
+  | _ -> out
+
+-- The shapes that stood with these, each once, and the types themselves.
+withAll : Files -> List Text -> List Text ->{Files} List Text
+withAll files ids out = match ids with
+  | Nil -> reversed out
+  | Cons id rest -> withAll files rest (foldl (\found l -> if l == "" then found else once found l) out (lines (shapesWith files id)))
+
+-- A type that stands once in the made file has its own name there; one that stands twice keeps the longer one, and where
+-- its constructors come with it, the file says which version's it means.
+settled : Map Text (List Text) -> Text -> Result Text Text
+settled twice text =
+  let plain_ = joinedWith "\n" (map (\l -> match taken l with
+    | None -> l
+    | Some word -> if capital word then (if isSome (mapGet twice (startOf word)) then l else let b = textBytes l in storedLine ++ piece (textBytes word) 0 (textByteLength word - 25) ++ piece b (textByteLength storedLine + textByteLength word) (bytesLength b)) else l) (lines text)) ++ "\n"
+  let longer = foldl (\out l -> match taken l with
+    | None -> out
+    | Some word -> if (if capital word then code (textBytes l) (textByteLength storedLine + textByteLength word) == 40 else False) then foldl (\m name -> mapPut m name (name ++ "_" ++ startOf word)) out (foldMap (\names -> names) (mapGet twice (startOf word))) else out) mapEmpty (lines text)
+  (if mapLength longer == 0 then Ok plain_ else match header 0 plain_ with
+    | Err (Refusal at message) -> Err message
+    | Ok h -> match parseFiles (Cons (SourceFile "program.gh" (spokenFirst (formsOf plain_) (afterHeader h plain_)) False) Nil) with
+      | Err (Refusal at message) -> Err ("a file that names the constructors of a type with two versions could not be read by itself: " ++ message)
+      | Ok ds -> let tops = foldEntries (\out name long -> setPut out name) setEmpty longer in Ok (joinedWith "\n" (markedAll (lines plain_) 1 (spotsOf plain_ (append (usesOf tops ds Nil) (usesOf tops (inInstances ds) Nil))) longer Nil) ++ "\n"))
+
+-- The blank line that stood for the header's first now says the forms.
+spokenFirst : Text -> Text -> Text
+spokenFirst forms text = if forms == "" then text else "syntax " ++ forms ++ text
 
 placeOf : Decl -> At
 placeOf d = match d with
@@ -137,27 +291,47 @@ into col name spots = match spots with
   | Cons (Spot c n) rest -> if col < c then Cons (Spot col name) spots else if col == c then spots else Cons (Spot c n) (into col name rest)
 
 -- Line to the spots on it, from left to right.
-byLine : List Use -> Map Nat (List Spot) -> Map Nat (List Spot)
-byLine uses out = match uses with
+byLine : Array Bytes -> List Use -> Map Nat (List Spot) -> Map Nat (List Spot)
+byLine ls uses out = match uses with
   | Nil -> out
-  | Cons (Use owner name (At file line col)) rest -> byLine rest (mapPut out line (into col name (match mapGet out line with
-    | None -> Nil
-    | Some spots -> spots)))
+  | Cons (Use owner name (At file line col)) rest -> byLine ls rest (if line == 0 then out else match arrayAt ls (line - 1) with
+    | None -> out
+    | Some b -> match standing b (offset b 0 0 (col - 1)) name with
+      | None -> out
+      | Some at -> mapPut out line (into at name (match mapGet out line with
+        | None -> Nil
+        | Some spots -> spots)))
+
+spotsOf : Text -> List Use -> Map Nat (List Spot)
+spotsOf text uses = byLine (foldl (\out l -> arrayPush out (textBytes l)) arrayEmpty (lines text)) uses mapEmpty
+
+-- Where a use really stands, from the place it carries. What is made from a data type carries the place of the word
+-- data: for the type that is the next name, for the constructor of a type with a rule the one after =, and anything
+-- else there is written by nobody. So is main where its body stands under its signature.
+standing : Bytes -> Nat -> Text -> Option Nat
+standing b i name =
+  let word = piece b i (nameEnd b i)
+  let sign = code (textBytes name) 0
+  let made = if word == "data" then True else word == "once"
+  if sign == 61 then capitalFrom b (signFrom b i 61) else if made then (if sign == 58 then capitalFrom b i else None) else if sign == 58 then (if capital word then Some i else None) else if word == "" then None else if bare name == "main" then (if word == "main" then Some i else None) else if capital word == capital name then Some i else None
+
+signFrom : Bytes -> Nat -> Nat -> Nat
+signFrom b i sign = if bytesLength b < i + 1 then i else if code b i == sign then i else signFrom b (i + 1) sign
+
+capitalFrom : Bytes -> Nat -> Option Nat
+capitalFrom b i = if bytesLength b < i + 1 then None else if inName (code b i) then (if capital (piece b i (nameEnd b i)) then Some i else capitalFrom b (nameEnd b i)) else capitalFrom b (i + 1)
 
 -- Where the character number `want` of a line starts, counted from 0.
 offset : Bytes -> Nat -> Nat -> Nat -> Nat
 offset b i seen want = if seen == want then i else if bytesLength b < i + 1 then i else offset b (charEnd b i) (seen + 1) want
 
--- A line with #ID where the spots' names stood; a name without an identity stays.
+-- A line with its mark where each name stood; a name without one stays.
 marked : Bytes -> Nat -> List Spot -> Map Text Text -> Text
-marked b from spots ids = match spots with
+marked b from spots marks = match spots with
   | Nil -> piece b from (bytesLength b)
-  | Cons (Spot col name) rest -> match mapGet ids name with
-    | None -> marked b from rest ids
-    | Some id -> swapped b from (offset b 0 0 (col - 1)) id rest ids
-
-swapped : Bytes -> Nat -> Nat -> Text -> List Spot -> Map Text Text -> Text
-swapped b from at id rest ids = piece b from at ++ "#" ++ id ++ marked b (nameEnd b at) rest ids
+  | Cons (Spot at name) rest -> match mapGet marks name with
+    | None -> marked b from rest marks
+    | Some mark -> piece b from at ++ mark ++ marked b (nameEnd b at) rest marks
 
 markedAll : List Text -> Nat -> Map Nat (List Spot) -> Map Text Text -> List Text -> List Text
 markedAll ls n spots ids out = match ls with
@@ -168,21 +342,35 @@ markedAll ls n spots ids out = match ls with
 
 -- ---------------------------------------------------------------- a source cut into its declarations
 
--- Line to the name declared from there on: "" for a shape. A name's signature and equations are one stretch.
+-- Line to the name declared from there on: :NAME for a data type, "" for a class or an instance. A name's signature and
+-- equations are one stretch. What the parser makes from a data type stands in the type's own.
 starting : List Decl -> Text -> Map Nat Text -> Map Nat Text
 starting ds before out = match ds with
   | Nil -> out
   | Cons d rest -> match placeOf d with
-    | At file line col -> begins rest before (declared d) line out
+    | At file line col -> if partOfType d then starting rest before out else begins rest before (declared d) line out
 
 declared : Decl -> Text
 declared d = match d with
   | DSig n scheme at -> n
   | DDef (Def n ps body at) -> n
+  | DData n ps cs at -> ":" ++ n
   | _ -> ""
 
+partOfType : Decl -> Bool
+partOfType d = match d with
+  | DRule a b c e at -> True
+  | DLabels a b c at -> True
+  | DOnce a at -> True
+  | DFields a b at -> True
+  | DSees a at -> True
+  | DMakes a t at -> True
+  | _ -> False
+
 begins : List Decl -> Text -> Text -> Nat -> Map Nat Text -> Map Nat Text
-begins rest before name line out = if (if name == "" then False else name == before) then starting rest before out else starting rest name (mapPut out line name)
+begins rest before name line out = if (if name == "" then False else name == before) then starting rest before out else match mapGet out line with
+  | None -> starting rest name (mapPut out line name)
+  | Some there -> starting rest before (if starts name ":" then mapPut out line name else out)
 
 loose : Text -> Bool
 loose l = if trim l == "" then True else starts l "--"
@@ -282,12 +470,10 @@ changed files name was id line after = match put files "history" (concat (kept f
 said : Text -> List Label ->{Console} Result Text (List Label)
 said line ls = let u = print line in Ok ls
 
-storedShape : Files -> Text -> Text ->{Files} Result Text Text
-storedShape files text shapes =
-  let id = sha256 (textBytes text)
-  match put files ("shape/" ++ id) text with
-    | Err why -> Err why
-    | Ok u -> Ok (if any (\l -> l == id) (lines shapes) then shapes else shapes ++ id ++ "\n")
+storedShape : Files -> Text -> Text -> Text ->{Files} Result Text Text
+storedShape files id text shapes = match put files ("shape/" ++ id) text with
+  | Err why -> Err why
+  | Ok u -> Ok (if any (\l -> l == id) (lines shapes) then shapes else shapes ++ id ++ "\n")
 
 storedAll : Files -> Text -> List Block -> Map Text Text -> List Label -> Text ->{Files, Console} Result Text Text
 storedAll files given blocks ids ls shapes = match blocks with
@@ -296,39 +482,61 @@ storedAll files given blocks ids ls shapes = match blocks with
     | Ok u -> match put files "shapes" shapes with
       | Err why -> Err why
       | Ok v -> Ok "the store is written")
-  | Cons (Block name text) rest -> if name == "" then shaped files given rest ids ls shapes (joinedWith "\n" text) else match mapGet ids name with
+  | Cons (Block name text) rest -> if name == "" then shaped files given rest ids ls shapes (sha256 (textBytes (joinedWith "\n" text))) (joinedWith "\n" text) else if starts name ":" then typeStored files given name rest ids ls shapes (joinedWith "\n" text) else match mapGet ids name with
     | None -> let u = (if given == "" then print (name ++ " is not reached from main: not stored") else ()) in storedAll files given rest ids ls shapes
     | Some id -> match storedOne files (given ++ bare name) id (joinedWith "\n" text) ls with
       | Err why -> Err why
       | Ok after -> storedAll files given rest ids after shapes
 
-shaped : Files -> Text -> List Block -> Map Text Text -> List Label -> Text -> Text ->{Files, Console} Result Text Text
-shaped files given rest ids ls shapes text = match storedShape files text shapes with
+shaped : Files -> Text -> List Block -> Map Text Text -> List Label -> Text -> Text -> Text ->{Files, Console} Result Text Text
+shaped files given rest ids ls shapes id text = match storedShape files id text shapes with
   | Err why -> Err why
   | Ok more -> storedAll files given rest ids ls more
 
+typeStored : Files -> Text -> Text -> List Block -> Map Text Text -> List Label -> Text -> Text ->{Files, Console} Result Text Text
+typeStored files given name rest ids ls shapes text =
+  let id = concat (mapGet ids name)
+  match put files "types" (written (relabelled (labels (concat (kept files "types"))) (given ++ dropSign (bareType name)) id)) with
+    | Err why -> Err why
+    | Ok u -> shaped files given rest ids ls shapes id text
+
 added : Files -> List SourceFile -> Text -> Text -> Text ->{Files, Console} Result Text Text
-added files offered text alone source = match together files offered text alone source with
+added files offered text alone source = match addedTo files offered text alone source with
+  | Ok said -> Ok said
+  | Err why -> Err (plainly (labelFrom (labels (concat (kept files "names")))) why)
+
+-- A function's label from the start of its identity.
+labelFrom : List Label -> Text -> Text
+labelFrom ls start = foldl (\out (Label name id) -> if short24 id == start then name else out) ("#" ++ piece (textBytes start) 0 8) ls
+
+addedTo : Files -> List SourceFile -> Text -> Text -> Text ->{Files, Console} Result Text Text
+addedTo files offered text alone source = match together files offered text alone source with
   | Err why -> Err why
-  | Ok all -> match parseFiles all with
+  | Ok (Drawn all taken_ before) -> match parseFiles all with
     | Err (Refusal at message) -> Err message
     | Ok ds -> match identify (numbered all 0 True setEmpty) (numbered all 0 False setEmpty) ds with
       | Err why -> Err why
-      | Ok found -> match put files "shapes" "" with
+      | Ok found -> match put files "shapes" before with
         | Err why -> Err why
-        | Ok u -> match filedAll files all 0 ds (known all 0 ds setEmpty) (helped all ds (known all 0 ds setEmpty) (identities found mapEmpty)) alone with
-          | Err why -> Err why
-          | Ok said -> beside files found (concat (kept files "shapes")) said
+        | Ok u -> let names = known all 0 ds (Names setEmpty setEmpty setEmpty) in let given = givenFull all 0 ds taken_ in match namedAll all ds names (helped all ds names (identities found mapEmpty)) given with
+          | Named ids marks -> match filedAll files all 0 ds names ids marks alone with
+            | Err why -> Err why
+            | Ok said -> beside files (foldEntries (\out name id -> if isSome (mapGet given name) then out else Cons id out) Nil ids) (concat (kept files "shapes")) said
 
--- The shapes of the program just added, under each function of it that is stored.
-beside : Files -> List Identity -> Text -> Text ->{Files} Result Text Text
+-- What the names of the file made from the store stand for, by the names the checker knows them under.
+givenFull : List SourceFile -> Nat -> List Decl -> Map Text Text -> Map Text Text
+givenFull all i ds taken_ = match all with
+  | Nil -> mapEmpty
+  | Cons (SourceFile path text lib) rest -> if (if lib then True else (path == storedPath) == False) then givenFull rest (i + 1) ds taken_ else match named (ours i ds) (Names setEmpty setEmpty setEmpty) with
+    | Names functions tops types -> foldl (\m name -> foldl (\o mark -> mapPut o name mark) m (mapGet taken_ (bareType name))) mapEmpty (append (toList (setKeys tops)) (map (\name -> ":" ++ name) (toList (setKeys types))))
+
+-- The shapes of the program just added, under each function and type of it that is stored.
+beside : Files -> List Text -> Text -> Text ->{Files} Result Text Text
 beside files found shapes said = match found with
   | Nil -> Ok said
-  | Cons (Identity name id bytes) rest -> match kept files ("text/" ++ id) with
-    | None -> beside files rest shapes said
-    | Some text -> match put files ("with/" ++ id) shapes with
-      | Err why -> Err why
-      | Ok u -> beside files rest shapes said
+  | Cons id rest -> if (if isSome (kept files ("text/" ++ id)) then False else isSome (kept files ("shape/" ++ id)) == False) then beside files rest shapes said else match put files ("with/" ++ id) shapes with
+    | Err why -> Err why
+    | Ok u -> beside files rest shapes said
 
 -- A module on its own. The program that reaches its public functions is made up here and never stored.
 module : Files -> List SourceFile -> Text -> Text ->{Files, Console} Result Text Text
@@ -347,19 +555,63 @@ uncommented name bare = match bare with
   | Nil -> ()
   | Cons f rest -> let u = print (name ++ "." ++ f ++ " has no comment") in uncommented name rest
 
--- Every name the program's own files define.
-known : List SourceFile -> Nat -> List Decl -> Set Text -> Set Text
+-- What the program's own files define: the functions, the functions and constructors, the data types.
+data Names = Names (Set Text) (Set Text) (Set Text)
+
+known : List SourceFile -> Nat -> List Decl -> Names -> Names
 known all i ds out = match all with
   | Nil -> out
-  | Cons (SourceFile path text lib) rest -> known rest (i + 1) ds (if lib then out else defined (ours i ds) out)
+  | Cons (SourceFile path text lib) rest -> known rest (i + 1) ds (if lib then out else named (ours i ds) out)
 
--- The compiler keeps the names of an imported file apart by writing mod, the file's number and _ before them: the
--- name as its author wrote it.
-bare : Text -> Text
-bare name = if starts name "mod" then unnumbered (textBytes name) 3 name else name
+named : List Decl -> Names -> Names
+named ds (Names functions tops types) = Names (defined ds functions) (foldl (\out d -> match d with
+  | DData name ps cs at -> foldl (\o (Ctor c ts spot) -> setPut o c) out cs
+  | _ -> out) (defined ds tops) ds) (foldl (\out d -> match d with
+  | DData name ps cs at -> setPut out name
+  | _ -> out) types ds)
 
-unnumbered : Bytes -> Nat -> Text -> Text
-unnumbered b i name = if (if 47 < code b i then code b i < 58 else False) then unnumbered b (i + 1) name else if (if 3 < i then code b i == 95 else False) then piece b (i + 1) (bytesLength b) else name
+-- Every place where the files name something of their own.
+placesOf : List Decl -> Names -> List Use
+placesOf ds (Names functions tops types) = append (usesOf tops ds Nil) (append (usesOf tops (inInstances ds) Nil) (typeUses types ds Nil))
+
+-- What each name is stored as, and what stands for it in a stored text. A type is :NAME, as in store/uses.gh.
+data Named = Named (Map Text Text) (Map Text Text)
+
+namedAll : List SourceFile -> List Decl -> Names -> Map Text Text -> Map Text Text -> Named
+namedAll all ds names found given = match names with
+  | Names functions tops types -> (
+    let makers = foldl (\m d -> match d with
+      | DData name ps cs at -> if setHas types name then foldl (\o (Ctor c ts spot) -> mapPut o c (":" ++ name)) m cs else m
+      | _ -> m) mapEmpty ds in
+    let reach = foldl (\m (Use owner name at) -> if starts name "=" then m else mapPut m owner (Cons (foldl (\old new -> new) name (mapGet makers name)) (foldMap (\ns -> ns) (mapGet m owner)))) mapEmpty (reversed (placesOf ds names)) in
+    let raw = helpTexts all 0 ds names mapEmpty mapEmpty in
+    let markOf = \name -> mapGet given name in
+    let under = \mark -> piece (textBytes mark) 1 65 in
+    let typesFrom = \name -> filter (\n -> starts n ":") (onward reach (Cons name Nil) Nil) in
+    let typeId = (\name -> match markOf name with
+      | Some mark -> under mark
+      | None -> sha256 (textBytes (foldMap (\n -> bareType n ++ "\n" ++ foldMap (\mark -> under mark) (markOf n) ++ quiet (concat (mapGet raw n)) ++ "\n") (typesFrom name)))) in
+    let typeIds = foldl (\m name -> mapPut m (":" ++ name) (typeId (":" ++ name))) mapEmpty (setKeys types) in
+    let ids = foldl (\m name -> match mapGet found name with
+      | None -> m
+      | Some id -> match markOf name with
+        | Some mark -> mapPut m name (under mark)
+        | None -> mapPut m name (match typesFrom name with
+          | Nil -> id
+          | some -> sha256 (textBytes (id ++ foldMap (\n -> concat (mapGet typeIds n)) some)))) typeIds (setKeys functions) in
+    let called_ = foldEntries (\m name id -> if isSome (mapGet raw name) then mapPut m name (foldl (\old new -> new) (if starts name ":" then "@" ++ id ++ "." ++ dropSign (bareType name) else "#" ++ id) (markOf name)) else m) mapEmpty ids in
+    Named ids (foldEntries (\m name type -> let mark = foldl (\old new -> new) ("@" ++ concat (mapGet typeIds type) ++ "!" ++ bare name) (markOf name) in mapPut (mapPut m name mark) ("=" ++ name) mark) called_ makers))
+
+-- A text without its comments and empty lines: what a type is does not hang on them.
+quiet : Text -> Text
+quiet text = joinedWith "\n" (filter (\l -> loose l == False) (lines text))
+
+-- A name as its author wrote it; a type keeps the sign before it.
+bareType : Text -> Text
+bareType name = if starts name ":" then ":" ++ bare (dropSign name) else bare name
+
+dropSign : Text -> Text
+dropSign name = if starts name ":" then piece (textBytes name) 1 (textByteLength name) else name
 
 -- What stands after the last dot: a function's own name without its module.
 own : Text -> Text
@@ -371,18 +623,16 @@ afterDot b i from = if i < bytesLength b then afterDot b (i + 1) (if code b i ==
 -- Each of the program's own files in turn. A function of an imported file is labelled with its module before it,
 -- shapes.area, so two files may use one name; only the file that was given says what main does not reach. The types of
 -- tuples are not stored: the line syntax tuples brings them in wherever it stands.
-filedAll : Files -> List SourceFile -> Nat -> List Decl -> Set Text -> Map Text Text -> Text ->{Files, Console} Result Text Text
-filedAll files all i ds names ids alone = match all with
+filedAll : Files -> List SourceFile -> Nat -> List Decl -> Names -> Map Text Text -> Map Text Text -> Text ->{Files, Console} Result Text Text
+filedAll files all i ds names ids marks alone = match all with
   | Nil -> Ok "the store is written"
-  | Cons (SourceFile path text lib) rest -> if (if lib then True else if path == "program.gh" then (if alone == "" then False else True) else path == "std/tuple.gh") then filedAll files rest (i + 1) ds names ids alone else match filed files text (if path == "program.gh" then "" else moduleAt "" path ++ ".") (ours i ds) names ids with
+  | Cons (SourceFile path text lib) rest -> if (if lib then True else if path == "program.gh" then (if alone == "" then False else True) else if path == storedPath then True else path == "std/tuple.gh") then filedAll files rest (i + 1) ds names ids marks alone else match filed files text (if path == "program.gh" then "" else moduleAt "" path ++ ".") (ours i ds) names ids marks with
     | Err why -> Err why
-    | Ok done -> filedAll files rest (i + 1) ds names ids alone
+    | Ok done -> filedAll files rest (i + 1) ds names ids marks alone
 
 -- The stretches of a file, with identities where names stood, in the bodies of instances too.
-blocksOf : Text -> List Decl -> Set Text -> Map Text Text -> List Block
-blocksOf text mine names ids =
-  let spots = byLine (append (usesOf names mine Nil) (usesOf names (inInstances mine) Nil)) mapEmpty
-  cut (markedAll (lines text) 1 spots ids Nil) 1 (starting mine "" mapEmpty) "" Nil False Nil
+blocksOf : Text -> List Decl -> Names -> Map Text Text -> List Block
+blocksOf text mine names marks = cut (markedAll (lines text) 1 (spotsOf text (placesOf mine names)) marks Nil) 1 (starting mine "" mapEmpty) "" Nil False Nil
 
 inInstances : List Decl -> List Decl
 inInstances ds = foldMap (\d -> match d with
@@ -391,22 +641,25 @@ inInstances ds = foldMap (\d -> match d with
 
 -- The identities, and one for each function that only instances reach. Its names come from the texts themselves, so a
 -- changed helper is another object, as a changed function is.
-helped : List SourceFile -> List Decl -> Set Text -> Map Text Text -> Map Text Text
-helped all ds names ids =
+helped : List SourceFile -> List Decl -> Names -> Map Text Text -> Map Text Text
+helped all ds (Names names tops types) ids =
   let lacks = \(Use owner name at) -> if setHas names name then (if isSome (mapGet ids name) then False else (owner == name) == False) else False
   let calls = foldl (\m (Use owner name at) -> mapPut m owner (append (foldMap (\ns -> ns) (mapGet m owner)) (Cons name Nil))) mapEmpty (filter lacks (usesOf names ds Nil))
-  let texts = helpTexts all 0 ds names ids mapEmpty
+  let texts = helpTexts all 0 ds (Names names tops types) (foldEntries (\m name id -> mapPut m name ("#" ++ id)) mapEmpty ids) mapEmpty
   let wanted = onward calls (map (\(Use owner name at) -> name) (filter lacks (usesOf names (inInstances ds) Nil))) Nil
   let content = \name -> foldMap (\n -> bare n ++ "\n" ++ concat (mapGet texts n) ++ "\n") (onward calls (Cons name Nil) Nil)
   foldl (\m name -> mapPut m name (sha256 (textBytes (content name)))) ids wanted
 
 -- These names and all they call, each once, in the order they are met.
 onward : Map Text (List Text) -> List Text -> List Text -> List Text
-onward calls todo seen = match todo with
-  | Nil -> reversed seen
-  | Cons name rest -> if any (\n -> n == name) seen then onward calls rest seen else onward calls (append (foldMap (\ns -> ns) (mapGet calls name)) rest) (Cons name seen)
+onward calls todo seen = onwardFrom calls todo (foldl setPut setEmpty seen) (reversed seen)
 
-helpTexts : List SourceFile -> Nat -> List Decl -> Set Text -> Map Text Text -> Map Text Text -> Map Text Text
+onwardFrom : Map Text (List Text) -> List Text -> Set Text -> List Text -> List Text
+onwardFrom calls todo seen out = match todo with
+  | Nil -> reversed out
+  | Cons name rest -> if setHas seen name then onwardFrom calls rest seen out else onwardFrom calls (append (foldMap (\ns -> ns) (mapGet calls name)) rest) (setPut seen name) (Cons name out)
+
+helpTexts : List SourceFile -> Nat -> List Decl -> Names -> Map Text Text -> Map Text Text -> Map Text Text
 helpTexts all i ds names ids out = match all with
   | Nil -> out
   | Cons (SourceFile path text lib) rest -> helpTexts rest (i + 1) ds names ids (if lib then out else foldl (\m (Block name ls) -> mapPut m name (joinedWith "\n" ls)) out (blocksOf text (ours i ds) names ids))
@@ -420,28 +673,13 @@ formsOf text = match header 0 text with
 listed : Set Text -> Text
 listed forms = joinedWith ", " (filter (\f -> setHas forms f) (Cons "braces" (Cons "records" (Cons "tuples" Nil))))
 
-filed : Files -> Text -> Text -> List Decl -> Set Text -> Map Text Text ->{Files, Console} Result Text Text
-filed files text given mine names ids =
-  let blocks = blocksOf text mine names ids
+filed : Files -> Text -> Text -> List Decl -> Names -> Map Text Text -> Map Text Text ->{Files, Console} Result Text Text
+filed files text given mine names ids marks =
+  let blocks = blocksOf text mine names marks
   let forms = formsOf text
   storedAll files given (if forms == "" then blocks else map (\(Block name ls) -> Block name (Cons ("syntax " ++ forms) ls)) blocks) ids (labels (concat (kept files "names"))) (concat (kept files "shapes"))
 
 -- ---------------------------------------------------------------- reading back
-
--- No shared one: Remote's unhex reads pairs of digits and gives bytes, this counts digits.
-isHex : Nat -> Bool
-isHex c = if c < 48 then False else if c < 58 then True else if c < 97 then False else c < 103
-
-hexes : Bytes -> Nat -> Nat -> Nat
-hexes b i n = if n == 64 then n else if bytesLength b < i + 1 then n else if isHex (code b i) then hexes b (i + 1) (n + 1) else n
-
--- A text with every #ID given through `shown`.
-named : Bytes -> Nat -> Nat -> (Text -> Text) -> Text
-named b from i shown = if bytesLength b < i + 1 then piece b from i else if marks b i then piece b from i ++ shown (piece b (i + 1) (i + 65)) ++ named b (i + 65) (i + 65) shown else named b from (i + 1) shown
-
--- Whether #ID stands at i.
-marks : Bytes -> Nat -> Bool
-marks b i = if code b i == 35 then hexes b (i + 1) 0 == 64 else False
 
 labelOf : List Label -> Text -> Text
 labelOf ls id = match called ls id with
@@ -465,7 +703,10 @@ seen files name k =
       | None -> Err (name ++ " has no version " ++ showNat k ++ " back")
       | Some id -> match kept files ("text/" ++ id) with
         | None -> Err ("the store has lost " ++ short id)
-        | Some text -> Ok (named (textBytes text) 0 0 (\other -> own (if other == id then name else labelOf ls other)))
+        | Some text -> Ok (rewritten text (\mark -> match mark with
+          | Called other -> own (if other == id then name else labelOf ls other)
+          | Typed other word -> word
+          | Built other word -> word))
 
 -- The function a name pointed at k changes ago: the history read from its last line, by identity, so that a rename
 -- loses nothing.
@@ -492,9 +733,11 @@ renamed files old new =
 
 -- ---------------------------------------------------------------- a program written out from the store
 
--- The identities a text names, added to those seen.
-reached : Bytes -> Nat -> List Text -> List Text
-reached b i out = if bytesLength b < i + 1 then out else if marks b i then reached b (i + 65) (Cons (piece b (i + 1) (i + 65)) out) else reached b (i + 1) out
+-- The functions a text names, added to those seen.
+reached : Text -> List Text -> List Text
+reached text out = foldl (\found mark -> match mark with
+  | Called id -> Cons id found
+  | _ -> found) out (marksOf text)
 
 -- Every text main needs, each once. `todo` are identities still to read.
 gathered : Files -> List Text -> List Text -> List Text ->{Files} Result Text (List Text)
@@ -502,7 +745,7 @@ gathered files todo seen out = match todo with
   | Nil -> Ok out
   | Cons id rest -> if any (\s -> s == id) seen then gathered files rest seen out else match kept files ("text/" ++ id) with
     | None -> Err ("the store has lost " ++ short id)
-    | Some text -> gathered files (reached (textBytes text) 0 rest) (Cons id seen) (Cons text out)
+    | Some text -> gathered files (reached text rest) (Cons id seen) (Cons text out)
 
 shapesOf : Files -> List Text -> List Text ->{Files} Result Text (List Text)
 shapesOf files ids out = match ids with
@@ -526,9 +769,26 @@ allForms ts = listed (foldl (\out t -> match spokenIn t with
 plain : Text -> Text -> Text -> Text
 plain entry root id = if id == root then entry else "h" ++ piece (textBytes id) 0 24
 
-texts : List Text -> Text -> (Text -> Text) -> Text
+texts : List Text -> Text -> (Mark -> Text) -> Text
 texts ts cut shown = foldMap (\t -> match spokenIn t with
-  | Halves forms rest -> cut ++ shown rest ++ "\n\n") ts
+  | Halves forms rest -> cut ++ rewritten rest shown ++ "\n\n") ts
+
+-- The texts of these shapes, and of every function that is reached from these or from the shapes.
+data Closure = Closure (List Text) (List Text)
+
+closure : Files -> List Text -> List Text ->{Files} Result Text Closure
+closure files roots ids = match shapesOf files ids Nil with
+  | Err why -> Err why
+  | Ok shapes -> match foldM headed setEmpty shapes with
+    | Err why -> Err why
+    | Ok heads -> match gathered files (append roots (foldl (\out t -> reached t out) Nil shapes)) Nil Nil with
+      | Err why -> Err why
+      | Ok bodies -> Ok (Closure shapes bodies)
+
+-- The first line of each class, once: two versions of a class cannot stand in one program yet.
+headed : Set Text -> Text -> Result Text (Set Text)
+headed heads text = match spokenIn text with
+  | Halves forms rest -> foldM (\out l -> if starts l "class " == False then Ok out else if setHas out l then Err ("this program would hold two versions of a class, which the store cannot do yet: " ++ trim l) else Ok (setPut out l)) heads (lines rest)
 
 -- `cut` stands before each stored thing and `entry` is what the function asked for is called: nothing and main for a
 -- program to build here; a line `-- piece` and its own name for one that travels, each thing an object of its own
@@ -538,13 +798,15 @@ wrote files cut entry name =
   let ls = labels (concat (kept files "names"))
   match pointed ls name with
     | None -> Err ("no function is called " ++ name)
-    | Some root -> match shapesOf files (lines (shapesWith files root)) Nil with
+    | Some root -> match closure files (Cons root Nil) (lines (shapesWith files root)) with
       | Err why -> Err why
-      | Ok shapes -> match gathered files (Cons root (foldl (\out t -> reached (textBytes t) 0 out) Nil shapes)) Nil Nil with
-        | Err why -> Err why
-        | Ok ts -> (
-          let forms = allForms (append shapes ts) in
-          Ok ((if forms == "" then "" else cut ++ "syntax " ++ forms ++ "\n\n") ++ texts (append shapes ts) cut (\t -> named (textBytes t) 0 0 (plain entry root))))
+      | Ok (Closure shapes bodies) -> (
+        let every = append shapes bodies in
+        let twice = doubles every in
+        let forms = allForms every in
+        Ok ((if forms == "" then "" else cut ++ "syntax " ++ forms ++ "\n\n") ++ texts every cut (\mark -> match mark with
+          | Called id -> plain entry root id
+          | _ -> worded twice mark)))
 
 -- A function stored before functions had shapes beside them is written with those of the last program added.
 shapesWith : Files -> Text ->{Files} Text
@@ -564,7 +826,7 @@ answered files = match asked files "verb" with
 adding : Files ->{Files, Console} Result Text Text
 adding files = match asked files "program" with
   | Err why -> Err why
-  | Ok text -> match library files (Cons "prelude" (Cons "concurrent" (Cons "host" (Cons "integers" (Cons "text" Nil))))) Nil with
+  | Ok text -> match libraryGiven files with
     | Err why -> Err why
     | Ok offered -> match readFile files Source "module" 1000 with
       | Err e -> added files offered text "" ""
