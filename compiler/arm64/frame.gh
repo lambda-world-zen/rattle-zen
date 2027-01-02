@@ -1,6 +1,6 @@
 -- A function owns a fixed frame. Outgoing arguments occupy its low addresses,
 -- then spills, then saved registers, x19 to x27; x28 is the heap's (arm64/memory.gh). FP always points at the previous FP and LR.
-export (Encoded(..), Machine(..), Frame, frame, emit, invoke, literal, enter, enterAfter, leave, readSlot, writeSlot, argument, address, release, finish)
+export (Encoded(..), Machine(..), Frame, frame, emit, copyReg, invoke, literal, enter, enterAfter, leave, readSlot, writeSlot, argument, address, release, finish)
 import arm64.words (Reg(..), Instruction(..), Condition(..), Offset(..), WideMove(..), Arithmetic(..), Shift(..), Mode(..), Size(..), Transfer(..), encode)
 import macho.objects.macho (Words(..), Reloc(..), Relocs(..), branch26, page21, pageoff12)
 
