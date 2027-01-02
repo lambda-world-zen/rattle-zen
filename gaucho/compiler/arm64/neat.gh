@@ -299,8 +299,11 @@ there k (Labels known start _ all) = match mapGet known k with
 marked : Nat -> Live -> Labels -> Labels
 marked k live (Labels known start given all) = Labels (mapPut known k live) start given all
 
+-- One holder less reads the object and nothing else, so what stood ready for another call need not stay over it.
 called : Text -> Live -> Labels -> Live
-called name live (Labels _ _ given _) = if ending name then nothing else reached live given
+called name live (Labels _ _ given _) = match name with
+  | "_gh_drop" -> plus live 0
+  | _ -> if ending name then nothing else reached live given
 
 between : Nat -> Nat -> Live -> Live
 between low high s = if high < low then s else between (low + 1) high (plus s low)
@@ -568,7 +571,7 @@ as d s r = match r with
   | W n -> if n == d then W s else r
   | _ -> r
 
--- A number stands second in a sum, a difference or a comparison. Register 31 would mean the stack there.
+-- A number stands second in a sum, a difference or a comparison, and a product with a power of two is a shift. Register 31 would mean the stack there.
 numbered : Nat -> Nat -> Instruction -> Option Instruction
 numbered d n i = match i with
   | Shifted And _ _ _ _ _ -> None
@@ -578,7 +581,12 @@ numbered d n i = match i with
     | Add -> within o t b n
     | Adds -> within o t b n
     | _ -> None)
+  | Madd t (X a) (X b) XZR -> if a == d then (if b == d then None else doubled t b n 1 0) else doubled t a n 1 0
   | _ -> None
+
+-- A product with 1, 2, 4 and so on is a shift: power is 2 so many times doubled.
+doubled : Reg -> Nat -> Nat -> Nat -> Nat -> Option Instruction
+doubled t a n power k = if power == n then Some (Shifted Add t XZR (X a) Lsl k) else if n < power then None else doubled t a n (power + power) (k + 1)
 
 within : Arithmetic -> Reg -> Nat -> Nat -> Option Instruction
 within o t a n = match o with
