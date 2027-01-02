@@ -102,12 +102,25 @@ rawCut t w = rawCut t w
 -- fields; two words before an object is how many hold it. The leaf where w is or belongs.
 rawLeaf : a -> Nat -> a
 rawLeaf t w = rawLeaf t w
+-- Both for keys that are signed numbers, and for texts, eight bytes at a time.
+rawSeekSigned : Buffer a -> Nat -> Nat
+rawSeekSigned b w = rawSeekSigned b w
+rawLeafSigned : a -> Nat -> a
+rawLeafSigned t w = rawLeafSigned t w
+rawSeekText : Buffer a -> a -> Nat
+rawSeekText b k = rawSeekText b k
+rawLeafText : a -> b -> a
+rawLeafText t k = rawLeafText t k
 -- Puts a value under w where the map stands, when nobody else holds any piece on the way down and the leaf has room: one
 -- walk, which remembers the branches it came by and counts the new key in each. 0 when it may not or the first key of a
 -- branch must go down for w, and nothing is written; 1 when all is done. A boxed value is left to the caller, who counts
 -- it: the leaf's address and 1 when w stands there, 2 when a place was made for it.
 rawEnter : a -> Nat -> b -> Nat
 rawEnter t w v = rawEnter t w v
+-- The same walk for a text, which writes neither key nor value: 0 as there, else the leaf's address, the place in it from
+-- bit 48 on, and 1 when the text stands there, 2 when a place was made for it, which the caller must fill at once.
+rawEnterText : a -> b -> Nat
+rawEnterText t k = rawEnterText t k
 
 -- The same walk for a set, whose leaves keep no values: the key is put in or found there, 1; else 0 and nothing written.
 rawEnterSet : a -> Nat -> Nat
@@ -362,23 +375,17 @@ whole t = match t with
     | _ -> Bare)
   | _ -> t
 
--- How keys are ordered: 0 as numbers, 1 as signed numbers, 2 as bytes.
-order : Nat -> k -> k -> Nat
-order kind a b = if kind == 2 then bytesOrder a b else numbers kind (rawWord a) (rawWord b)
-
-numbers : Nat -> Nat -> Nat -> Nat
-numbers kind a b = if kind == 0 then numbersOrder a b else if rawLessSigned a b then 0 else if a == b then 1 else 2
-
--- How many keys of the buffer come before k.
+-- How many keys of the buffer come before k. Keys are ordered by their kind: 0 as numbers, 1 as signed numbers, 2 as bytes.
 place : Buffer k -> k -> Nat -> Nat
-place ks k kind = if kind == 0 then rawSeek ks (rawWord k) else halved ks k kind 0 (rawTaken ks)
+place ks k kind = if kind == 0 then rawSeek ks (rawWord k) else if kind == 2 then rawSeekText ks k else rawSeekSigned ks (rawWord k)
 
-halved : Buffer k -> k -> Nat -> Nat -> Nat -> Nat
-halved ks k kind from to = if from < to then (let m = rawRight (from + to) 1 in if order kind (rawRead ks m) k == 0 then halved ks k kind (m + 1) to else halved ks k kind from m) else from
+-- The leaf where k is or belongs; of a branch told by another, that one.
+down : Tree k v -> k -> Nat -> Tree k v
+down t k kind = if kind == 0 then rawLeaf t (rawWord k) else if kind == 2 then rawLeafText t k else rawLeafSigned t (rawWord k)
 
 -- Whether k stands at that place.
 stands : Buffer k -> Nat -> k -> Nat -> Bool
-stands ks i k kind = if i < rawTaken ks then (if kind == 0 then rawWord (rawRead ks i) == rawWord k else order kind (rawRead ks i) k == 1) else False
+stands ks i k kind = if i < rawTaken ks then (if kind == 2 then bytesOrder (rawRead ks i) k == 1 else rawWord (rawRead ks i) == rawWord k) else False
 
 -- The child where k is or belongs.
 child : Buffer k -> k -> Nat -> Nat
@@ -395,7 +402,7 @@ mapLengthOf t = match t with
   | Other n _ _ _ -> n
 
 mapGetOf : Tree k v -> k -> Nat -> Option v
-mapGetOf t k kind = getOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
+mapGetOf t k kind = getOf (down t k kind) k kind
 
 getOf : Tree k v -> k -> Nat -> Option v
 getOf t k kind = match t with
@@ -411,7 +418,7 @@ beside i c b k kind = match b with
   | _ -> Bare
 
 setHasOf : Tree k v -> k -> Nat -> Bool
-setHasOf t k kind = hasOf (if kind == 0 then rawLeaf t (rawWord k) else t) k kind
+setHasOf t k kind = hasOf (down t k kind) k kind
 
 hasOf : Tree k v -> k -> Nat -> Bool
 hasOf t k kind = match t with
@@ -500,7 +507,13 @@ middle t k = match t with
   | Other _ _ _ b -> middle b k
 
 mapPutOf : Tree k v -> k -> v -> Nat -> Tree k v
-mapPutOf t k v kind = if kind == 0 then (let may = rawEnter t (rawWord k) v in if may == 0 then fronted t k v else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else slow t k v kind
+mapPutOf t k v kind = if kind == 0 then (let may = rawEnter t (rawWord k) v in if may == 0 then fronted t k v else if may == 1 then t else quick (rawAnd may 3) t (rawHeld may) k v) else if kind == 2 then (let may = rawEnterText t k in if may == 0 then slow t k v kind else entered may t (rawHeld (rawAnd may 281474976710652)) k v) else slow t k v kind
+
+-- Nobody else holds the way down to the leaf: the value is written over, or key and value into the place made for them.
+entered : Nat -> Tree k v -> Tree k v -> k -> v -> Tree k v
+entered may t leaf k v = match leaf with
+  | Leaf ks vs -> let i = rawRight may 48 in after (if rawAnd may 3 == 1 then rawTaken (rawOver vs i v) else rawAnd (rawTaken (rawStore ks i k)) (rawTaken (rawStore vs i v))) t
+  | _ -> slow t k v 2
 
 -- The one walk gives up at a branch whose first key is above the new one, as every key lower than all the map has
 -- finds. rawLower writes the new key as the first of each such branch on the way to the first leaf, where nobody else

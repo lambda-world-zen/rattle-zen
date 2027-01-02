@@ -139,7 +139,7 @@ silently name xs c = Do 0 (Native name xs) c
 lent : Know -> Nat -> Step -> Code -> Code
 lent k s step c = match step with
   | Call f xs -> (match calledName k f with
-    | "rawRead" | "rawLeaf" | "rawHeld" | "rawValue" -> if boxed k s then keep s c else c
+    | "rawRead" | "rawLeaf" | "rawLeafSigned" | "rawLeafText" | "rawHeld" | "rawValue" -> if boxed k s then keep s c else c
     | "rawShorten" -> keep s c
     | "rawStore" | "rawOver" | "rawPut" -> keep s (stored k xs c)
     | "rawSwap" -> stored k xs c
