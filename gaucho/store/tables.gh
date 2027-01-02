@@ -5,7 +5,7 @@
 -- parameters, the superclasses' slots, and each method's written signature, its variables numbered by first
 -- occurrence after the class's own parameters.
 export (tables)
-import std.fold (Foldable, length)
+import std.fold (Foldable, length, foldM)
 import std.bytes (byteOf)
 import syntax.tree (List(..), Ty(..), TyForm(..), Constraint(..), Scheme(..), Method(..), Param(..), Decl(..))
 import syntax.chars (code, piece)
@@ -38,11 +38,6 @@ used ids key w =
     | Some h -> Ok (put (put start (allOnes 8 (textBytes ""))) h)
     | None -> if primitive head then Ok (counted start head) else Err ("unknown instance head " ++ head)
 
-instances : Map Text Bytes -> Array Text -> Nat -> Writing -> Result Text Writing
-instances ids keys pos w = match arrayAt keys pos with
-  | None -> Ok w
-  | Some key -> bind (used ids key w) (\next -> instances ids keys (pos + 1) next)
-
 signature : Map Text Bytes -> Ty -> Vars -> Result Text Vars
 signature ids (Ty _ form) (Vars w vars) = match form with
   | TCon n -> (match mapGet ids n with
@@ -58,14 +53,10 @@ arrow : Map Text Bytes -> Ty -> Ty -> List Text -> Vars -> Result Text Vars
 arrow ids a b names (Vars w vars) = bind (signature ids a (Vars (allCounted names (put (put w (textBytes "F")) (eight (length names)))) vars)) (\next -> signature ids b next)
 
 arguments : Map Text Bytes -> List Ty -> Vars -> Result Text Vars
-arguments ids args state = match args with
-  | Nil -> Ok state
-  | Cons t more -> bind (signature ids t state) (\next -> arguments ids more next)
+arguments ids args state = foldM (\out t -> signature ids t out) state args
 
 constraints : Map Text Bytes -> List Constraint -> Vars -> Result Text Vars
-constraints ids cs (Vars w vars) = match cs with
-  | Nil -> Ok (Vars w vars)
-  | Cons (Constraint cls args _) more -> bind (arguments ids args (Vars (put (slotted w cls) (eight (length args))) vars)) (\next -> constraints ids more next)
+constraints ids cs state = foldM (\(Vars w vars) (Constraint cls args _) -> arguments ids args (Vars (put (slotted w cls) (eight (length args))) vars)) state cs
 
 scheme : Map Text Bytes -> Scheme -> Map Text Nat -> Writing -> Result Text Writing
 scheme ids (Scheme cs ty) vars w = match constraints ids cs (Vars (put w (eight (length cs))) vars) with
@@ -82,9 +73,7 @@ parameters ps vars = match ps with
     | None -> mapPut vars name (mapLength vars))
 
 methods : Map Text Bytes -> List Param -> List Method -> Writing -> Result Text Writing
-methods ids ps ms w = match ms with
-  | Nil -> Ok w
-  | Cons (Method _ s _) more -> bind (scheme ids s (parameters ps mapEmpty) w) (\next -> methods ids ps more next)
+methods ids ps ms w = foldM (\out (Method _ s _) -> scheme ids s (parameters ps mapEmpty) out) w ms
 
 supers : List Text -> Writing -> Writing
 supers names w = match names with
@@ -107,4 +96,4 @@ classes ds ids pos w = match w with
       | _ -> Err ("missing class " ++ name)
 
 tables : List Decl -> Map Text Bytes -> Array Text -> Writing -> Result Text Writing
-tables ds ids keys w = bind (instances ids keys 0 w) (\next -> classes ds ids 0 next)
+tables ds ids keys w = bind (foldM (\out key -> used ids key out) w keys) (\next -> classes ds ids 0 next)

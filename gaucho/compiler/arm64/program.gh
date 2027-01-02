@@ -13,7 +13,7 @@ import arm64.closure (entryName, routineName, wrapperFor)
 import arm64.lower (lowerAs)
 import arm64.deep (deepened)
 import arm64.stops (placeIn, Stop, Marked(..), marked, quiet, told)
-import std.fold (foldl, length)
+import std.fold (foldl, length, any, foldEntries)
 import syntax.spans (SourceFile(..))
 import arm64.kept (keptIn)
 import arm64.answer (startOf)
@@ -61,12 +61,8 @@ cases arms other out = match arms with
 -- The routines, the texts they name and the places where they may stop.
 data Got = Got (List Named) (Map Text Text) (List Stop)
 
-placed : Map Text Text -> Array Text -> Nat -> List Named -> List Named
-placed texts names i out = match arrayAt names i with
-  | None -> out
-  | Some name -> match mapGet texts name with
-    | None -> out
-    | Some t -> placed texts names (i + 1) (if name == literalName "\n" then out else Cons (literalRoutine t) out)
+placed : Map Text Text -> List Named -> List Named
+placed texts out = foldEntries (\rest name t -> if name == literalName "\n" then rest else Cons (literalRoutine t) rest) out texts
 
 -- With the file and the line in the steps that start a fiber, which had their numbers.
 startedIn : List SourceFile -> Code -> Code
@@ -80,7 +76,7 @@ startedIn files c = match c with
   | _ -> c
 
 routines : List SourceFile -> Bool -> Nat -> Map Nat Routine -> Array Nat -> Nat -> Got -> Result Text (List Named)
-routines files starts width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (mapKeys texts) 0 (told files stops acc)) else match arrayAt keys (left - 1) with
+routines files starts width table keys left (Got acc texts stops) = if left == 0 then Ok (placed texts (told files stops acc)) else match arrayAt keys (left - 1) with
   | None -> Err "missing routine key"
   | Some i -> match mapGet table i with
     | None -> Err "missing routine"
@@ -100,7 +96,7 @@ executable app = executableOf Nil app
 
 -- The files are those the program was read from: it says in which and where it stops.
 executableOf : List SourceFile -> Routines -> Result Text (List Named)
-executableOf files (Routines n table) = map (\all -> if length files == 0 then all else deepened table all) (withRuntime files (anyDoes "ioRun" table (mapKeys table) 0) (Routines n table))
+executableOf files (Routines n table) = map (\all -> if length files == 0 then all else deepened table all) (withRuntime files (anyDoes "ioRun" table) (Routines n table))
 
 -- For the scheduler, whose objects several threads hold.
 uncounted : Routines -> Result Text (List Named)
@@ -108,7 +104,7 @@ uncounted app = withRuntime Nil True app
 
 withRuntime : List SourceFile -> Bool -> Routines -> Result Text (List Named)
 withRuntime files io (Routines n table) =
-  let width = widest table (mapKeys table) 0 0
+  let width = widest table
   let room = keptIn table
   match (match runtimeFor io width room (startOf table) with
     | Err e -> Err e
@@ -120,20 +116,16 @@ withRuntime files io (Routines n table) =
 
 -- Even a unary caller may tail-call a routine with stack arguments.
 -- Reserve the same incoming argument area along every internal call path.
-widest : Map Nat Routine -> Array Nat -> Nat -> Nat -> Nat
-widest table keys i width = match arrayAt keys i with
-  | None -> width
-  | Some key -> match mapGet table key with
-    | None -> width
-    | Some (Routine _ params _) -> widest table keys (i + 1) (if width < countArgs params then countArgs params else width)
+widest : Map Nat Routine -> Nat
+widest table = foldEntries (\width _ (Routine _ params _) -> (
+  let own = countArgs params in
+  if width < own then own else width)) 0 table
 
 -- Whether some routine has this step.
-anyDoes : Text -> Map Nat Routine -> Array Nat -> Nat -> Bool
-anyDoes op table keys i = match arrayAt keys i with
+anyDoes : Text -> Map Nat Routine -> Bool
+anyDoes op table = any (\key -> match mapGet table key with
   | None -> False
-  | Some key -> match mapGet table key with
-    | None -> False
-    | Some (Routine _ _ body) -> if does op body then True else anyDoes op table keys (i + 1)
+  | Some (Routine _ _ body) -> does op body) (mapKeys table)
 
 does : Text -> Code -> Bool
 does op c = match c with
@@ -169,30 +161,30 @@ pieceLooking name = match name with
 
 -- The runtime without the routines of this kind, unless some step asks for the operation.
 unless : Text -> (Text -> Bool) -> Map Nat Routine -> List Named -> List Named
-unless op kind table runtime = if anyDoes op table (mapKeys table) 0 then runtime else filter (\(Named name _) -> if kind name then False else True) runtime
+unless op kind table runtime = if anyDoes op table then runtime else filter (\(Named name _) -> if kind name then False else True) runtime
 
 -- With the routine that looks at many bytes at once, when some step asks for it.
 asked : Text -> Map Nat Routine -> List Named -> List Named
 asked op table runtime = match manyRoutine op with
   | None -> runtime
-  | Some routine -> if anyDoes op table (mapKeys table) 0 then Cons routine runtime else runtime
+  | Some routine -> if anyDoes op table then Cons routine runtime else runtime
 
 assemble : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assemble files width (Routines n table) whole =
-  let needed = anyDoes "textBoundary" table (mapKeys table) 0
-  match (if needed then spliceRoutines (anyDoes "ioStart" table (mapKeys table) 0) whole else Ok whole) with
+  let needed = anyDoes "textBoundary" table
+  match (if needed then spliceRoutines (anyDoes "ioStart" table) whole else Ok whole) with
     | Err why -> Err why
     | Ok linked -> assembleLinked files width (Routines n table) linked
 
 assembleLinked : List SourceFile -> Nat -> Routines -> List Named -> Result Text (List Named)
 assembleLinked files width (Routines n table) whole =
-  let bools = unless "print Bool" boolPrinting table (if anyDoes "pieceIs" table (mapKeys table) 0 then whole else unless "hasPiece" pieceLooking table whole)
+  let bools = unless "print Bool" boolPrinting table (if anyDoes "pieceIs" table then whole else unless "hasPiece" pieceLooking table whole)
   let runtime = foldl (\out op -> asked op table out) bools (Cons "bytesFrom" (Cons "sumOfBytes" (Cons "leastOfBytes" (Cons "greatestOfBytes" (Cons "sumOfNumbers" (Cons "leastOfNumbers" (Cons "greatestOfNumbers" Nil)))))))
   match mapGet table 0 with
     | None -> Err "missing main"
     | Some (Routine _ params _) -> if 1 < countArgs params then Err "main takes arguments" else match sound (Routines n table) with
       | Err e -> Err e
-      | Ok size -> routines files (anyDoes "ioStart" table (mapKeys table) 0) width table (mapKeys table) size (Got runtime mapEmpty Nil)
+      | Ok size -> routines files (anyDoes "ioStart" table) width table (mapKeys table) size (Got runtime mapEmpty Nil)
 
 machine : Nat -> Nat -> Routine -> Result Text Encoded
 machine width i (Routine name params body) =

@@ -3,6 +3,7 @@
 -- call around it asks for is handed down first, and the first part that does not fit it is the mistake. Nothing is
 -- accepted or refused here, and a program without a mistake never comes here.
 export (blamed, blames, blaming)
+import std.fold (foldM)
 import syntax.tree (List(..), reversed, Arm(..), Pat(..), Expr(..), Form(..))
 import syntax.token (At(..), Refusal(..))
 import std.list (firstAt)
@@ -125,12 +126,8 @@ read ctx scope row work expr = match after ctx scope row work (Cons expr Nil) wi
 
 -- Each of these by itself, with nothing asked.
 after : Context -> Scope -> TypeTerm -> Work -> List Expr -> Result Refusal Unit
-after ctx scope row work exprs = match exprs with
-  | Nil -> Ok ()
-  | Cons expr rest -> match fresh work with
-    | Opened next own -> match part ctx scope row next expr (Asked own "" Nowhere) with
-      | Err e -> Err e
-      | Ok _ -> after ctx scope row work rest
+after ctx scope row work exprs = foldM (\_ expr -> match fresh work with
+  | Opened next own -> map (\_ -> ()) (part ctx scope row next expr (Asked own "" Nowhere))) () exprs
 
 data Opened = Opened Work TypeTerm
 

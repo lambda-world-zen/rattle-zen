@@ -87,7 +87,7 @@ libraryRoutines (Routines end all) = match sound (Routines end all) with
 assembled : Nat -> Map Nat Routine -> Map Text Text -> Text -> Result Text (List Named)
 assembled end all texts own =
   let table = foldl (\names name -> mapPut names name ("_gl" ++ own ++ name)) (symbols own 1 end all mapEmpty) (mapKeys texts)
-  each 1 end all table (relabelled table (placed texts (mapKeys texts) 0 Nil) Nil)
+  each 1 end all table (relabelled table (placed texts Nil) Nil)
 
 textsOf : Nat -> Nat -> Map Nat Routine -> Map Text Text -> Map Text Text
 textsOf i end all out = if i == end then out else match mapGet all i with

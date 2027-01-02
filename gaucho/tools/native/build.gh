@@ -2,6 +2,7 @@
 -- compiles in memory, joins, signs, and writes the finished program whole. It starts nothing and leaves nothing.
 -- Started as build SOURCE_FOLDER OUTPUT_FOLDER --input, with a request on standard input (requested, below). The first line it says is built when the program is there, and
 -- a line for each list that plugins add to follows; else it says why not.
+import std.list (traverse)
 import kit (library, shared, standard, grants, scheduling)
 import link.join (Loose(..), join)
 import link.link (Piece(..), chosen, twice, audit, joined)
@@ -84,9 +85,7 @@ pieceOf : Text -> Bytes
 pieceOf name = bytesOf (if name == "std" then standard else if name == "host" then grants else scheduling) (textBytes "")
 
 pieces : List Text -> Result Text (List Piece)
-pieces names = match names with
-  | Nil -> Ok Nil
-  | Cons n rest -> bind (facts (pieceOf n)) (\f -> bind (pieces rest) (\more -> Ok (Cons (Piece n f) more)))
+pieces names = traverse (\n -> map (\f -> Piece n f) (facts (pieceOf n))) names
 
 loose : List Text -> List Loose
 loose names = match names with

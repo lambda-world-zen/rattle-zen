@@ -34,7 +34,7 @@ import arm64.stops (placedName)
 import arm64.inline (entry)
 import arm64.steps (Atom(..), Step(..), Code(..), Case(..), Routine(..), Routines(..))
 import std.list (onto)
-import std.fold (length, isSome)
+import std.fold (length, isSome, foldM)
 
 -- A constructor's number in its type, and how many fields it has.
 data Built = Built Nat Nat
@@ -326,12 +326,9 @@ isRun (Scene (Facts _ _ _ _ texts fused) _ found _) (Core i _ _ node) = match no
       | _ -> False) else False)
   | _ -> False
 
-atoms : Scene -> Work -> List Core -> List Atom -> Result Text Atoms
-atoms scene w xs out = match xs with
-  | Nil -> Ok (Atoms w (reversed out))
-  | Cons x rest -> match value scene w None x with
-    | Err e -> Err e
-    | Ok (Got v a) -> atoms scene v rest (Cons a out)
+atoms : Scene -> Work -> List Core -> Result Text Atoms
+atoms scene w xs = map (\(Atoms v ys) -> Atoms v (reversed ys)) (foldM (\(Atoms v ys) x ->
+  map (\(Got u a) -> Atoms u (Cons a ys)) (value scene v None x)) (Atoms w Nil) xs)
 
 data Cut = Cut (List Atom) (List Atom)
 
@@ -384,19 +381,19 @@ call : Scene -> Work -> Core -> List Core -> Result Text Last
 call scene w h args =
   (if isRun scene h then (match args with
     | Cons x Nil -> bind (value scene w None x) (\(Got v a) -> Ok (Last v (Same a)))
-    | Cons x rest -> bind (value scene w None x) (\(Got v f) -> bind (atoms scene v rest Nil) (\(Atoms u ys) -> Ok (Last u (Enter f ys))))
+    | Cons x rest -> bind (value scene w None x) (\(Got v f) -> bind (atoms scene v rest) (\(Atoms u ys) -> Ok (Last u (Enter f ys))))
     | Nil -> Err "run is left as a value in fused code")
   else bind (calleeOf scene h) (\(Called callee needs) -> applied scene w callee needs (inputsIn scene h needs) args))
 
 applied : Scene -> Work -> Callee -> Nat -> Text -> List Core -> Result Text Last
 applied scene w callee needs ks args = match callee with
-  | Value f -> bind (value scene w None f) (\(Got v a) -> bind (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter a xs))))
+  | Value f -> bind (value scene w None f) (\(Got v a) -> bind (atoms scene v args) (\(Atoms u xs) -> Ok (Last u (Enter a xs))))
   | _ -> (
     if needs == 0 then (match args with
       | Nil -> Ok (Last w (full callee Nil))
       | _ -> match put w None "b" (full callee Nil) with
-        | Got v f -> bind (atoms scene v args Nil) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
-    else bind (atoms scene w args Nil) (\(Atoms v xs) -> Ok (given (match callee with
+        | Got v f -> bind (atoms scene v args) (\(Atoms u xs) -> Ok (Last u (Enter f xs))))
+    else bind (atoms scene w args) (\(Atoms v xs) -> Ok (given (match callee with
       | Known f -> told v f ks
       | _ -> v) callee needs ks xs)))
 
@@ -551,16 +548,10 @@ ownRun cs = match cs with
   | Nil -> False
   | Cons (Checked name (Def _ _ _ (At file _ _)) _ _ _) rest -> if name == "run" then file == 0 else ownRun rest
 
-fusedOnes : Facts -> Map Nat Optimised -> Array Nat -> Nat -> Work -> Result Text Work
-fusedOnes p kept keys k w = match arrayAt keys k with
+fusedOnes : Facts -> Map Nat Optimised -> Work -> Nat -> Result Text Work
+fusedOnes p kept w i = match mapGet kept i with
   | None -> Ok w
-  | Some i -> match mapGet kept i with
-    | None -> fusedOnes p kept keys (k + 1) w
-    | Some (Optimised (Function name ids b found) plan) -> (
-      if skips p name then fusedOnes p kept keys (k + 1) w
-      else match one p i (Function name ids b found) plan w with
-        | Err e -> Err e
-        | Ok v -> fusedOnes p kept keys (k + 1) v)
+  | Some (Optimised (Function name ids b found) plan) -> if skips p name then Ok w else one p i (Function name ids b found) plan w
 
 skips : Facts -> Text -> Bool
 skips (Facts _ _ _ _ _ fused) name = if fused then name == "run" else False
@@ -651,7 +642,7 @@ flattened recorded (CheckedUnit (DataTable _ _ _ table _) _ _ (Program _ (Bodies
   let texts = names fs 0 mapEmpty
   let start = Work 0 (length fs) Nil mapEmpty (Wraps mapEmpty mapEmpty mapEmpty mapEmpty)
   match (match result with
-    | Ok kept -> fusedOnes (Facts own s builds known texts (ownRun checked)) kept (mapKeys kept) 0 start
+    | Ok kept -> foldM (fusedOnes (Facts own s builds known texts (ownRun checked)) kept) start (mapKeys kept)
     | Err _ -> plain (Facts own s builds known texts False) fs 0 start) with
     | Err e -> Err e
     | Ok (Work _ n _ made (Wraps _ _ all callers)) -> (

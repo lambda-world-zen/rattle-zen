@@ -8,7 +8,7 @@
 -- file holds only the connection. A receiver lent none answers "not built" (failure 2). A build kept from before is
 -- run with nothing asked for.
 export (Program, Store, Session(..), empty, merged, serve, ask, program, Out, Answered(..), sent, outcome, NotOut(..), Plain(..), plain, plainly, Ending(..), ending)
-import std.fold (Semigroup, append)
+import std.fold (Semigroup, append, foldl, find)
 import std.bytes (byteAt, slice)
 import syntax.tree (List(..))
 import remote.bytes (sameBytes, hexOf)
@@ -52,11 +52,8 @@ held : Store -> Bytes -> Option Bytes
 held s h = match s with
   | Store objects size added -> mapGet objects (hexOf h)
 
-keep : Store -> Array Object -> Nat -> Store
-keep s os i = match arrayAt os i with
-  | None -> s
-  | Some (Object h b) -> match s with
-    | Store objects size added -> keep (Store (mapPut objects (hexOf h) b) (size + bytesLength b) (Cons (Object h b) added)) os (i + 1)
+keep : Store -> Array Object -> Store
+keep s os = foldl (\(Store objects size added) (Object h b) -> Store (mapPut objects (hexOf h) b) (size + bytesLength b) (Cons (Object h b) added)) s os
 
 -- A session reads a snapshot. Publish only what it fetched, so two callers
 -- finishing in either order cannot undo each other's additions. Pieces read
@@ -118,7 +115,7 @@ supplied : Store -> Link Greeted -> Bytes -> List Bytes -> Message -> (Fetched -
 supplied s l id part m nextStep = match m with
   | ObjectsOf (Objects same os) -> if arrayLength os == 0 then ioBind (leave l "objects refused: none came") (\why -> nextStep (Broken s why)) else (match objectsCheck (Objects same os) (Need id (arrayOf (firsts (arrayLength os) part) arrayEmpty)) with
     | Err r -> ioBind (leave l ("objects refused: " ++ said r)) (\why -> nextStep (Broken s why))
-    | Ok u -> nextStep (Fetched (keep s os 0) l (arrayLength os)))
+    | Ok u -> nextStep (Fetched (keep s os) l (arrayLength os)))
   | _ -> ioBind (leave l "a frame a receiver does not expect") (\why -> nextStep (Broken s why))
 
 -- The id this session gives for its k-th call: the receiver's nonce is fresh, so no other session gives it.
@@ -416,7 +413,7 @@ outcome out given = match out with
     | Ended why -> ioPure (Err ("no answer: " ++ why))
     | Heard m next -> match p with
       | Program objects signature value -> match m with
-        | NeedOf need -> (match needCheck need id (hashes objects 0 arrayEmpty) with
+        | NeedOf need -> (match needCheck need id (foldl (\out (Object h _) -> arrayPush out h) arrayEmpty objects) with
           | Err r -> ioBind (leave next ("refused the receiver's request: " ++ said r)) (\why -> ioPure (Err why))
           | Ok u -> match need with
             | Need same wanted -> let some = chosen objects wanted 0 0 arrayEmpty in tell next (ObjectsOf (Objects id some)) (\received -> match received with
@@ -428,24 +425,14 @@ outcome out given = match out with
             | Reply same o -> ioBind (leave next "") (\gone -> ioPure (Ok (Answered given o))))
         | _ -> ioBind (leave next "a frame a caller does not expect") (\why -> ioPure (Err why)))
 
-hashes : Array Object -> Nat -> Array Bytes -> Array Bytes
-hashes os i out = match arrayAt os i with
-  | None -> out
-  | Some (Object h b) -> hashes os (i + 1) (arrayPush out h)
-
 -- The first of the objects asked for, in the order asked, as many as a message may hold: 512 KB of them. The receiver asks again for
 -- the others.
 chosen : Array Object -> Array Bytes -> Nat -> Nat -> Array Object -> Array Object
 chosen os wanted i size out = match arrayAt wanted i with
   | None -> out
-  | Some h -> match found os h 0 with
+  | Some h -> match find (\(Object x _) -> sameBytes x h) os with
     | None -> out
     | Some (Object x b) -> let now = size + bytesLength b in if (if 524288 < now then 0 < arrayLength out else False) then out else chosen os wanted (i + 1) now (arrayPush out (Object x b))
-
-found : Array Object -> Bytes -> Nat -> Option Object
-found os h i = match arrayAt os i with
-  | None -> None
-  | Some (Object x b) -> if sameBytes x h then Some (Object x b) else found os h (i + 1)
 
 ended : Outcome -> Text
 ended o = match o with

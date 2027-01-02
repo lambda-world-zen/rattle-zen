@@ -10,7 +10,7 @@
 -- Need), 5 Reserve, 6 Reserved, 7 Cancel, 128 AskKept, 129 KeptAnswers. An id is 16 bytes and a hash is 32: the writer trusts its caller for
 -- that, as the types of the seed's own module do.
 export (Refusal(..), said, hex, Limits(..), standard, answerBytes, Ty(..), Value(..), itemCount, Signature(..), Grant(..), Call(..), Outcome(..), Reply(..), Need(..), Object(..), Objects(..), Message(..), Framed(..), encode, decode, readFrame, readTy, tyBytes, digest, callCheck, replyCheck, needCheck, objectsCheck, small, eight, sameBytes)
-import std.fold (Semigroup, append)
+import std.fold (Semigroup, append, foldMap, concat, foldM, all, any)
 import std.bytes (noBytes, byteAt, byteOf, slice)
 import std.digest (sha256Bytes)
 
@@ -254,37 +254,20 @@ listBytes t xs out = match xs with
 header : Nat -> Bytes
 header kind = append (textBytes "GHRP") (append (byteOf 2) (append (byteOf 1) (append (byteOf 1) (byteOf kind))))
 
-grantsBytes : Array Grant -> Nat -> Bytes -> Bytes
-grantsBytes gs i out = match arrayAt gs i with
-  | None -> out
-  | Some (Grant kind object most ms) -> grantsBytes gs (i + 1) (append out (append (byteOf kind) (append object (append (four most) (eight ms)))))
-
-hashesBytes : Array Bytes -> Nat -> Bytes -> Bytes
-hashesBytes hs i out = match arrayAt hs i with
-  | None -> out
-  | Some h -> hashesBytes hs (i + 1) (append out h)
-
-objectsBytes : Array Object -> Nat -> Bytes -> Result Refusal Bytes
-objectsBytes os i out = match arrayAt os i with
-  | None -> Ok out
-  | Some (Object h b) -> match lengthBytes (bytesLength b) with
-    | Err e -> Err e
-    | Ok n -> objectsBytes os (i + 1) (append out (append h (append n b)))
-
 -- The body of a frame: the header and the payload.
 body : Limits -> Message -> Result Refusal Bytes
 body limits m = match m with
   | Hello most -> Ok (append (header 0) (four most))
   | CallOf (Call id root signature ms grants t input) -> (
     if grantsOf limits < arrayLength grants then Err (Limit "grants")
-    else bind (valueBytes t input) (\v -> Ok (append (header 1) (append id (append root (append signature (append (eight ms) (append (byteOf (arrayLength grants)) (append (grantsBytes grants 0 noBytes) (append (tyBytes t) v))))))))))
+    else bind (valueBytes t input) (\v -> Ok (append (header 1) (append id (append root (append signature (append (eight ms) (append (byteOf (arrayLength grants)) (append (foldMap (\(Grant kind object most ms) -> append (byteOf kind) (append object (append (four most) (eight ms)))) grants) (append (tyBytes t) v))))))))))
   | ReplyOf (Reply id outcome) -> (match outcome with
     | Done t v -> bind (valueBytes t v) (\b -> Ok (append (header 2) (append id (append (byteOf 0) (append (tyBytes t) b)))))
     | Failed failure words -> bind (textOut words) (\b -> Ok (append (header 2) (append id (append (byteOf 1) (append (two failure) b)))))
     | Cancelled -> Ok (append (header 2) (append id (byteOf 2)))
     | Unknown -> Ok (append (header 2) (append id (byteOf 3))))
-  | NeedOf (Need id hashes) -> bind (countBytes (arrayLength hashes)) (\n -> Ok (append (header 3) (append id (append n (hashesBytes hashes 0 noBytes)))))
-  | ObjectsOf (Objects id objects) -> bind (countBytes (arrayLength objects)) (\n -> bind (objectsBytes objects 0 noBytes) (\b -> Ok (append (header 4) (append id (append n b)))))
+  | NeedOf (Need id hashes) -> bind (countBytes (arrayLength hashes)) (\n -> Ok (append (header 3) (append id (append n (concat hashes)))))
+  | ObjectsOf (Objects id objects) -> bind (countBytes (arrayLength objects)) (\n -> bind (foldM (\out (Object h b) -> map (\n -> append out (append h (append n b))) (lengthBytes (bytesLength b))) noBytes objects) (\b -> Ok (append (header 4) (append id (append n b)))))
   | Reserve -> Ok (header 5)
   | Reserved None -> Ok (append (header 6) (byteOf 0))
   | Reserved (Some id) -> Ok (append (header 6) (append (byteOf 1) id))
@@ -568,18 +551,8 @@ replyCheck reply call expect = match reply with
 needCheck : Need -> Bytes -> Array Bytes -> Result Refusal Unit
 needCheck need call approved = match need with
   | Need id hashes -> (
-    if sameBytes id call then (if allAmong hashes 0 approved then Ok () else Err (Mismatch "need outside the call's graph"))
+    if sameBytes id call then (if all (\h -> any (\x -> sameBytes x h) approved) hashes then Ok () else Err (Mismatch "need outside the call's graph"))
     else Err (Mismatch "need for another call"))
-
-allAmong : Array Bytes -> Nat -> Array Bytes -> Bool
-allAmong hs i approved = match arrayAt hs i with
-  | None -> True
-  | Some h -> if among approved 0 h then allAmong hs (i + 1) approved else False
-
-among : Array Bytes -> Nat -> Bytes -> Bool
-among hs i h = match arrayAt hs i with
-  | None -> False
-  | Some x -> if sameBytes x h then True else among hs (i + 1) h
 
 -- The receiver accepts exactly what it asked for. Digests were verified on reading.
 objectsCheck : Objects -> Need -> Result Refusal Unit

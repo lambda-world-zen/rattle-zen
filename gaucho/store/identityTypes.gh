@@ -1,11 +1,12 @@
 -- Function objects number classes across the object, but variables only
 -- within one scheme. The first occurrence can be in a constraint.
 export (schemeBytes)
-import std.fold (Foldable, length)
+import std.list (toList)
+import std.fold (Foldable, length, foldM)
 import syntax.tree (List(..), Ty(..), TyForm(..))
 import types.schemes (Poly(..), Predicate(..))
 import types.unify (TypeTerm(..))
-import store.data (Writing(..), put, counted, slotted, allCounted, eight, abilityNames, inOrder)
+import store.data (Writing(..), put, counted, slotted, allCounted, eight, abilityNames)
 
 data Scope = Scope Writing (Map Nat Nat)
 
@@ -23,7 +24,7 @@ includeNames names acc = match names with
 
 rowNames : TypeTerm -> Set Text -> Result Text (List Text)
 rowNames row acc = match row with
-  | Con "pure" -> Ok (inOrder (setKeys acc) 0)
+  | Con "pure" -> Ok (toList (setKeys acc))
   | Apply (Con name) tail -> rowNames tail (setPut acc name)
   | _ -> Err "open ability row in a scheme"
 
@@ -53,14 +54,10 @@ term ids t syn (Scope w vars) = match t with
     | _ -> Err "written signature and checked type disagree")
 
 arguments : Map Text Bytes -> List TypeTerm -> Scope -> Result Text Scope
-arguments ids args state = match args with
-  | Nil -> Ok state
-  | Cons t more -> bind (term ids t None state) (\next -> arguments ids more next)
+arguments ids args state = foldM (\out t -> term ids t None out) state args
 
 constraints : Map Text Bytes -> List Predicate -> Scope -> Result Text Scope
-constraints ids ps (Scope w vars) = match ps with
-  | Nil -> Ok (Scope w vars)
-  | Cons (Predicate name args _) more -> bind (arguments ids args (Scope (put (slotted w name) (eight (length args))) vars)) (\next -> constraints ids more next)
+constraints ids ps scope = foldM (\(Scope w vars) (Predicate name args _) -> arguments ids args (Scope (put (slotted w name) (eight (length args))) vars)) scope ps
 
 schemeBytes : Map Text Bytes -> Poly -> Option Ty -> Writing -> Result Text Writing
 schemeBytes ids (Poly _ ps t _) syn w =
