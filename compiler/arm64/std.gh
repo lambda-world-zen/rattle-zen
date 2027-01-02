@@ -181,6 +181,10 @@ plainCall name c = match name with
   | "bytesU64Set" -> Some (plain "eightSet" c)
   | "eightPut" -> Some (plain "eightPut" c)
   | "bytesOnes" -> Some (plain "onesIn" c)
+  | "bytesBitAnd" -> Some (plain "bothIn" c)
+  | "bytesBitOr" -> Some (plain "eitherIn" c)
+  | "bytesBitXor" -> Some (plain "oneIn" c)
+  | "bytesBitWithout" -> Some (plain "lessIn" c)
   -- Guard the unaligned load with saturating length minus offset, so no index can wrap.
   | "eightFit" -> (
     let diff = emit (Shifted Subs (X 9) (X 9) (X 1) Lsl 0) (load 9 0 0 c) in
@@ -480,4 +484,10 @@ kindRoutine name = match name with
 onesRoutine : Text -> Option (Result Text Encoded)
 onesRoutine name = match name with
   | "rawOnes" -> only (Cons 2332098569 (Cons 2432704809 (Cons 1862329348 (Cons 4043374666 (Cons 1409286659 (Cons 2906653984 (Cons 2906721570 (Cons 2432762153 (Cons 1310742528 (Cons 1310742561 (Cons 1310742594 (Cons 1310742627 (Cons 1310819328 (Cons 1310950466 (Cons 1310884864 (Cons 1847601152 (Cons 1851795456 (Cons 1856006148 (Cons 4043374922 (Cons 1426062914 (Cons 2432762186 (Cons 4043317578 (Cons 1409286371 (Cons 4232086816 (Cons 237000704 (Cons 774912000 (Cons 1323336836 (Cons 4043317578 (Cons 1426063202 (Cons 2969575754 (Cons 1409286336 (Cons 1010832672 (Cons 237000704 (Cons 1323336836 (Cons 4043310410 (Cons 1426063233 (Cons 1592899716 (Cons 2657484928 Nil))))))))))))))))))))))))))))))))))))))
+  | _ -> joinedRoutine name
+
+-- tools/gaucho-bytes-joined/joined.s, assembled; its check.sh compares them.
+joinedRoutine : Text -> Option (Result Text Encoded)
+joinedRoutine name = match name with
+  | "rawJoined" -> only (Cons 4181721097 (Cons 4181721130 (Cons 3943235935 (Cons 2592682314 (Cons 3406430507 (Cons 2470445132 (Cons 1309150597 (Cons 2470511693 (Cons 1309150630 (Cons 2470578254 (Cons 1309150663 (Cons 2432704521 (Cons 2432704545 (Cons 4043342154 (Cons 1409286659 (Cons 2906653984 (Cons 2898332706 (Cons 1311054916 (Cons 1847991428 (Cons 1311185986 (Cons 1310989312 (Cons 1847729152 (Cons 1311054948 (Cons 1847991428 (Cons 1311186019 (Cons 1310989345 (Cons 1847794721 (Cons 2894136608 (Cons 4043342154 (Cons 1426062914 (Cons 2969600330 (Cons 1409286496 (Cons 960495919 (Cons 943723568 (Cons 168559121 (Cons 1242366513 (Cons 168690192 (Cons 168886767 (Cons 1242563055 (Cons 939529519 (Cons 4043310410 (Cons 1426063073 (Cons 3036676269 (Cons 3019899019 (Cons 939529535 (Cons 4043310443 (Cons 1426063297 (Cons 3531604000 Nil))))))))))))))))))))))))))))))))))))))))))))))))
   | _ -> None
