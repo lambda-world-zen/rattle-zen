@@ -1140,10 +1140,10 @@ turned engine cases = match cases with
 found : Cases ->{Trusted} Found
 found cases = match cases with
   | NoCases -> NotFound
-  | Taking (Pipe number most lock slot) frames rest -> (match taken2 slot frames (raw_slotSwap slot Away) with
+  | Taking (Pipe number most lock slot) frames rest -> (match taken2 slot frames (raw_slotTurn slot Away) with
     | NotFound -> found rest
     | got -> got)
-  | Giving (Pipe number most lock slot) x frames rest -> (match given2 slot most x frames (raw_slotSwap slot Away) with
+  | Giving (Pipe number most lock slot) x frames rest -> (match given2 slot most x frames (raw_slotTurn slot Away) with
     | NotFound -> found rest
     | got -> got)
   | Due when frames rest -> found rest
@@ -1185,13 +1185,13 @@ taken2 slot frames room = match room with
     | Item x rest -> takenOut slot frames count x rest last t1 t2 (Line g1 g2)
     | NoItems -> match turnedItems last NoItems with
       | Item x rest -> takenOut slot frames count x rest NoItems t1 t2 (Line g1 g2)
-      | NoItems -> let back = raw_slotSet slot (Room count NoItems NoItems t1 t2 g1 g2) in NotFound
+      | NoItems -> let back = raw_slotTurn slot (Room count NoItems NoItems t1 t2 g1 g2) in NotFound
 
 takenOut : Slot Room -> Frames -> Nat -> Action -> Items -> Items -> Entries -> Entries -> Line ->{Trusted} Found
 takenOut slot frames count x rest behind t1 t2 givers = match nextOf givers with
-  | Nobody -> let saved = raw_slotSet slot (Room (count - 1) rest behind t1 t2 NoEntries NoEntries) in Found x frames NoGates
+  | Nobody -> let saved = raw_slotTurn slot (Room (count - 1) rest behind t1 t2 NoEntries NoEntries) in Found x frames NoGates
   | Somebody e (Line g1 g2) -> match e with
-    | Entry win result gate after y -> let saved = raw_slotSet slot (Room count rest (Item y behind) t1 t2 g1 g2) in let told = raw_slotSet result (Chosen (Return 0) after) in Found x frames (AndGate gate NoGates)
+    | Entry win result gate after y -> let saved = raw_slotTurn slot (Room count rest (Item y behind) t1 t2 g1 g2) in let told = raw_slotSet result (Chosen (Return 0) after) in Found x frames (AndGate gate NoGates)
 
 -- Put the first item at the front so a one-item queue never needs reversing.
 queued : Nat -> Items -> Items -> Entries -> Entries -> Action -> Room
@@ -1205,11 +1205,12 @@ given2 slot most x frames room = match room with
 givenTo : Slot Room -> Nat -> Action -> Frames -> Nat -> Items -> Items -> Line -> Entries -> Entries ->{Trusted} Found
 givenTo slot most x frames count first last takers g1 g2 = match nextOf takers with
   | Somebody e (Line t1 t2) -> (match e with
-    | Entry win result gate after y -> let saved = raw_slotSet slot (Room count first last t1 t2 g1 g2) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates))
-  | Nobody -> if count < most then (let saved = raw_slotSet slot (queued count first last g1 g2 x) in Found (Return 0) frames NoGates) else (let back = raw_slotSet slot (Room count first last NoEntries NoEntries g1 g2) in NotFound)
+    | Entry win result gate after y -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 g2) in let told = raw_slotSet result (Chosen x after) in Found (Return 0) frames (AndGate gate NoGates))
+  | Nobody -> if count < most then (let saved = raw_slotTurn slot (queued count first last g1 g2 x) in Found (Return 0) frames NoGates) else (let back = raw_slotTurn slot (Room count first last NoEntries NoEntries g1 g2) in NotFound)
 
 -- Both spread and gaveNow admit only Return payloads. After unlocking, charge
 -- the same step as advance would for Return and hand it straight to the bind.
+-- The room is read and written only under the queue's lock, so the slot's own lock is not asked for: raw_slotTurn.
 -- One queue and no other choice, the commonest: asked once, under its lock. Where nobody waits on the other side it is
 -- done here. Otherwise the lock stays held and the room stays out of its slot, for contested.
 data Took = NotNow Room | Got Action
@@ -1218,7 +1219,7 @@ data Given1 = Gave | Back Action Room
 tookNow : Pipe ->{Trusted} Took
 tookNow (Pipe number most lock slot) =
   let held = raw_lockTake lock
-  match raw_slotSwap slot Away with
+  match raw_slotTurn slot Away with
     | Away -> NotNow Away
     | Room count first last t1 t2 g1 g2 -> match first with
       | NoItems -> (match turnedItems last NoItems with
@@ -1231,19 +1232,19 @@ tookFirst lock slot count x rest last t1 t2 g1 g2 = match g1 with
   | More2 e more -> NotNow (Room count (Item x rest) last t1 t2 (More2 e more) g2)
   | NoEntries -> match g2 with
     | More2 e more -> NotNow (Room count (Item x rest) last t1 t2 NoEntries (More2 e more))
-    | NoEntries -> let saved = raw_slotSet slot (Room (count - 1) rest last t1 t2 NoEntries NoEntries) in let free = raw_lockGive lock in Got x
+    | NoEntries -> let saved = raw_slotTurn slot (Room (count - 1) rest last t1 t2 NoEntries NoEntries) in let free = raw_lockGive lock in Got x
 
 gaveNow : Pipe -> Action ->{Trusted} Given1
 gaveNow (Pipe number most lock slot) x =
   let held = raw_lockTake lock
-  match raw_slotSwap slot Away with
+  match raw_slotTurn slot Away with
     | Away -> Back x Away
     | Room count first last t1 t2 g1 g2 -> match t1 with
       | More2 e more -> Back x (Room count first last (More2 e more) t2 g1 g2)
       | NoEntries -> match t2 with
         | More2 e more -> Back x (Room count first last NoEntries (More2 e more) g1 g2)
         -- The answer goes on whole: what it holds is not this unit's to write again.
-        | NoEntries -> if answers x then (if count < most then (let saved = raw_slotSet slot (queued count first last g1 g2 x) in let free = raw_lockGive lock in Gave) else Back x (Room count first last NoEntries NoEntries g1 g2)) else Back x (Room count first last NoEntries NoEntries g1 g2)
+        | NoEntries -> if answers x then (if count < most then (let saved = raw_slotTurn slot (queued count first last g1 g2 x) in let free = raw_lockGive lock in Gave) else Back x (Room count first last NoEntries NoEntries g1 g2)) else Back x (Room count first last NoEntries NoEntries g1 g2)
 
 answers : Action -> Bool
 answers x = match x with
@@ -1264,7 +1265,7 @@ contested engine h (Pipe number most lock slot) action frames mask fuel room =
   let got = (match action with
     | Give channel x -> (match x with
       | Return v -> given2 slot most x frames room
-      | _ -> let back = raw_slotSet slot room in NotFound)
+      | _ -> let back = raw_slotTurn slot room in NotFound)
     | _ -> taken2 slot frames room)
   match got with
     | Found x after gates -> let free = raw_lockGive lock in let woke = wakeAll gates in advance engine h x after mask fuel
@@ -1293,12 +1294,12 @@ told1 (Waiter engine h channel frames mask win result) = match raw_slotGet resul
 stand : Cases -> Atom -> Slot Chosen -> Gate ->{Trusted} Unit
 stand cases win result gate = match cases with
   | NoCases -> ()
-  | Taking (Pipe number most lock slot) frames rest -> (match raw_slotSwap slot Away with
+  | Taking (Pipe number most lock slot) frames rest -> (match raw_slotTurn slot Away with
     | Away -> ()
-    | Room count first last t1 t2 g1 g2 -> let saved = raw_slotSet slot (Room count first last t1 (More2 (Entry win result gate frames (Return 0)) t2) g1 g2) in stand rest win result gate)
-  | Giving (Pipe number most lock slot) x frames rest -> (match raw_slotSwap slot Away with
+    | Room count first last t1 t2 g1 g2 -> let saved = raw_slotTurn slot (Room count first last t1 (More2 (Entry win result gate frames (Return 0)) t2) g1 g2) in stand rest win result gate)
+  | Giving (Pipe number most lock slot) x frames rest -> (match raw_slotTurn slot Away with
     | Away -> ()
-    | Room count first last t1 t2 g1 g2 -> let saved = raw_slotSet slot (Room count first last t1 t2 g1 (More2 (Entry win result gate frames x) g2)) in stand rest win result gate)
+    | Room count first last t1 t2 g1 g2 -> let saved = raw_slotTurn slot (Room count first last t1 t2 g1 (More2 (Entry win result gate frames x) g2)) in stand rest win result gate)
   | Due when frames rest -> stand rest win result gate
   | AtHand action frames rest -> stand rest win result gate
 
@@ -1314,9 +1315,9 @@ leaveAll all = match all with
   | NoChannels -> ()
   | AndChannel (Pipe number most lock slot) rest -> (
     let taken = raw_lockTake lock in
-    let swept = (match raw_slotSwap slot Away with
+    let swept = (match raw_slotTurn slot Away with
       | Away -> ()
-      | Room count first last a b c d -> raw_slotSet slot (Room count first last (undecided a NoEntries) (undecided b NoEntries) (undecided c NoEntries) (undecided d NoEntries))) in
+      | Room count first last a b c d -> let back = raw_slotTurn slot (Room count first last (undecided a NoEntries) (undecided b NoEntries) (undecided c NoEntries) (undecided d NoEntries)) in ()) in
     let free = raw_lockGive lock in
     leaveAll rest)
 
