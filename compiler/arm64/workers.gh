@@ -405,12 +405,15 @@ ticketWaits code =
   let locked = grab 19 48 1 code
   zero 0 (invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 locked)))))
 
--- It goes on. Only who runs or wakes it writes this word, so a look without the lock says whether there is anything to do.
+-- It goes on, and the gate it was parked with is let go: whoever sends it on need not have knocked there, and the gate
+-- holds the fiber itself. Only who runs or wakes it writes this word, so a look without the lock says whether there is
+-- anything to do.
 ticketRuns : Machine -> Machine
 ticketRuns code =
   let some = IfZero (X 9) 9 (minus 9 9 20 (ld 9 19 56 (nothingIn 20 code)))
-  let locked = grab 19 48 1 some
-  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 locked))))))
+  let parked = st 20 19 16 (ld 22 19 16 (grab 19 48 1 some))
+  let waits = invoke "_gh_drop" (move 0 21 (give 19 48 (st 20 19 56 (ld 21 19 56 parked))))
+  zero 0 (Mark 9 (invoke "_gh_drop" (move 0 22 waits)))
 
 -- What it waits for when that is only to be stopped, tag 7, taken from it: of all that come for it one gets it. Else nothing.
 ticketHalted : Machine -> Machine
