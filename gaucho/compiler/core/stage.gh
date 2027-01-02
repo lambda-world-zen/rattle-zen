@@ -10,6 +10,7 @@ import syntax.spans (SourceFile(..))
 import syntax.header (header, body)
 import syntax.lexer (lexFile)
 import syntax.program (parseFiles)
+import std.fold (any, foldl)
 import types.check (CheckedUnit(..), checkUnit, toBlame)
 import types.bodies (Program(..))
 import types.globals (Globals(..))
@@ -48,18 +49,36 @@ asks ts = match ts with
   | Next (Placed _ (Name "withNet")) _ -> True
   | Next _ rest -> asks rest
 
--- Whether a file asks for the machine. The words count only as names, not in a comment or a text.
-wantsHost : Text -> Bool
-wantsHost source = match header 0 source with
-  | Err _ -> False
+-- The types that only the host library lends. A signature may say one where no name above stands.
+lent : Text -> Bool
+lent name = match name with
+  | "Files" | "Behind" | "FileReader" | "Clock" | "Input" | "Net" | "Connection" | "HostError" -> True
+  | _ -> False
+
+-- Whether some file asks for the machine, which lent types the files say, and which names of those are the program's own.
+data Heard = Heard Bool (Set Text) (Set Text)
+
+-- opens: whether data, = or | stands before. What follows one is a type or a constructor that the program has itself.
+types : Tokens -> Bool -> Heard -> Heard
+types ts opens (Heard asked said own) = match ts with
+  | Done -> Heard asked said own
+  | Next (Placed _ (Name name)) rest -> types rest False (if lent name then (if opens then Heard asked said (setPut own name) else Heard asked (setPut said name) own) else Heard asked said own)
+  | Next (Placed _ (Keyword "data")) rest -> types rest True (Heard asked said own)
+  | Next (Placed _ (Symbol "=")) rest -> types rest True (Heard asked said own)
+  | Next (Placed _ (Symbol "|")) rest -> types rest True (Heard asked said own)
+  | Next _ rest -> types rest False (Heard asked said own)
+
+-- The words count only as names, not in a comment or a text.
+heard : Heard -> SourceFile -> Heard
+heard (Heard asked said own) (SourceFile _ source _) = if asked then Heard asked said own else match header 0 source with
+  | Err _ -> Heard asked said own
   | Ok h -> match lexFile 0 (body h source) with
-    | Err _ -> False
-    | Ok ts -> asks ts
+    | Err _ -> Heard asked said own
+    | Ok ts -> if asks ts then Heard True said own else types ts False (Heard asked said own)
 
 anyHost : List SourceFile -> Bool
-anyHost files = match files with
-  | Nil -> False
-  | Cons (SourceFile _ source _) rest -> if wantsHost source then True else anyHost rest
+anyHost files = match foldl heard (Heard False setEmpty setEmpty) files with
+  | Heard asked said own -> if asked then True else any (\name -> setHas own name == False) (setKeys said)
 
 -- Only the host library is optional. A local name cannot remove a dependency.
 libraryOf : List SourceFile -> Text -> List SourceFile -> List SourceFile
