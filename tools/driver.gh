@@ -24,7 +24,6 @@ import arm64.library (libraryRoutines)
 import arm64.scheduler (schedulerObject)
 import macho.pack (pack)
 import macho.objects.macho (Written(..), write)
-import store.bytes (unhex)
 import macho.read (Facts(..), facts)
 import link.link (Piece(..), chosen, twice, audit, joined)
 
@@ -172,7 +171,7 @@ generated files verb path all (Ready definitions unit linkedCore functions fused
         | Err e -> Rejected ("error: " ++ e)
         | Ok obj -> match write obj with
           | Refused e -> Rejected ("error: " ++ e)
-          | Done hex -> match writeBytes files "program.o" (unhex hex) with
+          | Done object -> match writeBytes files "program.o" object with
             | Err e -> Rejected "cannot write the object"
             | Ok u -> Accepted said)
 

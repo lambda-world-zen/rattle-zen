@@ -74,7 +74,7 @@ object counts recorded all = match compile all with
   | Err (Unlinked why) -> Err ("error: " ++ why)
   | Ok (Ready definitions unit linkedCore functions fused) -> bind (withRecord counts recorded unit functions fused) (\(Both flat report) -> bind (executableOf all flat) (\routines -> bind (pack routines) (\obj -> match write obj with
     | Refused e -> Err ("error: " ++ e)
-    | Done hex -> Ok (Both (unhex hex) report))))
+    | Done made -> Ok (Both made report))))
 
 bytesOf : List Text -> Bytes -> Bytes
 bytesOf parts out = match parts with

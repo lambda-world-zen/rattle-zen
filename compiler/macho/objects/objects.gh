@@ -1,6 +1,6 @@
 -- Known ARM64 objects written by macho.gh, one per line as NAME HEX, then the refused ones as NAME refused: WHY.
 -- The words are those Apple's assembler gives for tools/gaucho-macho-writer/src/main.s and provider.s.
-import macho (Words(..), Reloc(..), Relocs(..), Sect(..), Label(..), Obj(..), Written(..), write, branch26, page21, pageoff12, textFlags)
+import macho (Words(..), Reloc(..), Relocs(..), Sect(..), Label(..), Obj(..), Written(..), write, hexText, branch26, page21, pageoff12, textFlags)
 import std.list (List(..))
 
 -- main: stp x29, x30, [sp, #-16]!; add x29, sp, #0; bl _provide; adrp x8, _value@PAGE;
@@ -30,7 +30,7 @@ noSection = Obj (Cons (Sect "__TEXT" "__text" 2 textFlags mainWords REnd) Nil) (
 
 shown : Text -> Obj -> Text
 shown name obj = match write obj with
-  | Done hex -> name ++ " " ++ hex
+  | Done object -> name ++ " " ++ hexText object
   | Refused why -> name ++ " refused: " ++ why
 
 main : Unit ->{Console} Unit
